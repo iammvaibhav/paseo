@@ -120,6 +120,7 @@ import type {
   RefreshProvidersSnapshotResponseMessage,
   ProviderDiagnosticResponseMessage,
   ProviderUsageListResponseMessage,
+  ProviderUsageRedeemResetResponseMessage,
   UsageReportEntry,
   DaemonGetStatusResponse,
   DaemonGetPairingOfferResponse,
@@ -6730,6 +6731,30 @@ export class DaemonClient {
         ...(options?.forceRefresh ? { forceRefresh: true } : {}),
         ...(options?.providerId ? { providerId: options.providerId } : {}),
       },
+    });
+  }
+
+  /**
+   * Spend one saved rate-limit reset on a usage card's account. Irreversible; the daemon
+   * spends only when `creditId` is still the provider's next spendable grant. Never retry a
+   * rejected or timed-out call: the reset may already be spent.
+   */
+  async redeemProviderUsageReset(input: {
+    providerId: string;
+    accountEmail?: string;
+    creditId: string;
+    requestId?: string;
+  }): Promise<ProviderUsageRedeemResetResponseMessage["payload"]> {
+    return this.sendNamespacedCorrelatedSessionRequest<"provider.usage.redeem_reset.response">({
+      requestId: input.requestId,
+      message: {
+        type: "provider.usage.redeem_reset.request",
+        providerId: input.providerId,
+        ...(input.accountEmail ? { accountEmail: input.accountEmail } : {}),
+        creditId: input.creditId,
+      },
+      // The daemon lists resets (≤20 s) and then spends one through OMP (≤60 s).
+      timeout: 90_000,
     });
   }
 

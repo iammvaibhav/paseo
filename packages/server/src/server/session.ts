@@ -4467,6 +4467,8 @@ export class Session {
         return this.providerCatalogSession.handleProviderDiagnosticRequest(msg);
       case "provider.usage.list.request":
         return this.providerCatalogSession.handleProviderUsageListRequest(msg);
+      case "provider.usage.redeem_reset.request":
+        return this.providerCatalogSession.handleProviderUsageRedeemResetRequest(msg);
       case "usage.list_reports.request":
         return this.usageSession.handleListReports(msg);
       default:

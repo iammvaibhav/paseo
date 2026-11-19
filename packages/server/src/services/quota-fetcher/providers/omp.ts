@@ -9,9 +9,15 @@ import type {
   ProviderUsage,
   ProviderUsageBalance,
   ProviderUsageDetail,
+  ProviderUsageResetCredits,
+  ProviderUsageResetOption,
   ProviderUsageWindow,
 } from "../../../server/messages.js";
-import type { ProviderApiFetch, ProviderUsageFetcher } from "../provider.js";
+import type {
+  ProviderApiFetch,
+  ProviderUsageFetcher,
+  ProviderUsageResetRedeemResult,
+} from "../provider.js";
 import {
   ApiNumberSchema,
   fetchProviderApi,
@@ -26,6 +32,10 @@ const execFileAsync = promisify(execFile);
 // CLI spawns a full runtime — keep both inside the ~6 s per-provider budget.
 const OMP_SQLITE_TIMEOUT_MS = 2_000;
 const OMP_USAGE_TIMEOUT_MS = 6_000;
+// `omp usage reset --json` lists saved resets (read-only); spending one asks Anthropic for
+// the org, re-reads the grants and posts the claim, each with its own 10-25 s budget.
+const OMP_RESET_LIST_TIMEOUT_MS = 20_000;
+const OMP_RESET_SPEND_TIMEOUT_MS = 60_000;
 const CURSOR_USAGE_URL =
   "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage";
 // AGY's Models & Quota screen uses this Cloud Code Assist endpoint. OMP's
@@ -128,6 +138,9 @@ const OmpUsageReportSchema = z
     fetchedAt: ApiNumberSchema.optional(),
     limits: z.array(OmpUsageLimitSchema).optional(),
     metadata: z.record(z.string(), z.unknown()).optional(),
+    // Anthropic reports carry saved rate-limit resets; parsed leniently in
+    // mapAnthropicResetCredits so a shape change never drops the usage card.
+    resetCredits: z.unknown().optional(),
   })
   .passthrough();
 
@@ -144,6 +157,45 @@ const OmpUsageJsonSchema = z
           .passthrough(),
       )
       .optional(),
+  })
+  .passthrough();
+
+// One saved reset as OMP normalizes Claude's cedar_ember grants. `clears` holds OMP limit
+// ids ("anthropic:5h", "anthropic:7d", "anthropic:7d:fable").
+const OmpResetCreditSchema = z
+  .object({
+    id: z.string(),
+    title: z.string().optional(),
+    remainingCount: ApiNumberSchema.optional(),
+    usable: z.boolean().optional(),
+    clears: z.array(z.string()).optional(),
+    expiresAt: z.string().optional(),
+  })
+  .passthrough();
+
+const OmpResetCreditsSchema = z
+  .object({
+    eligible: z.boolean().optional(),
+    nextCreditId: z.string().optional(),
+    credits: z.array(z.unknown()).optional(),
+  })
+  .passthrough();
+
+// `omp usage reset --provider anthropic --json`: one entry per stored Claude login, with the
+// credential id that `omp usage reset anthropic/<id>` spends on.
+const OmpResetListingSchema = z
+  .object({
+    accounts: z.array(
+      z
+        .object({
+          provider: z.string(),
+          credentialId: ApiNumberSchema,
+          email: z.string().nullish(),
+          nextCreditId: z.string().nullish(),
+          credits: z.array(OmpResetCreditSchema).optional(),
+        })
+        .passthrough(),
+    ),
   })
   .passthrough();
 
@@ -784,8 +836,90 @@ function mapOmpReportToUsage(
     details,
     error: null,
     sourceLabel: "via OMP",
+    ...(report.provider === "anthropic"
+      ? optionalResetCredits(mapAnthropicResetCredits(report.resetCredits, Date.now()))
+      : {}),
     // Leave fetchedAt unset so ProviderUsageService stamps the list-response time.
   };
+}
+
+function optionalResetCredits(resetCredits: ProviderUsageResetCredits | null): {
+  resetCredits?: ProviderUsageResetCredits;
+} {
+  return resetCredits ? { resetCredits } : {};
+}
+
+// Display order in the card: the Fable-only reset first, then the full reset.
+const RESET_KIND_ORDER = ["fable", "full", "session", "weekly", "other"] as const;
+
+/**
+ * Groups a Claude grant by what it refills, from OMP's limit ids. A grant that refills the
+ * Fable weekly tier but not the whole week is a Fable reset; Claude's full reset also lists
+ * the Fable tier, so the whole-week check comes first.
+ */
+export function anthropicResetCreditKind(clears: readonly string[]): string {
+  const fiveHour = clears.includes("anthropic:5h");
+  const weekly = clears.includes("anthropic:7d");
+  const tierWeekly = clears.some((id) => id.startsWith("anthropic:7d:"));
+  if (weekly) return fiveHour ? "full" : "weekly";
+  if (tierWeekly) return "fable";
+  if (fiveHour) return "session";
+  return "other";
+}
+
+/**
+ * Saved resets from an `omp usage --json` Anthropic report, one option per kind. Counts
+ * include grants Claude does not let you spend yet; an option is redeemable only when it
+ * holds Claude's next spendable grant, because the claim endpoint rejects any other grant.
+ */
+export function mapAnthropicResetCredits(
+  raw: unknown,
+  nowMs: number,
+): ProviderUsageResetCredits | null {
+  const parsed = OmpResetCreditsSchema.safeParse(raw);
+  if (!parsed.success) return null;
+  const { eligible, nextCreditId } = parsed.data;
+  const byKind = new Map<string, z.infer<typeof OmpResetCreditSchema>[]>();
+  for (const entry of parsed.data.credits ?? []) {
+    const credit = OmpResetCreditSchema.safeParse(entry);
+    if (!credit.success) continue;
+    const remaining = credit.data.remainingCount ?? 1;
+    if (remaining <= 0) continue;
+    const expiresAtMs = credit.data.expiresAt ? Date.parse(credit.data.expiresAt) : null;
+    if (expiresAtMs !== null && Number.isFinite(expiresAtMs) && expiresAtMs <= nowMs) continue;
+    const kind = anthropicResetCreditKind(credit.data.clears ?? []);
+    byKind.set(kind, [...(byKind.get(kind) ?? []), credit.data]);
+  }
+  const kinds = [...byKind.keys()].sort(
+    (a, b) => resetKindRank(a) - resetKindRank(b) || a.localeCompare(b),
+  );
+  const options: ProviderUsageResetOption[] = kinds.map((kind) => {
+    const credits = byKind.get(kind) ?? [];
+    const next = credits.find((credit) => credit.id === nextCreditId);
+    const target = next ?? credits[0]!;
+    const expiries = credits
+      .map((credit) => credit.expiresAt)
+      .filter((value): value is string => typeof value === "string")
+      .sort((a, b) => Date.parse(a) - Date.parse(b));
+    return {
+      creditId: target.id,
+      kind,
+      title: target.title?.trim() || null,
+      availableCount: credits.reduce((sum, credit) => sum + (credit.remainingCount ?? 1), 0),
+      expiresAt: expiries[0] ?? null,
+      redeemable: eligible !== false && next !== undefined && next.usable === true,
+    };
+  });
+  if (options.length === 0) return null;
+  return {
+    availableCount: options.reduce((sum, option) => sum + option.availableCount, 0),
+    options,
+  };
+}
+
+function resetKindRank(kind: string): number {
+  const index = (RESET_KIND_ORDER as readonly string[]).indexOf(kind);
+  return index < 0 ? RESET_KIND_ORDER.length : index;
 }
 
 function parseCreditsPayload(payload: unknown): {
@@ -847,6 +981,18 @@ async function defaultOmpUsageCommandRunner(input: {
     stdout: String(stdout),
     stderr: String(stderr),
   };
+}
+
+// SGR color codes OMP may print around its reset messages.
+const ANSI_ESCAPE_PATTERN = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
+
+/** stderr from a failed `omp` run (execFile attaches it to the rejection), else "". */
+function commandErrorOutput(error: unknown): string {
+  if (!error || typeof error !== "object" || !("stderr" in error)) return "";
+  const { stderr } = error;
+  if (typeof stderr === "string") return stderr;
+  if (stderr instanceof Uint8Array) return Buffer.from(stderr).toString("utf8");
+  return "";
 }
 
 function extractJsonObject(stdout: string): unknown {
@@ -1504,6 +1650,74 @@ export class OmpQuotaProvider implements ProviderUsageFetcher {
     } catch (error) {
       this.logger.debug({ err: error }, "OMP usage CLI fetch failed");
       return { reports: [], authFailureProviders: new Set() };
+    }
+  }
+
+  /**
+   * Spends one saved Claude reset through OMP, which owns the token, the cross-process spend
+   * fence and the claim's idempotency key. Two steps: a read-only listing confirms that the
+   * grant the user confirmed is still Claude's next spendable grant (OMP spends the next
+   * grant, never a chosen one), then `omp usage reset anthropic/<credential id>` spends it.
+   * Nothing here retries.
+   */
+  async redeemResetCredit(input: {
+    card: ProviderUsage;
+    creditId: string;
+  }): Promise<ProviderUsageResetRedeemResult> {
+    const refuse = (error: string): ProviderUsageResetRedeemResult => ({
+      redeemed: false,
+      message: null,
+      error,
+    });
+    if (input.card.groupId !== resolveOmpIdentity("anthropic").providerId) {
+      return refuse("Saved resets can only be spent on Claude accounts.");
+    }
+
+    let listing: z.infer<typeof OmpResetListingSchema>;
+    try {
+      const { stdout } = await this.usageCommandRunner({
+        args: ["usage", "reset", "--provider", "anthropic", "--json"],
+        timeoutMs: OMP_RESET_LIST_TIMEOUT_MS,
+      });
+      listing = OmpResetListingSchema.parse(extractJsonObject(stdout));
+    } catch (error) {
+      this.logger.warn({ err: error }, "OMP saved-reset listing failed");
+      return refuse("OMP could not list saved resets. Nothing was spent.");
+    }
+
+    const email = input.card.accountEmail?.trim().toLowerCase();
+    const accounts = listing.accounts.filter(
+      (account) =>
+        account.provider === "anthropic" &&
+        (email === undefined || account.email?.trim().toLowerCase() === email),
+    );
+    if (accounts.length !== 1) {
+      return refuse(
+        `OMP has no single Claude login for ${input.card.accountEmail ?? "this account"}. Nothing was spent.`,
+      );
+    }
+    const account = accounts[0]!;
+    const next = account.credits?.find((credit) => credit.id === account.nextCreditId);
+    if (account.nextCreditId !== input.creditId || next?.usable !== true) {
+      return refuse(
+        "Claude no longer offers this reset as the next one to spend. Nothing was spent. Refresh usage and try again.",
+      );
+    }
+
+    try {
+      const { stdout } = await this.usageCommandRunner({
+        args: ["usage", "reset", `anthropic/${account.credentialId}`],
+        timeoutMs: OMP_RESET_SPEND_TIMEOUT_MS,
+      });
+      return {
+        redeemed: true,
+        message: stdout.replace(ANSI_ESCAPE_PATTERN, "").trim() || null,
+        error: null,
+      };
+    } catch (error) {
+      this.logger.warn({ err: error, creditId: input.creditId }, "OMP saved-reset spend failed");
+      const stderr = commandErrorOutput(error).replace(ANSI_ESCAPE_PATTERN, "").trim();
+      return refuse(stderr || "OMP did not confirm the reset. Check usage before trying again.");
     }
   }
 

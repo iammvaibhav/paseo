@@ -211,6 +211,8 @@ const INBOUND_PERMISSION = {
   "project.rename.request": "workspace.manage",
   project_icon_request: "workspace.read",
   "provider.usage.list.request": "daemon.read",
+  // Spends a saved provider rate-limit reset: irreversible and account-wide.
+  "provider.usage.redeem_reset.request": "daemon.manage",
   "usage.list_reports.request": "daemon.read",
   provider_diagnostic_request: "daemon.read",
   pull_request_timeline_request: "workspace.read",
@@ -544,6 +546,7 @@ const OUTBOUND_PERMISSION = {
   "project.update": "workspace.read",
   project_icon_response: "workspace.read",
   "provider.usage.list.response": "daemon.read",
+  "provider.usage.redeem_reset.response": "daemon.manage",
   "provider.usage.updated": "daemon.read",
   "usage.list_reports.update": "daemon.read",
   "usage.list_reports.response": "daemon.read",

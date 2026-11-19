@@ -14,6 +14,21 @@ export interface ProviderUsageFetcher {
    * Return a single card or an array of cards.
    */
   fetchUsage(): Promise<ProviderUsage | ProviderUsage[]>;
+  /**
+   * Spend one saved rate-limit reset on the account behind `card`. Only fetchers whose cards
+   * carry `resetCredits` implement it. Irreversible: callers confirm with the user first and
+   * never retry automatically.
+   */
+  redeemResetCredit?(input: {
+    card: ProviderUsage;
+    creditId: string;
+  }): Promise<ProviderUsageResetRedeemResult>;
+}
+
+export interface ProviderUsageResetRedeemResult {
+  redeemed: boolean;
+  message: string | null;
+  error: string | null;
 }
 
 export interface ProviderUsageFetcherFactoryOptions {

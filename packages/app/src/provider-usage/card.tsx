@@ -6,6 +6,7 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import type { Theme } from "@/styles/theme";
 import { ProviderUsageBalanceBar } from "./balance-bar";
 import { formatAgo } from "./format";
+import { ProviderUsageResetCredits } from "./reset-credits";
 import type { ProviderUsage } from "./types";
 import { ProviderUsageWindowBar } from "./window-bar";
 
@@ -58,12 +59,15 @@ export function ProviderUsageCard({
   compact = false,
   listFetchedAt,
   title,
+  serverId,
 }: {
   usage: ProviderUsage;
   active?: boolean;
   compact?: boolean;
   listFetchedAt?: string | null;
   title?: string;
+  /** Host that reported this card; enables card actions such as saved resets. */
+  serverId?: string | null;
 }) {
   const status = statusText(usage);
   const footer = footerText(usage, listFetchedAt);
@@ -144,6 +148,8 @@ export function ProviderUsageCard({
           ))}
         </View>
       ) : null}
+
+      <ProviderUsageResetCredits usage={usage} serverId={serverId} />
 
       {details.length > 0 ? (
         <View style={styles.details}>

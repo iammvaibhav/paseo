@@ -9,11 +9,14 @@ export interface HostProviderUsageReport {
   snapshotError: string | null;
 }
 
-export interface ProviderUsageGroup {
+export interface ProviderUsageGroup<T extends ProviderUsage = ProviderUsage> {
   id: string;
   label: string;
-  providers: ProviderUsage[];
+  providers: T[];
 }
+
+/** A merged card plus the host whose copy won, so card actions run on that host. */
+export type HostedProviderUsage = ProviderUsage & { serverId: string };
 
 function effectiveFetchedAt(usage: ProviderUsage, listFetchedAt: string): string {
   return usage.fetchedAt ?? listFetchedAt;
@@ -119,10 +122,10 @@ function isBackedByEnabledProvider(
  */
 export function mergeProviderUsageReports(
   reports: readonly HostProviderUsageReport[],
-): ProviderUsage[] {
+): HostedProviderUsage[] {
   const merged = new Map<
     string,
-    { usage: ProviderUsage; fetchedAt: string; nativeMetadataCount: number }
+    { usage: HostedProviderUsage; fetchedAt: string; nativeMetadataCount: number }
   >();
 
   for (const report of reports) {
@@ -141,7 +144,7 @@ export function mergeProviderUsageReports(
       if (current && !candidateBeatsCurrent(current, normalized, fetchedAt)) continue;
 
       merged.set(key, {
-        usage: usage.fetchedAt ? usage : { ...usage, fetchedAt },
+        usage: { ...usage, fetchedAt: usage.fetchedAt || fetchedAt, serverId: report.serverId },
         fetchedAt,
         nativeMetadataCount: normalized.nativeMetadataCount,
       });
@@ -204,8 +207,10 @@ export function cleanProviderUsageDisplayName(usage: ProviderUsage): string {
   return label || usage.displayName.trim() || effectiveGroupId(usage);
 }
 
-export function groupProviderUsage(providers: readonly ProviderUsage[]): ProviderUsageGroup[] {
-  const groups = new Map<string, ProviderUsage[]>();
+export function groupProviderUsage<T extends ProviderUsage>(
+  providers: readonly T[],
+): ProviderUsageGroup<T>[] {
+  const groups = new Map<string, T[]>();
 
   for (const usage of providers) {
     const id = effectiveGroupId(usage);

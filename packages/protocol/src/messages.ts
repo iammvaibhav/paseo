@@ -2356,6 +2356,18 @@ export const ProviderUsageListRequestMessageSchema = z.object({
   providerId: z.string().optional(),
 });
 
+// Spends one saved rate-limit reset (Claude's "Reset limits" grants) on a usage card's
+// account. `creditId` is the grant the user confirmed; the daemon refuses to spend when the
+// provider's next spendable grant is a different one. Gated on server_info
+// `providerUsageResetRedeem`.
+export const ProviderUsageRedeemResetRequestMessageSchema = z.object({
+  type: z.literal("provider.usage.redeem_reset.request"),
+  requestId: z.string(),
+  providerId: z.string(),
+  accountEmail: z.string().optional(),
+  creditId: z.string(),
+});
+
 export const UsageListReportsRequestMessageSchema = z.object({
   type: z.literal("usage.list_reports.request"),
   agentId: z.string().optional(),
@@ -4143,6 +4155,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   RefreshProvidersSnapshotRequestMessageSchema,
   ProviderDiagnosticRequestMessageSchema,
   ProviderUsageListRequestMessageSchema,
+  ProviderUsageRedeemResetRequestMessageSchema,
   UsageListReportsRequestMessageSchema,
   ResumeAgentRequestMessageSchema,
   ImportAgentRequestMessageSchema,
@@ -4730,6 +4743,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(providerUsageEventSubscription): added 2026-09-30, remove gate after 2027-03-30.
         // session.events accepts "provider.usage.updated".
         providerUsageEventSubscription: z.boolean().optional(),
+        // Daemon spends saved rate-limit resets via provider.usage.redeem_reset.request.
+        // Added 2026-11-19 (fork); additive, optional forever.
+        providerUsageResetRedeem: z.boolean().optional(),
         // COMPAT(plannotator-removed): retained for wire backward-compatibility with older daemons. Remove after 2027-04-12.
         plannotatorEventSubscription: z.boolean().optional(),
         providerOptionControls: z.boolean().optional(),
@@ -7520,6 +7536,26 @@ export const ProviderUsageDetailSchema = z.object({
   tone: ProviderUsageToneSchema.optional(),
 });
 
+// One kind of saved rate-limit reset on an account (Claude "cedar_ember" grants grouped by
+// what they refill). Added 2026-11-19 (fork); optional on ProviderUsage.
+export const ProviderUsageResetOptionSchema = z.object({
+  // The grant this option spends: the provider's next spendable grant when `redeemable`.
+  creditId: z.string(),
+  // "full" | "fable" | "session" | "weekly". A string so a future kind still parses.
+  kind: z.string(),
+  // Provider-supplied grant title, e.g. "One full limit reset (November 2026)".
+  title: z.string().nullable().optional(),
+  availableCount: z.number(),
+  expiresAt: z.string().nullable().optional(),
+  // True only when the provider lets this grant be spent right now.
+  redeemable: z.boolean(),
+});
+
+export const ProviderUsageResetCreditsSchema = z.object({
+  availableCount: z.number(),
+  options: z.array(ProviderUsageResetOptionSchema),
+});
+
 export const ProviderUsageSchema = z.object({
   providerId: z.string(),
   // Account-agnostic provider identity for multi-account providers (e.g.
@@ -7550,6 +7586,8 @@ export const ProviderUsageSchema = z.object({
   isBestAlternative: z.boolean().optional(),
   bestAlternativeAccountId: z.string().nullable().optional(),
   bestAlternativeAccountName: z.string().nullable().optional(),
+  // Saved rate-limit resets on this account. Added 2026-11-19 (fork).
+  resetCredits: ProviderUsageResetCreditsSchema.optional(),
 });
 
 export const ProviderUsageListResponseMessageSchema = z.object({
@@ -7558,6 +7596,18 @@ export const ProviderUsageListResponseMessageSchema = z.object({
     requestId: z.string(),
     fetchedAt: z.string(),
     providers: z.array(ProviderUsageSchema),
+  }),
+});
+
+export const ProviderUsageRedeemResetResponseMessageSchema = z.object({
+  type: z.literal("provider.usage.redeem_reset.response"),
+  payload: z.object({
+    requestId: z.string(),
+    // True only when the provider confirmed the limits were refilled.
+    redeemed: z.boolean(),
+    // Provider's confirmation text on success.
+    message: z.string().nullable(),
+    error: z.string().nullable(),
   }),
 });
 
@@ -8402,6 +8452,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProviderDiagnosticResponseMessageSchema,
   ProviderUsageListResponseMessageSchema,
   ProviderUsageUpdatedMessageSchema,
+  ProviderUsageRedeemResetResponseMessageSchema,
   UsageListReportsUpdateMessageSchema,
   UsageListReportsResponseMessageSchema,
   ListCommandsResponseSchema,
@@ -8628,6 +8679,14 @@ export type ProviderUsageListResponseMessage = z.infer<
   typeof ProviderUsageListResponseMessageSchema
 >;
 export type ProviderUsageUpdatedMessage = z.infer<typeof ProviderUsageUpdatedMessageSchema>;
+export type ProviderUsageResetOption = z.infer<typeof ProviderUsageResetOptionSchema>;
+export type ProviderUsageResetCredits = z.infer<typeof ProviderUsageResetCreditsSchema>;
+export type ProviderUsageRedeemResetRequestMessage = z.infer<
+  typeof ProviderUsageRedeemResetRequestMessageSchema
+>;
+export type ProviderUsageRedeemResetResponseMessage = z.infer<
+  typeof ProviderUsageRedeemResetResponseMessageSchema
+>;
 export type ChatCreateResponse = z.infer<typeof ChatCreateResponseSchema>;
 export type ChatListResponse = z.infer<typeof ChatListResponseSchema>;
 export type ChatInspectResponse = z.infer<typeof ChatInspectResponseSchema>;

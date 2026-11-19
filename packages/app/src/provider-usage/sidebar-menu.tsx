@@ -20,6 +20,7 @@ import {
   hostStatusText,
   mergeProviderUsageReports,
   summarizeHostStatus,
+  type HostedProviderUsage,
   type HostProviderUsageReport,
   type ProviderUsageGroup,
 } from "./sidebar-menu-data";
@@ -128,15 +129,22 @@ function ProviderGroupChips({
   );
 }
 
+// Stable identity: the list passes it to every card.
+const hostOfUsage = (usage: HostedProviderUsage) => usage.serverId;
+
 function SelectedGroupCards({
   group,
   isCompact,
 }: {
-  group: ProviderUsageGroup;
+  group: ProviderUsageGroup<HostedProviderUsage>;
   isCompact: boolean;
 }) {
   const list = (
-    <ProviderUsageList providers={group.providers} titleForUsage={cleanProviderUsageDisplayName} />
+    <ProviderUsageList
+      providers={group.providers}
+      titleForUsage={cleanProviderUsageDisplayName}
+      serverIdForUsage={hostOfUsage}
+    />
   );
   if (isCompact) return list;
   return (

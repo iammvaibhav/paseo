@@ -1,7 +1,11 @@
 import type { Logger } from "pino";
 import type { ProviderUsage } from "../../server/messages.js";
 import { createProviderUsageFetchers } from "./manifest.js";
-import type { ProviderApiFetch, ProviderUsageFetcher } from "./provider.js";
+import type {
+  ProviderApiFetch,
+  ProviderUsageFetcher,
+  ProviderUsageResetRedeemResult,
+} from "./provider.js";
 import {
   markBestAlternative,
   unavailableUsage,
@@ -52,6 +56,8 @@ export class ProviderUsageService {
   private inFlight: Promise<ProviderUsageListResult> | null = null;
   private readonly providerInFlight = new Map<string, Promise<ProviderUsage[]>>();
   private readonly providerLastRefreshMs = new Map<string, number>();
+  // Which fetcher produced each cached card, so a card-level action reaches its owner.
+  private readonly cardOwners = new Map<string, ProviderUsageFetcher>();
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
   private enablementChangedDuringFetch = false;
   private disposed = false;
@@ -160,6 +166,36 @@ export class ProviderUsageService {
     void this.listUsage({ forceRefresh: true });
   }
 
+  /**
+   * Spend one saved rate-limit reset on a cached card's account, then refresh that
+   * provider so every client sees the new counts. Never retried: a lost response must not
+   * turn into a second spend.
+   */
+  async redeemResetCredit(input: {
+    providerId: string;
+    accountEmail?: string;
+    creditId: string;
+  }): Promise<ProviderUsageResetRedeemResult> {
+    const card = this.cached?.result.providers.find(
+      (usage) =>
+        usage.providerId === input.providerId &&
+        (input.accountEmail === undefined || usage.accountEmail === input.accountEmail),
+    );
+    const fetcher = card ? this.cardOwners.get(providerCardKey(card)) : undefined;
+    if (!card || !fetcher?.redeemResetCredit) {
+      return {
+        redeemed: false,
+        message: null,
+        error: "This account has no saved resets on this host. Refresh usage and try again.",
+      };
+    }
+    try {
+      return await fetcher.redeemResetCredit({ card, creditId: input.creditId });
+    } finally {
+      void this.refreshOneProvider(fetcher, { force: true });
+    }
+  }
+
   dispose(): void {
     this.disposed = true;
     if (this.refreshTimer) {
@@ -236,6 +272,10 @@ export class ProviderUsageService {
     );
   }
 
+  private recordCardOwner(cards: ProviderUsage[], fetcher: ProviderUsageFetcher): void {
+    for (const card of cards) this.cardOwners.set(providerCardKey(card), fetcher);
+  }
+
   private normalizeCards(
     value: ProviderUsage | ProviderUsage[],
     fetchedAt: string,
@@ -257,6 +297,7 @@ export class ProviderUsageService {
     try {
       const value = await withProviderTimeout(fetcher.fetchUsage(), fetcher.fetchTimeoutMs);
       cards = this.normalizeCards(value, fetchedAt);
+      this.recordCardOwner(cards, fetcher);
     } catch (error) {
       this.logger.debug(
         { err: error, providerId: fetcher.providerId },
@@ -305,9 +346,11 @@ export class ProviderUsageService {
             // Always stamp the list-response time so "Updated Xm ago" reflects this
             // daemon fetch, not a nested provider-side cache timestamp (OMP CLI).
             providers.push(withHeadroom({ ...usage, fetchedAt }, nowMs));
+            this.recordCardOwner([usage], fetcher);
           }
         } else {
           providers.push(withHeadroom({ ...value, fetchedAt }, nowMs));
+          this.recordCardOwner([value], fetcher);
         }
         this.providerLastRefreshMs.set(fetcher.providerId, nowMs);
         continue;

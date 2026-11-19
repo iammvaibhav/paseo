@@ -1187,6 +1187,209 @@ describe("OmpQuotaProvider", () => {
   });
 });
 
+// Saved Claude resets. Every test mocks the omp CLI: spending a reset for real forfeits it.
+describe("OmpQuotaProvider saved Claude resets", () => {
+  const future = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString();
+  const resetCredits = () => ({
+    availableCount: 3,
+    redeemableCount: 1,
+    nextCreditId: "full-reset-2611",
+    eligible: true,
+    credits: [
+      {
+        id: "full-reset-2611",
+        title: "One full limit reset (November 2026)",
+        program: "cedar_ember",
+        remainingCount: 1,
+        usable: true,
+        clears: ["anthropic:5h", "anthropic:7d", "anthropic:7d:fable"],
+        expiresAt: future(21),
+        status: "available",
+      },
+      {
+        id: "launch-2610-fable",
+        title: "New model launch: one Fable reset",
+        program: "cedar_ember",
+        remainingCount: 1,
+        usable: false,
+        clears: ["anthropic:5h", "anthropic:7d:fable"],
+        expiresAt: future(110),
+        status: "unavailable",
+      },
+      {
+        id: "launch-2610-fable-6mo",
+        title: "New model launch: one more Fable reset at 6 months' tenure",
+        program: "cedar_ember",
+        remainingCount: 1,
+        usable: false,
+        clears: ["anthropic:5h", "anthropic:7d:fable"],
+        expiresAt: future(110),
+        status: "unavailable",
+      },
+    ],
+  });
+  const listing = (nextCreditId: string, usable = true) => ({
+    generatedAt: Date.now(),
+    accounts: [
+      {
+        provider: "anthropic",
+        credentialId: 19,
+        email: "user@example.com",
+        nextCreditId,
+        credits: [{ id: nextCreditId, usable, remainingCount: 1 }],
+      },
+    ],
+  });
+  const claudeCard = {
+    providerId: "omp-claude",
+    groupId: "omp-claude",
+    accountEmail: "user@example.com",
+    displayName: "Claude",
+    status: "available" as const,
+    planLabel: null,
+    windows: [],
+  };
+
+  function createProvider(runner: (args: string[]) => { stdout: string } | Error) {
+    const calls: string[][] = [];
+    const homeDir = mkdtempSync(join(tmpdir(), "paseo-omp-resets-"));
+    tempDirs.push(homeDir);
+    const provider = new OmpQuotaProvider({
+      logger: createTestLogger(),
+      homeDir,
+      fetch: async () => {
+        throw new Error("no network in tests");
+      },
+      usageCommandRunner: async ({ args }) => {
+        calls.push(args);
+        const result = runner(args);
+        if (result instanceof Error) throw result;
+        return { stdout: result.stdout, stderr: "" };
+      },
+    });
+    return { provider, calls };
+  }
+
+  it("groups the Claude report's saved resets into a Fable option and a full option", async () => {
+    const { provider } = createProvider((args) =>
+      args[0] === "usage" && args[1] === "--json"
+        ? {
+            stdout: JSON.stringify({
+              reports: [
+                {
+                  provider: "anthropic",
+                  limits: [
+                    {
+                      id: "anthropic:5h",
+                      label: "Claude 5 Hour",
+                      amount: { usedFraction: 0.04, unit: "percent" },
+                    },
+                  ],
+                  metadata: { email: "user@example.com" },
+                  resetCredits: resetCredits(),
+                },
+              ],
+            }),
+          }
+        : { stdout: "" },
+    );
+
+    const result = await provider.fetchUsage();
+    const cards = Array.isArray(result) ? result : [result];
+    const claude = cards.find((card) => card.groupId === "omp-claude");
+
+    expect(claude?.resetCredits).toEqual({
+      availableCount: 3,
+      options: [
+        expect.objectContaining({
+          kind: "fable",
+          creditId: "launch-2610-fable",
+          availableCount: 2,
+          redeemable: false,
+        }),
+        expect.objectContaining({
+          kind: "full",
+          creditId: "full-reset-2611",
+          availableCount: 1,
+          redeemable: true,
+        }),
+      ],
+    });
+  });
+
+  it("spends through omp only after confirming the grant is still Claude's next one", async () => {
+    const { provider, calls } = createProvider((args) =>
+      args.includes("--json")
+        ? { stdout: JSON.stringify(listing("full-reset-2611")) }
+        : { stdout: "Reset spent: limits refilled\n" },
+    );
+
+    const result = await provider.redeemResetCredit({
+      card: claudeCard,
+      creditId: "full-reset-2611",
+    });
+
+    expect(result).toEqual({
+      redeemed: true,
+      message: "Reset spent: limits refilled",
+      error: null,
+    });
+    expect(calls).toEqual([
+      ["usage", "reset", "--provider", "anthropic", "--json"],
+      ["usage", "reset", "anthropic/19"],
+    ]);
+  });
+
+  it("spends nothing when Claude's next grant is not the one the user confirmed", async () => {
+    const { provider, calls } = createProvider(() => ({
+      stdout: JSON.stringify(listing("launch-2610-fable")),
+    }));
+
+    const result = await provider.redeemResetCredit({
+      card: claudeCard,
+      creditId: "full-reset-2611",
+    });
+
+    expect(result.redeemed).toBe(false);
+    expect(calls).toEqual([["usage", "reset", "--provider", "anthropic", "--json"]]);
+  });
+
+  it("spends nothing when the next grant is not usable", async () => {
+    const { provider, calls } = createProvider(() => ({
+      stdout: JSON.stringify(listing("full-reset-2611", false)),
+    }));
+
+    const result = await provider.redeemResetCredit({
+      card: claudeCard,
+      creditId: "full-reset-2611",
+    });
+
+    expect(result.redeemed).toBe(false);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("reports OMP's refusal and never retries a failed spend", async () => {
+    const { provider, calls } = createProvider((args) => {
+      if (args.includes("--json")) return { stdout: JSON.stringify(listing("full-reset-2611")) };
+      return Object.assign(new Error("Command failed"), {
+        stderr: "\u001b[31mClaude is cooling down resets; try again later.\u001b[39m\n",
+      });
+    });
+
+    const result = await provider.redeemResetCredit({
+      card: claudeCard,
+      creditId: "full-reset-2611",
+    });
+
+    expect(result).toEqual({
+      redeemed: false,
+      message: null,
+      error: "Claude is cooling down resets; try again later.",
+    });
+    expect(calls.filter((args) => args.includes("anthropic/19"))).toHaveLength(1);
+  });
+});
+
 describe("resolveActiveOmpCardIds", () => {
   it("picks the greatest lastUsedAtMs per provider", () => {
     const stickyRows = [

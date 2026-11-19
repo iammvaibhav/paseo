@@ -552,6 +552,31 @@ export class ProviderCatalogSession {
       });
     }
   }
+
+  async handleProviderUsageRedeemResetRequest(
+    msg: Extract<SessionInboundMessage, { type: "provider.usage.redeem_reset.request" }>,
+  ): Promise<void> {
+    let result: { redeemed: boolean; message: string | null; error: string | null };
+    try {
+      result = await this.providerUsageService.redeemResetCredit({
+        providerId: msg.providerId,
+        accountEmail: msg.accountEmail,
+        creditId: msg.creditId,
+      });
+    } catch (error) {
+      const err = error instanceof Error ? error : new Error(String(error));
+      this.logger.error({ err, providerId: msg.providerId }, "Failed to redeem provider reset");
+      result = {
+        redeemed: false,
+        message: null,
+        error: `The reset was not confirmed: ${err.message}. Check usage before trying again.`,
+      };
+    }
+    this.host.emit({
+      type: "provider.usage.redeem_reset.response",
+      payload: { requestId: msg.requestId, ...result },
+    });
+  }
 }
 
 function resolveCatalogRequestCwd(cwd?: string | null): string | undefined {

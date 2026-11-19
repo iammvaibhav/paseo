@@ -1779,6 +1779,60 @@ describe("ClaudeQuotaProvider scoped weekly limits", () => {
     );
   });
 });
+
+describe("ProviderUsageService saved resets", () => {
+  // Mocked fetchers only: a real redeem forfeits a saved reset.
+  it("sends a redeem to the fetcher that produced the card, not to another provider", async () => {
+    const claudeCard: ProviderUsage = {
+      providerId: "omp-claude",
+      groupId: "omp-claude",
+      accountEmail: "user@example.com",
+      displayName: "Claude",
+      status: "available",
+      planLabel: null,
+      windows: [],
+    };
+    const ompRedeem = vi.fn(async () => ({ redeemed: true, message: "done", error: null }));
+    const otherRedeem = vi.fn(async () => ({ redeemed: true, message: "wrong", error: null }));
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      fetchers: [
+        {
+          ...usageFetcher({ ...claudeCard, providerId: "codex", groupId: undefined }),
+          redeemResetCredit: otherRedeem,
+        },
+        {
+          providerId: "omp",
+          displayName: "OMP",
+          fetchUsage: async () => [claudeCard],
+          redeemResetCredit: ompRedeem,
+        },
+      ],
+    });
+    await service.listUsage({ forceRefresh: true });
+
+    const result = await service.redeemResetCredit({
+      providerId: "omp-claude",
+      accountEmail: "user@example.com",
+      creditId: "full-reset-2611",
+    });
+    const unknown = await service.redeemResetCredit({
+      providerId: "omp-claude",
+      accountEmail: "someone-else@example.com",
+      creditId: "full-reset-2611",
+    });
+
+    expect(result).toEqual({ redeemed: true, message: "done", error: null });
+    expect(ompRedeem).toHaveBeenCalledTimes(1);
+    expect(ompRedeem).toHaveBeenCalledWith(
+      expect.objectContaining({ creditId: "full-reset-2611" }),
+    );
+    expect(otherRedeem).not.toHaveBeenCalled();
+    expect(unknown.redeemed).toBe(false);
+    service.dispose();
+  });
+});
+
 /**
  * The reconciliation matrix.
  *
