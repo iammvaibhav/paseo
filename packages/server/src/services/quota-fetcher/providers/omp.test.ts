@@ -1249,6 +1249,51 @@ describe("OmpQuotaProvider", () => {
   });
 });
 
+describe("OmpQuotaProvider Claude rate limit", () => {
+  async function pausedAfter(output: unknown): Promise<boolean> {
+    const homeDir = mkdtempSync(join(tmpdir(), "paseo-omp-claude-limit-"));
+    tempDirs.push(homeDir);
+    const provider = new OmpQuotaProvider({
+      logger: createTestLogger(),
+      homeDir,
+      usageCommandRunner: async ({ args }) => ({
+        stdout: args[1] === "--json" ? JSON.stringify(output) : "",
+        stderr: "",
+      }),
+    });
+    await provider.fetchUsage();
+    return provider.isBackgroundRefreshPaused();
+  }
+  const claudeReport = (fetchedAt: number) => ({
+    provider: "anthropic",
+    fetchedAt,
+    limits: [
+      {
+        id: "anthropic:5h",
+        label: "Claude 5 Hour",
+        amount: { usedFraction: 0.1, unit: "percent" },
+      },
+    ],
+    metadata: { email: "user@example.com" },
+  });
+
+  it("pauses background polling while OMP serves a stale or missing Claude report", async () => {
+    // OMP's report is 3.6 hours old: it keeps returning its last good copy through 429s.
+    expect(await pausedAfter({ reports: [claudeReport(Date.now() - 216 * 60_000)] })).toBe(true);
+    // On broker clients the same throttle shows up as a login with no usage at all.
+    expect(
+      await pausedAfter({ reports: [], accountsWithoutUsage: [{ provider: "anthropic" }] }),
+    ).toBe(true);
+  });
+
+  it("keeps polling when Claude refreshed or another provider has no usage", async () => {
+    expect(await pausedAfter({ reports: [claudeReport(Date.now() - 60_000)] })).toBe(false);
+    expect(
+      await pausedAfter({ reports: [], accountsWithoutUsage: [{ provider: "opencode-go" }] }),
+    ).toBe(false);
+  });
+});
+
 // Saved Claude resets. Every test mocks the omp CLI: spending a reset for real forfeits it.
 describe("OmpQuotaProvider saved Claude resets", () => {
   const future = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString();
