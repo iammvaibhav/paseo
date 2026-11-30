@@ -117,6 +117,9 @@ const EVENT_STREAMS: Record<EventStreamDomain, EventStream> = {
           const previous = (current as { fetchedAt?: string; providers?: unknown[] } | undefined)
             ?.providers;
           if (!Array.isArray(previous)) return snapshot;
+          // A push without providerId is the daemon's whole list: replace, so cards it
+          // dropped (a removed login) leave the popup too.
+          if (!snapshot.providerId) return snapshot;
           const fresh = snapshot.providers;
           if (!Array.isArray(fresh) || fresh.length === 0) return snapshot;
           const freshKeys = new Set(fresh.map((usage) => providerUsageCardKey(usage)));

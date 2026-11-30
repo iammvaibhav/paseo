@@ -250,7 +250,15 @@ export function markBestAlternative(providers: ProviderUsage[], nowMs: number): 
     }
     if (best >= 0) bestByGroup.set(group, best);
   }
-  return providers.map((usage) => {
+  return providers.map((card) => {
+    // Hints from an earlier pass are recomputed here; a cached card must not keep a stale
+    // "Best available" once its group changes.
+    const {
+      isBestAlternative: _isBest,
+      bestAlternativeAccountId: _bestId,
+      bestAlternativeAccountName: _bestName,
+      ...usage
+    } = card;
     const key = usage.groupId ?? usage.providerId;
     const best = bestByGroup.get(key);
     if (best === undefined) return usage;
@@ -258,7 +266,7 @@ export function markBestAlternative(providers: ProviderUsage[], nowMs: number): 
     const active = usage.active === true;
     const tone = usage.headroomTone;
     const needsSwitch = tone === "low" || tone === "exhausted";
-    if (providers[best] === usage) return { ...usage, isBestAlternative: true };
+    if (bestCard === card) return { ...usage, isBestAlternative: true };
     if (!active || !needsSwitch) return usage;
     return {
       ...usage,

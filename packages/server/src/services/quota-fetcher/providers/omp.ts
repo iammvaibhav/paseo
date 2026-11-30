@@ -296,6 +296,8 @@ export interface OmpStoredAccount {
   identity: string;
   /** Set when OMP disabled the credential (e.g. after a failed refresh); its token must never be used. */
   disabledCause: string | null;
+  /** auth_credentials row id; `omp usage --json` reports name it as `metadata.credentialId`. */
+  credentialId: number | null;
 }
 
 const OMP_PROVIDER_IDENTITIES: Record<string, OmpProviderIdentity> = {
@@ -374,6 +376,11 @@ function markAccountCovered(
   coveredAccounts.set(provider, set);
 }
 
+/** Coverage entry for a stored login by row id; cannot collide with an email or account id. */
+function credentialCoverageKey(credentialId: number): string {
+  return `credential:${credentialId}`;
+}
+
 function mapCliReportsToCards(
   cliReportsByProvider: Map<string, z.infer<typeof OmpUsageReportSchema>[]>,
   isProviderMultiAccount: (provider: string) => boolean,
@@ -401,6 +408,13 @@ function mapCliReportsToCards(
       const identity = email || accountId || `account-${index + 1}`;
       markAccountCovered(coveredAccounts, provider, identity);
       if (email) markAccountCovered(coveredAccounts, provider, email);
+      // The only link between a report and a stored login that carries neither the email
+      // nor the account id the report shows (Cursor's Google logins store just an
+      // accountId; their reports carry just an email).
+      const credentialId = Number(report.metadata?.credentialId);
+      if (Number.isInteger(credentialId)) {
+        markAccountCovered(coveredAccounts, provider, credentialCoverageKey(credentialId));
+      }
 
       if (provider === "google-antigravity") {
         pendingAgyCliCards.set(card.providerId, card);
@@ -1033,6 +1047,7 @@ interface NodeSqliteModule {
 interface RawAuthCredentialRow {
   provider: string;
   data: string;
+  id?: number | null;
   identity_key?: string | null;
   disabled_cause?: string | null;
 }
@@ -1051,7 +1066,7 @@ async function queryOmpAuthCredentials(
     try {
       db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
       const stmt = db.prepare(
-        "SELECT provider, data, identity_key, disabled_cause FROM auth_credentials ORDER BY updated_at DESC",
+        "SELECT rowid AS id, provider, data, identity_key, disabled_cause FROM auth_credentials ORDER BY updated_at DESC",
       );
       const rows = stmt.all() as unknown as RawAuthCredentialRow[];
       return rows;
@@ -1068,7 +1083,7 @@ async function queryOmpAuthCredentials(
       [
         "-json",
         dbPath,
-        "SELECT provider, data, identity_key, disabled_cause FROM auth_credentials ORDER BY updated_at DESC;",
+        "SELECT rowid AS id, provider, data, identity_key, disabled_cause FROM auth_credentials ORDER BY updated_at DESC;",
       ],
       { timeout: OMP_SQLITE_TIMEOUT_MS },
     );
@@ -1082,7 +1097,7 @@ async function queryOmpAuthCredentials(
         "sqlite3",
         [
           dbPath,
-          "SELECT json_group_array(json_object('provider', provider, 'data', data, 'identity_key', identity_key, 'disabled_cause', disabled_cause)) FROM auth_credentials ORDER BY updated_at DESC;",
+          "SELECT json_group_array(json_object('id', rowid, 'provider', provider, 'data', data, 'identity_key', identity_key, 'disabled_cause', disabled_cause)) FROM auth_credentials ORDER BY updated_at DESC;",
         ],
         { timeout: OMP_SQLITE_TIMEOUT_MS },
       );
@@ -2123,6 +2138,7 @@ export class OmpQuotaProvider implements ProviderUsageFetcher {
         identityKey: row.identity_key ?? null,
         identity: coalesceString(email, accountId, identityKeySuffix) ?? `account-${index + 1}`,
         disabledCause: coalesceString(row.disabled_cause),
+        credentialId: typeof row.id === "number" && Number.isInteger(row.id) ? row.id : null,
       };
     } catch (error) {
       this.logger.debug(
@@ -2200,8 +2216,13 @@ export class OmpQuotaProvider implements ProviderUsageFetcher {
     account: OmpStoredAccount,
   ): boolean {
     const emailOrIdentity = account.email || account.accountId || account.identity;
-    if (coveredAccounts.get(provider)?.has(emailOrIdentity)) return true;
-    return account.email ? (coveredAccounts.get(provider)?.has(account.email) ?? false) : false;
+    const covered = coveredAccounts.get(provider);
+    if (!covered) return false;
+    if (covered.has(emailOrIdentity)) return true;
+    if (account.email && covered.has(account.email)) return true;
+    return (
+      account.credentialId !== null && covered.has(credentialCoverageKey(account.credentialId))
+    );
   }
 
   private async pushDisabledAccountCards(

@@ -1812,6 +1812,67 @@ describe("ClaudeQuotaProvider scoped weekly limits", () => {
   });
 });
 
+describe("ProviderUsageService removed logins", () => {
+  const card = (accountEmail: string): ProviderUsage => ({
+    providerId: `omp-antigravity:${accountEmail}`,
+    groupId: "omp-antigravity",
+    accountEmail,
+    displayName: "Antigravity",
+    status: "available",
+    planLabel: null,
+    windows: [{ id: "weekly", label: "Weekly", usedPct: 10 }],
+  });
+
+  it("drops a card its fetcher stopped reporting once the grace passes, not on one failure", async () => {
+    let now = Date.parse("2026-11-30T16:00:00.000Z");
+    let response: ProviderUsage[] | Error = [card("kept@example.com"), card("removed@example.com")];
+    const refreshes: unknown[] = [];
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      now: () => now,
+      cacheTtlMs: 60_000,
+      onProviderRefreshed: (result) => refreshes.push(result),
+      fetchers: [
+        {
+          providerId: "omp",
+          displayName: "OMP",
+          fetchUsage: async () => {
+            if (response instanceof Error) throw response;
+            return response;
+          },
+        },
+      ],
+    });
+    const ids = async () =>
+      (await service.listUsage()).providers.map((usage) => usage.accountEmail ?? usage.providerId);
+    const refresh = async () => {
+      const before = refreshes.length;
+      await service.listUsage({ forceRefresh: true });
+      await vi.waitFor(() => expect(refreshes.length).toBe(before + 1));
+    };
+    await service.listUsage();
+
+    // The login is gone, but within the grace one missing run keeps the card.
+    response = [card("kept@example.com")];
+    now += 60_000;
+    await refresh();
+    expect((await ids()).sort()).toEqual(["kept@example.com", "removed@example.com"]);
+
+    // A failed fetch evicts nothing, even past the grace.
+    response = new Error("omp usage timed out");
+    now += 10 * 60_000;
+    await refresh();
+    expect((await ids()).sort()).toEqual(["kept@example.com", "omp", "removed@example.com"]);
+
+    // The next successful fetch drops the ghost and the failure placeholder.
+    response = [card("kept@example.com")];
+    now += 60_000;
+    await refresh();
+    expect(await ids()).toEqual(["kept@example.com"]);
+    service.dispose();
+  });
+});
+
 describe("ProviderUsageService saved resets", () => {
   // Mocked fetchers only: a real redeem forfeits a saved reset.
   it("sends a redeem to the fetcher that produced the card, not to another provider", async () => {

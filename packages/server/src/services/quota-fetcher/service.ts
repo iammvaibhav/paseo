@@ -44,6 +44,9 @@ const DEFAULT_PROVIDER_USAGE_CACHE_TTL_MS = 5 * 60 * 1000;
 // asked for usage. listUsage answers from cache instantly; this keeps the cache
 // warm without hammering OAuth endpoints.
 const BACKGROUND_REFRESH_INTERVAL_MS = 60_000;
+// A card its fetcher stopped reporting (a removed login) leaves the cache after this long.
+// The grace keeps one failed `omp usage` run from blanking cards that come straight back.
+const MISSING_CARD_GRACE_MS = 5 * 60 * 1000;
 export class ProviderUsageService {
   private readonly logger: Logger;
   private readonly fetchers: ProviderUsageFetcher[];
@@ -56,8 +59,12 @@ export class ProviderUsageService {
   private inFlight: Promise<ProviderUsageListResult> | null = null;
   private readonly providerInFlight = new Map<string, Promise<ProviderUsage[]>>();
   private readonly providerLastRefreshMs = new Map<string, number>();
-  // Which fetcher produced each cached card, so a card-level action reaches its owner.
-  private readonly cardOwners = new Map<string, ProviderUsageFetcher>();
+  // Which fetcher produced each cached card and when it last reported it, so a card-level
+  // action reaches its owner and a card the owner stopped reporting can be evicted.
+  private readonly cardOwners = new Map<
+    string,
+    { fetcher: ProviderUsageFetcher; seenAtMs: number }
+  >();
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
   private enablementChangedDuringFetch = false;
   private disposed = false;
@@ -181,7 +188,7 @@ export class ProviderUsageService {
         usage.providerId === input.providerId &&
         (input.accountEmail === undefined || usage.accountEmail === input.accountEmail),
     );
-    const fetcher = card ? this.cardOwners.get(providerCardKey(card)) : undefined;
+    const fetcher = card ? this.cardOwners.get(providerCardKey(card))?.fetcher : undefined;
     if (!card || !fetcher?.redeemResetCredit) {
       return {
         redeemed: false,
@@ -273,7 +280,8 @@ export class ProviderUsageService {
   }
 
   private recordCardOwner(cards: ProviderUsage[], fetcher: ProviderUsageFetcher): void {
-    for (const card of cards) this.cardOwners.set(providerCardKey(card), fetcher);
+    const seenAtMs = this.now();
+    for (const card of cards) this.cardOwners.set(providerCardKey(card), { fetcher, seenAtMs });
   }
 
   private normalizeCards(
@@ -289,19 +297,43 @@ export class ProviderUsageService {
     );
   }
 
-  private mergeProviders(all: ProviderUsage[], fresh: ProviderUsage[]): ProviderUsage[] {
+  /**
+   * Fold one fetcher's fresh cards into the cache. When `reporter` fetched successfully,
+   * its cached cards missing from `fresh` for longer than the grace are dropped: a login
+   * removed from OMP must not live on as a ghost card until the daemon restarts. A failed
+   * fetch (`reporter` null) evicts nothing.
+   */
+  private mergeProviders(
+    all: ProviderUsage[],
+    fresh: ProviderUsage[],
+    reporter: ProviderUsageFetcher | null,
+  ): ProviderUsage[] {
     const freshKeys = new Set(fresh.map((usage) => providerCardKey(usage)));
-    const kept = all.filter((usage) => !freshKeys.has(providerCardKey(usage)));
+    const nowMs = this.now();
+    const kept = all.filter((usage) => {
+      const key = providerCardKey(usage);
+      if (freshKeys.has(key)) return false;
+      // The placeholder a failed fetch left behind (keyed by the fetcher id) goes as soon as
+      // the fetcher answers again.
+      if (reporter && usage.providerId === reporter.providerId) return false;
+      const owner = this.cardOwners.get(key);
+      if (!reporter || owner?.fetcher !== reporter) return true;
+      if (nowMs - owner.seenAtMs < MISSING_CARD_GRACE_MS) return true;
+      this.cardOwners.delete(key);
+      return false;
+    });
     return [...kept, ...fresh];
   }
 
   private async fetchOneProvider(fetcher: ProviderUsageFetcher): Promise<ProviderUsage[]> {
     const fetchedAt = new Date(this.now()).toISOString();
     let cards: ProviderUsage[];
+    let reporter: ProviderUsageFetcher | null = null;
     try {
       const value = await withProviderTimeout(fetcher.fetchUsage(), fetcher.fetchTimeoutMs);
       cards = this.normalizeCards(value, fetchedAt);
       this.recordCardOwner(cards, fetcher);
+      reporter = fetcher;
     } catch (error) {
       this.logger.debug(
         { err: error, providerId: fetcher.providerId },
@@ -323,7 +355,7 @@ export class ProviderUsageService {
     }
     this.providerLastRefreshMs.set(fetcher.providerId, this.now());
     const previous = this.cached?.result.providers ?? [];
-    const merged = markBestAlternative(this.mergeProviders(previous, cards), this.now());
+    const merged = markBestAlternative(this.mergeProviders(previous, cards, reporter), this.now());
     this.cached = {
       fetchedAtMs: this.cached?.fetchedAtMs ?? this.now(),
       result: { fetchedAt: this.cached?.result.fetchedAt ?? fetchedAt, providers: merged },

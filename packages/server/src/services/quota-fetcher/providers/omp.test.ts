@@ -407,6 +407,66 @@ describe("OmpQuotaProvider", () => {
     expect(requestedUrls.some((url) => url.includes("retrieveUserQuotaSummary"))).toBe(false);
   });
 
+  it("does not repeat a Cursor login the CLI reports by email when the stored row has no email", async () => {
+    if (!(await canRunSqlite3())) return;
+
+    const dir = mkdtempSync(join(tmpdir(), "omp-usage-"));
+    tempDirs.push(dir);
+    const dbPath = join(dir, "agent.db");
+    // Cursor's Google logins store only an accountId; the CLI report names the same login
+    // by email and by its row id (credentialId), never by accountId.
+    await createOauthCredentialDb(dbPath, "cursor", {
+      access: "cursor-access-token",
+      accountId: "google-oauth2|user_ambient",
+      expires: Date.now() + 60_000,
+    });
+    await createOauthCredentialDb(dbPath, "cursor", {
+      access: "personal-access-token",
+      email: "personal@example.com",
+      expires: Date.now() + 60_000,
+    });
+    const fetchMock = vi.fn(async () =>
+      jsonResponse({ planUsage: { totalSpend: 100, limit: 2000 } }),
+    );
+
+    const provider = new OmpQuotaProvider({
+      logger: createTestLogger(),
+      fetch: fetchMock as unknown as typeof fetch,
+      agentDbPath: dbPath,
+      usageCommandRunner: async () => ({
+        stdout: JSON.stringify({
+          reports: [
+            {
+              provider: "cursor",
+              fetchedAt: Date.now(),
+              limits: [
+                {
+                  id: "cursor:usd:individual-auto",
+                  label: "Cursor Models",
+                  amount: { usedFraction: 0.01, unit: "percent" },
+                },
+              ],
+              metadata: { email: "work@example.com", credentialId: 1 },
+            },
+          ],
+        }),
+        stderr: "",
+      }),
+    });
+
+    const usage = await provider.fetchUsage();
+    const cards = (Array.isArray(usage) ? usage : [usage]).filter(
+      (card) => card.groupId === "omp-cursor",
+    );
+
+    expect(cards.map((card) => card.providerId).sort()).toEqual([
+      "omp-cursor:personal@example.com",
+      "omp-cursor:work@example.com",
+    ]);
+    // Only the login the CLI did not report falls back to the dashboard API.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("falls back to Cursor dashboard API using OMP-stored Cursor auth", async () => {
     if (!(await canRunSqlite3())) return;
 

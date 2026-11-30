@@ -742,6 +742,58 @@ describe("server data push router", () => {
     queryClient.clear();
   });
 
+  it("merges per-provider usage pushes but lets a full push drop removed cards", () => {
+    const queryClient = new QueryClient();
+    const fake = createFakeClient();
+    const serverId = "server-1";
+    const usageKey = providerUsageQueryKey(serverId);
+    const card = (accountEmail: string) => ({
+      providerId: `omp-antigravity:${accountEmail}`,
+      groupId: "omp-antigravity",
+      accountEmail,
+      displayName: "Antigravity",
+      status: "available" as const,
+      planLabel: null,
+      windows: [],
+    });
+    const emails = () =>
+      (
+        queryClient.getQueryData(usageKey) as { providers: { accountEmail?: string }[] }
+      ).providers.map((usage) => usage.accountEmail);
+    queryClient.setQueryData(usageKey, {
+      fetchedAt: "2026-11-30T00:00:00.000Z",
+      providers: [card("kept@example.com"), card("removed@example.com")],
+    });
+    const unmount = mountServerDataPushRouter({ client: fake.client, queryClient, serverId });
+    const observer = new QueryObserver(queryClient, {
+      queryKey: usageKey,
+      queryFn: skipToken,
+      enabled: false,
+      meta: providerUsagePushRoute({ enabled: true, serverId }),
+    });
+    const unsubscribeObserver = observer.subscribe(() => undefined);
+
+    fake.emit({
+      type: "provider.usage.updated",
+      payload: {
+        fetchedAt: "2026-11-30T00:01:00.000Z",
+        providerId: "omp",
+        providers: [card("kept@example.com")],
+      },
+    });
+    expect(emails()).toEqual(["removed@example.com", "kept@example.com"]);
+
+    fake.emit({
+      type: "provider.usage.updated",
+      payload: { fetchedAt: "2026-11-30T00:02:00.000Z", providers: [card("kept@example.com")] },
+    });
+    expect(emails()).toEqual(["kept@example.com"]);
+
+    unsubscribeObserver();
+    unmount();
+    queryClient.clear();
+  });
+
   it.each(["base", "all"] as const)("routes %s diff snapshots and updates", (mode) => {
     const queryClient = new QueryClient();
     const fake = createFakeClient();
