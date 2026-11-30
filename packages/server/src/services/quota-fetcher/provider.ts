@@ -15,6 +15,11 @@ export interface ProviderUsageFetcher {
    */
   fetchUsage(): Promise<ProviderUsage | ProviderUsage[]>;
   /**
+   * True while background refreshes must skip this fetcher because its upstream is
+   * rate-limiting it and every poll would extend the limit. Forced refreshes still run it.
+   */
+  isBackgroundRefreshPaused?(): boolean;
+  /**
    * Spend one saved rate-limit reset on the account behind `card`. Only fetchers whose cards
    * carry `resetCredits` implement it. Irreversible: callers confirm with the user first and
    * never retry automatically.

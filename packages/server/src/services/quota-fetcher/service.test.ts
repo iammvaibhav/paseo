@@ -1812,6 +1812,47 @@ describe("ClaudeQuotaProvider scoped weekly limits", () => {
   });
 });
 
+describe("ProviderUsageService rate-limited fetchers", () => {
+  it("skips a paused fetcher in the background but runs it on a forced refresh", async () => {
+    let now = Date.parse("2026-11-30T16:00:00.000Z");
+    let calls = 0;
+    let paused = false;
+    const refreshes: unknown[] = [];
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      now: () => now,
+      cacheTtlMs: 60_000,
+      onProviderRefreshed: (result) => refreshes.push(result),
+      fetchers: [
+        {
+          providerId: "omp",
+          displayName: "OMP",
+          isBackgroundRefreshPaused: () => paused,
+          fetchUsage: async () => {
+            calls += 1;
+            return [];
+          },
+        },
+      ],
+    });
+    await service.listUsage();
+    expect(calls).toBe(1);
+
+    // Stale cache: a plain read revalidates in the background, unless the fetcher is paused.
+    paused = true;
+    now += 10 * 60_000;
+    // A background refresh would call fetchUsage synchronously inside listUsage.
+    await service.listUsage();
+    expect(calls).toBe(1);
+
+    // Opening usage forces a refresh, which runs even while paused.
+    await service.listUsage({ forceRefresh: true });
+    await vi.waitFor(() => expect(refreshes).toHaveLength(1));
+    expect(calls).toBe(2);
+    service.dispose();
+  });
+});
+
 describe("ProviderUsageService removed logins", () => {
   const card = (accountEmail: string): ProviderUsage => ({
     providerId: `omp-antigravity:${accountEmail}`,

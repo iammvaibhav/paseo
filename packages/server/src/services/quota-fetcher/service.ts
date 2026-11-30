@@ -42,8 +42,10 @@ export interface ProviderUsageProviderResult {
 const DEFAULT_PROVIDER_USAGE_CACHE_TTL_MS = 5 * 60 * 1000;
 // COMPAT(fastProviderUsage): background revalidation cadence once a client has
 // asked for usage. listUsage answers from cache instantly; this keeps the cache
-// warm without hammering OAuth endpoints.
-const BACKGROUND_REFRESH_INTERVAL_MS = 60_000;
+// warm without hammering OAuth endpoints. Five minutes matches OMP's own usage
+// cache: polling faster only re-runs `omp usage` against a cached report, and
+// Claude's usage endpoint rate-limits for up to an hour when polled too often.
+const BACKGROUND_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 // A card its fetcher stopped reporting (a removed login) leaves the cache after this long.
 // The grace keeps one failed `omp usage` run from blanking cards that come straight back.
 const MISSING_CARD_GRACE_MS = 5 * 60 * 1000;
@@ -239,6 +241,8 @@ export class ProviderUsageService {
     this.ensureBackgroundTimer();
     const activeFetchers = this.fetchers.filter((fetcher) => this.isFetcherEnabled(fetcher));
     for (const fetcher of activeFetchers) {
+      // A rate-limited upstream waits for a forced refresh (the user opening usage).
+      if (!options?.force && fetcher.isBackgroundRefreshPaused?.()) continue;
       void this.refreshOneProvider(fetcher, { force: options?.force });
     }
   }

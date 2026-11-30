@@ -869,6 +869,27 @@ function reportFetchedAt(report: z.infer<typeof OmpUsageReportSchema>): { fetche
   return fetchedAt ? { fetchedAt } : {};
 }
 
+// OMP refetches a usage report once it is 5 minutes old (±25% jitter). A report older than
+// this after a fresh `omp usage` run means OMP's refresh failed and it served its last
+// good copy.
+const OMP_STALE_REPORT_MS = 10 * 60_000;
+
+/**
+ * Whether `omp usage` failed to refresh Claude: a Claude login came back with no report, or
+ * its report is OMP's stale last good copy. `omp usage --json` hides the 429 itself.
+ */
+function isClaudeRefreshFailing(
+  claudeReports: readonly z.infer<typeof OmpUsageReportSchema>[],
+  claudeLoginWithoutUsage: boolean,
+  nowMs: number,
+): boolean {
+  if (claudeLoginWithoutUsage) return true;
+  return claudeReports.some(
+    (report) =>
+      typeof report.fetchedAt === "number" && nowMs - report.fetchedAt > OMP_STALE_REPORT_MS,
+  );
+}
+
 function optionalResetCredits(resetCredits: ProviderUsageResetCredits | null): {
   resetCredits?: ProviderUsageResetCredits;
 } {
@@ -1422,6 +1443,8 @@ export class OmpQuotaProvider implements ProviderUsageFetcher {
   private readonly homeDir: string;
   private readonly usageCommandRunner: OmpUsageCommandRunner;
   private readonly ompBinary: string;
+  // Set when the last `omp usage` run could not refresh Claude (see isBackgroundRefreshPaused).
+  private claudeRefreshFailing = false;
 
   constructor(options: OmpQuotaProviderOptions) {
     this.logger = options.logger;
@@ -1468,6 +1491,11 @@ export class OmpQuotaProvider implements ProviderUsageFetcher {
     const cliResult = await this.fetchFromOmpUsageReports();
     const cliReports = cliResult.reports;
     const cliReportsByProvider = groupCliReportsByProvider(cliReports);
+    this.claudeRefreshFailing = isClaudeRefreshFailing(
+      cliReportsByProvider.get("anthropic") ?? [],
+      cliResult.withoutUsageProviders.has("anthropic"),
+      Date.now(),
+    );
     const providerAccountCounts = this.computeProviderAccountCounts(
       storedAccounts,
       cliReportsByProvider,
@@ -1655,9 +1683,21 @@ export class OmpQuotaProvider implements ProviderUsageFetcher {
     }
   }
 
+  /**
+   * Anthropic rate-limits Claude's usage endpoint for up to an hour (HTTP 429 with a long
+   * Retry-After), and every probe during that window keeps it limited. OMP retries every 60 s
+   * regardless and hides the 429 behind its last good report, so Paseo stops adding probes
+   * of its own while Claude is not refreshing: background refreshes skip this fetcher until
+   * a forced refresh (opening the Plan usage popup) finds Claude healthy again.
+   */
+  isBackgroundRefreshPaused(): boolean {
+    return this.claudeRefreshFailing;
+  }
+
   private async fetchFromOmpUsageReports(): Promise<{
     reports: z.infer<typeof OmpUsageReportSchema>[];
     authFailureProviders: Set<string>;
+    withoutUsageProviders: Set<string>;
   }> {
     try {
       const { stdout } = await this.usageCommandRunner({
@@ -1666,17 +1706,19 @@ export class OmpQuotaProvider implements ProviderUsageFetcher {
       });
       const parsed = OmpUsageJsonSchema.parse(extractJsonObject(stdout));
       const authFailureProviders = new Set<string>();
+      const withoutUsageProviders = new Set<string>();
       for (const entry of parsed.accountsWithoutUsage ?? []) {
+        withoutUsageProviders.add(entry.provider);
         const record = entry as Record<string, unknown>;
         const reportsAuthFailure = ["error", "reason", "message"].some(
           (key) => typeof record[key] === "string" && (record[key] as string).trim().length > 0,
         );
         if (reportsAuthFailure) authFailureProviders.add(entry.provider);
       }
-      return { reports: parsed.reports ?? [], authFailureProviders };
+      return { reports: parsed.reports ?? [], authFailureProviders, withoutUsageProviders };
     } catch (error) {
       this.logger.debug({ err: error }, "OMP usage CLI fetch failed");
-      return { reports: [], authFailureProviders: new Set() };
+      return { reports: [], authFailureProviders: new Set(), withoutUsageProviders: new Set() };
     }
   }
 
