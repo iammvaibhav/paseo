@@ -1,3 +1,4 @@
+import { useWorkspaceRowPress } from "../../modules/paseo-press-feedback";
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import {
@@ -120,9 +121,22 @@ import {
   SidebarWorkspaceMenu,
 } from "@/components/sidebar/sidebar-workspace-menu";
 import { useLongPressDragInteraction } from "@/components/sidebar/use-long-press-drag-interaction";
-import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
+import { SidebarPinnedSection } from "@/components/sidebar/sidebar-pinned-section";
+import { SidebarPinnedAgentRows } from "@/components/sidebar/agent-view/pinned-rows";
+import { useSidebarPinnedAgentRows } from "@/components/sidebar/agent-view/use-sidebar-agent-view";
+import type { LifecycleRow } from "@/mission-control/lifecycle";
 import { SidebarGroupToggleRow } from "@/components/sidebar/sidebar-group-toggle-row";
-import { createWorkspaceVisibilityPolicy } from "@/components/sidebar/sidebar-group-visibility";
+import {
+  createWorkspaceVisibilityPolicy,
+  selectSidebarGroupVisibility,
+} from "@/components/sidebar/sidebar-group-visibility";
+import {
+  isShiftPressEvent,
+  registerSidebarVisibleWorkspaceKeysReader,
+  useIsSidebarSelectionMode,
+  useIsWorkspaceBulkSelected,
+  useSidebarSelectionStore,
+} from "@/sidebar-selection";
 import { useLimitedSidebarGroup } from "@/components/sidebar/use-limited-sidebar-group";
 import {
   SidebarWorkspaceRowFrame,
@@ -151,7 +165,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { Shortcut } from "@/components/ui/shortcut";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
-import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
 import { useWorkspaceReadState } from "@/hooks/use-workspace-read-state";
 import type { PrHint } from "@/git/use-pr-status-query";
 import {
@@ -316,6 +329,7 @@ interface WorkspaceRowInnerProps {
   archiveLabel?: string;
   archiveStatus?: "idle" | "pending" | "success";
   archivePendingLabel?: string;
+  onSelectWorkspace?: () => void;
   onArchive?: () => void;
   onAskHistory?: () => void;
   onCopyBranchName?: () => void;
@@ -707,12 +721,14 @@ function WorkspaceRowRightGroup({
   isHovered,
   isTouchPlatform,
   isCreating,
+  isSelectionMode,
   showShortcutBadge,
   shortcutNumber,
   archiveLabel,
   archiveStatus,
   archivePendingLabel,
   archiveShortcutKeys,
+  onSelectWorkspace,
   onArchive,
   onMarkAsRead,
   onAskHistory,
@@ -728,12 +744,14 @@ function WorkspaceRowRightGroup({
   isHovered: boolean;
   isTouchPlatform: boolean;
   isCreating: boolean;
+  isSelectionMode: boolean;
   showShortcutBadge: boolean;
   shortcutNumber: number | null;
   archiveLabel?: string;
   archiveStatus?: "idle" | "pending" | "success";
   archivePendingLabel?: string;
   archiveShortcutKeys?: ShortcutKey[][] | null;
+  onSelectWorkspace?: () => void;
   onArchive?: () => void;
   onMarkAsRead?: () => void;
   onAskHistory?: () => void;
@@ -762,6 +780,7 @@ function WorkspaceRowRightGroup({
     isHovered,
     isTouchPlatform,
     showShortcut,
+    isSelectionMode,
   });
   const kebab = useOpenKebabMenuVisibility(showKebabInSlot);
 
@@ -798,6 +817,7 @@ function WorkspaceRowRightGroup({
                 onMarkAsRead={onMarkAsRead}
                 onAskHistory={onAskHistory}
                 onMarkAsUnread={onMarkAsUnread}
+                onSelectWorkspace={onSelectWorkspace}
                 onArchive={onArchive}
                 archiveLabel={archiveLabel}
                 archiveStatus={archiveStatus}
@@ -1035,7 +1055,7 @@ function NewWorkspaceGhostRow({
     </Pressable>
   );
 }
-/** How long a project revealed from the command center stays highlighted. */
+/** How long a project revealed from the command center or agent view stays highlighted. */
 const PROJECT_REVEAL_HIGHLIGHT_MS = 1600;
 
 /**
@@ -1304,6 +1324,7 @@ function WorkspaceRowInner({
   archiveLabel,
   archiveStatus = "idle",
   archivePendingLabel,
+  onSelectWorkspace,
   onArchive,
   onAskHistory,
   onCopyBranchName,
@@ -1319,6 +1340,8 @@ function WorkspaceRowInner({
 }: WorkspaceRowInnerProps) {
   const isCompact = useIsCompactFormFactor();
   const [isHighlighted, setIsHighlighted] = useState(false);
+  const isSelectionMode = useIsSidebarSelectionMode();
+  const isBulkSelected = useIsWorkspaceBulkSelected(workspace.workspaceKey);
   const isTouchPlatform = platformIsNative || isCompact;
   const interaction = useLongPressDragInteraction({
     drag,
@@ -1359,16 +1382,49 @@ function WorkspaceRowInner({
     [dragHandleProps, dropRowRef],
   );
 
-  const handlePress = useCallback(() => {
-    if (interaction.didLongPressRef.current) {
-      interaction.didLongPressRef.current = false;
-      return;
-    }
-    onPress();
-  }, [interaction.didLongPressRef, onPress]);
+  const { onPress: handleNavigatePress, feedback } = useWorkspaceRowPress({
+    didLongPressRef: interaction.didLongPressRef,
+    onPress,
+    selected,
+  });
 
-  const accessibilityState = useMemo(() => ({ selected }), [selected]);
+  const handleRowPress = useCallback(
+    (event: GestureResponderEvent) => {
+      const shiftKey = isShiftPressEvent(event);
+      if (isSelectionMode || shiftKey) {
+        if (interaction.didLongPressRef.current) {
+          interaction.didLongPressRef.current = false;
+          return;
+        }
+        event.preventDefault?.();
+        useSidebarSelectionStore.getState().pressWorkspace(workspace.workspaceKey, { shiftKey });
+        return;
+      }
+      handleNavigatePress();
+    },
+    [handleNavigatePress, interaction.didLongPressRef, isSelectionMode, workspace.workspaceKey],
+  );
+
+  const handleRowPressIn = useCallback(
+    (event: GestureResponderEvent) => {
+      if (isShiftPressEvent(event)) {
+        event.preventDefault?.();
+        return;
+      }
+      if (!isSelectionMode) {
+        interaction.handlePressIn(event);
+      }
+    },
+    [interaction, isSelectionMode],
+  );
+
+  const rowSelected = isSelectionMode ? isBulkSelected : selected;
+  const accessibilityState = useMemo(
+    () => (isSelectionMode ? { checked: isBulkSelected } : { selected }),
+    [isSelectionMode, isBulkSelected, selected],
+  );
   const isEditingTitle = titleEditor !== null;
+  const disableDrag = isEditingTitle || isSelectionMode;
 
   return (
     <>
@@ -1376,6 +1432,7 @@ function WorkspaceRowInner({
         workspace={workspace}
         isDragging={isDragging}
         isEditingTitle={isEditingTitle}
+        isSelectionMode={isSelectionMode}
       >
         {({ isHovered, contextMenuOpen, onContextMenuOpenChange, hoverHandlers }) => {
           const isDesktop = !isTouchPlatform;
@@ -1384,19 +1441,19 @@ function WorkspaceRowInner({
             : null;
           const workspaceRowStyle = getProjectWorkspaceRowStyle({
             isDragging,
-            selected,
+            selected: rowSelected,
             isHovered,
           });
           const backdrop = getSidebarRowBackdrop({
             isDragging,
             isHighlighted,
-            selected,
+            selected: rowSelected,
             isHovered,
           });
           return (
             <View
               {...dragAttributes}
-              {...(isEditingTitle ? null : dragHandleProps?.listeners)}
+              {...(disableDrag ? null : dragHandleProps?.listeners)}
               ref={setRowRef}
               style={styles.workspaceRowContainer}
               {...hoverHandlers}
@@ -1413,6 +1470,7 @@ function WorkspaceRowInner({
                 onRename={onRename}
                 onMarkAsRead={onMarkAsRead}
                 onMarkAsUnread={onMarkAsUnread}
+                onSelectWorkspace={onSelectWorkspace}
                 onArchive={onArchive}
                 archiveLabel={archiveLabel}
                 archiveStatus={archiveStatus}
@@ -1422,17 +1480,18 @@ function WorkspaceRowInner({
                 onTogglePin={onTogglePin}
                 openInFileManagerPath={workspace.workspaceDirectory}
                 disabled={isArchiving}
-                enabled={!isEditingTitle}
-                aria-selected={selected}
-                accessibilityRole="button"
+                enabled={!isEditingTitle && !isSelectionMode}
+                aria-selected={isSelectionMode ? undefined : selected}
+                aria-checked={isSelectionMode ? isBulkSelected : undefined}
+                accessibilityRole={isSelectionMode ? "checkbox" : "button"}
                 accessibilityState={accessibilityState}
                 style={workspaceRowStyle}
                 highlightStyle={isEditingTitle ? undefined : styles.workspaceRowPressed}
                 onHighlightChange={setIsHighlighted}
-                onPressIn={isEditingTitle ? undefined : interaction.handlePressIn}
-                onTouchMove={isEditingTitle ? undefined : interaction.handleTouchMove}
-                onPressOut={isEditingTitle ? undefined : interaction.handlePressOut}
-                onPress={isEditingTitle ? undefined : handlePress}
+                onPressIn={isEditingTitle ? undefined : handleRowPressIn}
+                onTouchMove={disableDrag ? undefined : interaction.handleTouchMove}
+                onPressOut={disableDrag ? undefined : interaction.handlePressOut}
+                onPress={isEditingTitle ? undefined : handleRowPress}
                 testID={`sidebar-workspace-row-${workspace.workspaceKey}`}
               >
                 <SidebarWorkspaceRowContent
@@ -1445,6 +1504,8 @@ function WorkspaceRowInner({
                   isHovered={isHovered}
                   isLoading={isArchiving || isCreating}
                   isCreating={isCreating}
+                  isSelectionMode={isSelectionMode}
+                  isBulkSelected={isBulkSelected}
                   shortcutNumber={shortcutNumber}
                   showShortcutBadge={showShortcutBadge}
                   reserveIdleStatusIndicatorSpace={reserveIdleStatusIndicatorSpace}
@@ -1457,12 +1518,14 @@ function WorkspaceRowInner({
                     isHovered={isHovered}
                     isTouchPlatform={isTouchPlatform}
                     isCreating={isCreating}
+                    isSelectionMode={isSelectionMode}
                     showShortcutBadge={showShortcutBadge}
                     shortcutNumber={shortcutNumber}
                     archiveLabel={archiveLabel}
                     archiveStatus={archiveStatus}
                     archivePendingLabel={archivePendingLabel}
                     archiveShortcutKeys={archiveShortcutKeys}
+                    onSelectWorkspace={onSelectWorkspace}
                     onArchive={onArchive}
                     onMarkAsRead={onMarkAsRead}
                     onAskHistory={onAskHistory}
@@ -1474,6 +1537,7 @@ function WorkspaceRowInner({
                     onTogglePin={onTogglePin}
                   />
                 </SidebarWorkspaceRowContent>
+                {feedback}
               </SidebarWorkspaceContextMenu>
               {isAgentTabDropTarget ? (
                 <SidebarWorkspaceAgentDropIndicator workspaceKey={workspace.workspaceKey} />
@@ -1581,6 +1645,10 @@ function WorkspaceRowWithMenu({
     archiveController.archive();
   }, [archiveController, isArchiving]);
 
+  const handleSelectWorkspace = useCallback(() => {
+    useSidebarSelectionStore.getState().enter(workspace.workspaceKey);
+  }, [workspace.workspaceKey]);
+
   const clipboard = useWorkspaceClipboardActions();
   const handleCopyPath = useCallback(() => {
     clipboard.copyPath(workspace);
@@ -1613,17 +1681,6 @@ function WorkspaceRowWithMenu({
     });
   }, [markUnread, toast]);
 
-  useKeyboardActionHandler({
-    handlerId: `workspace-archive-${workspace.workspaceKey}`,
-    actions: ["workspace.archive"],
-    enabled: selected && !isArchiving,
-    priority: 0,
-    handle: () => {
-      handleArchive();
-      return true;
-    },
-  });
-
   return (
     <>
       <WorkspaceRowInner
@@ -1644,6 +1701,7 @@ function WorkspaceRowWithMenu({
         archiveLabel={t("sidebar.workspace.actions.archive")}
         archiveStatus={isArchiving ? "pending" : "idle"}
         archivePendingLabel={t("sidebar.workspace.actions.archiving")}
+        onSelectWorkspace={handleSelectWorkspace}
         onArchive={handleArchive}
         onAskHistory={handleAskHistory}
         onCopyBranchName={canCopyBranchName ? handleCopyBranchName : undefined}
@@ -2083,6 +2141,21 @@ function ProjectBlock({
     onToggleWorkspacesExpanded(project.viewKey);
   }, [onToggleWorkspacesExpanded, project.viewKey]);
 
+  // A reveal that names a workspace past the "Show more" limit opens the full list, so the
+  // workspace that asked for the reveal is on screen with its project.
+  const revealWorkspaceKey = useSidebarRevealStore((state) =>
+    state.projectViewKey === project.viewKey ? state.workspaceKey : null,
+  );
+  const isRevealedWorkspaceHidden =
+    revealWorkspaceKey !== null &&
+    !workspacesExpanded &&
+    leadingWorkspace?.workspaceKey !== revealWorkspaceKey &&
+    project.workspaces.some((workspace) => workspace.workspaceKey === revealWorkspaceKey) &&
+    !visibleWorkspaces.some((workspace) => workspace.workspaceKey === revealWorkspaceKey);
+  useEffect(() => {
+    if (isRevealedWorkspaceHidden) handleToggleWorkspacesExpanded();
+  }, [handleToggleWorkspacesExpanded, isRevealedWorkspaceHidden]);
+
   let projectChildren = null;
   if (!collapsed) {
     if (project.workspaces.length > 0) {
@@ -2285,6 +2358,8 @@ export function SidebarWorkspaceList({
   dragGestureHostActive,
 }: SidebarWorkspaceListProps) {
   const pathname = usePathname();
+  // Pinned agents lead the Pinned section in every view, not only in the agent view.
+  const pinnedAgentRows = useSidebarPinnedAgentRows({ enabled: dragGestureHostActive ?? true });
   const hosts = useHosts();
   const rowItems = useSidebarRowItems();
   // Host badge visibility is a lattice, not three competing switches: this gate is the global
@@ -2356,6 +2431,7 @@ export function SidebarWorkspaceList({
       <SidebarGroupedModeList
         workspaceGroups={workspaceGroups}
         pinnedGroups={pinnedGroups}
+        pinnedAgentRows={pinnedAgentRows}
         workspaceEntriesByKey={workspaceEntriesByKey}
         projectIconByProjectViewKey={projectIconByProjectViewKey}
         shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
@@ -2373,6 +2449,7 @@ export function SidebarWorkspaceList({
       <ProjectModeList
         projects={projects}
         pinnedGroups={pinnedGroups}
+        pinnedAgentRows={pinnedAgentRows}
         workspaceEntriesByKey={workspaceEntriesByKey}
         projectIconByProjectViewKey={projectIconByProjectViewKey}
         collapsedProjectKeys={collapsedProjectKeys}
@@ -2409,6 +2486,7 @@ export function SidebarWorkspaceList({
 function SidebarGroupedModeList({
   workspaceGroups,
   pinnedGroups,
+  pinnedAgentRows,
   workspaceEntriesByKey,
   projectIconByProjectViewKey,
   shortcutIndexByWorkspaceKey: _projectShortcutIndex,
@@ -2424,6 +2502,7 @@ function SidebarGroupedModeList({
 }: {
   workspaceGroups: SidebarWorkspaceGroup[];
   pinnedGroups: PinnedSidebarGroups;
+  pinnedAgentRows: LifecycleRow[];
   workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
   projectIconByProjectViewKey: ReadonlyMap<string, string | null>;
   shortcutIndexByWorkspaceKey: Map<string, number>;
@@ -2451,6 +2530,7 @@ function SidebarGroupedModeList({
     <SidebarStatusWorkspaceList
       groups={workspaceGroups}
       pinnedWorkspaces={pinnedWorkspaces}
+      pinnedAgentRows={pinnedAgentRows}
       projectIconByProjectViewKey={projectIconByProjectViewKey}
       shortcutIndexByWorkspaceKey={_projectShortcutIndex}
       showShortcutBadges={showShortcutBadges}
@@ -2470,6 +2550,7 @@ function SidebarGroupedModeList({
 function ProjectModeList({
   projects,
   pinnedGroups,
+  pinnedAgentRows,
   workspaceEntriesByKey,
   projectIconByProjectViewKey,
   collapsedProjectKeys,
@@ -2502,6 +2583,7 @@ function ProjectModeList({
 > & {
   /** Swaps the list body for the label filter's empty state. Never the header above it. */
   sidebarFilterEmpty: boolean;
+  pinnedAgentRows: LifecycleRow[];
   projectIconByProjectViewKey: ReadonlyMap<string, string | null>;
   pathname: string;
   hostBadgeByServerId: ReadonlyMap<string, HostBadgeModel>;
@@ -2511,19 +2593,14 @@ function ProjectModeList({
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
   onPinnedWorkspaceReorder: (workspaces: SidebarWorkspacePlacement[]) => void;
 }) {
-  const { t } = useTranslation();
   const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
-  // The header holds the search bar; it must not unmount while you type in it.
-  const isSearchOpen = useSidebarSearchStore((state) => state.isOpen);
+  const isSearchActive = useSidebarSearchStore((state) => state.query.trim().length > 0);
   const [creatingWorkspaceIds, setCreatingWorkspaceIds] = useState<Set<string>>(() => new Set());
   const creatingWorkspaceTimeoutsRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
     new Map(),
   );
   const showShortcutBadges = useShowShortcutBadges();
   const pinnedCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedPinned);
-  const togglePinnedCollapsed = useSidebarCollapsedSectionsStore(
-    (state) => state.togglePinnedCollapsed,
-  );
 
   const manualSort = useSidebarViewStore((state) => state.workspaceSort === "manual");
   const getWorkspaceOrder = useSidebarOrderStore((state) => state.getWorkspaceOrder);
@@ -2562,6 +2639,62 @@ function ProjectModeList({
     selection: selectionEnabled ? activeWorkspaceSelection : null,
     expanded: pinnedChatsExpanded,
   });
+
+  const visibleOrderInputRef = useRef({
+    pinnedCollapsed,
+    leadingPinnedChat,
+    visiblePinnedChats,
+    unpinnedProjects,
+    collapsedProjectKeys,
+    expandedProjectKeys,
+    selectionEnabled,
+    activeWorkspaceSelection,
+    workspaceEntriesByKey,
+  });
+  visibleOrderInputRef.current = {
+    pinnedCollapsed,
+    leadingPinnedChat,
+    visiblePinnedChats,
+    unpinnedProjects,
+    collapsedProjectKeys,
+    expandedProjectKeys,
+    selectionEnabled,
+    activeWorkspaceSelection,
+    workspaceEntriesByKey,
+  };
+
+  useEffect(() => {
+    return registerSidebarVisibleWorkspaceKeysReader(() => {
+      const current = visibleOrderInputRef.current;
+      const keys: string[] = [];
+      if (!current.pinnedCollapsed) {
+        if (current.leadingPinnedChat) keys.push(current.leadingPinnedChat.workspaceKey);
+        for (const item of current.visiblePinnedChats) {
+          keys.push(item.workspaceKey);
+        }
+      }
+      const policy = createWorkspaceVisibilityPolicy<SidebarWorkspacePlacement>(
+        current.workspaceEntriesByKey,
+      );
+      const selection = current.selectionEnabled ? current.activeWorkspaceSelection : null;
+      for (const project of current.unpinnedProjects) {
+        if (current.collapsedProjectKeys.has(project.viewKey) || project.workspaces.length === 0) {
+          continue;
+        }
+        const { leadingItem, visibleItems } = selectSidebarGroupVisibility({
+          items: project.workspaces,
+          selection,
+          expanded: current.expandedProjectKeys.has(project.viewKey),
+          policy,
+        });
+        if (leadingItem) keys.push(leadingItem.workspaceKey);
+        for (const item of visibleItems) {
+          keys.push(item.workspaceKey);
+        }
+      }
+      return keys;
+    });
+  }, []);
   const nativeScrollGestureProps = useMemo(
     () =>
       parentGestureRef
@@ -2855,41 +2988,40 @@ function ProjectModeList({
 
   const content = (
     <>
-      {pinnedChats.length > 0 ? (
-        <View style={styles.pinnedSection} testID="sidebar-pinned-section">
-          <SidebarSectionHeader
-            title={t("sidebar.pinned.title")}
-            collapsed={pinnedCollapsed}
-            onToggle={togglePinnedCollapsed}
-            testID="sidebar-pinned-section-header"
+      {pinnedChats.length > 0 || pinnedAgentRows.length > 0 ? (
+        <SidebarPinnedSection>
+          {pinnedAgentRows.length > 0 ? (
+            <SidebarPinnedAgentRows
+              rows={pinnedAgentRows}
+              active={dragGestureHostActive ?? true}
+              onAgentPress={onWorkspacePress}
+              parentGestureRef={parentGestureRef}
+              testID="sidebar-pinned-agent-list"
+            />
+          ) : null}
+          {leadingPinnedChat ? renderPinnedChatRow(leadingPinnedChat) : null}
+          <DraggableList
+            testID="sidebar-pinned-list"
+            data={visiblePinnedChats}
+            keyExtractor={workspaceKeyExtractor}
+            renderItem={renderPinnedChat}
+            onDragEnd={onPinnedWorkspaceReorder}
+            extraData={activeWorkspaceSelectionKey(activeWorkspaceSelection)}
+            scrollEnabled={false}
+            useDragHandle
+            nestable={platformIsNative}
+            simultaneousGestureRef={parentGestureRef}
+            gestureHostPresented={dragGestureHostActive}
+            containerStyle={styles.workspaceListContainer}
           />
-          {pinnedCollapsed ? null : (
-            <>
-              {leadingPinnedChat ? renderPinnedChatRow(leadingPinnedChat) : null}
-              <DraggableList
-                testID="sidebar-pinned-list"
-                data={visiblePinnedChats}
-                keyExtractor={workspaceKeyExtractor}
-                renderItem={renderPinnedChat}
-                onDragEnd={onPinnedWorkspaceReorder}
-                extraData={activeWorkspaceSelectionKey(activeWorkspaceSelection)}
-                scrollEnabled={false}
-                useDragHandle
-                nestable={platformIsNative}
-                simultaneousGestureRef={parentGestureRef}
-                gestureHostPresented={dragGestureHostActive}
-                containerStyle={styles.workspaceListContainer}
-              />
-              {canTogglePinnedChats ? (
-                <SidebarGroupToggleRow
-                  expanded={pinnedChatsExpanded}
-                  onPress={togglePinnedChatsExpanded}
-                  testID="sidebar-pinned-show-more"
-                />
-              ) : null}
-            </>
-          )}
-        </View>
+          {canTogglePinnedChats ? (
+            <SidebarGroupToggleRow
+              expanded={pinnedChatsExpanded}
+              onPress={togglePinnedChatsExpanded}
+              testID="sidebar-pinned-show-more"
+            />
+          ) : null}
+        </SidebarPinnedSection>
       ) : null}
       {/* The header carries the display menu, which is the only way back out of a filter, so it
         stays for as long as a filter is what emptied the list. It is absent only when the
@@ -2900,7 +3032,7 @@ function ProjectModeList({
       {unpinnedProjects.length > 0 ||
       hasActiveHostFilter ||
       hasActiveProjectFilter ||
-      isSearchOpen ||
+      isSearchActive ||
       sidebarFilterEmpty
         ? listHeaderComponent
         : null}
@@ -2956,9 +3088,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   projectListContainer: {
     width: "100%",
-  },
-  pinnedSection: {
-    marginBottom: theme.spacing[1],
   },
   // Three times the gap a row keeps from its neighbour, so the break between two groups reads as
   // a break rather than as one more row of pitch. Kept equal to `statusGroupBlockExpanded` — the

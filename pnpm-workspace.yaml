@@ -1,6 +1,7 @@
 packages:
   - "plugins"
   - "packages/expo-two-way-audio"
+  - "packages/react-native-enriched-markdown"
   - "packages/highlight"
   - "packages/plugin"
   - "packages/protocol"
@@ -14,24 +15,55 @@ packages:
   # Installed by the workspace so `@getpaseo/plugin` can typecheck the examples.
   - "plugin-examples/markdown-panel"
 
+# The patched packages below have no install scripts of their own. They are listed because pnpm
+# reads a package's side-effects cache, which holds the patched copy, only when its build is
+# allowed; without it every worktree gets a private, re-patched copy (mermaid alone is 88 MB).
 allowBuilds:
+  "@gorhom/bottom-sheet": true
+  "@gorhom/portal": true
+  "@legendapp/list": true
+  "@mattermost/react-native-paste-input": true
+  "@opencode-ai/sdk": true
   "@shopify/react-native-skia": true
+  "@xterm/addon-ligatures": true
   dtrace-provider: true
   electron-winstaller: true
   esbuild: true
+  expo-modules-core: true
   lefthook: true
+  mermaid: true
   msgpackr-extract: false
   node-pty: true
-  react-native-enriched-markdown: true
+  react-dom: true
+  react-native: true
+  react-native-draggable-flatlist: true
+  react-native-gesture-handler: true
+  react-native-reanimated: true
+  react-native-svg: true
+  react-native-unistyles: true
   unrs-resolver: true
   workerd: true
 
-# Every worktree on a machine shares one pnpm store. Its side-effects cache keeps a built
-# package's files (react-native-enriched-markdown, node-pty), and patch-package used to edit
-# those hardlinked files in place, so one worktree's patch leaked into every later install and
-# a worktree with another version of the patch could not apply it. postinstall-patches.mjs now
-# patches private copies; without the cache, packages with allowed builds rebuild per install.
-sideEffectsCache: false
+# pnpm applies these at import and stores each patched package as its own store entry, so the
+# store every worktree on a machine shares is never edited in place. Keys pin exact versions:
+# an upgrade fails the install until the patch is regenerated (docs/development.md). Add a
+# newly patched package to allowBuilds too.
+patchedDependencies:
+  "@gorhom/bottom-sheet@5.2.14": patches/@gorhom__bottom-sheet@5.2.14.patch
+  "@gorhom/portal@1.0.14": patches/@gorhom__portal@1.0.14.patch
+  "@legendapp/list@3.7.1": patches/@legendapp__list@3.7.1.patch
+  "@mattermost/react-native-paste-input@2.0.1": patches/@mattermost__react-native-paste-input@2.0.1.patch
+  "@opencode-ai/sdk@1.14.46": patches/@opencode-ai__sdk@1.14.46.patch
+  "@xterm/addon-ligatures@0.11.0-beta.301": patches/@xterm__addon-ligatures@0.11.0-beta.301.patch
+  expo-modules-core@57.0.23: patches/expo-modules-core@57.0.23.patch
+  mermaid@11.17.2: patches/mermaid@11.17.2.patch
+  react-dom@19.2.3: patches/react-dom@19.2.3.patch
+  react-native@0.86.3: patches/react-native@0.86.3.patch
+  react-native-draggable-flatlist@4.0.3: patches/react-native-draggable-flatlist@4.0.3.patch
+  react-native-gesture-handler@2.32.0: patches/react-native-gesture-handler@2.32.0.patch
+  react-native-reanimated@4.5.5: patches/react-native-reanimated@4.5.5.patch
+  react-native-svg@15.15.4: patches/react-native-svg@15.15.4.patch
+  react-native-unistyles@3.2.4: patches/react-native-unistyles@3.2.4.patch
 
 # Supply-chain hardening: refuse to resolve a package version published less
 # than a week ago. Malicious releases are almost always pulled within days.
@@ -44,6 +76,16 @@ minimumReleaseAgeExclude:
   - "@getpaseo/relay@0.8.0-beta.1"
   - electron@44.2.0
   - lucide-react-native@1.50.0
+  # Pulled in by the 2026-11-19 upstream merge (published 2026-11-16). Remove after 2026-11-24.
+  - "@anthropic-ai/claude-agent-sdk@0.3.326"
+  - "@anthropic-ai/claude-agent-sdk-darwin-arm64@0.3.326"
+  - "@anthropic-ai/claude-agent-sdk-darwin-x64@0.3.326"
+  - "@anthropic-ai/claude-agent-sdk-linux-arm64@0.3.326"
+  - "@anthropic-ai/claude-agent-sdk-linux-arm64-musl@0.3.326"
+  - "@anthropic-ai/claude-agent-sdk-linux-x64@0.3.326"
+  - "@anthropic-ai/claude-agent-sdk-linux-x64-musl@0.3.326"
+  - "@anthropic-ai/claude-agent-sdk-win32-arm64@0.3.326"
+  - "@anthropic-ai/claude-agent-sdk-win32-x64@0.3.326"
 minimumReleaseAgeStrict: false
 
 overrides:
@@ -82,7 +124,7 @@ overrides:
   react-native-worklets: "0.10.4"
   # Upstream pins these in npm `overrides` (#8749, #8787) because the registry
   # served incomplete signature attestations for pkijs 3.4.3, semver 5.7.3 and
-  # semver 6.3.2, which fails `pnpm audit signatures` in CI. Keyed by range so
+  # semver 6.3.2, which fails `pnpm audit signatures`. Keyed by range so
   # other semver majors under the same parents keep resolving normally.
   "@electron/get@^3.0.0>semver@^6": "6.3.1"
   pkijs: "3.4.2"

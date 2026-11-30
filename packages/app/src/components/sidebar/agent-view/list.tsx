@@ -4,48 +4,32 @@ import { NestableScrollContainer } from "react-native-draggable-flatlist";
 import type { GestureType } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
-import { usePathname } from "expo-router";
 import { Button } from "@/components/ui/button";
 import { SidebarAgentListSkeleton } from "@/components/sidebar-agent-list-skeleton";
 import { isNative as platformIsNative } from "@/constants/platform";
 import type { LifecycleRow } from "@/mission-control/lifecycle";
-import { useAgentGridStore } from "@/screens/mission-control/agent-grid/store";
-import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useSidebarSearchStore } from "@/stores/sidebar-search-store";
-import { SidebarSearchEmptyState } from "@/components/sidebar/sidebar-search-bar";
-import { getFocusedAgentId, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
-import { buildMissionControlRoute } from "@/utils/host-routes";
-import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
+import {
+  SidebarSearchArchivedSection,
+  SidebarSearchEmptyState,
+} from "@/components/sidebar/sidebar-search-bar";
+import { useSidebarModel } from "@/components/sidebar/sidebar-model";
 import type { SidebarAgentViewSectionKey } from "./model";
+import {
+  SidebarPinnedAgentRows,
+  useResolveAgentProjectViewKey,
+  useSelectedSidebarAgentKey,
+} from "./pinned-rows";
 import { SidebarAgentViewRow } from "./row";
 import { SidebarAgentViewSectionHeader } from "./section-header";
+import { SidebarPinnedSection } from "@/components/sidebar/sidebar-pinned-section";
 import { useSidebarAgentView } from "./use-sidebar-agent-view";
 export const SECTION_LABEL_KEYS: Record<SidebarAgentViewSectionKey, string> = {
-  needs_you: "sidebar.agentView.sections.needsYou",
+  pinned: "sidebar.pinned.title",
   running: "sidebar.agentView.sections.running",
-  ready: "sidebar.agentView.sections.ready",
-  done: "sidebar.agentView.sections.done",
+  recent: "sidebar.agentView.sections.recent",
   results: "sidebar.search.resultsTitle",
 };
-
-/**
- * `serverId:agentId` of the agent the visible surface is showing — the focused agent tab of
- * the open workspace, or the active tile while the Agent Grid is open — so the agent view marks
- * its row the way the workspace view marks the open workspace.
- */
-function useSelectedSidebarAgentKey(): string | null {
-  const pathname = usePathname();
-  const selection = useActiveWorkspaceSelection();
-  const workspaceKey = selection ? buildWorkspaceTabPersistenceKey(selection) : null;
-  const focusedAgentId = useWorkspaceLayoutStore((state) =>
-    workspaceKey ? getFocusedAgentId(state.layoutByWorkspace[workspaceKey]) : null,
-  );
-  const gridActiveKey = useAgentGridStore((state) =>
-    state.view === "grid" ? state.activeKey : null,
-  );
-  if (pathname === buildMissionControlRoute()) return gridActiveKey;
-  return selection && focusedAgentId ? `${selection.serverId}:${focusedAgentId}` : null;
-}
 
 export interface SidebarAgentViewListProps {
   active: boolean;
@@ -66,6 +50,8 @@ export function SidebarAgentViewList({
   });
   const selectedKey = useSelectedSidebarAgentKey();
   const searchActive = useSidebarSearchStore((state) => state.query.trim().length > 0);
+  const hasArchivedMatches = useSidebarModel().search.archivedMatches.length > 0;
+  const resolveProjectViewKey = useResolveAgentProjectViewKey();
 
   const nativeScrollGestureProps = useMemo(
     () =>
@@ -84,14 +70,14 @@ export function SidebarAgentViewList({
         <SidebarAgentViewRow
           key={key}
           row={row}
+          projectViewKey={resolveProjectViewKey(row)}
           selected={key === selectedKey}
           onAgentPress={onAgentPress}
         />
       );
     },
-    [onAgentPress, selectedKey],
+    [onAgentPress, resolveProjectViewKey, selectedKey],
   );
-
   const emptyComponent = useMemo(
     () => (
       <View style={styles.emptyContainer} testID="sidebar-agent-view-empty-state">
@@ -143,13 +129,30 @@ export function SidebarAgentViewList({
     );
   }
 
+  // Pinned agents sit above the header in the same Pinned section the workspaces view renders,
+  // so switching views leaves it untouched.
+  const pinnedSection = sections.find((section) => section.key === "pinned") ?? null;
+  const listSections = sections.filter((section) => section.key !== "pinned");
   const emptyBody = searchActive ? <SidebarSearchEmptyState /> : emptyComponent;
   const content = (
     <>
+      {pinnedSection ? (
+        <SidebarPinnedSection
+          testID="sidebar-agent-view-pinned"
+          headerTestID="sidebar-agent-view-section-pinned"
+        >
+          <SidebarPinnedAgentRows
+            rows={pinnedSection.rows}
+            active={active}
+            onAgentPress={onAgentPress}
+            parentGestureRef={parentGestureRef}
+          />
+        </SidebarPinnedSection>
+      ) : null}
       {listHeaderComponent}
-      {sections.length === 0
+      {listSections.length === 0 && !pinnedSection && !hasArchivedMatches
         ? emptyBody
-        : sections.map((section) => (
+        : listSections.map((section) => (
             <View key={section.key} style={styles.section}>
               <SidebarAgentViewSectionHeader
                 title={t(SECTION_LABEL_KEYS[section.key])}
@@ -159,6 +162,7 @@ export function SidebarAgentViewList({
               {section.rows.map(renderRow)}
             </View>
           ))}
+      <SidebarSearchArchivedSection />
     </>
   );
 

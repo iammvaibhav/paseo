@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { i18n } from "@/i18n/i18next";
 import {
   resolveUsageReport,
+  markUsageRefreshFailure,
   displayPercent,
   resolveAgentUsageView,
   replaceReport,
@@ -11,7 +12,6 @@ import {
   resolveUsageView,
   settleReports,
   upsertReport,
-  usageWindowRowLabel,
   type UsageHost,
   type UsageQueryState,
 } from "./model";
@@ -82,13 +82,26 @@ describe("resolveUsageView", () => {
     expect(resolveUsageView({ ...base, query: undefined })).toEqual({ kind: "loading" });
     expect(
       resolveUsageView({ ...base, query: { data: [], error: null, isFetching: true } }),
-    ).toEqual({ kind: "ready", reports: [], isRefreshing: true });
+    ).toEqual({ kind: "ready", reports: [], isRefreshing: true, refreshFailed: false });
     expect(
       resolveUsageView({
         ...base,
         query: { data: undefined, error: new Error("boom"), isFetching: false },
       }),
     ).toEqual({ kind: "error", message: "boom" });
+  });
+
+  it("shows a failed Refresh all alongside the reports still on screen", () => {
+    const reports = [entry({})];
+    expect(
+      resolveUsageView({
+        hostLabel: "Laptop",
+        isConnected: true,
+        supportsUsage: true,
+        query: ready(reports),
+        refreshState: "failed",
+      }),
+    ).toEqual({ kind: "ready", reports, isRefreshing: false, refreshFailed: true });
   });
 });
 
@@ -144,7 +157,7 @@ describe("resolveUsageModalHostId", () => {
     );
   });
 
-  it("otherwise shows the host the sidebar row reads", () => {
+  it("otherwise shows the usage host", () => {
     for (const pickedServerId of [null, "a", "offline"]) {
       for (const activeServerId of ["b", null, "old", "offline"]) {
         const choice = { pickedServerId, activeServerId, hosts };
@@ -164,21 +177,6 @@ describe("resolveUsageModalHostId", () => {
     expect(
       resolveUsageModalHostId({ pickedServerId: null, activeServerId: null, hosts: [] }),
     ).toBeNull();
-  });
-});
-
-describe("usageWindowRowLabel", () => {
-  it("names the window, its percent and its reset after what pinning it pins", () => {
-    expect(
-      usageWindowRowLabel({
-        pinLabel: "Pin Claude Session",
-        value: "31%",
-        trailing: "resets in 2h",
-      }),
-    ).toBe("Pin Claude Session, 31% · resets in 2h");
-    expect(usageWindowRowLabel({ pinLabel: "Pin Codex Weekly", value: "—", trailing: null })).toBe(
-      "Pin Codex Weekly, —",
-    );
   });
 });
 
@@ -203,15 +201,12 @@ describe("displayPercent", () => {
 
 describe("resolveUsageRefresh", () => {
   it("is pending while a refresh runs, even after an earlier failure", () => {
-    expect(resolveUsageRefresh({ isPending: true, error: new Error("boom") })).toBe("pending");
+    expect(resolveUsageRefresh({ isPending: true, isError: true })).toBe("pending");
   });
 
-  it("is failed after a refresh errors", () => {
-    expect(resolveUsageRefresh({ isPending: false, error: new Error("boom") })).toBe("failed");
-  });
-
-  it("is idle before and after a successful refresh", () => {
-    expect(resolveUsageRefresh({ isPending: false, error: null })).toBe("idle");
+  it("reports the request outcome independently of the reading", () => {
+    expect(resolveUsageRefresh({ isPending: false, isError: true })).toBe("failed");
+    expect(resolveUsageRefresh({ isPending: false, isError: false })).toBe("idle");
   });
 });
 
@@ -352,6 +347,7 @@ it("resolves retained usage and successful time without inventing old-daemon his
     details: [],
     planLabel: null,
     successfulAt: success.fetchedAt,
+    forecastAt: null,
     retained: true,
     messages: ["Rate limited"],
   });
@@ -361,6 +357,7 @@ it("resolves retained usage and successful time without inventing old-daemon his
     details: [],
     planLabel: null,
     successfulAt: null,
+    forecastAt: null,
     retained: false,
     messages: ["Rate limited"],
   });
@@ -370,9 +367,46 @@ it("resolves retained usage and successful time without inventing old-daemon his
     details: [],
     planLabel: null,
     successfulAt: success.fetchedAt,
+    forecastAt: success.fetchedAt,
     retained: false,
     messages: [],
   });
+});
+
+it("uses the quota observation time for pace and keeps the reading after a failed request", () => {
+  const success = entry({ windows: [{ id: "weekly", label: "Weekly", usedPct: 42 }] });
+  if (success.report.status !== "available") throw new Error("fixture must be available");
+  const observedAt = success.fetchedAt;
+  const successfulAt = "2026-01-01T00:15:00.000Z";
+  const report = { ...success, successfulAt, report: { ...success.report, observedAt } };
+  expect(resolveUsageReport(report, i18n.t)).toMatchObject({
+    successfulAt,
+    forecastAt: observedAt,
+  });
+  expect(resolveUsageReport({ ...report, forecastStale: true }, i18n.t)).toMatchObject({
+    windows: success.report.windows,
+    successfulAt,
+    forecastAt: null,
+  });
+});
+
+it("keeps cached quota and hides its forecast when Refresh all fails before a new report arrives", () => {
+  const before = entry({ windows: [{ id: "weekly", label: "Weekly", usedPct: 42 }] });
+  const other = entry({ sourceId: "other" });
+  const refreshedAt = "2026-01-01T00:06:00.000Z";
+  const streamed = { ...other, fetchedAt: refreshedAt };
+  const attempted = [before, other];
+  const failed = markUsageRefreshFailure([before, streamed], attempted)!;
+
+  expect(resolveUsageReport(failed[0]!, i18n.t)).toMatchObject({
+    forecastAt: null,
+    windows: before.report.status === "available" ? before.report.windows : [],
+  });
+  expect(resolveUsageReport(failed[1]!, i18n.t).forecastAt).toBe(refreshedAt);
+  expect(resolveUsageReport(upsertReport(failed, before)[0]!, i18n.t).forecastAt).toBeNull();
+
+  const retried = settleReports(failed, [{ ...before, fetchedAt: refreshedAt }, streamed]);
+  expect(resolveUsageReport(retried[0]!, i18n.t).forecastAt).toBe(refreshedAt);
 });
 
 it("orders failed polls by attempt time even when successful data is older", () => {

@@ -59,10 +59,11 @@ import { HostPicker } from "@/components/hosts/host-picker";
 import { SidebarDisplayPreferencesMenu } from "@/components/sidebar/display-preferences/menu";
 import { SidebarAgentViewPreferencesMenu } from "@/components/sidebar/agent-view/menu";
 import { SidebarViewToggle } from "@/components/sidebar/sidebar-view-toggle";
-import { SidebarSearchPanel, SidebarSearchToggle } from "@/components/sidebar/sidebar-search-bar";
+import { SidebarSearchBar } from "@/components/sidebar/sidebar-search-bar";
 import { SidebarAgentViewList } from "@/components/sidebar/agent-view/list";
 import { SidebarSeparator } from "@/components/sidebar/sidebar-separator";
 import { SidebarToastRegion } from "@/components/sidebar/sidebar-toast-region";
+import { SidebarSelectionHost } from "@/sidebar-selection";
 import { SidebarNavRows, useVisibleSidebarNavItems } from "@/components/sidebar/sidebar-nav-rows";
 import { SidebarFooterIconHighlight } from "@/components/sidebar/sidebar-footer-icon-highlight";
 import { SidebarHelpMenu } from "@/components/sidebar/sidebar-help-menu";
@@ -111,7 +112,6 @@ import { useHostRuntimeConnectionStatuses, useHosts } from "@/runtime/host-runti
 import { useHostFeatureMap } from "@/runtime/host-features";
 import { useAgentGridStore } from "@/screens/mission-control/agent-grid/store";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
-import { builtinSidebarNavLabelKey } from "@/sidebar-nav/model";
 import { useSidebarNavItems } from "@/sidebar-nav/use-sidebar-nav-items";
 import { usePanelStore } from "@/stores/panel-store";
 import { useOwnsWindowChromeCorner, WindowChromeSafeArea } from "@/utils/desktop-window";
@@ -125,7 +125,7 @@ import {
 } from "@/utils/host-routes";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { openSettingsFromSidebar } from "@/navigation/settings-navigation";
-import { UsageSidebarItem, UsageSidebarRoot, useUsageSummary, useOpenSidebarUsage } from "@/usage";
+import { UsageSidebarRoot, useOpenSidebarUsage } from "@/usage";
 import { SidebarAgentListSkeleton } from "./sidebar-agent-list-skeleton";
 import { SidebarCalloutSlot } from "./sidebar-callout-slot";
 import { SidebarWorkspaceList } from "./sidebar-workspace-list";
@@ -299,7 +299,7 @@ export const LeftSidebar = memo(function LeftSidebar({
       hosts: t("sidebar.actions.hosts"),
       settings: t("sidebar.actions.settings"),
       searchHosts: t("sidebar.host.searchPlaceholder"),
-      usage: t(builtinSidebarNavLabelKey("usage")),
+      usage: t("sidebar.footer.usage"),
       itsaplan: t("sidebar.sections.itsaplan"),
       agentGrid: t("sidebar.sections.agentGrid"),
       closeSidebar: t("sidebar.actions.closeSidebar"),
@@ -465,10 +465,10 @@ function SidebarHostPicker({
       includeAddHost
       onAddHost={onAddHost}
       showActiveConnection
-      onOpenHostSettings={onOpenHostSettings}
       searchable
+      title={label}
       desktopPlacement="top-start"
-      desktopMinWidth={240}
+      desktopMinWidth={328}
       addHostTestID="sidebar-host-add"
       hostOptionTestID={sidebarHostOptionTestID}
     >
@@ -635,17 +635,11 @@ function SidebarUsageIcon({ label }: { label: string }) {
   );
 }
 
-/**
- * The footer rows in the user's `sidebarFooterItems` order: the Usage item and plugin rows. The
- * Usage item is left out while it has no summary to show.
- */
+/** The plugin footer rows in the user's `sidebarFooterItems` order. */
 function SidebarFooterRows({ onBeforeNavigate }: { onBeforeNavigate?: () => void }) {
   const { items } = useSidebarNavItems("footer");
-  const usageSummary = useUsageSummary();
   const rowsRef = useRef<View | null>(null);
-  const visibleItems = items.filter(
-    (item) => item.visible && (item.kind === "plugin" || usageSummary.length > 0),
-  );
+  const visibleItems = items.filter((item) => item.visible);
   if (visibleItems.length === 0) return null;
   return (
     <>
@@ -659,9 +653,7 @@ function SidebarFooterRows({ onBeforeNavigate }: { onBeforeNavigate?: () => void
               fallbackAnchorRef={rowsRef}
               onBeforeNavigate={onBeforeNavigate}
             />
-          ) : (
-            <UsageSidebarItem key={item.key} sources={usageSummary} />
-          ),
+          ) : null,
         )}
       </View>
       <SidebarSeparator testID="sidebar-footer-separator" />
@@ -778,6 +770,7 @@ function MobileSidebar({
 
         <SidebarViewSlot dismiss={handleWorkspacePress}>
           <SidebarToastRegion active={active}>
+            <SidebarSearchBar />
             {viewMode === "agents" ? (
               <SidebarAgentViewList
                 active={active}
@@ -812,6 +805,7 @@ function MobileSidebar({
                 listHeaderComponent={sidebarSectionHeaderElement}
               />
             ) : null}
+            <SidebarSelectionHost active={active} workspaceEntriesByKey={workspaceEntriesByKey} />
           </SidebarToastRegion>
         </SidebarViewSlot>
 
@@ -1073,6 +1067,7 @@ function DesktopSidebar({
 
           <SidebarViewSlot dismiss={closeSidebar}>
             <SidebarToastRegion active={active}>
+              <SidebarSearchBar />
               {viewMode === "agents" ? (
                 <SidebarAgentViewList
                   active={active}
@@ -1107,6 +1102,7 @@ function DesktopSidebar({
                   listHeaderComponent={sidebarSectionHeaderElement}
                 />
               ) : null}
+              <SidebarSelectionHost active={active} workspaceEntriesByKey={workspaceEntriesByKey} />
             </SidebarToastRegion>
           </SidebarViewSlot>
 
@@ -1141,29 +1137,21 @@ function SidebarListHeader() {
   const isAgentView = viewMode === "agents";
 
   return (
-    <View>
-      <SidebarSectionHeader title={isAgentView ? t("sidebar.agentView.title") : "Workspaces"}>
-        <SidebarSearchToggle />
-        <SidebarViewToggle />
-        <Tooltip delayDuration={300}>
-          <TooltipTrigger asChild>
-            <View>
-              {isAgentView ? (
-                <SidebarAgentViewPreferencesMenu />
-              ) : (
-                <SidebarDisplayPreferencesMenu />
-              )}
-            </View>
-          </TooltipTrigger>
-          <TooltipContent side="bottom" align="center" offset={8}>
-            <IconTooltipContent
-              label={isAgentView ? t("sidebar.agentView.display.trigger") : "Display preferences"}
-            />
-          </TooltipContent>
-        </Tooltip>
-      </SidebarSectionHeader>
-      <SidebarSearchPanel />
-    </View>
+    <SidebarSectionHeader title={isAgentView ? t("sidebar.agentView.title") : "Workspaces"}>
+      <SidebarViewToggle />
+      <Tooltip delayDuration={300}>
+        <TooltipTrigger asChild>
+          <View>
+            {isAgentView ? <SidebarAgentViewPreferencesMenu /> : <SidebarDisplayPreferencesMenu />}
+          </View>
+        </TooltipTrigger>
+        <TooltipContent side="bottom" align="center" offset={8}>
+          <IconTooltipContent
+            label={isAgentView ? t("sidebar.agentView.display.trigger") : "Display preferences"}
+          />
+        </TooltipContent>
+      </Tooltip>
+    </SidebarSectionHeader>
   );
 }
 
@@ -1282,7 +1270,7 @@ const styles = StyleSheet.create((theme) => ({
   footerSpacer: {
     flex: 1,
   },
-  // Usage and plugin rows sit above the footer's icon line, spaced like the header nav rows.
+  // Plugin rows sit above the footer's icon line, spaced like the header nav rows.
   footerRows: {
     paddingHorizontal: theme.spacing[2],
     paddingVertical: theme.spacing[1.5],

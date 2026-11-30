@@ -14,6 +14,7 @@ import {
   type AgentClient,
   type AgentDraftControls,
   type AgentOptionControl,
+  type AgentClientInstallation,
   type AgentLaunchContext,
   type AgentMetadata,
   type AgentMode,
@@ -86,6 +87,7 @@ import { getUserMessageText } from "./message-history.js";
 import { mapOmpSystemNoticeToNotification } from "./system-notice.js";
 import { materializeProviderImage } from "../provider-image-output.js";
 import { OmpCliRuntime } from "./cli-runtime.js";
+import { createOmpInstallation } from "./installation.js";
 import {
   hasOmpSessionHeader,
   listOmpImportableSessions,
@@ -130,6 +132,10 @@ import { OmpSubagentIndex } from "./subagent-index.js";
 import { OmpQuestionUi } from "./question-ui.js";
 import { mapOmpToolDetail } from "./tool-call-mapper.js";
 import { OmpUsagePoller, type OmpUsagePollScheduler } from "./usage-poller.js";
+import { ompReplyStep, ompSessionMetrics } from "./metrics.js";
+import { type MeasuredStep, measuredTurnMetrics, TurnMeter } from "../turn-metrics.js";
+import { withEffortMetric } from "../../agent-metrics.js";
+import { createSessionMetricsReporter } from "../metrics.js";
 import {
   buildOmpRpcUiPermissionResponse,
   mapOmpRpcUiPermissionRequest,
@@ -190,6 +196,14 @@ const OMP_FAST_INACTIVE_MESSAGE = "Fast is enabled but does not apply to this mo
 // lapses. Wide enough to outlast an event-loop stall on a large context, since
 // the alternative is killing an OMP process that is still working.
 const OMP_BACKGROUND_ABORT_TIMEOUT_MS = 30_000;
+
+// How long a TTSR rule-match abort may wait for OMP's own continuation before
+// it is settled as an interrupt. OMP continues once the aborted stream is idle
+// (tens of milliseconds); the slack covers an event-loop stall.
+const OMP_TTSR_CONTINUATION_GRACE_MS = 30_000;
+
+/** The abort reason OMP gives when a TTSR rule matched the stream: "TTSR matched rule(s): …". */
+const OMP_TTSR_ABORT = /^TTSR matched rules?:/;
 
 function isCursorOmpModel(model: OmpModel | null | undefined): boolean {
   return model?.provider === "cursor";
@@ -630,6 +644,18 @@ function isOmpAbortedTerminalResponse(messages: OmpAgentMessage[]): boolean {
   return latestAssistant?.stopReason?.toLowerCase() === "aborted";
 }
 
+/**
+ * A TTSR rule matched the model stream: OMP aborted it, injects the rule, and
+ * continues the same work on its own with a new agent_start.
+ */
+function isOmpTtsrInterrupt(messages: OmpAgentMessage[]): boolean {
+  const latestAssistant = messages.findLast((message) => message.role === "assistant");
+  return (
+    latestAssistant?.stopReason?.toLowerCase() === "aborted" &&
+    OMP_TTSR_ABORT.test(latestAssistant.errorMessage?.trim() ?? "")
+  );
+}
+
 function hasOmpProviderOptions(providerOptions: Record<string, unknown> | undefined): boolean {
   return providerOptions !== undefined && Object.keys(providerOptions).length > 0;
 }
@@ -830,6 +856,12 @@ export class OmpAgentSession implements AgentSession {
   private readonly pendingPromptResults = new Map<string, OmpPromptResult>();
   private pendingNoTurnCompletionAbort: AbortController | null = null;
   private lastKnownThinkingOptionId: string | null;
+  /** The level OMP actually runs. Differs from the selector while that is "auto". */
+  private resolvedThinkingLevel: string | null = null;
+  /** An auto-effort pick waiting for its prompt's user message to be echoed. */
+  private pendingAutoEffortLevel: string | null = null;
+  /** `turnId:level` of the last auto-effort line shown, so a re-settle does not repeat it. */
+  private shownAutoEffortKey: string | null = null;
   private manualCompactionRunning = false;
   private commandCache: AgentSlashCommand[] | null = null;
   private readonly subagentIndex = new OmpSubagentIndex();
@@ -844,6 +876,11 @@ export class OmpAgentSession implements AgentSession {
   private readonly providerIdleDeadlineMs: number;
   private readonly noTurnScheduler: OmpNoTurnScheduler;
   private readonly usagePoller: OmpUsagePoller;
+  private readonly turnMeter = new TurnMeter();
+  private lastReply: MeasuredStep | null = null;
+  private readonly reportSessionMetrics = createSessionMetricsReporter((metrics) =>
+    this.emit({ type: "session_metrics_updated", provider: this.provider, metrics }),
+  );
   private closed = false;
   // Set when the RPC child process is gone for good: an observed exit, or a
   // force-close after a hung abort. Distinct from `closed`, which only covers
@@ -860,6 +897,11 @@ export class OmpAgentSession implements AgentSession {
    * queued continuation becomes an untracked OMP run.
    */
   private cuttingCursorStreamForSteer = false;
+  /**
+   * Set by a TTSR rule-match abort's agent_end and cleared by the agent_start
+   * of OMP's continuation. While set, that agent_end is not the turn's end.
+   */
+  private pendingTtsrContinuation: object | null = null;
   private readonly emittedUserMessageIds = new Set<string>();
 
   private readonly usageSessionKey = randomUUID();
@@ -894,13 +936,14 @@ export class OmpAgentSession implements AgentSession {
     this.usagePoller = new OmpUsagePoller({
       scheduler: options.usagePollScheduler,
       readStats: () => this.runtimeSession.getSessionStats(),
-      onUsage: (usage, turnId) => {
+      onUsage: (usage, turnId, stats) => {
         this.emit({
           type: "usage_updated",
           provider: this.provider,
           usage,
           ...(turnId === undefined ? {} : { turnId }),
         });
+        this.reportSessionMetrics(ompSessionMetrics(stats, this.lastReply));
       },
       onPollError: (error) => {
         this.logger.debug({ err: error }, "OMP context usage poll failed");
@@ -1033,11 +1076,13 @@ export class OmpAgentSession implements AgentSession {
     this.turnGeneration += 1;
     this.live = true;
     this.activeTurnId = turnId;
+    this.turnMeter.begin(Date.now());
     this.activeAssistantMessageId = null;
     this.activeTurnTerminalAssistantMessage = null;
     this.activeTurnStarted = false;
     this.outOfBandTurnStartAnnounced = false;
     this.activeTurnHasUserMessage = false;
+    this.pendingAutoEffortLevel = null;
     this.activePromptRequestId = null;
     this.clearNoTurnBuffers();
     const payload = await convertPromptInput(prompt, { model: this.state.model });
@@ -1103,6 +1148,11 @@ export class OmpAgentSession implements AgentSession {
 
     return { turnId };
   }
+  canSteerNow(): boolean {
+    // Cursor Agent Run owns the whole turn in one stream: nothing to inject a steer into.
+    return !isCursorOmpModel(this.state.model);
+  }
+
   async steerActiveTurn(
     prompt: AgentPromptInput,
     options: SteerActiveTurnOptions,
@@ -1169,12 +1219,24 @@ export class OmpAgentSession implements AgentSession {
   }
 
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
-    yield* streamOmpHistory({
+    const replay = yield* streamOmpHistory({
       sessionFile: this.state.sessionFile,
       runtimeSession: this.runtimeSession,
       provider: this.provider,
       bridgedTools: this.hostTools?.bridge?.toolIdentities(),
     });
+    this.lastReply ??= replay.lastReply;
+    const stats = await this.runtimeSession.getSessionStats().catch((error: unknown) => {
+      this.logger.debug({ err: error }, "OMP session stats unavailable for history");
+      return null;
+    });
+    if (stats) {
+      yield {
+        type: "session_metrics_updated",
+        provider: this.provider,
+        metrics: ompSessionMetrics(stats, this.lastReply),
+      };
+    }
     for (const item of mapOmpTodoState(this.state)) {
       yield {
         type: "timeline",
@@ -1515,7 +1577,9 @@ export class OmpAgentSession implements AgentSession {
     this.activeTurnStarted = false;
     this.outOfBandTurnStartAnnounced = false;
     this.activeTurnHasUserMessage = false;
+    this.pendingAutoEffortLevel = null;
     this.pendingClientMessages.length = 0;
+    this.turnMeter.reset();
     this.clearNoTurnBuffers();
   }
 
@@ -1627,6 +1691,8 @@ export class OmpAgentSession implements AgentSession {
       normalizeOmpThinkingOption(thinkingOptionId) ?? DEFAULT_OMP_THINKING_LEVEL;
     await this.runtimeSession.setThinkingLevel(thinkingLevel);
     this.lastKnownThinkingOptionId = thinkingLevel;
+    // OMP reports the level it settles on; until then the selector is all that is known.
+    this.resolvedThinkingLevel = null;
     this.config.thinkingOptionId = thinkingLevel;
     this.state = {
       ...this.state,
@@ -1897,7 +1963,6 @@ export class OmpAgentSession implements AgentSession {
       this.emit({
         type: "timeline",
         provider: this.provider,
-        turnId: this.currentTurnIdForEvent(),
         item: {
           type: "notification",
           level:
@@ -1979,6 +2044,11 @@ export class OmpAgentSession implements AgentSession {
   private handleThinkingLevelChanged(event: OmpRuntimeEvent): boolean {
     if (event.type !== "thinking_level_changed") {
       return false;
+    }
+    const ranLevel = normalizeOmpThinkingOption(event.resolved ?? event.thinkingLevel);
+    if (ranLevel && ranLevel !== "auto") {
+      this.resolvedThinkingLevel = ranLevel;
+      if (event.resolved) this.showAutoEffortLine(ranLevel);
     }
     const thinkingLevel = normalizeOmpThinkingOption(event.configured ?? event.thinkingLevel);
     if (!thinkingLevel || thinkingLevel === this.lastKnownThinkingOptionId) {
@@ -2212,6 +2282,7 @@ export class OmpAgentSession implements AgentSession {
     switch (event.type) {
       case "agent_start":
         this.activeTurnStarted = true;
+        this.pendingTtsrContinuation = null;
         this.clearNoTurnBuffers();
         this.releaseCursorSteerCut();
         this.emit({
@@ -2222,6 +2293,7 @@ export class OmpAgentSession implements AgentSession {
         return;
       case "turn_start":
         this.activeTurnStarted = true;
+        this.pendingTtsrContinuation = null;
         this.clearNoTurnBuffers();
         this.releaseCursorSteerCut();
         if (this.outOfBandTurnStartAnnounced) {
@@ -2243,6 +2315,7 @@ export class OmpAgentSession implements AgentSession {
         this.handleMessageUpdate(event, turnId);
         return;
       case "tool_execution_start": {
+        this.turnMeter.toolStarted(event.toolCallId, Date.now());
         const toolCall = parseToolArgs(event.toolName, event.args);
         this.activeToolCalls.set(event.toolCallId, toolCall);
         this.questionUi.start(event.toolName, event.args);
@@ -2260,6 +2333,7 @@ export class OmpAgentSession implements AgentSession {
         return;
       }
       case "tool_execution_end": {
+        this.turnMeter.toolEnded(event.toolCallId, Date.now());
         this.handleToolExecutionEnd(event, turnId);
         return;
       }
@@ -2389,6 +2463,13 @@ export class OmpAgentSession implements AgentSession {
     }
   }
 
+  private observeReply(message: OmpAgentMessage): void {
+    const step = ompReplyStep(message);
+    if (!step) return;
+    this.turnMeter.step(step, Date.now());
+    this.lastReply = step;
+  }
+
   private handleMessageEnd(
     event: Extract<OmpAgentSessionEvent, { type: "message_end" }>,
     turnId: string | undefined,
@@ -2396,6 +2477,7 @@ export class OmpAgentSession implements AgentSession {
     if (event.message.role === "assistant") {
       this.activeAssistantMessageId = null;
       this.questionUi.observeMessage(event.message);
+      this.observeReply(event.message);
       if (turnId) {
         this.activeTurnTerminalAssistantMessage = event.message;
       } else {
@@ -2470,6 +2552,7 @@ export class OmpAgentSession implements AgentSession {
           ...(clientMessageId ? { clientMessageId } : {}),
         },
       });
+      this.flushAutoEffortLine();
     };
     if (messageId) {
       emitUserMessage(messageId);
@@ -2502,6 +2585,32 @@ export class OmpAgentSession implements AgentSession {
         text: pending.text,
         ...(pending.clientMessageId ? { clientMessageId: pending.clientMessageId } : {}),
       },
+    });
+    this.flushAutoEffortLine();
+  }
+
+  /**
+   * OMP picks the auto effort while it receives the prompt, before it echoes the user message,
+   * so the line waits for that echo and lands right under the prompt it belongs to.
+   */
+  private showAutoEffortLine(level: string): void {
+    this.pendingAutoEffortLevel = level;
+    if (this.activeTurnHasUserMessage) this.flushAutoEffortLine();
+  }
+
+  private flushAutoEffortLine(): void {
+    const level = this.pendingAutoEffortLevel;
+    if (!level) return;
+    this.pendingAutoEffortLevel = null;
+    const turnId = this.currentTurnIdForEvent();
+    const key = `${turnId ?? ""}:${level}`;
+    if (key === this.shownAutoEffortKey) return;
+    this.shownAutoEffortKey = key;
+    this.emit({
+      type: "timeline",
+      provider: this.provider,
+      turnId,
+      item: { type: "notification", level: "info", message: `Effort: ${level} (auto)` },
     });
   }
 
@@ -2577,6 +2686,14 @@ export class OmpAgentSession implements AgentSession {
       );
       return;
     }
+    // A TTSR rule match aborts the stream and OMP continues the work itself.
+    // Settling that abort as a Stop would end this turn while the agent keeps
+    // going as an untracked autonomous run, so finish watches never see the
+    // real end.
+    if (isOmpTtsrInterrupt(terminalMessages)) {
+      void this.awaitTtsrContinuation(turnId, terminalMessages);
+      return;
+    }
     // Provider-idle waiting is for successful turns that still look busy
     // (stream/compact flags lag). Terminal failures — especially Anthropic
     // overloaded_error — can leave isStreaming stuck true forever. Fail
@@ -2588,6 +2705,35 @@ export class OmpAgentSession implements AgentSession {
     // A state request is processed after OMP's RPC loop becomes promptable,
     // so do not advertise Paseo idle until it reports that transition.
     void this.completeTurnAfterProviderIdle(turnId, terminalMessages);
+  }
+
+  /**
+   * Keeps the turn open across a TTSR abort until OMP's continuation starts.
+   * OMP skips the continuation when a Stop or a new prompt supersedes it; if
+   * nothing else settles the turn within the grace period, it ends as the
+   * interrupt it was reported as.
+   */
+  private async awaitTtsrContinuation(
+    turnId: string | undefined,
+    messages: OmpAgentMessage[],
+  ): Promise<void> {
+    const token = {};
+    this.pendingTtsrContinuation = token;
+    const generation = this.turnGeneration;
+    const grace = Promise.withResolvers<void>();
+    setTimeout(grace.resolve, OMP_TTSR_CONTINUATION_GRACE_MS).unref?.();
+    await grace.promise;
+    if (
+      this.closed ||
+      this.pendingTtsrContinuation !== token ||
+      this.turnGeneration !== generation ||
+      this.currentTurnIdForEvent() !== turnId
+    ) {
+      return;
+    }
+    this.pendingTtsrContinuation = null;
+    this.logger.warn({ turnId }, "omp.turn.ttsr_continuation_missing");
+    this.completeTurn(turnId, messages);
   }
 
   private completeTurn(turnId: string | undefined, messages: OmpAgentMessage[]): void {
@@ -2617,11 +2763,16 @@ export class OmpAgentSession implements AgentSession {
       return;
     }
     const finalUsage = this.usagePoller.completeTurn(turnId);
+    const metrics = withEffortMetric(
+      measuredTurnMetrics(this.turnMeter.finish(Date.now())),
+      this.resolvedThinkingLevel,
+    );
     this.resetActiveTurn({ terminalizeWork: false });
     this.emitTurnTerminal({
       type: "turn_completed",
       provider: this.provider,
       turnId,
+      metrics,
     });
     void this.refreshAfterTurn(finalUsage);
   }
@@ -2751,6 +2902,7 @@ export class OmpAgentSession implements AgentSession {
 export class OmpAgentClient implements AgentClient {
   readonly provider: AgentProvider = OMP_PROVIDER;
   readonly capabilities: AgentCapabilityFlags = withOmpCapabilities();
+  readonly installation: AgentClientInstallation;
 
   private readonly logger: Logger;
   private readonly runtimeSettings?: ProviderRuntimeSettings;
@@ -2782,6 +2934,7 @@ export class OmpAgentClient implements AgentClient {
     );
     this.logger = options.logger;
     this.runtimeSettings = runtimeSettings;
+    this.installation = createOmpInstallation(runtimeSettings);
     this.providerIdleScheduler = options.providerIdleScheduler;
     this.noTurnScheduler = options.noTurnScheduler;
     this.usagePollScheduler = options.usagePollScheduler;

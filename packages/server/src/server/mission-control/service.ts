@@ -1,4 +1,3 @@
-import { AgentViewTracker } from "./agent-views.js";
 import type { Logger } from "pino";
 import type {
   AgentLifecycleStatus,
@@ -10,7 +9,10 @@ import type { AgentStorage, StoredAgentRecord } from "../agent/agent-storage.js"
 import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
 import type { AgentTimelineRow } from "../agent/agent-timeline-store-types.js";
 import { dispatchLocalPromptMode } from "../agent/tools/paseo-tools.js";
-import { formatSystemNotificationPrompt } from "../agent/agent-messages/index.js";
+import {
+  formatSystemNotificationPrompt,
+  type AgentMessageDelivery,
+} from "../agent/agent-messages/index.js";
 import { archiveAgentCommand } from "../agent/lifecycle-command.js";
 import type { DaemonConfigStore } from "../daemon-config-store.js";
 import type {
@@ -173,6 +175,12 @@ export interface MissionControlServiceOptions {
    * function returning it is accepted too.
    */
   peerManager?: (() => PeerManager | null) | PeerManager | null;
+  /**
+   * The daemon's agent message delivery. Machinery prompts are direct sends, so they join
+   * whatever is already queued for the recipient. Resolved lazily: the WebSocket server that
+   * owns it is constructed after the service.
+   */
+  agentMessages?: () => Pick<AgentMessageDelivery, "sendDirect">;
   broadcast: (message: SessionOutboundMessage) => void;
   /**
    * The daemon-wide central config store (constructed once in bootstrap and
@@ -268,22 +276,18 @@ export type SelfReportResult =
     }
   | { ok: false; reason: "excluded" | "rate_limited"; message: string };
 
-/**
- * A prompt a person sent an agent directly. `forwarded` marks the copy a peer
- * receives so its MCP clients hear about the turn; only the agent's own host
- * comments on the ticket and forwards.
- */
+/** A prompt a person sent an agent directly; the agent's ticket mirrors it. */
 export interface UserPrompt {
   agentId: string;
   turnId: string | null;
   text: string;
-  forwarded?: boolean;
 }
 
-/** The peer-executable name a host uses to tell its peers a user turn started on one of its agents. */
-export const USER_TURN_PEER_TOOL = "paseo.user_turn";
-/** Asks a peer whether someone has one of its agents' chat open (AgentViewTracker). */
-export const AGENT_VIEWED_PEER_TOOL = "paseo.agent_viewed";
+/** The peer-executable name a host uses to arm a callback watch on the host that runs the agent. */
+export const NOTIFY_ARM_PEER_TOOL = "paseo.notify_arm";
+
+/** Arms a forwarded callback watch on this host; the result goes back to the peer that asked. */
+export type NotifyArmHandler = (args: unknown) => Promise<Record<string, unknown>>;
 
 export type ReviewStateListener = (
   agentId: string,
@@ -301,6 +305,7 @@ export class MissionControlService {
   private readonly store: MissionControlStore;
   private readonly agentManager: AgentManager;
   private readonly agentStorage: AgentStorage;
+  private readonly agentMessages: (() => Pick<AgentMessageDelivery, "sendDirect">) | null;
   private readonly daemonConfigStore: DaemonConfigStore;
   private readonly serverId: string;
   private readonly hostName: string;
@@ -333,8 +338,7 @@ export class MissionControlService {
   private readonly reviewStateListeners = new Set<ReviewStateListener>();
   private readonly selfReportListeners = new Set<(event: MissionControlEvent) => void>();
   private readonly userPromptListeners = new Set<(prompt: UserPrompt) => void>();
-  /** Which agents a person has open in a Paseo client on this host. */
-  readonly agentViews = new AgentViewTracker();
+  private notifyArmHandler: NotifyArmHandler | null = null;
   /** Every emitted feed event, any kind/source — a general fan-out parallel to
    * selfReportListeners (which is scoped to source:"self"). Used by callers that need
    * to observe the Commander's own cards (e.g. the itsaplan chat-runner correlating an
@@ -424,6 +428,7 @@ export class MissionControlService {
     this.logger = options.logger.child({ module: "mission-control" });
     this.agentManager = options.agentManager;
     this.agentStorage = options.agentStorage;
+    this.agentMessages = options.agentMessages ?? null;
     this.daemonConfigStore = options.daemonConfigStore;
     this.serverId = options.serverId;
     this.hostName = options.hostName;
@@ -541,9 +546,6 @@ export class MissionControlService {
       await this.emitVerdictEvent({ agentId, verdict: options.verdict });
     }
     this.notifyReviewState(agentId);
-    if (state === "done" && options?.verdict?.summary !== "aged-out") {
-      await this.maybeAutoArchiveWorkspaceOnAgentDone(agentId);
-    }
   }
 
   /**
@@ -654,6 +656,7 @@ export class MissionControlService {
           verdict: { by: "user", summary: "Cleared", at: now },
         });
         this.notifyReviewState(agentId);
+        await this.archiveWorkspaceIfLastAgentArchived(agentId);
         return { ok: true };
       }
       case "reopen": {
@@ -1039,9 +1042,11 @@ export class MissionControlService {
       );
       return;
     }
+    if (!this.agentMessages) throw new Error("Agent message delivery is not configured");
     await dispatchLocalPromptMode({
       agentManager: this.agentManager,
       agentStorage: this.agentStorage,
+      agentMessages: this.agentMessages(),
       agentId: input.agentId,
       prompt: input.message,
       mode: input.deliveryMode,
@@ -1510,8 +1515,7 @@ export class MissionControlService {
    */
   /**
    * A person sent this agent a prompt from the app (not a bot, a peer daemon,
-   * or machinery). Listeners mirror it to the agent's ticket and notify bots
-   * subscribed to the agent.
+   * or machinery). Listeners mirror it to the agent's ticket.
    */
   noteUserPrompt(prompt: UserPrompt): void {
     for (const listener of this.userPromptListeners) {
@@ -1531,6 +1535,16 @@ export class MissionControlService {
     return () => {
       this.userPromptListeners.delete(listener);
     };
+  }
+
+  /** Bootstrap registers how this host arms a callback watch a peer forwards (NOTIFY_ARM_PEER_TOOL). */
+  setNotifyArmHandler(handler: NotifyArmHandler): void {
+    this.notifyArmHandler = handler;
+  }
+
+  async armForwardedNotify(args: unknown): Promise<Record<string, unknown>> {
+    if (!this.notifyArmHandler) return { error: "This host cannot arm callbacks." };
+    return this.notifyArmHandler(args);
   }
 
   subscribeSelfReports(listener: (event: MissionControlEvent) => void): () => void {
@@ -2853,23 +2867,23 @@ export class MissionControlService {
     }
   }
   /**
-   * PASEO-21: Auto-archive a workspace when its only agent is marked Done.
-   * If other active (non-archived) agents remain in the workspace, or if
-   * the workspace is a project base workspace or already archived, no-op.
+   * Archives the agent's workspace once the agent the user just archived was its last active
+   * one. Call it after an explicit single-agent archive (the app's Archive, fleet_archive_agent,
+   * the archive_agent tool, Clear). No-op when another unarchived agent remains, when the
+   * workspace is a project's base workspace, or when it is already archived. Marking an agent
+   * done never archives anything.
    */
-  async maybeAutoArchiveWorkspaceOnAgentDone(agentId: string): Promise<void> {
+  async archiveWorkspaceIfLastAgentArchived(agentId: string): Promise<void> {
     if (!this.archiveWorkspace) {
       return;
     }
     try {
       const agentRecord = await this.agentStorage.get(agentId);
-      const workspaceId =
-        agentRecord?.workspaceId ?? this.agentManager.getAgent(agentId)?.workspaceId;
-      if (!workspaceId) {
+      if (!agentRecord?.archivedAt) {
         return;
       }
-
-      if (this.autoArchivingWorkspaces.has(workspaceId)) {
+      const workspaceId = agentRecord.workspaceId;
+      if (!workspaceId || this.autoArchivingWorkspaces.has(workspaceId)) {
         return;
       }
 
@@ -2890,36 +2904,34 @@ export class MissionControlService {
         }
       }
 
-      const activeAgentIds = new Set<string>();
-      for (const liveAgent of this.agentManager.listAgents()) {
-        if (liveAgent.workspaceId === workspaceId) {
-          activeAgentIds.add(liveAgent.id);
-        }
-      }
       const storedRecords = await this.agentStorage.listByWorkspace(workspaceId);
-      for (const record of storedRecords) {
-        if (!record.archivedAt) {
-          activeAgentIds.add(record.id);
-        }
+      const archivedIds = new Set(
+        storedRecords.filter((record) => record.archivedAt).map((record) => record.id),
+      );
+      const hasActiveAgent =
+        storedRecords.some((record) => !record.archivedAt) ||
+        this.agentManager
+          .listAgents()
+          .some((live) => live.workspaceId === workspaceId && !archivedIds.has(live.id));
+      if (hasActiveAgent) {
+        return;
       }
 
-      if (activeAgentIds.size === 1 && activeAgentIds.has(agentId)) {
-        this.autoArchivingWorkspaces.add(workspaceId);
-        try {
-          const requestId = `auto-archive-workspace-agent-done-${agentId}-${Date.now()}`;
-          this.logger.info(
-            { agentId, workspaceId, requestId },
-            "mission_control.auto_archive_workspace_on_agent_done",
-          );
-          await this.archiveWorkspace(workspaceId, requestId);
-        } finally {
-          this.autoArchivingWorkspaces.delete(workspaceId);
-        }
+      this.autoArchivingWorkspaces.add(workspaceId);
+      try {
+        const requestId = `archive-workspace-last-agent-${agentId}-${Date.now()}`;
+        this.logger.info(
+          { agentId, workspaceId, requestId },
+          "mission_control.archive_workspace_after_last_agent",
+        );
+        await this.archiveWorkspace(workspaceId, requestId);
+      } finally {
+        this.autoArchivingWorkspaces.delete(workspaceId);
       }
     } catch (error) {
       this.logger.warn(
         { err: error, agentId },
-        "mission_control.auto_archive_workspace_on_agent_done_failed",
+        "mission_control.archive_workspace_after_last_agent_failed",
       );
     }
   }

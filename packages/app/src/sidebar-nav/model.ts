@@ -4,12 +4,13 @@ import type { PluginSidebarSection } from "@/plugins/types";
 export type SidebarSection = PluginSidebarSection;
 
 /**
- * Each section's built-in items in their default order. The footer's bottom line
- * (Add project and the Hosts, Help and support, Settings icons) is fixed.
+ * Each section's built-in items in their default order. The footer has none: its rows come from
+ * plugins, and its bottom line (Add project and the Usage, Hosts, Help and support, Settings icons)
+ * is fixed.
  */
 export const BUILTIN_SIDEBAR_ITEM_IDS = {
   header: ["new-workspace", "history", "search"],
-  footer: ["usage"],
+  footer: [],
 } as const satisfies Record<SidebarSection, readonly string[]>;
 
 export type BuiltinSidebarItemId<Section extends SidebarSection = SidebarSection> =
@@ -44,7 +45,6 @@ const BUILTIN_LABEL_KEYS: Record<BuiltinSidebarItemId, string> = {
   "new-workspace": "sidebar.actions.newWorkspace",
   history: "sidebar.sections.sessions",
   search: "sidebar.sections.search",
-  usage: "sidebar.footer.usage",
 };
 
 export function builtinSidebarNavLabelKey(id: BuiltinSidebarItemId): string {
@@ -60,18 +60,14 @@ const BUILTIN_SHORTCUT_ACTIONS: Record<BuiltinSidebarItemId, string | null> = {
   "new-workspace": "new-workspace",
   history: null,
   search: "toggle-command-center",
-  usage: null,
 };
 
 export function builtinSidebarNavShortcutAction(id: BuiltinSidebarItemId): string | null {
   return BUILTIN_SHORTCUT_ACTIONS[id];
 }
 
-/** Builtins that start hidden until the user turns them on: the Usage summary is opt-in. */
-const HIDDEN_BY_DEFAULT: ReadonlySet<BuiltinSidebarItemId> = new Set(["usage"]);
-
-function builtinVisibleByDefault(id: BuiltinSidebarItemId): boolean {
-  return !HIDDEN_BY_DEFAULT.has(id);
+function builtinVisibleByDefault(_id: BuiltinSidebarItemId): boolean {
+  return true;
 }
 
 export function pluginSidebarNavKey(

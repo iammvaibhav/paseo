@@ -5,6 +5,7 @@ import { describe, expect, test, vi } from "vitest";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import {
   asAgentStorage,
+  createAgentMessageDeliveryStub,
   createProviderSnapshotManagerStub,
 } from "../../test-utils/session-stubs.js";
 import { createTestAgentClients } from "../../test-utils/fake-agent-client.js";
@@ -12,6 +13,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ServerInfoStatusPayload } from "@getpaseo/protocol/messages";
 import { AgentManager } from "../agent-manager.js";
 import { AgentStorage } from "../agent-storage.js";
+import { ForegroundPromptStart } from "../agent-run-state.js";
 import type { RoutingService } from "../../routing/routing-service.js";
 import type { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
 import type { PeerManager } from "../../peers/peer-manager.js";
@@ -105,6 +107,7 @@ function createFakePeerHarness(
     fetchAgentTimeline: vi.fn(async () => peerTimelinePayload()),
     sendAgentMessage: vi.fn(async () => {
       peerTurn += 1;
+      return {};
     }),
     missionControlToolsExecute: vi.fn(async (input: { name: string }) => ({
       ok: true,
@@ -283,6 +286,8 @@ describe("fleet_list_agents roster enrichment", () => {
     const catalog = createCatalog(peerManager, {
       listAgents: () => [],
       getRegisteredProviderIds: () => [],
+      getAgentBackgroundWorkSummary: () => undefined,
+      effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
       getTimeline: () => [],
     } as unknown as AgentManager);
 
@@ -315,6 +320,8 @@ describe("fleet_list_agents roster enrichment", () => {
         listAgents: () => [],
         getAgent: (id: string) => (id === "caller" ? { id, cwd: "/work/mine" } : undefined),
         getRegisteredProviderIds: () => ["omp"],
+        getAgentBackgroundWorkSummary: () => undefined,
+        effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
         getTimeline: () => [],
         getPluginTools: () => [],
       } as unknown as AgentManager,
@@ -362,6 +369,8 @@ describe("fleet_list_agents roster enrichment", () => {
     const catalog = createCatalog(peerManager, {
       listAgents: () => [],
       getRegisteredProviderIds: () => [],
+      getAgentBackgroundWorkSummary: () => undefined,
+      effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
       getTimeline: () => [],
     } as unknown as AgentManager);
 
@@ -406,6 +415,8 @@ describe("fleet_list_agents roster enrichment", () => {
     const catalog = createCatalog(peerManager, {
       listAgents: () => [],
       getRegisteredProviderIds: () => [],
+      getAgentBackgroundWorkSummary: () => undefined,
+      effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
       getTimeline: () => [],
     } as unknown as AgentManager);
 
@@ -426,6 +437,8 @@ describe("fleet_list_agents roster enrichment", () => {
       agentManager: {
         listAgents: () => [],
         getRegisteredProviderIds: () => ["omp"],
+        getAgentBackgroundWorkSummary: () => undefined,
+        effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
         getTimeline: () => [],
       } as unknown as AgentManager,
       agentStorage: asAgentStorage({
@@ -461,6 +474,7 @@ describe("fleet_send_prompt mode", () => {
   test("an omitted mode steers for every caller, and queue or unknown modes are rejected", async () => {
     const { client, peerManager } = createFakePeerHarness();
     const catalog = createPaseoToolCatalog({
+      agentMessages: () => createAgentMessageDeliveryStub(),
       agentManager: {} as unknown as AgentManager,
       agentStorage: asAgentStorage({
         get: async () => null,
@@ -532,6 +546,30 @@ describe("fleet_send_prompt mode", () => {
     });
   });
 
+  test("a named sender rides the peer send only when the peer can label it", async () => {
+    let features: Record<string, boolean> = { promptSenders: true };
+    const { client, peerManager } = createFakePeerHarness({
+      client: { getLastServerInfoMessage: () => ({ features }) } as Partial<DaemonClient>,
+    });
+    const catalog = createCatalog(peerManager);
+    const send = () =>
+      catalog.executeTool(
+        "fleet_send_prompt",
+        { host: "macbook", agentId: SEND_AGENT_UUID, prompt: "review this" },
+        { promptSender: { kind: "client", name: "n8n-reviews" } },
+      );
+    await send();
+    expect(client.sendAgentMessage).toHaveBeenLastCalledWith(SEND_AGENT_UUID, "review this", {
+      dispatchMode: "steer",
+      sender: { kind: "client", name: "n8n-reviews" },
+    });
+    features = {};
+    await send();
+    expect(client.sendAgentMessage).toHaveBeenLastCalledWith(SEND_AGENT_UUID, "review this", {
+      dispatchMode: "steer",
+    });
+  });
+
   test.each([
     ["interrupt", "closed"],
     ["interrupt", "archived"],
@@ -549,6 +587,7 @@ describe("fleet_send_prompt mode", () => {
         logger,
       });
       const catalog = createPaseoToolCatalog({
+        agentMessages: () => createAgentMessageDeliveryStub(),
         agentManager,
         agentStorage: storage,
         providerSnapshotManager: createProviderSnapshotManagerStub()
@@ -606,6 +645,7 @@ describe("fleet_send_prompt mode", () => {
       appendTimelineItem,
     } as unknown as AgentManager;
     const catalog = createPaseoToolCatalog({
+      agentMessages: () => createAgentMessageDeliveryStub(),
       agentManager,
       agentStorage: asAgentStorage({
         get: async () => null,
@@ -649,6 +689,7 @@ describe("fleet_send_prompt mode", () => {
     } as unknown as AgentManager;
 
     const catalog = createPaseoToolCatalog({
+      agentMessages: () => createAgentMessageDeliveryStub(),
       agentManager,
       agentStorage: asAgentStorage({
         get: async () => null,
@@ -696,6 +737,7 @@ describe("fleet_send_prompt mode", () => {
     // from the mission-control approval path with an explicit classification.
     const result = await dispatchLocalPromptMode({
       agentManager,
+      agentMessages: createAgentMessageDeliveryStub(),
       agentStorage: asAgentStorage({
         get: async () => null,
         listAll: async () => [],
@@ -737,6 +779,7 @@ describe("fleet_send_prompt mode", () => {
     // the machinery classification rides an expectation that stamps that echo.
     await dispatchLocalPromptMode({
       agentManager,
+      agentMessages: createAgentMessageDeliveryStub(),
       agentStorage: asAgentStorage({
         get: async () => null,
         listAll: async () => [],
@@ -755,12 +798,16 @@ describe("fleet_send_prompt mode", () => {
     expect(appendTimelineItem).not.toHaveBeenCalled();
   });
 
-  test("steer on a busy non-omp agent interrupts (replaceRunning) and reports the fallback honestly", async () => {
+  test("steer on a busy agent that cannot steer waits for its turn instead of cancelling it", async () => {
     const tryRunOutOfBand = vi.fn(() => false);
     const replaceAgentRun = vi.fn(async function* () {});
+    const steerAgentRun = vi.fn(async () => ({ status: "accepted" as const }));
+    let busy = true;
     const agentManager = {
       getAgent: vi.fn(() => ({ provider: "codex" })),
-      hasInFlightRun: vi.fn(() => true),
+      hasInFlightRun: vi.fn(() => busy),
+      canSteer: vi.fn(() => false),
+      steerAgentRun,
       hasTimeline: vi.fn(() => false),
       waitForAgentRunStart: vi.fn(async () => undefined),
       tryRunOutOfBand,
@@ -768,6 +815,7 @@ describe("fleet_send_prompt mode", () => {
       reloadStalePluginSession: vi.fn(async () => undefined),
     } as unknown as AgentManager;
     const catalog = createPaseoToolCatalog({
+      agentMessages: () => createAgentMessageDeliveryStub(),
       agentManager,
       agentStorage: asAgentStorage({
         get: async () => null,
@@ -784,28 +832,48 @@ describe("fleet_send_prompt mode", () => {
       prompt: "follow up",
       mode: "steer",
     });
-    // No native steer path on codex: the run is replaced instead of queued —
-    // a steer's value is timely delivery, queue-until-idle can sit for tens of
-    // minutes. startAgentRun still probes out-of-band with the plain prompt
-    // (declined), then replaces.
-    expect(tryRunOutOfBand).not.toHaveBeenCalledWith(
-      SEND_AGENT_UUID,
-      "/steer follow up",
-      undefined,
-    );
-    // The steer fallback is a machinery dispatch (Commander/Verifier): the
-    // superseded run keeps the failure treatment, never a user interruption.
-    expect(replaceAgentRun).toHaveBeenCalledWith(SEND_AGENT_UUID, "follow up", {
-      replaceOrigin: "machinery",
-    });
-    // The caller is told the truth: this was a steer request delivered as an
-    // interrupt fallback, not a native steer.
+    busy = false;
+    expect(steerAgentRun).not.toHaveBeenCalled();
+    expect(replaceAgentRun).not.toHaveBeenCalled();
+    // The caller learns the prompt waits for the running turn; no turn of its own yet.
     expect(result.structuredContent).toEqual({
       success: true,
-      deliveryMode: "steer-interrupt",
+      deliveryMode: "steer-queued",
       runStarted: false,
       turnId: null,
+      waitsForTurnId: null,
     });
+  });
+
+  test("steer on a busy non-omp agent that can steer joins its turn through the provider", async () => {
+    const replaceAgentRun = vi.fn(async function* () {});
+    const steerAgentRun = vi.fn(async () => ({ status: "accepted" as const }));
+    const agentManager = {
+      getAgent: vi.fn(() => ({ provider: "claude" })),
+      hasInFlightRun: vi.fn(() => true),
+      canSteer: vi.fn(() => true),
+      steerAgentRun,
+      hasTimeline: vi.fn(() => false),
+      waitForAgentRunStart: vi.fn(async () => undefined),
+      tryRunOutOfBand: vi.fn(() => false),
+      replaceAgentRun,
+      reloadStalePluginSession: vi.fn(async () => undefined),
+    } as unknown as AgentManager;
+    const outcome = await dispatchLocalPromptMode({
+      agentManager,
+      agentMessages: createAgentMessageDeliveryStub(),
+      agentStorage: asAgentStorage({
+        get: async () => null,
+        listAll: async () => [],
+      }) as unknown as AgentStorage,
+      agentId: "agent-1",
+      prompt: "also check the tests",
+      mode: "steer",
+      logger: createTestLogger(),
+    });
+    expect(outcome).toBe("steer");
+    expect(steerAgentRun).toHaveBeenCalledWith("agent-1", "also check the tests", undefined);
+    expect(replaceAgentRun).not.toHaveBeenCalled();
   });
 
   test("steer with native images live-steers a structured OMP /steer prompt", async () => {
@@ -823,6 +891,7 @@ describe("fleet_send_prompt mode", () => {
 
     const result = await dispatchLocalPromptMode({
       agentManager,
+      agentMessages: createAgentMessageDeliveryStub(),
       agentStorage: asAgentStorage({
         get: async () => null,
         listAll: async () => [],
@@ -955,6 +1024,7 @@ describe("fleet_send_prompt mode", () => {
       reloadStalePluginSession: vi.fn(async () => undefined),
     } as unknown as AgentManager;
     const catalog = createPaseoToolCatalog({
+      agentMessages: () => createAgentMessageDeliveryStub(),
       agentManager,
       agentStorage: asAgentStorage({
         get: async () => null,
@@ -998,7 +1068,8 @@ describe("fleet_send_prompt mode", () => {
           path: notesPath,
         },
       ],
-      { replaceOrigin: "machinery" },
+      { replaceOrigin: "machinery", turnOrigin: "prompt" },
+      expect.any(ForegroundPromptStart),
     );
     expect(result.structuredContent).toMatchObject({ success: true, deliveryMode: "steer" });
   });
@@ -1184,6 +1255,8 @@ describe("fleet_list_agents roster fields (spec 03)", () => {
       agentManager: {
         listAgents: () => [],
         getRegisteredProviderIds: () => ["omp"],
+        getAgentBackgroundWorkSummary: () => undefined,
+        effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
         getTimeline: () => [],
       } as unknown as AgentManager,
       agentStorage: asAgentStorage({
@@ -1259,6 +1332,8 @@ describe("fleet_list_agents roster fields (spec 03)", () => {
     const catalog = createCatalog(peerManager, {
       listAgents: () => [],
       getRegisteredProviderIds: () => [],
+      getAgentBackgroundWorkSummary: () => undefined,
+      effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
       getTimeline: () => [],
     } as unknown as AgentManager);
 
@@ -1299,6 +1374,8 @@ describe("fleet_list_agents roster fields (spec 03)", () => {
     const catalog = createCatalog(peerManager, {
       listAgents: () => [],
       getRegisteredProviderIds: () => [],
+      getAgentBackgroundWorkSummary: () => undefined,
+      effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
       getTimeline: () => [],
     } as unknown as AgentManager);
 
@@ -1359,6 +1436,8 @@ describe("fleet_list_agents roster fields (spec 03)", () => {
     const catalog = createCatalog(peerManager, {
       listAgents: () => [],
       getRegisteredProviderIds: () => [],
+      getAgentBackgroundWorkSummary: () => undefined,
+      effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
       getTimeline: () => [],
     } as unknown as AgentManager);
 
@@ -1465,6 +1544,8 @@ describe("fleet_list_agents roster fields (spec 03)", () => {
       agentManager: {
         listAgents: () => [],
         getRegisteredProviderIds: () => ["omp"],
+        getAgentBackgroundWorkSummary: () => undefined,
+        effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
         getTimeline: () => [],
       } as unknown as AgentManager,
       agentStorage: asAgentStorage({
@@ -1610,6 +1691,8 @@ describe("fleet_send_prompt agentId contract (spec 03)", () => {
           },
         ],
         getRegisteredProviderIds: () => [],
+        getAgentBackgroundWorkSummary: () => undefined,
+        effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
       } as unknown as AgentManager,
       agentStorage: asAgentStorage({
         get: async () => null,
@@ -1667,6 +1750,8 @@ describe("list_agents stored roster (Mission Control caller)", () => {
     const agentManager = {
       listAgents: () => [],
       getRegisteredProviderIds: () => ["claude", "omp"],
+      getAgentBackgroundWorkSummary: () => undefined,
+      effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
       getAgent: () => null,
       getTimeline: () => {
         throw new Error("no timeline in unit test");

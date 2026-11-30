@@ -21,13 +21,10 @@ import {
 import {
   leaveSettings,
   openSidebarNavSettings,
-  seedSidebarFooterPreferences,
   setFooterItemVisible,
 } from "../support/helpers/sidebar-nav-settings";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
-import { installUsageReportsFixture } from "../support/helpers/usage-reports";
-import { claudeAndCodexReports } from "../support/helpers/usage-sidebar-item";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 
 const APP_SETTINGS_KEY = "@paseo:app-settings";
@@ -273,9 +270,6 @@ test.describe("Plugin sidebar items", () => {
     page,
   }) => {
     test.setTimeout(180_000);
-    // The Usage item shows only with summary data, once it is turned on.
-    await installUsageReportsFixture(page, { lists: [() => claudeAndCodexReports()] });
-    await seedSidebarFooterPreferences(page, [{ key: "usage", visible: true }]);
     await page.setViewportSize(WIDE);
     await gotoWorkspace(page, workspaceId);
     const row = headerRow(page, SHOWCASE_PLUGIN_ID, "deploys");
@@ -314,7 +308,6 @@ test.describe("Plugin sidebar items", () => {
     await test.step("the footer row renders as a row above the bottom line", async () => {
       await expect(sync).toHaveAccessibleName("Sync");
       await expectFooterRow(page, sync);
-      await expect(visibleTestId(page, "sidebar-usage")).toBeVisible();
       await qaScreenshot(page, "phase5-desktop-footer", sidebarFooter(page));
     });
 
@@ -370,6 +363,25 @@ test.describe("Plugin sidebar items", () => {
     await expect(screenTitle(page)).toHaveText("Workspaces");
     await expect(page.getByText(`Workspace ${workspaceId}`, { exact: true })).toBeVisible();
     await expect(page.getByText("Plugin failed", { exact: false })).toHaveCount(0);
+  });
+
+  test("a plugin screen keeps the sidebar toggle before its title", async ({ page }) => {
+    await page.setViewportSize(WIDE);
+    await gotoWorkspace(page, workspaceId);
+    await expect(headerRow(page, SHOWCASE_PLUGIN_ID, "deploys")).toBeVisible({ timeout: 30_000 });
+    await runCommand(page, "Open plugin workspaces");
+    await expect(screenTitle(page)).toHaveText("Workspaces");
+    await page.keyboard.press("ControlOrMeta+b");
+    await expect(page.getByTestId("sidebar-global-new-workspace")).not.toBeVisible();
+
+    await expect(visibleTestId(page, "menu-button")).toBeVisible();
+    const toggle = await boxOf(visibleTestId(page, "menu-button"));
+    const title = await boxOf(screenTitle(page));
+    expect(toggle.x + toggle.width).toBeLessThanOrEqual(title.x);
+    await qaScreenshot(page, "plugin-screen-sidebar-collapsed");
+
+    await visibleTestId(page, "menu-button").click();
+    await expect(page.getByTestId("sidebar-global-new-workspace")).toBeVisible();
   });
 
   test("a header row's shortcut hint presses the row", async ({ page }) => {

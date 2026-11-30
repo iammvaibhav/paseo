@@ -2,9 +2,7 @@ import { useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { AdaptiveModalSheet, SheetHeaderSubtitle } from "@/components/adaptive-modal-sheet";
-import { builtinSidebarNavLabelKey } from "@/sidebar-nav/model";
 import { useHostUsageWithControls } from "./controls";
-import { useUsageDisplay } from "./display";
 import { getHostPickerLabel } from "@/components/hosts/host-picker";
 import { hasHostChoice, useUsageHostSelection } from "./hosts";
 import type { UsageHost } from "./model";
@@ -18,7 +16,7 @@ interface UsageModalProps {
 
 /**
  * Usage over the current screen: a dialog on wide layouts, a bottom sheet on compact ones. It
- * shows the usage host's reports with pins, and Refresh all and Settings in its title row. With more
+ * shows the usage host's reports, and Refresh all and Settings in its title row. With more
  * than one host, the host shown is the title's subtitle, and Settings is where it is picked.
  */
 export function UsageModal(props: UsageModalProps) {
@@ -50,8 +48,7 @@ function HostUsageModal({
     () => ({ hosts, serverId, onSelect: onSelectHost }),
     [hosts, onSelectHost, serverId],
   );
-  const { view, refresh, controls } = useHostUsageWithControls(hostSelection);
-  const { display } = useUsageDisplay(view.kind === "ready" ? view.reports : []);
+  const { view, display, refresh, controls, openOptions } = useHostUsageWithControls(hostSelection);
   const hostLabel = hasHostChoice(hostSelection)
     ? getHostPickerLabel(hostSelection.hosts, hostSelection.serverId)
     : undefined;
@@ -61,7 +58,13 @@ function HostUsageModal({
         host's cards. The frame is not keyed: remounting it would dismiss a compact sheet, and Usage
         with it. */}
       <View key={serverId} testID={`usage-host-${serverId}`}>
-        <UsageBody serverId={serverId} view={view} display={display} onRefresh={refresh} />
+        <UsageBody
+          serverId={serverId}
+          view={view}
+          display={display}
+          onRefresh={refresh}
+          onOpenSources={openOptions}
+        />
       </View>
     </UsageModalFrame>
   );
@@ -76,7 +79,7 @@ function UsageModalFrame({
   children,
 }: UsageModalProps & { actions?: ReactNode; subtitle?: string; children: ReactNode }) {
   const { t } = useTranslation();
-  const title = t(builtinSidebarNavLabelKey("usage"));
+  const title = t("sidebar.footer.usage");
   const header = useMemo(
     () => ({
       title,

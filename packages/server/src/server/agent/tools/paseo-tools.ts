@@ -1,7 +1,15 @@
 import { randomUUID } from "node:crypto";
+import type { ChangeRequestWatches } from "../change-request-watches/index.js";
+import { changeRequestStatusSchema } from "../../../services/change-request-source.js";
 import { registerPluginTools } from "./plugin-tools.js";
 import type { FinishSubscriptions, FinishRegistration } from "../finish-subscriptions/index.js";
-import { isSystemInjectedEnvelope, type AgentMessageDelivery } from "../agent-messages/index.js";
+import {
+  envelopeMessage,
+  isSystemInjectedEnvelope,
+  promptSourceFromSender,
+  type AgentMessageDelivery,
+  type AgentPromptSource,
+} from "../agent-messages/index.js";
 import {
   createHostResolver,
   HostOperationRejectedError,
@@ -23,13 +31,22 @@ import type { Logger } from "pino";
 import type {
   AgentMode,
   AgentPromptInput,
+  AgentRunOptions,
   AgentProvider,
   AgentSessionConfig,
   AgentTimelineItem,
   AgentTimelineUserMessageClassification,
 } from "../agent-sdk-types.js";
 import type { AgentManager, ManagedAgent } from "../agent-manager.js";
-import { ActiveTurnBehaviorSchema, AgentProfileSchema } from "@getpaseo/protocol/messages";
+import {
+  ActiveTurnBehaviorSchema,
+  AgentActiveTurnBehaviorSchema,
+  AgentProfileSchema,
+  PersistentNotifyEntrySchema,
+  type PersistentNotifyEntry,
+  type PromptSender,
+  type TurnOrigin,
+} from "@getpaseo/protocol/messages";
 import { slugify } from "@getpaseo/protocol/branch-slug";
 import type { DaemonConfigStore } from "../../daemon-config-store.js";
 import { featuresFromControls } from "@getpaseo/protocol/option-controls";
@@ -101,10 +118,14 @@ import {
 import {
   type PromptDispatchDisposition,
   sendPromptToAgent,
-  startAgentRun,
+  sendWhenIdle,
   waitForAgentRunStartWithTimeout,
 } from "../agent-prompt.js";
-import { buildAgentPrompt, renderPromptAttachmentAsText } from "../prompt-attachments.js";
+import {
+  buildAgentPrompt,
+  renderPromptAttachmentAsText,
+  storePromptImages,
+} from "../prompt-attachments.js";
 import { stripAgentNamePrefix } from "../../mission-control/spawn-title.js";
 import { respondToAgentPermission } from "../permission-response.js";
 import {
@@ -154,6 +175,11 @@ import {
 import { registerFleetControlTools } from "./fleet-control-tools.js";
 import { registerFleetUnarchiveTools } from "./fleet-unarchive-tools.js";
 import { registerFleetReminderTools } from "./fleet-reminder-tools.js";
+import { PersistentNotifyInputSchema, registerFleetNotifyTools } from "./fleet-notify-tools.js";
+import {
+  validatePersistentNotify,
+  type PersistentNotify,
+} from "../../mcp-fleet/persistent-notify.js";
 import type { AgentReminderService } from "../../reminders/agent-reminder-service.js";
 import {
   executeFleetToolOnPeer,
@@ -199,6 +225,7 @@ import { isPaseoToolEnabled } from "../paseo-tool-policy.js";
 
 export interface PaseoToolHostDependencies {
   agentMessages?: () => AgentMessageDelivery;
+  changeRequestWatches?: ChangeRequestWatches;
   finishSubscriptions?: () => FinishSubscriptions;
   hosts?: () => ToolHosts;
   agentManager: AgentManager;
@@ -213,6 +240,10 @@ export interface PaseoToolHostDependencies {
     "getSnapshot" | "listWorktrees" | "resolveRepoRoot" | "getCheckout" | "invalidateWorktrees"
   >;
   findWorkspaceIdForCwd?: ArchiveDependencies["findWorkspaceIdForCwd"];
+  worktreeManagers?: ArchiveDependencies["worktreeManagers"];
+  workspaceArchiveOperations?: ArchiveDependencies["workspaceArchiveOperations"];
+  assertWorkspaceAutomationAllowed?: ArchiveDependencies["assertWorkspaceAutomationAllowed"];
+  isCheckoutUntrusted?: ArchiveDependencies["isCheckoutUntrusted"];
   listActiveWorkspaces?: ArchiveDependencies["listActiveWorkspaces"];
   archiveWorkspaceRecord?: ArchiveDependencies["archiveWorkspaceRecord"];
   emitWorkspaceUpdatesForWorkspaceIds?: ArchiveDependencies["emitWorkspaceUpdatesForWorkspaceIds"];
@@ -228,6 +259,8 @@ export interface PaseoToolHostDependencies {
   emitStoredAgentUpdate?: (record: StoredAgentRecord) => Promise<void>;
   /** Agent "Remind me" reminders on this host (fleet_remind_agent and friends). */
   agentReminders?: AgentReminderService | null;
+  /** Persistent callback targets of this host's agents (fleet_set_agent_notify). */
+  persistentNotify?: PersistentNotify | null;
   workspaceRegistry?: Pick<WorkspaceRegistry, "get" | "listAll" | "listActive" | "upsert">;
   projectRegistry?: Pick<ProjectRegistry, "get" | "list">;
   createDirectoryWorkspace?: (
@@ -1080,6 +1113,34 @@ function resolveCatalogCallerContext(
   return callerAgentId ? (resolveCallerContext?.(callerAgentId) ?? null) : null;
 }
 
+/**
+ * What every createAgentCommand call in a catalog shares. getWorkspace makes a named
+ * workspace's directory authoritative over the caller's (defaulted) cwd, so a
+ * workspaceId-only spawn lands in that workspace.
+ */
+function buildCatalogCreateAgentDependencies(
+  options: PaseoToolHostDependencies,
+  logger: Logger,
+): CreateAgentCommandDependencies {
+  return {
+    agentManager: options.agentManager,
+    agentStorage: options.agentStorage,
+    logger,
+    paseoHome: options.paseoHome,
+    worktreesRoot: options.worktreesRoot,
+    terminalManager: options.terminalManager,
+    providerSnapshotManager: options.providerSnapshotManager,
+    createPaseoWorktree: options.createPaseoWorktree,
+    ...(options.ensureWorkspaceForCreate
+      ? { ensureWorkspaceForCreate: options.ensureWorkspaceForCreate }
+      : {}),
+    getWorkspace: async (workspaceId) => {
+      const record = await options.workspaceRegistry?.get(workspaceId);
+      return record ? { cwd: record.cwd, archivedAt: record.archivedAt } : null;
+    },
+  };
+}
+
 const CREATED_AGENT_SCHEMA = z.object({ agentId: z.string(), cwd: z.string().optional() }).loose();
 
 const ARCHIVE_PREVIEW_AGENT_SCHEMA = z
@@ -1185,26 +1246,7 @@ function createToolCatalog(
     isSameFleetHost(fleetHosts, hostA, hostB);
   const fleetIdIndex = options.fleetIdIndex ?? buildCatalogFleetIdIndex(options, hostLabel);
   const childLogger = logger.child({ module: "agent", component: "paseo-tool-catalog" });
-  // Every createAgentCommand call in this catalog shares these. getWorkspace
-  // makes a named workspace's directory authoritative over the caller's
-  // (defaulted) cwd, so a workspaceId-only spawn lands in that workspace.
-  const createAgentDependencies: CreateAgentCommandDependencies = {
-    agentManager,
-    agentStorage,
-    logger: childLogger,
-    paseoHome: options.paseoHome,
-    worktreesRoot: options.worktreesRoot,
-    terminalManager,
-    providerSnapshotManager,
-    createPaseoWorktree: options.createPaseoWorktree,
-    ...(options.ensureWorkspaceForCreate
-      ? { ensureWorkspaceForCreate: options.ensureWorkspaceForCreate }
-      : {}),
-    getWorkspace: async (workspaceId) => {
-      const record = await options.workspaceRegistry?.get(workspaceId);
-      return record ? { cwd: record.cwd, archivedAt: record.archivedAt } : null;
-    },
-  };
+  const createAgentDependencies = buildCatalogCreateAgentDependencies(options, childLogger);
   const callerContext = resolveCatalogCallerContext(callerAgentId, resolveCallerContext);
 
   // Remote MCP clients (/mcp/fleet) act for a bot, not for an agent in this
@@ -2042,9 +2084,6 @@ function createToolCatalog(
     .object(legacyTopLevelCreateAgentInputSchema)
     .strict();
   const commonSendAgentPromptInputSchema = {
-    activeTurnBehavior: ActiveTurnBehaviorSchema.optional().describe(
-      'Agent callers: "steer" (default) waits until the current turn ends; "interrupt" replaces it. Other callers: "steer" (default) joins the turn, falling back to interrupt when unavailable; "interrupt" replaces it. Overrides `mode`.',
-    ),
     agentId: z.string(),
     prompt: z.string(),
     mode: z
@@ -2060,6 +2099,9 @@ function createToolCatalog(
   };
   const agentToAgentSendAgentPromptInputSchema = {
     ...commonSendAgentPromptInputSchema,
+    activeTurnBehavior: AgentActiveTurnBehaviorSchema.optional().describe(
+      'Leave this out unless the message cannot wait. Default "queue": the message waits until the agent\'s running turn ends. "steer": the message joins the running turn; an agent that cannot steer right now gets it when the turn ends instead. "interrupt": the running turn stops and a new turn starts with the message. A steer or interrupt carries the messages you queued before it, in order.',
+    ),
     notifyOnFinish: z
       .boolean()
       .optional()
@@ -2070,6 +2112,9 @@ function createToolCatalog(
   };
   const topLevelSendAgentPromptInputSchema = {
     ...commonSendAgentPromptInputSchema,
+    activeTurnBehavior: ActiveTurnBehaviorSchema.optional().describe(
+      'Default "steer": the prompt joins the running turn; a provider that cannot steer interrupts the turn instead. "interrupt": the running turn stops and a new turn starts with the prompt.',
+    ),
     notifyOnFinish: z
       .boolean()
       .optional()
@@ -2765,18 +2810,16 @@ function createToolCatalog(
     {
       title: "Send agent prompt",
       description:
-        "Send a task to a running agent. Always use the default mode steer: it does not cancel the " +
-        "running turn. Pass interrupt only when the user explicitly asked to cancel the running turn. " +
-        "Agent callers receive an immediate queued receipt; delivery follows after two quiet seconds " +
-        "per recipient and waits for the current turn to end unless interrupt is requested. " +
-        "Completion reports include the target’s last response by default. Paseo supplies caller " +
-        "identity.",
+        scope === "agent"
+          ? "Send a message to another agent. The response returns at once. Its guidance says whether the message waits for the running turn to end, joins it, or interrupts it, and how to deliver a waiting message now. Leave activeTurnBehavior out unless the message cannot wait. The recipient reads your messages in the order you sent them. A steer the recipient has not read is lost if its turn stops or is interrupted, along with the messages it carried. Completion reports include the target’s last response by default. Paseo supplies caller identity."
+          : "Send a prompt to an agent. By default the prompt joins a running turn and does not cancel it. Pass interrupt only when the user explicitly asked to cancel the running turn.",
       inputSchema: sendAgentPromptInputSchema,
       outputSchema: {
         success: z.boolean(),
         disposition: z.enum(["turn_started", "out_of_band", "steered"]).optional(),
         deliveryStatus: z.literal("queued").optional(),
         messageId: z.string().optional(),
+        activeTurnBehavior: AgentActiveTurnBehaviorSchema.optional(),
         status: AgentStatusEnum,
         guidance: z.string().optional(),
       },
@@ -2784,15 +2827,21 @@ function createToolCatalog(
     async ({
       agentId,
       prompt,
-      mode = "steer",
+      mode,
       sessionMode,
       agentMode,
       notifyOnFinish = Boolean(callerAgentId),
       activeTurnBehavior,
     }) => {
       await assertCallerTargetExists(agentId);
-      // `mode` is this fork's name for the same choice; both default to steer for every caller.
-      const turnBehavior = activeTurnBehavior ?? mode;
+      // `mode` is this fork's older name for the choice, and it never cancels a running turn
+      // unless it is "interrupt": agent callers then wait for the turn to end (queue), other
+      // callers join it. Other callers default to steer, not to interrupt.
+      let turnBehavior = activeTurnBehavior;
+      if (turnBehavior === undefined) {
+        if (mode === "interrupt") turnBehavior = "interrupt";
+        else if (!callerAgentId) turnBehavior = "steer";
+      }
       // Agent-originated (Commander/Verifier/worker) sends that supersede a
       // busy run are machinery-originated: the superseded run keeps the
       // failure treatment, never reads as a user interruption. A steer that
@@ -2848,15 +2897,17 @@ function createToolCatalog(
             success: true,
             deliveryStatus: receipt.status,
             messageId: receipt.messageId,
+            activeTurnBehavior: receipt.activeTurnBehavior,
             status: agentManager.getAgent(agentId)?.lifecycle ?? "idle",
             guidance: notifying
-              ? `Queued for delivery after two quiet seconds and the current turn ends. ${PROMPTED_AGENT_NOTIFICATION_GUIDANCE}`
-              : "Queued for delivery after two quiet seconds and the current turn ends; provider dispatch has not occurred.",
+              ? `${receipt.guidance} ${PROMPTED_AGENT_NOTIFICATION_GUIDANCE}`
+              : receipt.guidance,
           },
         };
       }
 
       const dispatch = await sendPromptToAgent({
+        agentMessages: agentMessages(),
         agentManager,
         agentStorage,
         agentId,
@@ -3105,6 +3156,7 @@ function createToolCatalog(
         },
         agentId,
       );
+      await missionControlService?.archiveWorkspaceIfLastAgentArchived(agentId);
       return {
         content: [],
         structuredContent: ensureValidJson({ success: true }),
@@ -3516,6 +3568,67 @@ function createToolCatalog(
       };
     },
   );
+
+  if (options.changeRequestWatches) {
+    const watches = options.changeRequestWatches;
+    const inputSchema = {
+      url: z
+        .string()
+        .trim()
+        .min(1)
+        .describe("URL of a pull request or merge request on a supported forge."),
+    };
+    registerTool(
+      "subscribe_change_request",
+      {
+        title: "Watch change request",
+        description:
+          "Watch a pull request or merge request for check failures, passing checks, new comments, reviews, approvals, and closure. Returns the current state and sends future updates after your current turn.",
+        inputSchema,
+        outputSchema: {
+          url: z.string(),
+          ...changeRequestStatusSchema.shape,
+          subscribed: z.boolean(),
+          stale: z
+            .boolean()
+            .describe("The last stored status is shown because a fresh read is pending or failed."),
+        },
+      },
+      async ({ url }) => {
+        if (!callerAgentId) {
+          throw new PaseoToolInputError(
+            "subscribe_change_request requires an agent-scoped session",
+          );
+        }
+        resolveCallerAgent();
+        return {
+          content: [],
+          structuredContent: ensureValidJson(await watches.subscribe(callerAgentId, url)),
+        };
+      },
+    );
+    registerTool(
+      "unsubscribe_change_request",
+      {
+        title: "Stop watching change request",
+        description: "Stop your watch and discard its unsent updates.",
+        inputSchema,
+        outputSchema: { url: z.string(), removed: z.boolean() },
+      },
+      async ({ url }) => {
+        if (!callerAgentId) {
+          throw new PaseoToolInputError(
+            "unsubscribe_change_request requires an agent-scoped session",
+          );
+        }
+        resolveCallerAgent();
+        return {
+          content: [],
+          structuredContent: ensureValidJson(await watches.unsubscribe(callerAgentId, url)),
+        };
+      },
+    );
+  }
 
   registerTool(
     "list_providers",
@@ -4023,6 +4136,7 @@ function createToolCatalog(
         .array(FleetAttachmentInputSchema)
         .optional()
         .describe(FLEET_ATTACHMENTS_DESCRIPTION),
+      persistentNotify: PersistentNotifyInputSchema.optional(),
     })
     // COMPAT(retired-background-arg): /mcp/fleet refuses `background` with the reason in
     // RETIRED_ARGS (mcp-fleet/fleet-mcp-server.ts), so create_agent's background-agent
@@ -4092,6 +4206,64 @@ function createToolCatalog(
     }
     return peerManager.getPeerClient(resolution.peerName);
   };
+
+  /** An agent's title and the server it runs on; null when no host knows it. */
+  const describeAgentSender = async (
+    agentId: string,
+  ): Promise<{ serverId?: string; title?: string } | null> => {
+    const live = agentManager.getAgent(agentId);
+    const stored = live ? null : await agentStorage.get(agentId).catch(() => null);
+    if (live || stored) {
+      return { serverId, title: (live ? live.config.title : stored?.title)?.trim() };
+    }
+    const resolution = await fleetIdIndex.resolveFleetId(agentId).catch(() => null);
+    if (!resolution || resolution.kind === "unknown") return null;
+    let client: DaemonClient | null = null;
+    try {
+      client = resolveFleetHost(resolution.host);
+    } catch {
+      return null;
+    }
+    const fetched = await client?.fetchAgent(agentId).catch(() => null);
+    return {
+      serverId: client?.getLastServerInfoMessage()?.serverId,
+      title: fetched?.agent.title?.trim(),
+    };
+  };
+  /**
+   * Who a fleet prompt is from: the sender a /mcp/fleet call named, else the calling agent.
+   * An agent sender gets its title and host here, so the receiving host can label it even
+   * when it does not run that agent. Lookups that fail leave the id alone.
+   */
+  const resolvePromptSender = async (
+    named: PromptSender | undefined,
+  ): Promise<PromptSender | undefined> => {
+    // An agent's own catalog speaks for that agent; a remote MCP client names its sender itself.
+    const caller = callerAgentId && !isMcpClient ? callerAgentId : undefined;
+    const sender: PromptSender | undefined =
+      named ?? (caller ? { kind: "agent", agentId: caller } : undefined);
+    if (sender?.kind !== "agent" || sender.title) return sender;
+    const described = await describeAgentSender(sender.agentId);
+    return {
+      ...sender,
+      ...(described?.serverId ? { serverId: described.serverId } : {}),
+      ...(described?.title ? { title: described.title } : {}),
+    };
+  };
+  /** The turn origin for a peer send; a host without persistentNotify derives its own. */
+  const peerTurnOrigin = (
+    client: DaemonClient,
+    turnOrigin: TurnOrigin | undefined,
+  ): { turnOrigin?: TurnOrigin } =>
+    turnOrigin && client.getLastServerInfoMessage()?.features?.persistentNotify === true
+      ? { turnOrigin }
+      : {};
+  /** The sender field for a peer send or create; a host without promptSenders gets none. */
+  const peerPromptSender = (
+    client: DaemonClient,
+    sender: PromptSender | undefined,
+  ): { sender?: PromptSender } =>
+    sender && client.getLastServerInfoMessage()?.features?.promptSenders === true ? { sender } : {};
 
   /** Every host this daemon knows, with its names, for errors that teach the fix. */
   const knownFleetHostsText = (): string => describeFleetHosts(fleetHosts.directory());
@@ -4767,9 +4939,12 @@ function createToolCatalog(
         // dryRun: the placement that would be used; nothing is created.
         dryRun: z.boolean().optional(),
         plan: z.record(z.string(), z.unknown()).nullable().optional(),
+        persistentNotify: z.array(PersistentNotifyEntrySchema).optional(),
+        // The agent was created but its persistent callbacks were not kept.
+        persistentNotifyError: z.string().optional(),
       },
     },
-    async (inputArgs) => {
+    async (inputArgs, context) => {
       // Before placement: routing would otherwise send the pasted file to its judge.
       assertFleetPromptText(inputArgs.initialPrompt, "initialPrompt");
       // A path names a directory on one host. Without host, placement picks
@@ -4787,7 +4962,8 @@ function createToolCatalog(
         const target = fleetHosts.resolve(inputArgs.host);
         if (!target.ok) throw new PaseoToolInputError(target.error);
       }
-      const { dryRun, ...requested } = inputArgs;
+      const { dryRun, persistentNotify: rawPersistentNotify, ...requested } = inputArgs;
+      const persistentNotify = rawPersistentNotify as PersistentNotifyEntry[] | undefined;
       const { args: rawArgs, plan: placementPlan } = await fillPlacement(
         options.routingService ?? null,
         requested,
@@ -4808,11 +4984,7 @@ function createToolCatalog(
       // upload store, fileIds become descriptors, and fileId images become
       // inline images, so every path below (local create, peer create)
       // carries files the target host can use.
-      const attachments = await resolveFleetAttachments(
-        rawArgs.attachments,
-        options.paseoHome,
-        options.chunkedUploads,
-      );
+      const attachments = await resolveFleetAttachments(rawArgs.attachments, options.paseoHome);
       const resolvedImages = await resolveFleetPromptImages(
         rawArgs.images,
         attachments,
@@ -4882,9 +5054,27 @@ function createToolCatalog(
         workspaceId,
         workspaceRegistry: options.workspaceRegistry ?? null,
       });
+      // Refused before anything is created: an agent without the callbacks it was asked for is a silent gap.
+      if (persistentNotify?.length) {
+        const invalid = validatePersistentNotify(
+          "",
+          persistentNotify,
+          (name) => options.persistentNotify?.isConfigured(name) ?? true,
+        );
+        if (invalid) throw new PaseoToolInputError(invalid);
+        if (
+          !isFleetLocalTarget(host) &&
+          resolveFleetHost(host)?.getLastServerInfoMessage()?.features?.persistentNotify !== true
+        ) {
+          throw new PaseoToolInputError(
+            `Host "${host}" cannot keep persistent callbacks; update Paseo there or drop persistentNotify.`,
+          );
+        }
+      }
       // A fleet agent on this host: run the spawn plan (placement, worktree,
       // settings) as a top-level agent for every caller. create_agent is the
       // tool for an agent's own subagents.
+      const sender = await resolvePromptSender(context.promptSender);
       const createLocally = async (): Promise<PaseoToolResult> => {
         const spawnPlan = buildMcpSpawnPlan({
           serverId: serverId ?? "",
@@ -4920,6 +5110,7 @@ function createToolCatalog(
           agentMode: plan.agentMode,
           ...(plan.worktree ? { worktree: plan.worktree } : {}),
           ...(plan.isolation ? { isolation: plan.isolation } : {}),
+          ...(sender ? { source: promptSourceFromSender(sender) } : {}),
           notifyOnFinish: false,
         });
         const turn = plan.initialPrompt
@@ -4966,8 +5157,30 @@ function createToolCatalog(
           structuredContent: ensureValidJson({ ...createdAgent.data, ...ticketResult }),
         };
       };
+      // The agent's persistent callbacks, kept on its own host, covering the turn the create started.
+      const withPersistentNotify = async (created: PaseoToolResult): Promise<PaseoToolResult> => {
+        const createdAgent = CREATED_AGENT_SCHEMA.safeParse(created.structuredContent);
+        if (!persistentNotify || created.isError || !createdAgent.success) return created;
+        const turnId = (created.structuredContent as { turnId?: unknown }).turnId;
+        const kept = await toCatalog().executeTool("fleet_set_agent_notify", {
+          agentId: createdAgent.data.agentId,
+          host,
+          persistentNotify,
+          ...(typeof turnId === "string" ? { turnId } : {}),
+        });
+        const outcome = kept.structuredContent as { ok?: boolean; error?: string } | undefined;
+        return {
+          ...created,
+          structuredContent: ensureValidJson({
+            ...(created.structuredContent as Record<string, unknown>),
+            ...(outcome?.ok
+              ? { persistentNotify }
+              : { persistentNotifyError: outcome?.error ?? "fleet_set_agent_notify failed" }),
+          }),
+        };
+      };
       if (isFleetLocalTarget(host)) {
-        return withTicket(await createLocally());
+        return withPersistentNotify(await withTicket(await createLocally()));
       }
       // Peer create path: the peer create RPC is the SESSION create path —
       // `provider` must be a plain provider id with `model` passed separately
@@ -4983,7 +5196,10 @@ function createToolCatalog(
         if (settings?.agentMode) {
           assertPeerSupportsAgentModes(client, host);
         }
-        const payload = buildPeerCreateAgentPayload(args);
+        const payload = {
+          ...buildPeerCreateAgentPayload(args),
+          ...peerPromptSender(client, sender),
+        };
         const peerAttachments = await forwardUploadedFilesToPeer(attachments, client);
         if (peerAttachments) payload.attachments = peerAttachments;
         // A directory create without a workspace gets its own: the peer's
@@ -5020,7 +5236,7 @@ function createToolCatalog(
         });
         return { content: [], structuredContent };
       };
-      return withTicket(await createAgentOnPeerHost());
+      return withPersistentNotify(await withTicket(await createAgentOnPeerHost()));
     },
   );
 
@@ -5112,9 +5328,10 @@ function createToolCatalog(
         "Send a task to an agent across the fleet. agentId is fleet-wide; host is optional and resolved " +
         "automatically via the fleet index. Returns immediately in every mode; it never waits for a busy " +
         'agent. Always use the default mode "steer": it wakes a closed or archived agent and runs the ' +
-        "prompt, and on a busy agent it joins the live turn without cancelling it (OMP live-steer; a busy " +
-        'non-OMP agent is interrupted so the message lands promptly). Pass "interrupt" only when the user ' +
-        "explicitly asked to cancel the running turn and replace it.",
+        "prompt, and on a busy agent it joins the live turn without cancelling it. An agent that cannot " +
+        'steer right now (deliveryMode "steer-queued") gets the prompt once its running turn ends; a ' +
+        'steer never cancels a turn. Pass "interrupt" only when the user explicitly asked to cancel the ' +
+        "running turn and replace it.",
       inputSchema: {
         agentId: z
           .string()
@@ -5129,6 +5346,13 @@ function createToolCatalog(
               'cancelling. "interrupt": only when the user explicitly asked to cancel the running turn.',
           ),
         agentMode: PromptAgentModeInputSchema,
+        turnOrigin: z
+          .enum(["prompt", "reminder"])
+          .optional()
+          .describe(
+            'What the turn this prompt starts counts as for persistent callbacks filtered by turns: "reminder" ' +
+              "when the prompt follows a paseo.agent.reminder. Default prompt.",
+          ),
         images: z
           .array(FleetImageInputSchema)
           .optional()
@@ -5145,13 +5369,16 @@ function createToolCatalog(
       },
       outputSchema: {
         success: z.boolean(),
-        deliveryMode: z.enum(["steer", "interrupt", "steer-interrupt"]),
+        deliveryMode: z.enum(["steer", "interrupt", "steer-queued"]),
         // The agent was idle and its new run was seen starting before this
         // returned, so a fleet_wait_agent after it waits on the new run.
         runStarted: z.boolean().optional(),
         // The turn this prompt runs in (a live steer joins the current turn);
         // pass it to fleet_wait_agent/fleet_wait_agents to bind the wait.
+        // Null for "steer-queued": the turn starts after waitsForTurnId ends.
         turnId: z.string().nullable().optional(),
+        // "steer-queued": the running turn the prompt waits for.
+        waitsForTurnId: z.string().nullable().optional(),
         // Approval-flow outcome (spec 03): the proposal id when a send is
         // pending (or deduplicated onto an existing one) and guidance.
         // Additive.
@@ -5160,15 +5387,19 @@ function createToolCatalog(
         guidance: z.string().optional(),
       },
     },
-    async ({
-      host,
-      agentId,
-      prompt,
-      mode,
-      images: imageInputs,
-      attachments: attachmentInputs,
-      agentMode,
-    }) => {
+    async (
+      {
+        host,
+        agentId,
+        prompt,
+        mode,
+        images: imageInputs,
+        attachments: attachmentInputs,
+        agentMode,
+        turnOrigin,
+      },
+      context,
+    ) => {
       // Fail fast (spec 03): agentId is the UUID agent id family — a title or
       // an mcp_ proposal id is never an agent. Reject at call time with
       // guidance so the model self-corrects in one step.
@@ -5204,11 +5435,7 @@ function createToolCatalog(
       // fileIds become store descriptors, and a file that is not here fails
       // the send. Image uploads also ride as native images so the model and
       // the user row see them.
-      const attachments = await resolveFleetAttachments(
-        attachmentInputs,
-        options.paseoHome,
-        options.chunkedUploads,
-      );
+      const attachments = await resolveFleetAttachments(attachmentInputs, options.paseoHome);
       const images = await resolveFleetPromptImages(imageInputs, attachments, options.paseoHome);
       const requirePeerClient = (peerHost: string): DaemonClient => {
         const client = resolveFleetHost(peerHost);
@@ -5218,6 +5445,7 @@ function createToolCatalog(
         return client;
       };
       const effectiveMode = mode ?? "steer";
+      const sender = await resolvePromptSender(context.promptSender);
       // Local dispatch: a Commander/Verifier dispatch superseding a busy
       // worker's run is machinery-originated — the superseded run must keep
       // the failure treatment, never read as a user interruption.
@@ -5232,15 +5460,19 @@ function createToolCatalog(
           deliveredAs = await dispatchLocalPromptMode({
             agentManager,
             agentStorage,
+            agentMessages: agentMessages(),
             agentId,
             prompt,
             mode: effectiveMode,
-            attachments,
+            // A peer stores inline images itself when the send arrives there.
+            attachments: await storePromptImages(options.paseoHome, images, attachments),
             images,
             replaceOrigin: "machinery",
             recordStopOrigin: (stopAgentId, origin) =>
               missionControlService?.recordStopOrigin(stopAgentId, origin),
             ...(agentMode ? { agentMode } : {}),
+            ...(sender ? { source: promptSourceFromSender(sender) } : {}),
+            turnOrigin: turnOrigin as TurnOrigin | undefined,
             logger: childLogger,
           });
         } catch (error) {
@@ -5248,6 +5480,18 @@ function createToolCatalog(
             throw new Error(await buildUnknownAgentError(agentId), { cause: error });
           }
           throw error;
+        }
+        if (deliveredAs === "steer-queued") {
+          return {
+            content: [],
+            structuredContent: ensureValidJson({
+              success: true,
+              deliveryMode: deliveredAs,
+              runStarted: false,
+              turnId: null,
+              waitsForTurnId: before?.active ?? null,
+            }),
+          };
         }
         const turn = await resolvePromptedTurn({
           agentManager,
@@ -5277,18 +5521,33 @@ function createToolCatalog(
       if (agentMode) {
         await selectAgentModeOnPeer(client, targetHost, agentId, agentMode);
       }
-      await client.sendAgentMessage(agentId, prompt, {
+      const receipt = await client.sendAgentMessage(agentId, prompt, {
         dispatchMode: effectiveMode,
         ...(images ? { images } : {}),
         ...(peerAttachments ? { attachments: peerAttachments } : {}),
+        ...peerPromptSender(client, sender),
+        ...peerTurnOrigin(client, turnOrigin as TurnOrigin | undefined),
       });
       const wasIdle = before?.agent.status !== "running";
+      // A steer the peer's agent could not take waits for its running turn to end.
+      if (effectiveMode === "steer" && !wasIdle && receipt.deliveryStatus === "queued") {
+        return {
+          content: [],
+          structuredContent: ensureValidJson({
+            success: true,
+            deliveryMode: "steer-queued",
+            runStarted: false,
+            turnId: null,
+            waitsForTurnId: beforeTurn?.active ?? null,
+          }),
+        };
+      }
       const turn = await resolvePromptedTurn({
         client,
         agentId,
         previousTurnId: beforeTurn?.active ?? beforeTurn?.last ?? null,
-        // A busy omp agent takes a steer into its live turn.
-        joinsCurrentTurn: effectiveMode === "steer" && !wasIdle && before?.agent.provider === "omp",
+        // A busy agent takes a steer into its live turn.
+        joinsCurrentTurn: effectiveMode === "steer" && !wasIdle,
       });
       return {
         content: [],
@@ -5338,6 +5597,7 @@ function createToolCatalog(
         .map((peer) => peer.name),
     callerAgentId,
   });
+  registerFleetNotifyTools({ ...fleetControlOptions, persistentNotify: options.persistentNotify });
 
   // The split meta tools share one output contract with fleet_meta. "scheduled"
   // is an agent's move of itself, applied when its turn ends; "applied" is any
@@ -5872,7 +6132,7 @@ function createToolCatalog(
         "projectId/host. fresh:true steers the agent to post a fresh report_status (user-invisible machinery " +
         "envelope) and waits up to 60s for it; on timeout it returns the stale data with fresh:false and a note. " +
         "Passing notify:true (only valid with fresh:true) returns immediately with requested:true and a requestId, " +
-        "without the 60s wait, and POSTs paseo.agent.status_reported to your configured webhook when the report lands " +
+        "without the 60s wait, and sends paseo.agent.status_reported to the notifyTargets you name when the report lands " +
         "(or with status no_report on 5-min timeout or turn end). The only mid-run status mechanism — fires only on " +
         "explicit request. Read-only; never approval-gated.",
       inputSchema: {
@@ -5892,13 +6152,13 @@ function createToolCatalog(
           .default(false)
           .describe(
             "When true (only valid with fresh:true), return immediately with requested:true and a requestId, " +
-              "and POST paseo.agent.status_reported to your configured webhook when the report lands (or status no_report on 5-min timeout / turn end).",
+              "and send paseo.agent.status_reported to the notifyTargets you name when the report lands (or status no_report on 5-min timeout / turn end).",
           ),
         notifyContext: z
           .string()
           .max(2000)
           .optional()
-          .describe("Free-form tag echoed back verbatim as context in the webhook payload."),
+          .describe("Free-form tag echoed back verbatim as context in the callback."),
         host: z.string().min(1).optional().describe(FLEET_HOST_HINT_DESCRIPTION),
         requestId: z
           .string()
@@ -5936,6 +6196,8 @@ function createToolCatalog(
         requested: z.boolean().optional(),
         requestId: z.string().optional(),
         note: z.string().optional(),
+        // The callback targets the agent keeps for its turns (fleet_set_agent_notify).
+        persistentNotify: z.array(PersistentNotifyEntrySchema).optional(),
       },
     },
     async ({
@@ -5977,7 +6239,12 @@ function createToolCatalog(
       if (!isFleetLocalTarget(targetHost)) {
         return fetchPeerAgentStatus(targetHost, agentId, fresh, notify, requestedRequestId);
       }
-      const record = await missionControlService.getAgentStatusRecord(agentId);
+      const persistentNotify = (await agentStorage.get(agentId).catch(() => null))
+        ?.persistentNotify;
+      const record = {
+        ...(await missionControlService.getAgentStatusRecord(agentId)),
+        ...(persistentNotify ? { persistentNotify } : {}),
+      };
       // Project attribution: resolve the workspace's project via the local
       // registry when available (absent registry → projectId stays null).
       let projectId: string | null = null;
@@ -6027,6 +6294,8 @@ function createToolCatalog(
 // with an actionable error. fleet_send_prompt never takes queue: it would block
 // the tool call until the agent goes idle.
 const FLEET_QUEUE_WAIT_TIMEOUT_MS = 10 * 60_000;
+// A steer the agent cannot take waits this long for its running turn to end.
+const QUEUED_STEER_WAIT_MS = 24 * 60 * 60_000;
 
 /**
  * How long fleet_agent_status fresh:true waits for the steered agent's
@@ -6083,13 +6352,11 @@ async function waitForAgentIdle(
 
 /**
  * Local delivery for fleet_send_prompt and Mission Control proposal modes:
- * - steer: OMP live-steer (out-of-band, non-cancelling) when the agent is busy
- *   on the omp provider; an idle agent just runs the prompt. A busy agent on a
- *   provider WITHOUT a native steer path is INTERRUPTED (replaceRunning) —
- *   a steer's value is timely delivery, and queue-until-idle can sit for tens
- *   of minutes, so the fallback cancels and replaces rather than waiting.
- *   The returned value distinguishes the fallback ("steer-interrupt") from a
- *   native steer so callers/logs stay honest about what actually happened.
+ * - steer: joins the running turn without cancelling it: OMP live-steer
+ *   (out-of-band /steer), else the provider's own steer. An agent that cannot
+ *   steer right now (a provider without it, an OMP session on a Cursor model)
+ *   gets the prompt once its running turn ends ("steer-queued"): a steer never
+ *   cancels a turn. An idle agent just runs the prompt.
  * - queue: wait for idle, then stream without replacing. Machinery only (it
  *   blocks until idle); fleet_send_prompt never takes it.
  * - interrupt: today's replaceRunning behavior (sendPromptToAgent).
@@ -6097,10 +6364,10 @@ async function waitForAgentIdle(
  * Attachments ride along as prompt blocks (buildAgentPrompt) — descriptors
  * only, resolved by the daemon from the attachment store, never base64.
  *
- * Returns what ACTUALLY happened: "steer" (native out-of-band steer or a plain
- * run on an idle agent), "steer-interrupt" (steer requested, delivered as an
- * interrupt fallback on a busy non-OMP agent), "interrupt" (requested
- * interrupt), or "queue" (requested queue; waited for idle then ran).
+ * Returns what ACTUALLY happened: "steer" (joined the running turn, or a plain
+ * run on an idle agent), "steer-queued" (steer requested; the prompt waits for
+ * the running turn to end), "interrupt" (requested interrupt), or "queue"
+ * (requested queue; waited for idle then ran).
  */
 /**
  * The interrupt delivery path (dispatchLocalPromptMode mode "interrupt"):
@@ -6111,6 +6378,7 @@ async function waitForAgentIdle(
 async function dispatchInterrupt(params: {
   agentManager: AgentManager;
   agentStorage: AgentStorage;
+  agentMessages: Pick<AgentMessageDelivery, "sendDirect">;
   agentId: string;
   promptWithAttachments: AgentPromptInput;
   classification: AgentTimelineUserMessageClassification;
@@ -6118,17 +6386,22 @@ async function dispatchInterrupt(params: {
   recordStopOrigin?: (agentId: string, origin: "user" | "machinery") => void;
   /** Client optimistic message id; rides the run so the echoed user row carries it. */
   messageId?: string;
+  source?: AgentPromptSource;
+  runOptions?: AgentRunOptions;
   logger: Logger;
 }): Promise<"interrupt"> {
   const {
     agentManager,
     agentStorage,
+    agentMessages,
     agentId,
     promptWithAttachments,
     classification,
     replaceOrigin,
     recordStopOrigin,
     messageId,
+    source,
+    runOptions,
     logger,
   } = params;
   // Interrupt turns echo the submitted prompt as a user row naturally; stamp
@@ -6140,35 +6413,18 @@ async function dispatchInterrupt(params: {
     recordStopOrigin?.(agentId, replaceOrigin ?? "machinery");
   }
   await sendPromptToAgent({
+    agentMessages,
     agentManager,
     agentStorage,
     agentId,
     prompt: promptWithAttachments,
+    source,
+    runOptions,
     replaceOrigin,
     messageId,
     logger,
   });
   return "interrupt";
-}
-
-/**
- * Run options for a dispatched prompt: the superseding origin and the client's
- * optimistic message id, omitted entirely when neither applies so callers keep
- * the previous "no runOptions" shape.
- */
-function dispatchRunOptions(input: {
-  replaceOrigin?: "user" | "machinery";
-  messageId?: string;
-}): { runOptions: { replaceOrigin?: "user" | "machinery"; clientMessageId?: string } } | undefined {
-  if (!input.replaceOrigin && !input.messageId) {
-    return undefined;
-  }
-  return {
-    runOptions: {
-      ...(input.replaceOrigin ? { replaceOrigin: input.replaceOrigin } : {}),
-      ...(input.messageId ? { clientMessageId: input.messageId } : {}),
-    },
-  };
 }
 
 function assertPeerSupportsAgentModes(client: DaemonClient, host: string): void {
@@ -6257,6 +6513,8 @@ async function tryOmpLiveSteer(params: {
 export async function dispatchLocalPromptMode(params: {
   agentManager: AgentManager;
   agentStorage: AgentStorage;
+  /** Direct sends join whatever agent messages are already queued for the recipient. */
+  agentMessages: Pick<AgentMessageDelivery, "sendDirect">;
   agentId: string;
   prompt: string;
   mode: "steer" | "interrupt" | "queue";
@@ -6281,7 +6539,7 @@ export async function dispatchLocalPromptMode(params: {
   classification?: AgentTimelineUserMessageClassification;
   /**
    * Who supersedes the in-flight run when this dispatch replaces one
-   * (interrupt, or the steer→interrupt fallback on a busy non-OMP agent).
+   * (interrupt only).
    * Machinery dispatches pass "machinery" so the superseded run's terminal
    * failure keeps the failure treatment (see AgentRunOptions.replaceOrigin).
    */
@@ -6305,19 +6563,26 @@ export async function dispatchLocalPromptMode(params: {
    * this prompt in every mode (live steer, steer, interrupt, queue).
    */
   agentMode?: AgentModeId;
+  /** Who sent the prompt when no person typed it; the agent's chat labels it. */
+  source?: AgentPromptSource;
+  /** What the turn this prompt starts counts as; default a fleet prompt. */
+  turnOrigin?: TurnOrigin;
   logger: Logger;
-}): Promise<"steer" | "interrupt" | "queue" | "steer-interrupt"> {
+}): Promise<"steer" | "interrupt" | "queue" | "steer-queued"> {
   const {
     agentManager,
     agentStorage,
+    agentMessages,
     agentId,
     prompt,
     mode,
     attachments,
     images,
     messageId,
+    source,
     logger,
   } = params;
+  const runOptions: AgentRunOptions = { turnOrigin: params.turnOrigin ?? "prompt" };
   const classification = params.classification ?? "instruction";
   const replaceOrigin = params.replaceOrigin;
   const recordStopOrigin = params.recordStopOrigin;
@@ -6330,26 +6595,32 @@ export async function dispatchLocalPromptMode(params: {
     return dispatchInterrupt({
       agentManager,
       agentStorage,
+      agentMessages,
       agentId,
       promptWithAttachments,
       classification,
       replaceOrigin,
       recordStopOrigin,
       messageId,
+      source,
+      runOptions,
       logger,
     });
   }
   if (mode === "steer") {
-    const liveSteer = await tryOmpLiveSteer({
-      agentManager,
-      agentId,
-      prompt,
-      attachments,
-      images,
-      classification,
-      messageId,
-      onOutOfBandSteer: params.onOutOfBandSteer,
-    });
+    // A labelled prompt takes the provider's own steer below, which carries its envelope.
+    const liveSteer = source
+      ? null
+      : await tryOmpLiveSteer({
+          agentManager,
+          agentId,
+          prompt,
+          attachments,
+          images,
+          classification,
+          messageId,
+          onOutOfBandSteer: params.onOutOfBandSteer,
+        });
     if (liveSteer) {
       return liveSteer;
     }
@@ -6364,28 +6635,50 @@ export async function dispatchLocalPromptMode(params: {
         agentManager.expectPromptClassification(agentId, promptWithAttachments, "machinery");
       }
       await sendPromptToAgent({
+        agentMessages,
         agentManager,
         agentStorage,
         agentId,
         prompt: promptWithAttachments,
+        source,
+        runOptions,
         replaceOrigin,
         messageId,
         logger,
       });
       return "steer";
     }
-    // Busy on a provider without a native steer path (or a "running" record
-    // whose runtime is dead): interrupt (replace the running turn). Queueing
-    // would sit behind a possibly-stuck run for up to ten minutes; the
-    // steer's value is timely delivery, so cancel and replace. startAgentRun
-    // still probes out-of-band first (harmless — the plain prompt has no
-    // /steer prefix), then replaces the running turn.
-    recordStopOrigin?.(agentId, replaceOrigin ?? "machinery");
-    await startAgentRun(agentManager, agentId, promptWithAttachments, logger, {
-      replaceRunning: true,
-      ...dispatchRunOptions({ replaceOrigin, messageId }),
+    if (classification === "machinery" && typeof promptWithAttachments === "string") {
+      agentManager.expectPromptClassification(agentId, promptWithAttachments, "machinery");
+    }
+    // A provider with its own steer takes the prompt into the running turn.
+    if (agentManager.canSteer(agentId)) {
+      const steer = source
+        ? envelopeMessage(promptWithAttachments, source, messageId)
+        : { prompt: promptWithAttachments, messageId };
+      const steered = await agentManager
+        .steerAgentRun(
+          agentId,
+          steer.prompt,
+          steer.messageId ? { clientMessageId: steer.messageId } : undefined,
+        )
+        .catch(() => ({ status: "unavailable" as const }));
+      if (steered.status === "accepted") return "steer";
+    }
+    // A steer never cancels the running turn: the prompt goes in once it ends.
+    sendWhenIdle({
+      agentMessages,
+      agentManager,
+      agentStorage,
+      agentId,
+      prompt: promptWithAttachments,
+      source,
+      runOptions,
+      messageId,
+      logger,
+      waitForIdle: () => waitForAgentIdle(agentManager, agentId, QUEUED_STEER_WAIT_MS),
     });
-    return "steer-interrupt";
+    return "steer-queued";
   }
   const idle = await waitForAgentIdle(agentManager, agentId, FLEET_QUEUE_WAIT_TIMEOUT_MS);
   if (!idle) {
@@ -6400,10 +6693,13 @@ export async function dispatchLocalPromptMode(params: {
   // The full send path, so a closed or archived agent is restored and loaded
   // first, as steer and interrupt do; queue only differs by never replacing.
   await sendPromptToAgent({
+    agentMessages,
     agentManager,
     agentStorage,
     agentId,
     prompt: promptWithAttachments,
+    source,
+    runOptions,
     replaceRunning: false,
     messageId,
     logger,
@@ -6446,14 +6742,27 @@ function archiveWorktreeDependencies(
   if (!options.clearWorkspaceArchiving) {
     throw new Error("Workspace archiving clearer is required to archive worktrees");
   }
+  if (!options.assertWorkspaceAutomationAllowed) {
+    throw new Error("Workspace automation gate is required to archive worktrees");
+  }
+  if (!options.isCheckoutUntrusted) {
+    throw new Error("Checkout trust lookup is required to archive worktrees");
+  }
   return {
     paseoHome: options.paseoHome,
     paseoWorktreesBaseRoot: options.worktreesRoot,
+    worktreeManagers: options.worktreeManagers,
+    workspaceArchiveOperations: options.workspaceArchiveOperations,
+    assertWorkspaceAutomationAllowed: options.assertWorkspaceAutomationAllowed,
+    isCheckoutUntrusted: options.isCheckoutUntrusted,
     github: options.github,
     workspaceGitService: options.workspaceGitService,
     agentManager: context.agentManager,
     agentStorage: context.agentStorage,
     findWorkspaceIdForCwd: options.findWorkspaceIdForCwd,
+    ...(options.workspaceRegistry
+      ? { getWorkspace: (workspaceId: string) => options.workspaceRegistry!.get(workspaceId) }
+      : {}),
     listActiveWorkspaces: options.listActiveWorkspaces,
     projectRegistry: options.projectRegistry,
     archiveWorkspaceRecord: options.archiveWorkspaceRecord,

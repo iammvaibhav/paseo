@@ -180,6 +180,9 @@ export const OmpSessionStatsSchema = z
       .passthrough()
       .optional(),
     cost: z.number().optional(),
+    toolCalls: z.number().optional(),
+    // Copilot bills by request rather than by token.
+    premiumRequests: z.number().optional(),
     contextUsage: OmpContextUsageSchema.optional(),
   })
   .passthrough();
@@ -552,6 +555,8 @@ export const OmpRuntimeEventSchema = z.discriminatedUnion("type", [
       thinkingLevel: z.string().optional(),
       // The user's selector ("auto") when it differs from the level OMP runs.
       configured: z.string().optional(),
+      // Set only when OMP's auto effort picked the level for the prompt about to run.
+      resolved: z.string().optional(),
     })
     .passthrough(),
 ]);

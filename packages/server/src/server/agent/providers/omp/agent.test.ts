@@ -721,6 +721,59 @@ describe("OMP agent client and session", () => {
     expect(scheduler.waitedCount()).toBe(0);
   });
 
+  // OMP aborts the stream when a TTSR rule matches, injects the rule, and
+  // continues on its own. Settling that abort as a Stop ended the turn while
+  // the agent kept working, so a fleet finish watch posted "interrupted" and
+  // never heard about the real end.
+  const TTSR_ABORT: OmpAgentMessage = {
+    role: "assistant",
+    content: [{ type: "thinking", thinking: "running npx expo" }],
+    stopReason: "aborted",
+    errorMessage: "TTSR matched rule: use-uv-pnpm",
+  };
+
+  test("keeps the turn open across a TTSR abort and completes it when OMP's continuation ends", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    const { completion } = await omp.startPromptWithTerminalAssistantFailure(
+      "build it",
+      TTSR_ABORT,
+    );
+    await waitForImmediate();
+    expect(omp.canceledTurnCount()).toBe(0);
+
+    const runtime = omp.runtime();
+    runtime.state = { ...runtime.state, isStreaming: false };
+    runtime.emit({ type: "agent_start" });
+    runtime.beginTurn();
+    runtime.streamAssistantText("built with pnpm", "omp-assistant-2");
+    runtime.finishTurn();
+
+    await expect(completion).resolves.toMatchObject({ finalText: "built with pnpm" });
+    expect(omp.canceledTurnCount()).toBe(0);
+    expect(omp.failedTurnCount()).toBe(0);
+    expect(omp.completedTurnCount()).toBe(1);
+  });
+
+  test("settles a TTSR abort as interrupted when OMP never continues", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const { completion } = await omp.startPromptWithTerminalAssistantFailure(
+      "build it",
+      TTSR_ABORT,
+    );
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(omp.canceledTurnCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await completion;
+    expect(omp.canceledTurnCount()).toBe(1);
+    expect(omp.completedTurnCount()).toBe(0);
+  });
+
   test("fails a turn when the provider idle gate passes its deadline", async () => {
     const scheduler = new ManualIdleScheduler();
     // Long enough that the gate's first check, made right after the turn ends, cannot already
@@ -821,6 +874,44 @@ describe("OMP agent client and session", () => {
     await waitForImmediate();
     expect((await omp.requireSession().getRuntimeInfo()).thinkingOptionId).toBe("auto");
     expect(omp.eventTypes().filter((type) => type === "thinking_option_changed")).toHaveLength(2);
+  });
+
+  test("shows the effort OMP's auto effort picked, under the prompt and in the turn stats", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ thinkingOptionId: "auto" });
+    const promptStarted = omp.runtime().nextPrompt();
+    const run = omp.requireSession().run("fix the flaky test");
+    await promptStarted;
+    const runtime = omp.runtime();
+    runtime.beginTurn();
+    runtime.emit(
+      OmpRuntimeEventSchema.parse({
+        type: "thinking_level_changed",
+        thinkingLevel: "high",
+        configured: "auto",
+        resolved: "high",
+      }),
+    );
+    runtime.acceptPrompt("fix the flaky test", "user-1");
+    runtime.streamAssistantText("fixed");
+    runtime.finishTurn();
+    await run;
+
+    const timeline = omp.timeline();
+    const effortIndex = timeline.findIndex(
+      (item) => item.type === "notification" && item.message === "Effort: high (auto)",
+    );
+    const promptIndex = timeline.findIndex((item) => item.type === "user_message");
+    // OMP picks the level before it echoes the prompt; the line still lands under the prompt.
+    expect(promptIndex).toBeGreaterThanOrEqual(0);
+    expect(effortIndex).toBeGreaterThan(promptIndex);
+    const completed = omp.streamEvents().find((event) => event.type === "turn_completed");
+    expect(completed?.type === "turn_completed" ? completed.metrics : undefined).toContainEqual({
+      label: "Effort",
+      value: "high",
+    });
+    // The selector stays "auto"; only the turn records the level it ran at.
+    expect((await omp.requireSession().getRuntimeInfo()).thinkingOptionId).toBe("auto");
   });
 
   test("shows OMP's fallback model without persisting it as the selected model", async () => {

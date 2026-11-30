@@ -2,14 +2,18 @@ import { memo, useCallback, useMemo, useState } from "react";
 import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
-import { Archive, CircleAlert } from "lucide-react-native";
+import { Archive, CircleAlert, GripVertical } from "lucide-react-native";
 import { usePathname } from "expo-router";
 import { StatusRing } from "@/components/status-ring";
+import { DraggableListHandle } from "@/components/draggable-list";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
-import { isWeb } from "@/constants/platform";
+import { isNative, isWeb } from "@/constants/platform";
 import { useCompactTimeAgo } from "@/hooks/use-time-ago";
 import { useLiveDuration } from "@/hooks/use-live-duration";
+import { projectNameForWorkspace } from "@/hooks/sidebar-workspaces-view-model";
 import { rowActivityMs, rowRunningStartedMs, type LifecycleRow } from "@/mission-control/lifecycle";
+import { useHostLabel } from "@/runtime/host-runtime";
+import { useSessionStore } from "@/stores/session-store";
 import type { Theme } from "@/styles/theme";
 import { buildMissionControlRoute } from "@/utils/host-routes";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
@@ -31,6 +35,8 @@ const needsInputColorMapping = (theme: Theme) => ({
 });
 const archiveColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const ThemedArchive = withUnistyles(Archive);
+const ThemedGripVertical = withUnistyles(GripVertical);
+const gripColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 const ThemedCircleAlert = withUnistyles(CircleAlert);
 
@@ -84,17 +90,49 @@ function AgentStatusIndicator({ bucket }: { bucket: SidebarStateBucket }) {
   );
 }
 
+/**
+ * The row's second line: the agent's project and the host it runs on ("paseo · dev"), or the
+ * host alone when its workspace is not loaded and no project placement names one.
+ */
+function useAgentPlacementLabel(input: {
+  serverId: string;
+  workspaceId: string | null | undefined;
+  fallbackProjectName?: string | null;
+}): string {
+  const { serverId, workspaceId, fallbackProjectName } = input;
+  // Selects a string so a row re-renders only when its own label changes.
+  const projectName = useSessionStore((state) => {
+    if (!workspaceId) return null;
+    const workspace = state.sessions[serverId]?.workspaces.get(workspaceId);
+    return workspace ? projectNameForWorkspace(workspace) : null;
+  });
+  const hostLabel = useHostLabel(serverId);
+  const project = projectName ?? fallbackProjectName ?? null;
+  return project ? `${project} · ${hostLabel}` : hostLabel;
+}
+
 export interface SidebarAgentViewRowProps {
   row: LifecycleRow;
   /** The agent the visible surface is showing; drawn like the open workspace's row. */
   selected: boolean;
+  /** The projects-view project holding the agent's workspace; null hides "Show project". */
+  projectViewKey: string | null;
   onAgentPress?: () => void;
+  /**
+   * The row sits in the Pinned section's drag list. Its status slot becomes the drag handle: it
+   * shows a grip while hovered on web, and a short hold on it starts the drag on touch.
+   */
+  draggable?: boolean;
+  isDragging?: boolean;
 }
 
 export const SidebarAgentViewRow = memo(function SidebarAgentViewRow({
   row,
+  projectViewKey,
   selected,
   onAgentPress,
+  draggable = false,
+  isDragging = false,
 }: SidebarAgentViewRowProps) {
   const { t } = useTranslation();
   const { agent } = row;
@@ -121,6 +159,11 @@ export const SidebarAgentViewRow = memo(function SidebarAgentViewRow({
 
   const stateBucket = rowToSidebarStateBucket(row);
   const title = agent.title ?? agent.name ?? t("agentList.fallbackTitle");
+  const placementLabel = useAgentPlacementLabel({
+    serverId: agent.serverId,
+    workspaceId: agent.workspaceId,
+    fallbackProjectName: agent.projectPlacement?.projectName,
+  });
 
   const pathname = usePathname();
   const [isHovered, setIsHovered] = useState(false);
@@ -164,17 +207,35 @@ export const SidebarAgentViewRow = memo(function SidebarAgentViewRow({
   const rowStyle = useCallback(
     ({ pressed }: PressableStateCallbackType) => [
       styles.row,
-      isHovered && styles.rowHovered,
+      (isHovered || isDragging) && styles.rowHovered,
       selected && styles.rowSelected,
       pressed && styles.rowPressed,
     ],
-    [isHovered, selected],
+    [isDragging, isHovered, selected],
   );
   const accessibilityState = useMemo(() => ({ selected }), [selected]);
   const titleStyle = isHovered ? [styles.title, styles.titleHovered] : styles.title;
 
+  const statusIndicator = <AgentStatusIndicator bucket={stateBucket} />;
+  const leading = draggable ? (
+    <DraggableListHandle
+      accessibilityLabel={t("sidebar.agentView.menu.reorder", { title })}
+      testID={`sidebar-agent-view-drag-handle-${agent.serverId}-${agent.id}`}
+    >
+      {(isHovered || isDragging) && !isNative ? (
+        <View style={styles.statusSlot}>
+          <ThemedGripVertical size={14} uniProps={gripColorMapping} />
+        </View>
+      ) : (
+        statusIndicator
+      )}
+    </DraggableListHandle>
+  ) : (
+    statusIndicator
+  );
+
   return (
-    <SidebarAgentHoverCard agent={agent} title={title} disabled={contextMenuOpen}>
+    <SidebarAgentHoverCard agent={agent} title={title} disabled={contextMenuOpen || isDragging}>
       <View
         style={styles.hoverTarget}
         onPointerEnter={handlePointerEnter}
@@ -190,25 +251,40 @@ export const SidebarAgentViewRow = memo(function SidebarAgentViewRow({
             accessibilityLabel={title}
             testID={`sidebar-agent-view-row-${agent.serverId}-${agent.id}`}
           >
-            <AgentStatusIndicator bucket={stateBucket} />
-            <Text style={titleStyle} numberOfLines={1}>
-              {title}
-            </Text>
-            <AgentReminderIndicator
-              reminder={agent.reminder}
-              testID={`sidebar-agent-view-row-reminder-${agent.serverId}-${agent.id}`}
-            />
-            {timeLabel ? (
-              <Text
-                style={styles.time}
-                numberOfLines={1}
-                testID={`sidebar-agent-view-row-time-${agent.serverId}-${agent.id}`}
-              >
-                {timeLabel}
+            {leading}
+            <View style={styles.text}>
+              <Text style={titleStyle} numberOfLines={1}>
+                {title}
               </Text>
-            ) : null}
+              <Text
+                style={styles.placement}
+                numberOfLines={1}
+                testID={`sidebar-agent-view-placement-${agent.serverId}-${agent.id}`}
+              >
+                {placementLabel}
+              </Text>
+            </View>
+            <View style={styles.trailing}>
+              <AgentReminderIndicator
+                reminder={agent.reminder}
+                testID={`sidebar-agent-view-row-reminder-${agent.serverId}-${agent.id}`}
+              />
+              {timeLabel ? (
+                <Text
+                  style={styles.time}
+                  numberOfLines={1}
+                  testID={`sidebar-agent-view-row-time-${agent.serverId}-${agent.id}`}
+                >
+                  {timeLabel}
+                </Text>
+              ) : null}
+            </View>
           </ContextMenuTrigger>
-          <SidebarAgentViewRowMenu row={row} onOpen={handleOpenInWorkspace} />
+          <SidebarAgentViewRowMenu
+            row={row}
+            projectViewKey={projectViewKey}
+            onOpen={handleOpenInWorkspace}
+          />
         </ContextMenu>
       </View>
     </SidebarAgentHoverCard>
@@ -216,7 +292,9 @@ export const SidebarAgentViewRow = memo(function SidebarAgentViewRow({
 });
 
 export interface SidebarArchivedAgentRowProps {
+  serverId: string;
   agentId: string;
+  workspaceId: string | null;
   title: string;
   lastActivityAt: string | null;
   onPress: () => void;
@@ -224,15 +302,18 @@ export interface SidebarArchivedAgentRowProps {
 
 /**
  * An archived agent found by the search bar: the agent row's layout, title,
- * and time, with the archive glyph in the status slot. Archived agents have
- * no live state, so there is no hover card or row menu.
+ * second line, and time, with the archive glyph in the status slot. Archived
+ * agents have no live state, so there is no hover card or row menu.
  */
 export const SidebarArchivedAgentRow = memo(function SidebarArchivedAgentRow({
+  serverId,
   agentId,
+  workspaceId,
   title,
   lastActivityAt,
   onPress,
 }: SidebarArchivedAgentRowProps) {
+  const placementLabel = useAgentPlacementLabel({ serverId, workspaceId });
   const activityDate = useMemo(
     () => (lastActivityAt ? new Date(lastActivityAt) : null),
     [lastActivityAt],
@@ -267,21 +348,30 @@ export const SidebarArchivedAgentRow = memo(function SidebarArchivedAgentRow({
         <View style={styles.statusSlot}>
           <ThemedArchive size={STATUS_INDICATOR_ALERT_SIZE} uniProps={archiveColorMapping} />
         </View>
-        <Text style={titleStyle} numberOfLines={1}>
-          {title}
-        </Text>
-        {timeLabel ? (
-          <Text style={styles.time} numberOfLines={1}>
-            {timeLabel}
+        <View style={styles.text}>
+          <Text style={titleStyle} numberOfLines={1}>
+            {title}
           </Text>
-        ) : null}
+          <Text style={styles.placement} numberOfLines={1}>
+            {placementLabel}
+          </Text>
+        </View>
+        <View style={styles.trailing}>
+          {timeLabel ? (
+            <Text style={styles.time} numberOfLines={1}>
+              {timeLabel}
+            </Text>
+          ) : null}
+        </View>
       </Pressable>
     </View>
   );
 });
 
-// Mirrors the workspace row (`workspaceRow` in sidebar-workspace-list.tsx and the title and
-// status slot in sidebar-workspace-row-content.tsx) so both sidebar views read as one list.
+// The status slot, padding and type mirror the workspace row (`workspaceRow` in
+// sidebar-workspace-list.tsx and sidebar-workspace-row-content.tsx). Agent rows add a second line
+// (project · host), so the row aligns its children to the top: the status glyph and the time stay
+// on the title's line instead of centring between the two lines.
 const styles = StyleSheet.create((theme) => ({
   hoverTarget: {
     position: "relative",
@@ -289,7 +379,7 @@ const styles = StyleSheet.create((theme) => ({
   row: {
     minHeight: 32,
     flexDirection: "row",
-    alignItems: "center",
+    alignItems: "flex-start",
     gap: theme.spacing[2],
     paddingVertical: theme.spacing[1.5],
     paddingLeft: theme.spacing[2],
@@ -330,17 +420,32 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.foregroundExtraMuted,
     opacity: 0.3,
   },
+  text: {
+    flex: 1,
+    minWidth: 0,
+  },
   title: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
     fontWeight: "400",
     lineHeight: 20,
     opacity: 0.76,
-    flex: 1,
-    minWidth: 0,
+  },
+  placement: {
+    color: theme.colors.foregroundExtraMuted,
+    fontSize: theme.fontSize.xs,
+    lineHeight: 16,
   },
   titleHovered: {
     opacity: 1,
+  },
+  // Holds the reminder glyph and the time on the title's line.
+  trailing: {
+    height: 20,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    flexShrink: 0,
   },
   time: {
     height: 20,

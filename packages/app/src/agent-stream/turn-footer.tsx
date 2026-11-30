@@ -1,5 +1,4 @@
-import type { AgentUsage } from "@getpaseo/protocol/agent-types";
-import { collectTurnEditedFiles } from "./turn-metrics";
+import type { AgentMetric, AgentUsage } from "@getpaseo/protocol/agent-types";
 import React, { memo, useCallback, useMemo, type ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -10,7 +9,7 @@ import {
   type TurnFooterDensity,
 } from "./turn-footer-spacing";
 import type { TurnTiming } from "@/timeline/turn-time";
-import type { StreamItem } from "@/types/stream";
+import { getAssistantReply, type StreamItem } from "@/types/stream";
 import {
   collectAssistantResponseContentForStreamRenderStrategy,
   type StreamStrategy,
@@ -50,13 +49,6 @@ export type AssistantTurnForkHandler = (input: {
   target: AssistantForkTarget;
   boundary: AssistantTurnForkBoundary;
 }) => Promise<void> | void;
-export type AssistantTurnSecondOpinionHandler = (input: {
-  target: { provider: string; model: string };
-  boundary: AssistantTurnForkBoundary;
-  userMessage?: string;
-  assistantText?: string;
-  editedFiles?: string[];
-}) => Promise<void> | void;
 export type JumpToUserMessageHandler = (itemId: string) => void;
 /**
  * Fork handler for the turn that is still streaming. It deliberately takes no
@@ -81,12 +73,7 @@ export const TurnFooter = memo(function TurnFooter({
   onForkInFlightTurn,
   density = "comfortable",
   supportsTurnMetrics,
-  canSecondOpinion,
-  onSecondOpinionAssistantTurn,
-  serverId,
-  agentProvider,
   agentModel,
-  agentCwd,
   sourceContext,
 }: {
   isRunning: boolean;
@@ -99,12 +86,7 @@ export const TurnFooter = memo(function TurnFooter({
   onForkInFlightTurn?: InFlightTurnForkHandler;
   density?: TurnFooterDensity;
   supportsTurnMetrics?: boolean;
-  canSecondOpinion?: boolean;
-  onSecondOpinionAssistantTurn?: AssistantTurnSecondOpinionHandler;
-  serverId?: string;
-  agentProvider?: string;
   agentModel?: string | null;
-  agentCwd?: string | null;
   sourceContext?: AssistantTurnSourceContext;
 }) {
   // Compact grid tiles must not keep the live elapsed row or the completed
@@ -132,16 +114,12 @@ export const TurnFooter = memo(function TurnFooter({
       items={host.items}
       timing={host.timing}
       startIndex={host.startIndex}
+      turnMetrics={host.turnMetrics}
       supportsTimelineCursor={supportsTimelineCursor}
       onForkAssistantTurn={onForkAssistantTurn}
       onJumpToUserMessage={onJumpToUserMessage}
       supportsTurnMetrics={supportsTurnMetrics}
-      canSecondOpinion={canSecondOpinion}
-      onSecondOpinionAssistantTurn={onSecondOpinionAssistantTurn}
-      serverId={serverId}
-      agentProvider={agentProvider}
       agentModel={agentModel}
-      agentCwd={agentCwd}
       metrics={host.metrics}
       sourceContext={sourceContext}
     />
@@ -153,16 +131,12 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
   items,
   timing,
   startIndex,
+  turnMetrics,
   supportsTimelineCursor,
   onForkAssistantTurn,
   onJumpToUserMessage,
   supportsTurnMetrics,
-  canSecondOpinion,
-  onSecondOpinionAssistantTurn,
-  serverId,
-  agentProvider,
   agentModel,
-  agentCwd,
   metrics,
   sourceContext,
 }: {
@@ -170,16 +144,12 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
   items: StreamItem[];
   timing?: TurnTiming;
   startIndex: number;
+  turnMetrics?: AgentMetric[];
   supportsTimelineCursor: boolean;
   onForkAssistantTurn?: AssistantTurnForkHandler;
   onJumpToUserMessage?: JumpToUserMessageHandler;
   supportsTurnMetrics?: boolean;
-  canSecondOpinion?: boolean;
-  onSecondOpinionAssistantTurn?: AssistantTurnSecondOpinionHandler;
-  serverId?: string;
-  agentProvider?: string;
   agentModel?: string | null;
-  agentCwd?: string | null;
   metrics?: AgentUsage;
   sourceContext?: AssistantTurnSourceContext;
 }) {
@@ -190,16 +160,12 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
         items={items}
         timing={timing}
         startIndex={startIndex}
+        turnMetrics={turnMetrics}
         supportsTimelineCursor={supportsTimelineCursor}
         onForkAssistantTurn={onForkAssistantTurn}
         onJumpToUserMessage={onJumpToUserMessage}
         supportsTurnMetrics={supportsTurnMetrics}
-        canSecondOpinion={canSecondOpinion}
-        onSecondOpinionAssistantTurn={onSecondOpinionAssistantTurn}
-        serverId={serverId}
-        agentProvider={agentProvider}
         agentModel={agentModel}
-        agentCwd={agentCwd}
         metrics={metrics}
         sourceContext={sourceContext}
       />
@@ -265,16 +231,12 @@ function CompletedTurnFooter({
   items,
   timing,
   startIndex,
+  turnMetrics,
   supportsTimelineCursor,
   onForkAssistantTurn,
   onJumpToUserMessage,
   supportsTurnMetrics = false,
-  canSecondOpinion = false,
-  onSecondOpinionAssistantTurn,
-  serverId,
-  agentProvider,
   agentModel,
-  agentCwd,
   metrics: explicitMetrics,
   sourceContext,
 }: {
@@ -282,16 +244,12 @@ function CompletedTurnFooter({
   items: StreamItem[];
   timing?: TurnTiming;
   startIndex: number;
+  turnMetrics?: AgentMetric[];
   supportsTimelineCursor: boolean;
   onForkAssistantTurn?: AssistantTurnForkHandler;
   onJumpToUserMessage?: JumpToUserMessageHandler;
   supportsTurnMetrics?: boolean;
-  canSecondOpinion?: boolean;
-  onSecondOpinionAssistantTurn?: AssistantTurnSecondOpinionHandler;
-  serverId?: string;
-  agentProvider?: string;
   agentModel?: string | null;
-  agentCwd?: string | null;
   metrics?: AgentUsage;
   sourceContext?: AssistantTurnSourceContext;
 }) {
@@ -340,74 +298,21 @@ function CompletedTurnFooter({
     onJumpToUserMessage(precedingUserMessage.id);
   }, [onJumpToUserMessage, precedingUserMessage]);
 
-  const handleSecondOpinion = useCallback(
-    async (target: { provider: string; model: string }) => {
-      if (!boundary || !onSecondOpinionAssistantTurn) return;
-      const assistantText = getContent();
-      const userMessage = precedingUserMessage?.text;
-      const editedFiles = collectTurnEditedFiles({
-        items,
-        startIndex,
-        getNeighborIndex: strategy.getNeighborIndex,
-      });
-      await onSecondOpinionAssistantTurn({
-        target,
-        boundary,
-        userMessage,
-        assistantText,
-        editedFiles,
-      });
-    },
-    [
-      boundary,
-      onSecondOpinionAssistantTurn,
-      getContent,
-      precedingUserMessage?.text,
-      items,
-      startIndex,
-      strategy.getNeighborIndex,
-    ],
-  );
-
-  const secondOpinionProps = useMemo(
-    () =>
-      canSecondOpinion && boundary && onSecondOpinionAssistantTurn && serverId
-        ? {
-            serverId,
-            currentProvider: agentProvider,
-            currentModel: metrics?.model ?? agentModel ?? null,
-            cwd: agentCwd,
-            onSecondOpinion: handleSecondOpinion,
-          }
-        : undefined,
-    [
-      agentCwd,
-      agentModel,
-      agentProvider,
-      boundary,
-      canSecondOpinion,
-      handleSecondOpinion,
-      metrics?.model,
-      onSecondOpinionAssistantTurn,
-      serverId,
-    ],
-  );
-
   return (
     <View style={stylesheet.turnFooterSlot}>
       <AssistantTurnFooter
-        getContent={items[startIndex]?.kind === "assistant_message" ? getContent : undefined}
+        getContent={getAssistantReply(items[startIndex]) ? getContent : undefined}
         completedAt={timing?.completedAt}
         durationMs={timing?.durationMs}
-        metrics={metrics}
+        usage={metrics}
         model={agentModel}
         turnMetricsEnabled={supportsTurnMetrics}
         onFork={boundary && onForkAssistantTurn ? handleFork : undefined}
         onJumpToUserMessage={
           precedingUserMessage && onJumpToUserMessage ? handleJumpToUserMessage : undefined
         }
-        onSecondOpinion={secondOpinionProps}
         sourceContext={sourceContext}
+        metrics={turnMetrics}
       />
     </View>
   );

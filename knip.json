@@ -73,6 +73,7 @@
       "project": ["src/**/*.ts"]
     }
   },
+  "ignoreWorkspaces": ["packages/react-native-enriched-markdown"],
   "ignoreDependencies": [
     "sherpa-onnx-node",
     "@playwright/test",
@@ -81,7 +82,6 @@
     "wait-on",
     "concurrently",
     "get-port-cli",
-    "patch-package",
     "cross-env",
     "expo-module-scripts",
     "buffer",

@@ -460,7 +460,12 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     usageSession: inner.usageSession?.bind(inner),
     run: (prompt, options) => inner.run(prompt, options),
     startTurn: (prompt, options) => inner.startTurn(prompt, options),
-    steerActiveTurn: inner.steerActiveTurn?.bind(inner),
+    get steerActiveTurn() {
+      return inner.steerActiveTurn?.bind(inner);
+    },
+    get canSteerNow() {
+      return inner.canSteerNow?.bind(inner);
+    },
     subscribe: (callback) => inner.subscribe((event) => callback(mapStreamEvent(provider, event))),
     async *streamHistory() {
       for await (const event of inner.streamHistory()) {
@@ -624,9 +629,11 @@ function wrapClientProvider(
     unarchiveNativeSession: unarchiveNativeSession
       ? async (handle) => await unarchiveNativeSession({ ...handle, provider: inner.provider })
       : undefined,
+    resolveUsageLaunch: inner.resolveUsageLaunch?.bind(inner),
     getCatalogCacheKey: inner.getCatalogCacheKey?.bind(inner),
     isAvailable: (signal, options) => inner.isAvailable(signal, options),
     getDiagnostic: inner.getDiagnostic?.bind(inner),
+    installation: inner.installation,
     ...forwardRuntimeHooks(inner),
   };
 }

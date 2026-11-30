@@ -84,13 +84,25 @@ Detach is an explicit user action in the subagents track, not an agent tool. A c
 
 Agent-scoped `create_agent` defaults `notifyOnFinish` to true. Set it to `false` when you want explicit reporting or no completion callback.
 
-**`send_agent_prompt`** — `{ agentId, prompt, activeTurnBehavior? }`. Use for follow-ups to an existing agent. Agent-scoped calls default to `steer`; top-level calls default to `interrupt`. For agent-scoped calls, `steer` waits until the recipient's current turn ends, and only `interrupt` stops a running turn. For top-level calls, `steer` joins the running turn and falls back to interruption when unavailable. CLI agent sends use the same defaults and accept `--behavior steer|interrupt`. Agent-scoped calls return a queued receipt immediately; messages to each recipient deliver together after two quiet seconds, or after the recipient's turn ends if it is running. Top-level calls return after dispatch acknowledgement. Agent-scoped calls default `notifyOnFinish` to true; top-level calls have no parent callback.
-
 **`update_agent`** — `{ agentId, name?, labels?, settings? }`. Use `settings` for runtime changes on an existing agent: `modeId`, `model`, `thinkingOptionId`, and provider-specific `features`. For Codex fast mode, pass `settings: { features: { "fast_mode": true } }`.
 
 **`list_agents`** — filter by `cwd`, `statuses`, `sinceHours`, `includeArchived`; set `includeBackground: true` to include agents in background workspaces.
 
 **`archive_agent`** — `{ agentId }`. Interrupts if running, removes from active list.
+
+### Links to agents
+
+When the user asks for a link to an agent, give the Paseo deep link:
+
+```
+paseo://h/<serverId>/agent/<agentId>
+```
+
+- `serverId` is the `srv_…` id of the daemon that runs the agent, not its label. For your own host, read `$PASEO_HOME/server-id` (default `~/.paseo/server-id`). For another host, take the `serverId` from `list_hosts` (fleet: find the agent's host with `fleet_agent_status`, then its `serverId` in `fleet_list_hosts`).
+- `agentId` is the agent's full UUID.
+- Write the URL bare, on its own line: no code span, no code fence, no markdown link text, and never the `https://app.paseo.sh/...` form. The bare `paseo://` URL is what the user can click.
+
+Example: paseo://h/srv_r6FREeF0OQDu/agent/86b20160-0bd4-417e-acec-3baa3e0812b9
 
 ## Secrets from the user
 
@@ -114,6 +126,20 @@ Never ask for a password, OTP code, API key or token in chat: the reply lands in
 - `vault: { field, account, title, category?, subtitle?, url?, usernameField? }` saves one secret field to Aside vault from the daemon and returns `vault.itemId`.
 - `timeoutSeconds` (default 600) is how long to wait for the user; `ttlSeconds` (default 900, max 14400) is how long files and refs live. Call **`release_secure_input`** `{ ref }` as soon as you are done.
 - Cancelled or timed out: do not retry in a loop. Say what you needed and stop.
+
+## Sending prompts to agents
+
+**`send_agent_prompt`** — `{ agentId, prompt, activeTurnBehavior? }`. Sends a follow-up to an existing agent and returns at once.
+
+Leave `activeTurnBehavior` out unless the message cannot wait. It decides what happens when the agent is mid-turn:
+
+- `queue` (default): the message waits for the turn to end.
+- `steer`: the agent reads the message at its next step and keeps working. If its provider cannot steer, the turn is interrupted instead.
+- `interrupt`: the turn stops, and a new turn starts with the message.
+
+Read `guidance` in the response. If it says your message is waiting and the message cannot wait, such as a course correction, send a short follow-up with `steer` or `interrupt`. Do not resend the message: the follow-up carries it, and a resent message is read twice.
+
+A steer the agent has not read is lost if its turn stops or is interrupted, along with the messages it carried. For a message that must arrive, use `queue` or `interrupt`.
 
 ## Agent profiles and provider discovery
 
@@ -155,6 +181,7 @@ paseo workspace create --isolation worktree --mode checkout-pr --pr-number 42
 paseo run --provider codex/gpt-5.4 --mode full-access --workspace <workspace-id> "<prompt>"
 paseo run --provider codex/gpt-5.4 --mode full-access --new-workspace worktree --worktree-mode branch-off --new-branch fix-x --base origin/main "<prompt>"
 paseo send <agent-id> "<follow-up>"
+paseo send <agent-id> --behavior steer "<follow-up that cannot wait>"
 paseo ls
 ```
 
