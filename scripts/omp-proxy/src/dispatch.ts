@@ -13,7 +13,7 @@ import type {
 	AuthStorage,
 	SimpleStreamOptions,
 } from "@oh-my-pi/pi-ai";
-import { mirrorRequestAbort, normalizeClientSessionKey } from "@oh-my-pi/pi-ai/auth-gateway/dispatch";
+import { normalizeClientSessionKey } from "@oh-my-pi/pi-ai/auth-gateway/dispatch";
 import { keyResolver, resolveKey } from "./omp-gateway";
 import {
 	captureRequestHeaders,
@@ -122,6 +122,18 @@ function buildStreamOptions(
 
 function clientClosedResponse(route: { module: FormatModule }): Response {
 	return route.module.formatError(499, "request_aborted", "client closed request");
+}
+
+// A controller that aborts when the client disconnects, so upstream work stops with it.
+// omp 19.4 dropped its exported copy of this helper from auth-gateway/dispatch.
+function mirrorRequestAbort(req: Request): AbortController {
+	const controller = new AbortController();
+	if (req.signal.aborted) {
+		controller.abort(req.signal.reason);
+	} else {
+		req.signal.addEventListener("abort", () => controller.abort(req.signal.reason), { once: true });
+	}
+	return controller;
 }
 
 // Per-request `account` / `session` controls: query wins over header.
