@@ -4343,7 +4343,10 @@ export class AgentManager implements DaemonPermissionHost {
         }
       }
     }
-    await this.writeStoredMetadata(agentId, storedUpdates);
+    // A closed agent has no live state to emit; without this dispatch every
+    // session keeps showing the old title until its next full reload.
+    const written = await this.writeStoredMetadata(agentId, storedUpdates);
+    if (!written.internal) this.dispatchStoredAgentState(written);
   }
 
   /**

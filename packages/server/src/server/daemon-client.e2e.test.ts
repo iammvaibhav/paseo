@@ -139,6 +139,45 @@ test("createAgent without an initial prompt returns an idle snapshot", async () 
   }
 });
 
+test("update_agent broadcasts a closed agent's new title to every connected client", async () => {
+  const daemon = await createTestPaseoDaemon();
+  const url = `ws://127.0.0.1:${daemon.port}/ws`;
+  const renamer = new DaemonClient({ url });
+  const observer = new DaemonClient({ url });
+
+  try {
+    await renamer.connect();
+    await observer.connect();
+    const agent = await renamer.createAgent({ provider: "codex", cwd: tmpCwd(), title: "Before" });
+    await daemon.daemon.agentManager.closeAgent(agent.id);
+    expect(daemon.daemon.agentManager.getAgent(agent.id)).toBeNull();
+
+    await renamer.fetchAgents({ subscribe: {} });
+    await observer.fetchAgents({ subscribe: {} });
+    const titlesSeenBy = (client: DaemonClient) => {
+      const titles: (string | null)[] = [];
+      client.on("agent_update", (message) => {
+        if (message.payload.kind === "upsert" && message.payload.agent.id === agent.id) {
+          titles.push(message.payload.agent.title);
+        }
+      });
+      return titles;
+    };
+    const renamerTitles = titlesSeenBy(renamer);
+    const observerTitles = titlesSeenBy(observer);
+
+    // The app's rename sends the legacy `name` field, an alias for the title.
+    await renamer.updateAgent(agent.id, { name: "After" });
+
+    await expect.poll(() => renamerTitles).toContain("After");
+    await expect.poll(() => observerTitles).toContain("After");
+  } finally {
+    await renamer.close();
+    await observer.close();
+    await daemon.close();
+  }
+});
+
 test("DaemonClient uploads file bytes to daemon temp storage", async () => {
   const daemon = await createTestPaseoDaemon();
   const client = new DaemonClient({

@@ -941,12 +941,9 @@ async function applyRenameAgentTitle(
   const newValue = plan.newValue!.trim();
   // TITLE only — names are write-once (docs/commander.md "Identity"):
   // updateAgentMetadata routes title through setTitle for live agents and
-  // a stored title patch for closed ones; `name` is never passed.
+  // a stored title patch for closed ones, and emits agent state for both;
+  // `name` is never passed.
   await deps.agentManager.updateAgentMetadata(agentId, { title: newValue });
-  const after = await resolveAgentRecord(deps, agentId);
-  if (after && !after.live) {
-    await safeEmitStoredAgentUpdate(deps, after.record);
-  }
   logMetaEvent(deps, plan, "mission_control.meta.rename_agent_title_applied", {
     agentId,
     newTitle: newValue,
