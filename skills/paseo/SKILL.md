@@ -90,6 +90,20 @@ Agent-scoped `create_agent` defaults `notifyOnFinish` to true. Set it to `false`
 
 **`archive_agent`** — `{ agentId }`. Interrupts if running, removes from active list.
 
+### Links to agents
+
+When the user asks for a link to an agent, give the Paseo deep link:
+
+```
+paseo://h/<serverId>/agent/<agentId>
+```
+
+- `serverId` is the `srv_…` id of the daemon that runs the agent, not its label. For your own host, read `$PASEO_HOME/server-id` (default `~/.paseo/server-id`). For another host, take the `serverId` from `list_hosts` (fleet: find the agent's host with `fleet_agent_status`, then its `serverId` in `fleet_list_hosts`).
+- `agentId` is the agent's full UUID.
+- Write the URL bare, on its own line: no code span, no code fence, no markdown link text, and never the `https://app.paseo.sh/...` form. The bare `paseo://` URL is what the user can click.
+
+Example: paseo://h/srv_r6FREeF0OQDu/agent/86b20160-0bd4-417e-acec-3baa3e0812b9
+
 ## Secrets from the user
 
 Never ask for a password, OTP code, API key or token in chat: the reply lands in the transcript, the model context, tickets and memory. Ask with **`request_secure_input`** instead. It shows a masked form in your chat in the Paseo app and blocks until the user submits or cancels.
