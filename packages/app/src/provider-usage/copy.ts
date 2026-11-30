@@ -41,7 +41,10 @@ export const providerUsageCopy = {
     },
     otherKind: { label: "Saved reset", action: "Use reset", description: "Refills your limits." },
     available: (count: number) => `${count} available`,
-    notUsableYet: "Claude doesn't allow this one yet",
+    // Claude only spends its next reset in line (next_grant_id); any other grant is refused.
+    notNextInLine: (nextLabel: string) =>
+      `Claude spends resets in order: use the ${nextLabel.toLowerCase()} first`,
+    notUsableYet: "Claude isn't offering this reset right now",
     hostUpgradeRequired: "Update the host to use resets",
     confirmTitle: (action: string) => `${action}?`,
     confirmMessage: (input: {

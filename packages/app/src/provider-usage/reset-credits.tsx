@@ -154,12 +154,17 @@ function ResetCreditRows({
     [handleRedeem],
   );
 
+  const nextInLine = options.find((option) => option.redeemable);
+
   return (
     <View style={styles.container}>
       {options.map((option) => {
         let disabledReason: string | null = null;
         if (!supportsRedeem) disabledReason = resetCopy.hostUpgradeRequired;
-        else if (!option.redeemable) disabledReason = resetCopy.notUsableYet;
+        else if (!option.redeemable)
+          disabledReason = nextInLine
+            ? resetCopy.notNextInLine(kindCopy(nextInLine.kind).label)
+            : resetCopy.notUsableYet;
         return (
           <ResetOptionRow
             key={option.kind}
