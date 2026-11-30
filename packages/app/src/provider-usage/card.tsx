@@ -43,14 +43,34 @@ function statusText(usage: ProviderUsage): string | null {
   return usage.status === "error" ? "Error" : "Unavailable";
 }
 
-function footerText(usage: ProviderUsage, listFetchedAt?: string | null): string | null {
-  // Prefer the list-response fetch time. Nested providers (especially OMP) may
-  // carry older provider-side timestamps that make the UI look stale on hover.
-  const updated = formatAgo(listFetchedAt ?? usage.fetchedAt);
-  const parts = [usage.sourceLabel, updated ? `Updated ${updated}` : null].filter(
-    (part): part is string => typeof part === "string" && part.length > 0,
+// OMP refreshes usage about every 5 minutes. Older data means its refresh keeps failing
+// (Anthropic rate-limits its usage endpoint for hours) and it is showing its last good copy.
+const STALE_USAGE_MS = 15 * 60_000;
+
+function UsageFooter({
+  usage,
+  listFetchedAt,
+}: {
+  usage: ProviderUsage;
+  listFetchedAt?: string | null;
+}) {
+  // The card's own time wins: it is when the numbers were fetched, which for a cached OMP
+  // report can be hours before the list response that carried it.
+  const fetchedAt = usage.fetchedAt ?? listFetchedAt;
+  const updated = formatAgo(fetchedAt);
+  const fetchedAtMs = fetchedAt ? Date.parse(fetchedAt) : Number.NaN;
+  const stale = Number.isFinite(fetchedAtMs) && Date.now() - fetchedAtMs > STALE_USAGE_MS;
+  const parts = [
+    usage.sourceLabel,
+    updated ? `Updated ${updated}` : null,
+    stale ? "not refreshing" : null,
+  ].filter((part): part is string => typeof part === "string" && part.length > 0);
+  if (parts.length === 0) return null;
+  return (
+    <Text style={stale ? styles.footerStale : styles.footer} numberOfLines={1}>
+      {parts.join(" · ")}
+    </Text>
   );
-  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 export function ProviderUsageCard({
@@ -70,7 +90,6 @@ export function ProviderUsageCard({
   serverId?: string | null;
 }) {
   const status = statusText(usage);
-  const footer = footerText(usage, listFetchedAt);
   const balances = usage.balances ?? [];
   const details = usage.details ?? [];
 
@@ -172,11 +191,7 @@ export function ProviderUsageCard({
         </Text>
       ) : null}
 
-      {footer ? (
-        <Text style={styles.footer} numberOfLines={1}>
-          {footer}
-        </Text>
-      ) : null}
+      <UsageFooter usage={usage} listFetchedAt={listFetchedAt} />
     </View>
   );
 }
@@ -277,6 +292,10 @@ const styles = StyleSheet.create((theme) => ({
   },
   footer: {
     color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+  },
+  footerStale: {
+    color: theme.colors.statusWarning,
     fontSize: theme.fontSize.sm,
   },
   alternative: {

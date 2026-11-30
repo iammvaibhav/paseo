@@ -27,7 +27,8 @@ describe("OmpQuotaProvider", () => {
           reports: [
             {
               provider: "anthropic",
-              fetchedAt: Date.now(),
+              // OMP's last good report, served while Claude's usage endpoint returns 429.
+              fetchedAt: Date.parse("2026-11-30T12:51:01.000Z"),
               limits: [
                 {
                   id: "anthropic:5h",
@@ -91,6 +92,7 @@ describe("OmpQuotaProvider", () => {
       displayName: "Claude",
       status: "available",
       sourceLabel: "via OMP",
+      fetchedAt: "2026-11-30T12:51:01.000Z",
     });
     expect(byId["omp-claude"]?.windows).toEqual(
       expect.arrayContaining([

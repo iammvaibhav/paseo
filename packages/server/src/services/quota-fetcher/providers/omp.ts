@@ -783,6 +783,7 @@ function mapAntigravityReportToUsage(
     details,
     error: null,
     sourceLabel: "via OMP",
+    ...reportFetchedAt(report),
   };
 }
 
@@ -839,8 +840,19 @@ function mapOmpReportToUsage(
     ...(report.provider === "anthropic"
       ? optionalResetCredits(mapAnthropicResetCredits(report.resetCredits, Date.now()))
       : {}),
-    // Leave fetchedAt unset so ProviderUsageService stamps the list-response time.
+    ...reportFetchedAt(report),
   };
+}
+
+/**
+ * When OMP actually fetched a CLI report. OMP keeps serving its last good report while the
+ * provider's usage endpoint fails (Anthropic rate-limits it for hours), so this can be far
+ * older than the `omp usage` run. Without it the card would claim to be fresh.
+ */
+function reportFetchedAt(report: z.infer<typeof OmpUsageReportSchema>): { fetchedAt?: string } {
+  const fetchedAt =
+    typeof report.fetchedAt === "number" ? toIsoStringOrNull(report.fetchedAt) : null;
+  return fetchedAt ? { fetchedAt } : {};
 }
 
 function optionalResetCredits(resetCredits: ProviderUsageResetCredits | null): {

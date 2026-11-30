@@ -282,7 +282,11 @@ export class ProviderUsageService {
   ): ProviderUsage[] {
     const list = Array.isArray(value) ? value : [value];
     const nowMs = this.now();
-    return list.map((usage) => withHeadroom({ ...usage, fetchedAt }, nowMs));
+    // A fetcher that knows when its data was really fetched (OMP serving a cached report)
+    // keeps that time, so "Updated Xm ago" never dresses old numbers up as fresh.
+    return list.map((usage) =>
+      withHeadroom({ ...usage, fetchedAt: usage.fetchedAt ?? fetchedAt }, nowMs),
+    );
   }
 
   private mergeProviders(all: ProviderUsage[], fresh: ProviderUsage[]): ProviderUsage[] {
@@ -341,17 +345,9 @@ export class ProviderUsageService {
       const fetcher = activeFetchers[index]!;
       if (result.status === "fulfilled") {
         const value = result.value;
-        if (Array.isArray(value)) {
-          for (const usage of value) {
-            // Always stamp the list-response time so "Updated Xm ago" reflects this
-            // daemon fetch, not a nested provider-side cache timestamp (OMP CLI).
-            providers.push(withHeadroom({ ...usage, fetchedAt }, nowMs));
-            this.recordCardOwner([usage], fetcher);
-          }
-        } else {
-          providers.push(withHeadroom({ ...value, fetchedAt }, nowMs));
-          this.recordCardOwner([value], fetcher);
-        }
+        const cards = this.normalizeCards(value, fetchedAt);
+        providers.push(...cards);
+        this.recordCardOwner(cards, fetcher);
         this.providerLastRefreshMs.set(fetcher.providerId, nowMs);
         continue;
       }

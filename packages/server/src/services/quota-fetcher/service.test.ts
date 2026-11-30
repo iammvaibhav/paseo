@@ -232,6 +232,38 @@ describe("ProviderUsageService", () => {
     });
   });
 
+  it("keeps a fetcher's own fetchedAt so cached provider data never reads as fresh", async () => {
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      now: () => Date.parse("2026-11-30T16:30:00.000Z"),
+      fetchers: [
+        usageFetcher({
+          providerId: "omp-claude",
+          displayName: "Claude",
+          status: "available",
+          planLabel: null,
+          windows: [],
+          fetchedAt: "2026-11-30T12:51:01.000Z",
+        }),
+        usageFetcher({
+          providerId: "glm",
+          displayName: "GLM",
+          status: "available",
+          planLabel: null,
+          windows: [],
+        }),
+      ],
+    });
+
+    const { providers } = await service.listUsage();
+
+    expect(providers.map(({ providerId, fetchedAt }) => ({ providerId, fetchedAt }))).toEqual([
+      { providerId: "omp-claude", fetchedAt: "2026-11-30T12:51:01.000Z" },
+      { providerId: "glm", fetchedAt: "2026-11-30T16:30:00.000Z" },
+    ]);
+    service.dispose();
+  });
+
   it("caches usage until forced to refresh", async () => {
     let now = Date.parse("2026-06-19T00:00:00.000Z");
     let calls = 0;
