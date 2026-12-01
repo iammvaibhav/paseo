@@ -374,3 +374,196 @@ describe("OMP ask RPC UI", () => {
     });
   });
 });
+
+const SCROLL_FORM = `<form>
+  <p>Scrolling up holds in every case I tried.</p>
+  <fieldset>
+    <legend>How do you scroll?</legend>
+    <label><input type="radio" name="input" value="trackpad" checked> Trackpad</label>
+    <label><input type="radio" name="input" value="mouse"> Mouse wheel</label>
+  </fieldset>
+  <fieldset>
+    <legend>Which agents?</legend>
+    <label><input type="checkbox" name="agents" value="omp" checked> omp</label>
+    <label><input type="checkbox" name="agents" value="claude"> Claude</label>
+    <label><input type="checkbox" name="agents" value="codex"> Codex</label>
+  </fieldset>
+  <label>Theme <select name="theme"><option value="d">Dark</option><option value="l">Light</option></select></label>
+  <label><input type="checkbox" name="notify" value="yes" checked> Notify me</label>
+  <label>Lifetime (days) <input type="number" name="ttl" value="30"></label>
+  <label>Notes <textarea name="notes" placeholder="Anything else"></textarea></label>
+  <input type="hidden" name="token" value="abc">
+</form>`;
+
+const DECK_FORM = `<form>
+  <p>Which findings should I fix?</p>
+  <booldeck yes="Fix" no="Ignore">
+    <card name="n_plus_one"><p>N+1 queries in /orders</p></card>
+    <card name="stale_badge"><p>Badge lags after logout</p></card>
+  </booldeck>
+</form>`;
+
+function form(omp: OmpHarness, id: string, html: string): void {
+  omp.emit({ type: "extension_ui_request", id, method: "form", html });
+}
+
+describe("OMP ask form request", () => {
+  test("shows the whole form as one question card", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    form(omp, "form-1", SCROLL_FORM);
+
+    expect(omp.pendingPermissions()).toHaveLength(1);
+    expect(omp.pendingPermissions()[0]).toMatchObject({
+      id: "form-1",
+      kind: "question",
+      title: "Scrolling up holds in every case I tried.",
+    });
+    expect(omp.pendingPermissions()[0]?.input?.questions).toEqual([
+      {
+        question: "Scrolling up holds in every case I tried.\n\nHow do you scroll?",
+        header: "input",
+        options: [{ label: "Trackpad (Recommended)" }, { label: "Mouse wheel" }],
+        multiSelect: false,
+        allowOther: true,
+        allowEmpty: true,
+      },
+      {
+        question: "Which agents?",
+        header: "agents",
+        options: [{ label: "omp (Recommended)" }, { label: "Claude" }, { label: "Codex" }],
+        multiSelect: true,
+        allowOther: true,
+        allowEmpty: true,
+      },
+      {
+        question: "Theme",
+        header: "theme",
+        options: [{ label: "Dark (Recommended)" }, { label: "Light" }],
+        multiSelect: false,
+        allowEmpty: true,
+      },
+      {
+        question: "Notify me",
+        header: "notify",
+        options: [{ label: "Yes (Recommended)" }, { label: "No" }],
+        multiSelect: false,
+        allowEmpty: true,
+      },
+      {
+        question: "Lifetime (days)",
+        header: "ttl",
+        options: [],
+        multiSelect: false,
+        placeholder: "30",
+        allowEmpty: true,
+      },
+      {
+        question: "Notes",
+        header: "notes",
+        options: [],
+        multiSelect: false,
+        placeholder: "Anything else",
+        allowEmpty: true,
+      },
+    ]);
+  });
+
+  test("answers OMP with each field's value, typed answers and the form's defaults", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    form(omp, "form-1", SCROLL_FORM);
+    await omp.respondToPermission("form-1", {
+      behavior: "allow",
+      updatedInput: {
+        answers: {
+          input: "Magic Mouse",
+          agents: "Claude, Codex, Gemini",
+          notify: "No",
+          notes: "over a code block",
+        },
+      },
+    });
+
+    expect(omp.pendingPermissions()).toHaveLength(0);
+    expect(omp.extensionUiResponses()).toEqual([
+      {
+        id: "form-1",
+        response: {
+          data: {
+            input: "Magic Mouse",
+            agents: ["claude", "codex", "Gemini"],
+            theme: "d",
+            ttl: "30",
+            notes: "over a code block",
+          },
+        },
+      },
+    ]);
+  });
+
+  test("maps picked options back to their values", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    form(omp, "form-1", SCROLL_FORM);
+    await omp.respondToPermission("form-1", {
+      behavior: "allow",
+      updatedInput: {
+        answers: { input: "Mouse wheel", theme: "Light", notify: "Yes (Recommended)", ttl: "7" },
+      },
+    });
+
+    expect(omp.extensionUiResponses()[0]?.response).toEqual({
+      data: { input: "mouse", agents: ["omp"], theme: "l", notify: "yes", ttl: "7", notes: "" },
+    });
+  });
+
+  test("asks each booldeck card as a yes/no question and answers with booleans", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    form(omp, "form-1", DECK_FORM);
+
+    const questions = omp.pendingPermissions()[0]?.input?.questions as Array<{
+      question: string;
+      header: string;
+    }>;
+    expect(questions.map((entry) => ({ question: entry.question, header: entry.header }))).toEqual([
+      {
+        question: "Which findings should I fix?\n\nN+1 queries in /orders",
+        header: "n_plus_one",
+      },
+      { question: "Badge lags after logout", header: "stale_badge" },
+    ]);
+    await omp.respondToPermission("form-1", {
+      behavior: "allow",
+      updatedInput: { answers: { n_plus_one: "Fix", stale_badge: "Ignore" } },
+    });
+    expect(omp.extensionUiResponses()[0]?.response).toEqual({
+      data: { n_plus_one: true, stale_badge: false },
+    });
+  });
+
+  test("cancels the form when the card is dismissed", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    form(omp, "form-1", SCROLL_FORM);
+    await omp.respondToPermission("form-1", { behavior: "deny", message: "Dismissed" });
+
+    expect(omp.extensionUiResponses()).toEqual([{ id: "form-1", response: { cancelled: true } }]);
+  });
+
+  test("drops the card when OMP withdraws the request", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    form(omp, "form-1", SCROLL_FORM);
+    omp.emit({
+      type: "extension_ui_request",
+      id: "cancel-1",
+      method: "cancel",
+      targetId: "form-1",
+    });
+
+    expect(omp.pendingPermissions()).toHaveLength(0);
+    expect(omp.extensionUiResponses()).toEqual([]);
+  });
+});

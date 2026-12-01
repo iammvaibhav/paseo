@@ -65,6 +65,17 @@ export interface OmpPromptInput {
   streamingBehavior?: "steer" | "followUp";
 }
 
+/**
+ * The answer to an `extension_ui_request`. `data` answers a `form` request: field
+ * names mapped to their values, and `<booldeck>` card names mapped to booleans.
+ */
+export interface OmpExtensionUiResponse {
+  value?: string;
+  confirmed?: boolean;
+  cancelled?: boolean;
+  data?: Record<string, unknown>;
+}
+
 export interface OmpRuntimeSession {
   readonly environment: Record<string, string>;
   onEvent(callback: (event: OmpRuntimeEvent) => void): () => void;
@@ -106,10 +117,7 @@ export interface OmpRuntimeSession {
     images?: Array<{ type: "image"; data: string; mimeType: string }>,
   ): Promise<void>;
   handoff(customInstructions?: string): Promise<void>;
-  respondToExtensionUiRequest(
-    id: string,
-    response: { value?: string; confirmed?: boolean; cancelled?: boolean },
-  ): void;
+  respondToExtensionUiRequest(id: string, response: OmpExtensionUiResponse): void;
   cancelExtensionUiRequest(id: string): void;
   close(): Promise<void>;
 }

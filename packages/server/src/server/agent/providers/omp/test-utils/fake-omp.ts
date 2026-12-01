@@ -1,4 +1,5 @@
 import type {
+  OmpExtensionUiResponse,
   OmpRuntime,
   OmpRuntimeLaunch,
   OmpRuntimeSession,
@@ -160,10 +161,7 @@ export class FakeOmpSession implements OmpRuntimeSession {
   onAbort: (() => void) | null = null;
   private heldStateRequests: Array<() => void> | null = null;
   readonly canceledExtensionUiRequests: string[] = [];
-  readonly extensionUiResponses: Array<{
-    id: string;
-    response: { value?: string; confirmed?: boolean; cancelled?: boolean };
-  }> = [];
+  readonly extensionUiResponses: Array<{ id: string; response: OmpExtensionUiResponse }> = [];
   setModelResult: OmpModel | null = null;
   models: OmpModel[] = [];
   messages: OmpAgentMessage[] = [];
@@ -512,10 +510,7 @@ export class FakeOmpSession implements OmpRuntimeSession {
     this.handoffRequests.push(customInstructions ? { customInstructions } : {});
   }
 
-  respondToExtensionUiRequest(
-    id: string,
-    response: { value?: string; confirmed?: boolean; cancelled?: boolean },
-  ): void {
+  respondToExtensionUiRequest(id: string, response: OmpExtensionUiResponse): void {
     this.extensionUiResponses.push({ id, response });
   }
 

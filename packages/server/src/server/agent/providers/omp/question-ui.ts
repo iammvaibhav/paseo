@@ -10,15 +10,17 @@ import {
   type AskField,
   type AskTextField,
 } from "./ask-form.js";
+import {
+  buildAskFormDialogResponse,
+  mapAskFormDialogRequest,
+  parseAskFormDialog,
+  type AskFormDialog,
+} from "./ask-form-dialog.js";
 import type { OmpAgentMessage, OmpRuntimeEvent } from "./rpc-types.js";
+import type { OmpExtensionUiResponse } from "./runtime.js";
 
 type UiRequest = Extract<OmpRuntimeEvent, { type: "extension_ui_request" }>;
-interface UiResponse {
-  value?: string;
-  confirmed?: boolean;
-  cancelled?: boolean;
-}
-type SendResponse = (id: string, response: UiResponse) => void;
+type SendResponse = (id: string, response: OmpExtensionUiResponse) => void;
 
 /** Row OMP adds to a radio or checkbox group for a typed answer. */
 const OTHER = "Other (type your own)";
@@ -150,7 +152,7 @@ function mapGenericQuestion(
 function genericResponse(
   request: AgentPermissionRequest,
   response: AgentPermissionResponse,
-): UiResponse {
+): OmpExtensionUiResponse {
   if (response.behavior === "deny") return { cancelled: true };
   const answers = record(response.updatedInput?.answers);
   const answer = Object.values(answers ?? {}).find(
@@ -254,11 +256,12 @@ function answerPlayback(choice: AskedChoice, answer: unknown): Playback | null {
 /**
  * Owns OMP question mapping and the ask tool's answer sequence.
  *
- * The ask tool takes an HTML form. Over RPC, OMP walks its named fields in
- * order: a `select` per choice field (again after every pick of a multi-select,
- * until its Done row), an `input` for a typed "Other" answer, and an `input` or
- * `editor` per text field. Each field becomes one Paseo question, and a choice
- * answer is replayed as the picks OMP expects.
+ * OMP 19.4 and later send the whole ask form as one `form` request, which
+ * becomes one Paseo question card (`ask-form-dialog.ts`). Earlier versions walk
+ * its named fields in order: a `select` per choice field (again after every pick
+ * of a multi-select, until its Done row), an `input` for a typed "Other" answer,
+ * and an `input` or `editor` per text field. Each field becomes one Paseo
+ * question, and a choice answer is replayed as the picks OMP expects.
  */
 export class OmpQuestionUi {
   private html: string | null = null;
@@ -271,6 +274,8 @@ export class OmpQuestionUi {
   private current: { title: string; field: AskField } | null = null;
   private choice: AskedChoice | null = null;
   private playback: Playback | null = null;
+  /** Open OMP 19.4+ `form` requests by request id. */
+  private readonly forms = new Map<string, AskFormDialog>();
 
   observeMessage(message: OmpAgentMessage): void {
     if (message.role !== "assistant") return;
@@ -299,8 +304,20 @@ export class OmpQuestionUi {
     provider: AgentProvider,
     send: SendResponse,
   ): AgentPermissionRequest | null {
+    if (event.method === "form") {
+      const html = string(event.html);
+      if (html === undefined) return null;
+      const form = parseAskFormDialog(html);
+      this.forms.set(event.id, form);
+      return mapAskFormDialogRequest({ id: event.id, provider, form });
+    }
     if (this.consume(event, send)) return null;
     return this.mapAskField(event, provider) ?? mapGenericQuestion(event, provider);
+  }
+
+  /** OMP withdrew a request (its timeout passed or the tool was aborted). */
+  forget(requestId: string): void {
+    this.forms.delete(requestId);
   }
 
   respond(
@@ -308,6 +325,12 @@ export class OmpQuestionUi {
     response: AgentPermissionResponse,
     send: SendResponse,
   ): void {
+    if (request.metadata?.ompAskForm === true) {
+      const form = this.forms.get(request.id);
+      this.forms.delete(request.id);
+      send(request.id, form ? buildAskFormDialogResponse(form, response) : { cancelled: true });
+      return;
+    }
     if (request.metadata?.ompAsk !== true) {
       send(request.id, genericResponse(request, response));
       return;

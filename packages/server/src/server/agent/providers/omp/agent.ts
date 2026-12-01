@@ -1975,6 +1975,22 @@ export class OmpAgentSession implements AgentSession {
       return;
     }
 
+    // OMP withdraws a request when its timeout passes or the tool is aborted.
+    if (event.method === "cancel") {
+      const targetId = optionalString(event.targetId);
+      if (targetId && this.pendingExtensionUiRequests.delete(targetId)) {
+        this.questionUi.forget(targetId);
+        this.emit({
+          type: "permission_resolved",
+          provider: this.provider,
+          requestId: targetId,
+          resolution: { behavior: "deny", message: "The agent withdrew the question." },
+          turnId: this.currentTurnIdForEvent(),
+        });
+      }
+      return;
+    }
+
     const sideEffectItem = this.mapExtensionUiSideEffect(event);
     if (sideEffectItem) {
       this.emit({

@@ -12,6 +12,7 @@ import {
 import { establishOmpProtocol } from "./protocol-session.js";
 import {
   buildOmpLaunch,
+  type OmpExtensionUiResponse,
   type OmpRuntime,
   type OmpRuntimeLaunch,
   type OmpRuntimeSession,
@@ -370,10 +371,7 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
     );
   }
 
-  respondToExtensionUiRequest(
-    id: string,
-    response: { value?: string; confirmed?: boolean; cancelled?: boolean },
-  ): void {
+  respondToExtensionUiRequest(id: string, response: OmpExtensionUiResponse): void {
     this.process.send({ type: "extension_ui_response", id, ...response });
   }
 
