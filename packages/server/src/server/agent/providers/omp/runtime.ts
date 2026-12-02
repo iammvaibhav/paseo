@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 
 import type {
   OmpAgentMessage,
+  OmpExtensionUiResponse,
   OmpModel,
   OmpPromptAck,
   OmpRpcHostToolDefinition,
@@ -33,6 +34,8 @@ export interface OmpRuntimeLaunch {
   cwd: string;
   argv: string[];
   env?: Record<string, string>;
+  /** Start OMP as `[...wrap, ...argv]`. */
+  wrap?: readonly [string, ...string[]];
   protocolMode?: "rpc" | "rpc-ui";
   model?: string;
   thinkingOptionId?: string;
@@ -47,6 +50,8 @@ export interface OmpStartSessionInput {
   cwd: string;
   signal?: AbortSignal;
   env?: Record<string, string>;
+  /** The agent's launch wrap; every OMP process started for the agent runs behind it. */
+  wrap?: readonly [string, ...string[]];
   protocolMode?: "rpc" | "rpc-ui";
   model?: string;
   thinkingOptionId?: string;
@@ -65,17 +70,6 @@ export interface OmpPromptInput {
   streamingBehavior?: "steer" | "followUp";
 }
 
-/**
- * The answer to an `extension_ui_request`. `data` answers a `form` request: field
- * names mapped to their values, and `<booldeck>` card names mapped to booleans.
- */
-export interface OmpExtensionUiResponse {
-  value?: string;
-  confirmed?: boolean;
-  cancelled?: boolean;
-  data?: Record<string, unknown>;
-}
-
 export interface OmpRuntimeSession {
   readonly environment: Record<string, string>;
   onEvent(callback: (event: OmpRuntimeEvent) => void): () => void;
@@ -84,7 +78,7 @@ export interface OmpRuntimeSession {
   prompt(input: OmpPromptInput): Promise<OmpPromptAck>;
   compact(customInstructions?: string): Promise<void>;
   setAutoCompaction(enabled: boolean): Promise<void>;
-  abort(timeoutMs?: number): Promise<void>;
+  abort(canRetire?: () => boolean): Promise<void>;
   getState(): Promise<OmpSessionState>;
   setFastMode(enabled: boolean): Promise<{ enabled: boolean; active: boolean }>;
   getMessages(): Promise<OmpAgentMessage[]>;
@@ -151,6 +145,7 @@ export function buildOmpLaunch(input: {
             ...input.session.env,
           }
         : undefined,
+    wrap: input.session.wrap,
     model: input.session.model,
     thinkingOptionId: input.session.thinkingOptionId,
     protocolMode,

@@ -6,7 +6,8 @@ import type { AgentManager } from "../agent-manager.js";
 import type { AgentStorage } from "../agent-storage.js";
 import type { AgentTimelineItem } from "../agent-sdk-types.js";
 import type { ForegroundTurnEnd } from "../agent-run-state.js";
-import { InMemoryAgentTimelineStore } from "../agent-timeline-store.js";
+import { AgentTimeline } from "../timeline/index.js";
+import { MemoryTimelineBackend } from "../timeline/internal/memory-backend.js";
 import type { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
 import type { PeerManager } from "../../peers/peer-manager.js";
 import { createPaseoToolCatalog } from "./paseo-tools.js";
@@ -33,12 +34,16 @@ function createHarness(input: {
   waitForAgentEvent?: AgentManager["waitForAgentEvent"];
   peerClient?: Partial<DaemonClient>;
 }) {
-  const store = new InMemoryAgentTimelineStore();
-  for (const [agentId, rows] of Object.entries(input.turns ?? {})) {
-    store.initialize(agentId);
-    for (const row of rows) store.append(agentId, row.item, { turnId: row.turnId });
-  }
+  const timeline = new AgentTimeline(new MemoryTimelineBackend());
   const agents = input.agents ?? {};
+  const stored = Promise.all(
+    [...new Set([...Object.keys(agents), ...Object.keys(input.turns ?? {})])].map((agentId) =>
+      timeline.create(
+        { agentId },
+        { entries: (input.turns?.[agentId] ?? []).map(({ item, turnId }) => ({ item, turnId })) },
+      ),
+    ),
+  );
   const agentManager = {
     getAgent: (id: string) =>
       agents[id]
@@ -51,9 +56,14 @@ function createHarness(input: {
           }
         : null,
     listAgents: () => Object.keys(agents).map((id) => ({ id, name: id })),
-    hasTimeline: (id: string) => store.has(id),
-    fetchTimeline: (id: string, options: Parameters<InMemoryAgentTimelineStore["fetch"]>[1]) =>
-      store.fetch(id, options),
+    hasStoredHistory: async (id: string) => {
+      await stored;
+      return (await timeline.describe({ agentId: id })) !== null;
+    },
+    fetchTimeline: async (id: string, options: Parameters<AgentManager["fetchTimeline"]>[1]) => {
+      await stored;
+      return timeline.fetch({ agentId: id }, options);
+    },
     waitForAgentEvent:
       input.waitForAgentEvent ??
       vi.fn(async () => ({ status: "idle", permission: null, lastMessage: "done" })),

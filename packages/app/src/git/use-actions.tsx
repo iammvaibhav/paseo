@@ -27,13 +27,9 @@ import { deriveMergeCapability } from "@/git/merge-capability";
 import type { CheckoutPrMergeMethod } from "@getpaseo/protocol/messages";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { useToast } from "@/contexts/toast-context";
-import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
-import {
-  useActiveWorkspaceSelection,
-  type ActiveWorkspaceSelection,
-} from "@/stores/navigation-active-workspace-store";
+import { useSessionStore } from "@/stores/session-store";
+import { selectGitActionsWorkspace } from "@/git/actions-workspace";
 import { useWorkspaceScreenArchive } from "@/workspace/use-workspace-screen-archive";
-import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
 import { readValidatedString } from "@/storage/validated-storage";
 
 export type { GitActionId, GitAction, GitActions } from "@/git/policy";
@@ -198,6 +194,8 @@ function deriveGitActionsState(args: DeriveGitActionsStateArgs): DerivedGitActio
 
 interface UseGitActionsInput {
   serverId: string;
+  /** The workspace these actions belong to; a retained, hidden workspace passes its own. */
+  workspaceId: string | null | undefined;
   cwd: string;
   icons: {
     commit: ReactElement;
@@ -218,31 +216,6 @@ interface UseGitActionsResult {
   archiveWorkspace: (() => void) | null;
 }
 
-function resolveArchiveWorkspaceDescriptor(input: {
-  workspaces: Map<string, WorkspaceDescriptor> | undefined;
-  activeWorkspaceSelection: ActiveWorkspaceSelection | null;
-  workspaceDirectory: string | null | undefined;
-}): WorkspaceDescriptor | null {
-  const activeWorkspaceKey = input.activeWorkspaceSelection
-    ? resolveWorkspaceMapKeyByIdentity({
-        workspaces: input.workspaces,
-        workspaceId: input.activeWorkspaceSelection.workspaceId,
-      })
-    : null;
-  if (activeWorkspaceKey) {
-    return input.workspaces?.get(activeWorkspaceKey) ?? null;
-  }
-  if (!input.workspaceDirectory) {
-    return null;
-  }
-  for (const candidate of input.workspaces?.values() ?? []) {
-    if (candidate.workspaceDirectory === input.workspaceDirectory) {
-      return candidate;
-    }
-  }
-  return null;
-}
-
 function availableArchive(
   controller: { canArchive: boolean; isArchiving: boolean },
   archive: () => void,
@@ -250,10 +223,14 @@ function availableArchive(
   return controller.canArchive && !controller.isArchiving ? archive : null;
 }
 
-export function useGitActions({ serverId, cwd, icons }: UseGitActionsInput): UseGitActionsResult {
+export function useGitActions({
+  serverId,
+  workspaceId,
+  cwd,
+  icons,
+}: UseGitActionsInput): UseGitActionsResult {
   const { t } = useTranslation();
   const toast = useToast();
-  const activeWorkspaceSelection = useActiveWorkspaceSelection();
   const [postShipArchiveSuggested, setPostShipArchiveSuggested] = useState(false);
   const [shipDefault, setShipDefault] = useState<"merge" | "pr">("pr");
 
@@ -570,23 +547,14 @@ export function useGitActions({ serverId, cwd, icons }: UseGitActionsInput): Use
       });
   }, [baseRef, cwd, runMergeFromBase, serverId, t, toast, toastActionError, toastActionSuccess]);
 
-  const sessionWorkspaces = useSessionStore((state) => state.sessions[serverId]?.workspaces);
-  const workspaceDirectory = status?.cwd;
-  const archiveWorkspaceDescriptor = useMemo(
-    () =>
-      resolveArchiveWorkspaceDescriptor({
-        workspaces: sessionWorkspaces,
-        activeWorkspaceSelection,
-        workspaceDirectory,
-      }),
-    [activeWorkspaceSelection, sessionWorkspaces, workspaceDirectory],
+  const archiveWorkspaceDescriptor = useSessionStore((state) =>
+    selectGitActionsWorkspace(state, { serverId, workspaceId, workspaceDirectory: status?.cwd }),
   );
   const archiveController = useWorkspaceScreenArchive({
     serverId,
     workspace: archiveWorkspaceDescriptor,
     fallbackName: branchLabel,
     gitStatus,
-    activeWorkspaceSelection,
   });
 
   const handleArchiveWorkspace = useCallback(() => {
@@ -745,7 +713,7 @@ export function useGitActions({ serverId, cwd, icons }: UseGitActionsInput): Use
         },
         "archive-workspace": {
           disabled: !archiveController.canArchive || archiveController.isArchiving,
-          status: archiveController.isArchiving ? "pending" : "idle",
+          status: archiveController.showArchiveIndicator ? "pending" : "idle",
           icon: icons.archive,
           handler: handleArchiveWorkspace,
         },
@@ -795,6 +763,7 @@ export function useGitActions({ serverId, cwd, icons }: UseGitActionsInput): Use
     mergeFromBaseStatus,
     archiveController.canArchive,
     archiveController.isArchiving,
+    archiveController.showArchiveIndicator,
     handleCommit,
     handlePull,
     handlePush,

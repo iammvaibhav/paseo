@@ -179,6 +179,26 @@ export const es: TranslationResources = {
       dictation: "Dictado",
       interruptBeforeVoice: "Interrumpir al agente antes de iniciar el modo de voz.",
     },
+    queue: {
+      title: "Mensajes en cola",
+      edit: "Editar mensaje en cola",
+      sendNow: "Enviar ahora el mensaje en cola",
+      cancel: "Cancelar mensaje en cola",
+      paused: "Cola en pausa hasta que envíes un mensaje",
+      sentBy: "Enviado por {{title}}",
+      agentFinished: "{{title}} terminó",
+      agentErrored: "{{title}} falló",
+      agentNeedsPermission: "{{title}} necesita permiso",
+      agentClosed: "{{title}} se cerró",
+      changeRequestUpdate: "Actualización de PR",
+      changeRequestUpdate_mr: "Actualización de MR",
+      switchesTo: "Cambia a {{provider}}",
+      attachmentCount_one: "{{count}} adjunto",
+      attachmentCount_other: "{{count}} adjuntos",
+      alreadySending: "El mensaje ya se está enviando",
+      loadFailed: "No se pudo cargar la cola",
+      retry: "Reintentar",
+    },
     attachments: {
       addImage: "Agregar imagen",
       pasteImage: "Pegar imagen",
@@ -187,9 +207,8 @@ export const es: TranslationResources = {
       addIssueOrPr_mr: "Agregar problema o MR",
       dropImagesHere: "Suelta imágenes aquí",
       dropFilesHere: "Drop files here",
-      editQueuedMessage: "Editar mensaje en cola",
-      sendQueuedMessageNow: "Enviar mensaje en cola ahora",
       openImage: "Abrir imagen adjunta",
+      removeAttachment: "Quitar adjunto",
       removeImage: "Quitar imagen adjunta",
       imageUnavailable: "Imagen no disponible",
       removeFile: "Remove file attachment",
@@ -202,6 +221,7 @@ export const es: TranslationResources = {
       removeReview: "Eliminar archivo adjunto de reseña",
     },
     errors: {
+      removePluginCommandAttachments: "Quita los archivos adjuntos para ejecutar /{{command}}.",
       failedToSend: "No se pudo enviar el mensaje",
       failedToCreateAgent: "No se pudo crear el agente",
       noHostSelected: "Ningún anfitrión seleccionado",
@@ -212,6 +232,10 @@ export const es: TranslationResources = {
         "No hay ninguna imagen en el portapapeles actual. Prueba a pegar desde el teclado.",
       pasteImageFailed: "No se pudo pegar la imagen",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
+    },
+    providerSwitch: {
+      switchingNextMessage: "Cambiando a {{provider}} en el próximo mensaje",
+      switchingAfterTurn: "Se cambiará a {{provider}} después de este turno",
     },
     clientCommands: {
       archiveAgent: "Archivar el agente actual",
@@ -260,6 +284,9 @@ export const es: TranslationResources = {
       searchPlaceholder: "Modos de búsqueda...",
       selectWithValue: "Seleccione el modo de agente ({{value}})",
     },
+    sheet: {
+      title: "Ajustes del agente",
+    },
     hints: {
       thinking: "Modo de pensamiento",
       model: "Cambiar modelo",
@@ -298,6 +325,8 @@ export const es: TranslationResources = {
       failedToLoad: "No se pudo cargar el agente",
       reconnecting: "Reconectando",
       updating: "Actualizando mensajes",
+      loadingAgent: "Cargando agente",
+      loadingHistory: "Cargando historial del agente",
       timelineSyncFailed: "No se pudo actualizar el historial del agente.",
       timelineSyncRetrying: "Reintentando…",
       archivingTitle: "Agente de archivo...",
@@ -320,6 +349,7 @@ export const es: TranslationResources = {
     archived: {
       callout: "Este agente está archivado.",
       unarchive: "Desarchivar",
+      unarchiving: "Desarchivando...",
     },
     providerUnavailable: {
       callout: "This agent's provider is no longer available on this host.",
@@ -571,6 +601,13 @@ export const es: TranslationResources = {
     turnFooter: {
       workedFor: "Trabajó durante {{duration}}",
     },
+    providerSwitch: {
+      switched: "Cambiado de {{from}} a {{to}}",
+      contextSummary: "{{count}} elementos transferidos ({{chars}} / {{budget}} caracteres)",
+      trimmed: "Recortado: {{reasons}}",
+      reasonTailWindow: "historial anterior fuera de la ventana",
+      reasonCharBudget: "límite de caracteres",
+    },
     compaction: {
       loading: "Compactando...",
       auto: "Contexto compactado automáticamente",
@@ -647,7 +684,20 @@ export const es: TranslationResources = {
       copyBranchName: "Copiar nombre de rama",
       copied: "Copiado",
     },
+    linkActions: {
+      openInPaseo: "Abrir en Paseo",
+      openInDefaultBrowser: "Abrir en el navegador predeterminado",
+      copyLink: "Copiar enlace",
+      linkCopiedLabel: "Enlace",
+    },
     fileActions: {
+      revealInFiles: "Mostrar en Archivos",
+      openInDefaultApp: "Abrir con la app predeterminada",
+      pathCopiedLabel: "Ruta",
+      relativePathCopiedLabel: "Ruta relativa",
+      openInDefaultAppFailed: "No se pudo abrir el archivo con su app predeterminada",
+      outsideWorkspace: "Este archivo está fuera del espacio de trabajo",
+      notFoundInFiles: "El archivo no se encontró en Archivos",
       openFile: "Abrir archivo",
       openIn: "Abrir en {{target}}",
       openToSide: "Abrir al lado",
@@ -680,6 +730,12 @@ export const es: TranslationResources = {
       },
     },
     fileExplorer: {
+      filter: {
+        placeholder: "Buscar archivos",
+        clear: "Borrar búsqueda",
+        loading: "Buscando archivos...",
+        empty: "No hay archivos coincidentes",
+      },
       sort: {
         name: "Nombre",
         modified: "Modificado",
@@ -767,6 +823,21 @@ export const es: TranslationResources = {
         subtitle: "Abra este espacio de trabajo en Electron para usar el navegador integrado.",
       },
       session: "Sesión de navegador{{browserId}}",
+      profiles: {
+        default: "Predeterminado",
+        label: "Perfil del navegador: {{profile}}",
+        newProfile: "Nuevo perfil",
+        createProfile: "Crear perfil",
+        namePlaceholder: "Nombre del perfil",
+        creating: "Creando...",
+        create: "Crear",
+        duplicateName: "Ya existe un perfil con este nombre.",
+        reservedName: "Este nombre está reservado. Elige otro nombre.",
+        invalidName: "Introduce un nombre de hasta 80 caracteres.",
+        notFound: "Este perfil ya no existe.",
+        saveFailed: "No se pudo guardar el perfil. Inténtalo de nuevo.",
+        attachFailed: "No se pudo abrir esta pestaña en su perfil del navegador.",
+      },
       controls: {
         back: "Atrás",
         forward: "Adelante",
@@ -798,6 +869,22 @@ export const es: TranslationResources = {
         failedToLoad: "No se pudo cargar la página",
         invalidUrl: "Navegador no válidoURL",
         unsupportedProtocol: "Navegador bloqueado no compatibleURL:{{protocol}}",
+      },
+      routing: {
+        tooltipHost: "Navegando a través de {{hostName}}. Haz clic para navegar localmente.",
+        tooltipLocal: "Navegando localmente. Haz clic para navegar a través de {{hostName}}.",
+        switchToLocal: "Cambiar el enrutamiento del navegador de {{hostName}} a Local",
+        switchToHost: "Cambiar el enrutamiento del navegador de Local a {{hostName}}",
+      },
+      proxy: {
+        connecting: "Conectando con {{hostName}}...",
+        reconnecting: "Reconectando con {{hostName}}...",
+        updateTitle: "Actualiza {{hostName}} para navegar a través de este host",
+        updateDescription: "Este host todavía no admite el proxy del navegador.",
+        offlineTitle: "{{hostName}} está desconectado",
+        offlineDescription: "Espera a que el host se reconecte o navega localmente.",
+        errorTitle: "No se pudo conectar el proxy del navegador",
+        browseLocally: "Navegar localmente",
       },
     },
     terminal: {
@@ -885,11 +972,12 @@ export const es: TranslationResources = {
         agentIdCopiedLabel: "AgentID",
         terminalIdCopiedLabel: "ID del terminal",
         resumeCommandCopiedLabel: "reanudar el comando",
-        filePathCopiedLabel: "File path",
         resumeIdUnavailable: "ReanudarIDno disponible",
         resumeCommandUnavailable: "Comando de reanudación no disponible",
         reloadingAgent: "Agente de recarga...",
         reloadedAgent: "Agente recargado",
+        reloadedAgentHistoryDiverged:
+          "Agente recargado, pero el historial del proveedor no coincide con este chat, así que no se sincronizó",
         failedToReloadAgent: "No se pudo recargar el agente",
         failedToCloseAgent: "No se pudo cerrar el agente",
         movedToWorkspace: "Agente movido a {{workspaceName}}",
@@ -959,7 +1047,6 @@ export const es: TranslationResources = {
     scripts: {
       title: "Scripts",
       actions: {
-        chooseUrl: "Elegir URL",
         copyUrl: "Copiar URL",
         openService: "Ver servicio",
         restart: "Reiniciar",
@@ -975,13 +1062,28 @@ export const es: TranslationResources = {
         stopScript: "Detener{{scriptName}}",
         restartScript: "Reiniciar{{scriptName}}",
         copyUrl: "Copiar URL de{{scriptName}}",
-        chooseUrl: "Elegir URL para {{scriptName}}",
+        openTunnelUrl: "Abrir URL del túnel de {{scriptName}}",
+        copyTunnelUrl: "Copiar URL del túnel de {{scriptName}}",
+        stopTunnel: "Detener túnel de {{scriptName}}",
+        tunnel: "Túnel de {{scriptName}}",
         script: "Guión{{scriptName}}",
       },
-      routes: {
-        public: "Proxy inverso",
-        paseo: "Memorable",
-        direct: "Directa",
+      tunnel: {
+        title: "Túnel",
+        connecting: "Conectando...",
+        reconnecting: "Reconectando...",
+        ephemeralNote: "URL temporal",
+        openUrl: "Abrir URL del túnel",
+        copyUrl: "Copiar URL del túnel",
+        stop: "Detener túnel",
+        loadingProviders: "Comprobando proveedores de túnel...",
+        noProviders: "No hay proveedores de túnel disponibles.",
+        providersLoadFailed: "No se pudieron cargar los proveedores de túnel.",
+        retry: "Reintentar",
+        openFailed: "No se pudo abrir el túnel para {{scriptName}}",
+        stopFailed: "No se pudo detener el túnel para {{scriptName}}",
+        errorFallback: "Error en el túnel.",
+        unavailable: "No disponible",
       },
       states: {
         exitCode: "salir de{{code}}",
@@ -1790,6 +1892,8 @@ export const es: TranslationResources = {
       status: {
         checking: "Buscando actualizaciones de la aplicación...",
         installing: "Instalando actualización de la aplicación...",
+        downloadingVersionProgress: "Descargando {{version}}... {{percent}}%",
+        downloadingProgress: "Descargando actualización de la aplicación... {{percent}}%",
         upToDate: "La aplicación está actualizada.",
         upToDateWithLastChecked: "Up to date. Last checked at {{time}}.",
         pending: "Le avisaremos cuando la actualización esté lista.",
@@ -1798,6 +1902,16 @@ export const es: TranslationResources = {
         pendingWithVersion: "Actualización encontrada: {{version}}. Descargando...",
         pendingWithVersionAndLastChecked:
           "Actualización encontrada: {{version}}. Descargando... Última comprobación a las {{time}}.",
+        pendingWithVersionProgress:
+          "Actualización encontrada: {{version}}. Descargando... {{percent}}%",
+        pendingWithVersionProgressAndLastChecked:
+          "Actualización encontrada: {{version}}. Descargando... {{percent}}% Última comprobación a las {{time}}.",
+        downloadAvailableWithVersion: "Actualización disponible: {{version}}",
+        downloadAvailableWithVersionAndLastChecked:
+          "Actualización disponible: {{version}}. Última comprobación a las {{time}}.",
+        downloadAvailable: "Hay una actualización de la aplicación disponible.",
+        downloadAvailableWithLastChecked:
+          "Hay una actualización de la aplicación disponible. Última comprobación a las {{time}}.",
         availableWithVersion: "Actualización lista:{{version}}",
         availableWithVersionAndLastChecked:
           "Actualización lista:{{version}}. Última comprobación a las {{time}}.",
@@ -2031,12 +2145,6 @@ export const es: TranslationResources = {
             "La app móvil nativa completa te permite controlar cualquier ordenador con Paseo desde tu teléfono",
           appStore: "App Store",
           googlePlay: "Google Play",
-          connectTitle: "Elige cómo conectarte",
-          connectDocs: "Docs",
-          openConnectDocs: "Abrir la documentación de conectividad",
-          recommended: "Recomendado",
-          relay: { title: "Relé", hint: "Cifrado de extremo a extremo, escanea un código QR" },
-          tailscale: { title: "Tailscale", hint: "Requiere algo de configuración" },
         },
       },
     },
@@ -2077,6 +2185,11 @@ export const es: TranslationResources = {
     searchAllPlaceholder: "Buscar en todos los modelos...",
     searchPlaceholder: "Buscar modelos...",
     openProviderSettings: "Abrir configuración de{{provider}}",
+    searchModelsAndProfilesPlaceholder: "Buscar modelos y perfiles...",
+    olderModels: "Modelos anteriores ({{count}})",
+    allModels: "Todos los modelos ({{count}})",
+    olderTag: "Anterior",
+    allModelsTag: "Todos los modelos",
   },
   providerCatalog: {
     title: "Agregar proveedor",
@@ -2115,6 +2228,102 @@ export const es: TranslationResources = {
       hostDisconnected: "Hostno está conectado",
     },
   },
+  devices: {
+    title: "Dispositivos",
+    waysToConnect: "Formas de conectarse",
+    docs: "Docs",
+    docsAccessibility: "Abrir la documentación de conectividad",
+    relay: {
+      title: "Relé",
+      hint: "Sin configuración, cifrado de extremo a extremo, escanea un código QR",
+    },
+    tailscale: {
+      hint: "Conexión directa por tu tailnet, introduce una dirección",
+      unavailable: "Tailscale no se está ejecutando en este host",
+      install: "Obtener Tailscale",
+      refresh: "Actualizar",
+      refreshing: "Actualizando...",
+      waiting: "Esperando a que Tailscale se inicie en este host",
+      alwaysOn: "Siempre activado, porque este host ya acepta conexiones de Tailscale",
+      socket: "Desactivado, porque este host escucha en un socket local",
+      launch: "Lo controla el comando que inicia este host",
+      update: "Actualiza este host para usar Tailscale",
+      updateDocs: "Cómo actualizar",
+      address: "En un teléfono con Tailscale, añade un host con esta dirección",
+      statusError: "No se pudo comprobar Tailscale",
+      turnOnError: "No se pudo activar Tailscale",
+      turnOffError: "No se pudo desactivar Tailscale",
+      confirmTitle: "¿Desactivar Tailscale?",
+      confirmMessage:
+        "Este dispositivo está conectado mediante Tailscale y perderá la conexión con el host.",
+      confirmAction: "Desactivar",
+    },
+    connected: {
+      title: "Clientes conectados",
+      thisDevice: "Este dispositivo",
+      loading: "Cargando clientes conectados...",
+      empty: "No hay clientes conectados",
+      unavailable: "No se pudieron cargar los clientes conectados",
+      updateTitle: "Actualiza este host para ver los clientes conectados",
+      updateHint: "Este host todavía no informa de los clientes conectados",
+      permissionTitle: "Se requiere gestión de acceso",
+      permissionHint: "Tu sesión no tiene permiso para ver los clientes conectados",
+      errorTitle: "No se pudieron cargar los clientes conectados",
+    },
+    hosts: {
+      title: "Hosts conectados",
+      inbound: "Entrante",
+      outbound: "Saliente",
+      unnamed: "Host conectado",
+      routedCount: "{{count}} enrutadas",
+      routedSession: "Sesión enrutada",
+    },
+    scopes: {
+      fullAccess: "Acceso completo",
+      readOnly: "Solo lectura",
+      countOne: "1 ámbito",
+      countOther: "{{count}} ámbitos",
+      none: "Ninguno",
+    },
+    transport: {
+      local: "Local",
+      tailscale: "Tailscale",
+      relay: "Relé",
+      hub: "Hub",
+      via: "Vía {{host}}",
+      viaHost: "Vía host",
+      direct: "Directo",
+    },
+    kind: {
+      desktop: "Escritorio",
+      web: "Web",
+      mobile: "Móvil",
+      hub: "Hub",
+      plugin: "Plugin",
+      client: "Cliente",
+    },
+    details: {
+      permissions: "Permisos",
+      connected: "Conectado",
+      lastSeen: "Última conexión",
+      status: "Estado",
+      version: "Versión",
+      error: "Error",
+    },
+    status: {
+      connecting: "Conectando",
+      reconnecting: "Reconectando",
+      offline: "Sin conexión",
+      disabled: "Desactivado",
+      error: "Error",
+    },
+    time: {
+      justNow: "Ahora mismo",
+      minutesAgo: "hace {{count}} min",
+      hoursAgo: "hace {{count}} h",
+      daysAgo: "hace {{count}} d",
+    },
+  },
   pairing: {
     hostPassword: {
       title: "Contraseña de {{host}}",
@@ -2130,6 +2339,17 @@ export const es: TranslationResources = {
       fingerprintLabel: "Huella de la clave",
       relayLabel: "Relay",
       connect: "Conectar",
+      savedHostLabel: "Host guardado",
+      keyChanged: {
+        title: "La identidad del host cambió",
+        description:
+          "Este enlace usa el mismo ID de host que «{{label}}», pero una clave de cifrado distinta. Esto ocurre si restableciste Paseo en esa máquina, o si alguien intenta suplantar tu host.",
+        passwordNote:
+          "Reemplazar la identidad borra la contraseña guardada para este host. Continúa solo si restableciste este host tú mismo.",
+        savedKeyLabel: "Clave guardada",
+        newKeyLabel: "Clave nueva",
+        replace: "Reemplazar identidad del host",
+      },
     },
     connectionMethods: {
       title: "Agregar conexión",
@@ -2152,7 +2372,6 @@ export const es: TranslationResources = {
     },
     direct: {
       title: "Conexión directa",
-      helper: "Ingrese la dirección de un servidorPaseo.",
       fields: {
         host: "Host",
         port: "Puerto",
@@ -2161,10 +2380,10 @@ export const es: TranslationResources = {
         useSsl: "Usar SSL",
         connectionUri: "URI de conexión",
       },
-      advanced: {
-        label: "Avanzado",
-        show: "Mostrar avanzado",
-        hide: "Ocultar avanzado",
+      modes: {
+        form: "Formulario",
+        uri: "URI",
+        uriOnlyLink: "Los enlaces de emparejamiento solo funcionan como URI",
       },
       passwordVisibility: {
         show: "Mostrar contraseña",
@@ -2623,6 +2842,7 @@ export const es: TranslationResources = {
     options: "Configuración",
     host: "Host",
     refreshFailed: "No se pudo actualizar el uso",
+    notFetched: "Aún sin comprobar. El uso de {{source}} solo se actualiza cuando lo actualizas.",
     noHosts: "No hay hosts conectados",
     agentError: "No se pudo cargar el uso: {{reason}}",
     displayAs: "Porcentajes",
@@ -2678,6 +2898,7 @@ export const es: TranslationResources = {
       resetTimePassed: "Pasó la hora de restablecimiento",
       resettingNow: "se restablece ahora",
       resetsIn: "se restablece en {{duration}}",
+      retryingIn: "Se reintentará en {{duration}}",
       resetsAtWeekday: "{{weekday}} {{time}}",
       resetsAtDate: "{{date}}, {{time}}",
       limitReached: "Límite alcanzado",
@@ -2694,7 +2915,7 @@ export const es: TranslationResources = {
     title: "Ajustes",
     loading: "Cargando configuración...",
     groups: {
-      app: "Aplicación",
+      app: "Este dispositivo",
       host: "Host",
     },
     hostPicker: {
@@ -2712,7 +2933,9 @@ export const es: TranslationResources = {
     groupInfo: "Acerca de{{title}}",
     sections: {
       general: "General",
+      hosts: "Hosts",
       chat: "Chat",
+      chatAndPanes: "Chat y paneles",
       appearance: "Apariencia",
       sidebar: "Barra lateral",
       terminal: "Terminal",
@@ -2726,6 +2949,16 @@ export const es: TranslationResources = {
       diagnostics: "Diagnóstico",
       missionControl: "Mission Control",
       about: "Acerca de",
+    },
+    clientHosts: {
+      title: "Hosts guardados",
+      info: "Hosts a los que se conecta este dispositivo. Los nombres, iconos, insignias y rutas aquí solo afectan a este dispositivo.",
+      backToHosts: "Volver a hosts",
+      routesTitle: "Cómo se conecta este dispositivo",
+      routesInfo:
+        "Rutas guardadas que usa este dispositivo para llegar a este host. Paseo elige la más rápida disponible.",
+      addRoute: "Añadir ruta",
+      activeRoute: "Activa",
     },
     layout: en.settings.layout,
     editor: {
@@ -2747,6 +2980,49 @@ export const es: TranslationResources = {
     },
     notifications: {
       title: "Notificaciones",
+      enabled: {
+        label: "Activar notificaciones",
+        description: "Recibe notificaciones de agentes, terminales y plugins en este dispositivo",
+        pausedDescription:
+          "Todas las notificaciones, incluidas las de plugins, están en pausa en este dispositivo",
+      },
+      events: {
+        title: "Eventos",
+        agentPermission: {
+          label: "El agente necesita permiso",
+          description: "Aprobaciones, planes y preguntas",
+        },
+        agentError: {
+          label: "Error del agente",
+          description: "Cuando un agente se detiene con un error",
+        },
+        agentFinished: {
+          label: "El agente terminó",
+          description: "Cuando un agente completa un turno",
+        },
+        terminalNeedsInput: {
+          label: "La terminal necesita entrada",
+          description: "Cuando un comando de terminal espera entrada",
+        },
+        terminalFinished: {
+          label: "La terminal terminó",
+          description: "Cuando finaliza un comando de terminal",
+        },
+      },
+      plugins: {
+        title: "Plugins",
+        enabled: {
+          label: "Notificaciones de plugins",
+          description: "Permitir que los plugins instalados envíen notificaciones",
+        },
+        empty: "Los plugins instalados aparecen aquí para que puedas silenciarlos individualmente",
+      },
+      legacyHostTitle: "Actualiza el host para preferencias push",
+      legacyHostHint:
+        "Actualiza los hosts conectados para sincronizar preferencias de notificaciones push desde este dispositivo",
+      desktop: {
+        title: "Sistema",
+      },
       permission: "Permiso de notificaciones",
       refreshAccessibility: "Actualizar permiso de notificaciones",
       playSound: "Reproducir sonido",
@@ -2764,6 +3040,7 @@ export const es: TranslationResources = {
       projects: "Proyectos",
       connections: "Conexiones",
       agents: "Agents",
+      tools: "Herramientas e instrucciones",
       agentProfiles: "Perfiles de agente",
       metadata: "Metadatos",
       voice: "Voz",
@@ -2773,6 +3050,7 @@ export const es: TranslationResources = {
       terminals: "Terminals",
       plugins: "Plugins",
       host: "Resumen",
+      daemon: "Daemon",
     },
     missionControl: {
       verbose: en.settings.missionControl.verbose,
@@ -2821,7 +3099,7 @@ export const es: TranslationResources = {
     metadataGeneration: {
       title: "Generación de metadatos",
       description:
-        "Elige el modelo que Paseo usa para títulos de espacios de trabajo, nombres de ramas, mensajes de commit y borradores de pull requests",
+        "Elige el modelo y las instrucciones que Paseo usa para títulos de espacios de trabajo, nombres de ramas, mensajes de commit y borradores de pull requests",
       selection: "Selección de modelo",
       automatic: "Automática",
       preferred: "Manual",
@@ -2829,6 +3107,10 @@ export const es: TranslationResources = {
       preferredHint: "Elige el modelo que usa Paseo",
       model: "Modelo",
       modelHint: "Solo se usa este modelo. Si falla, Paseo no prueba otro modelo",
+      instructions: "Instrucciones",
+      instructionsHint: "Se aplican a todos los metadatos generados en este host",
+      instructionsPlaceholder:
+        "Ejemplo: Escribe en español. Mantén un estilo coherente entre títulos y commits. No uses rayas largas.",
       docs: "Documentación",
       saveError: "No se pudo actualizar la generación de metadatos",
     },
@@ -2906,16 +3188,36 @@ export const es: TranslationResources = {
       },
       browserData: {
         title: "Datos del navegador",
+        profilesTitle: "Perfiles del navegador",
         siteData: "Cookies y datos de sitios",
-        description:
-          "Las pestañas del navegador comparten inicios de sesión y datos de sitios en Paseo.",
+        description: "Las pestañas que usan el mismo perfil comparten sesiones y datos de sitios.",
+        defaultHint: "Usado por las nuevas pestañas del navegador",
+        defaultWithTabsHint: "Usado por las nuevas pestañas del navegador · {{count}} abiertas",
+        openTabs: "{{count}} abiertas",
         clear: "Borrar datos del navegador",
+        clearData: "Borrar datos",
         clearing: "Borrando...",
+        profileActions: "Acciones para {{name}}",
+        edit: "Editar",
+        remove: "Eliminar",
+        editProfileTitle: "Editar perfil del navegador",
+        nameLabel: "Nombre",
+        colorLabel: "Color",
         confirmTitle: "¿Borrar los datos del navegador?",
         confirmMessage:
-          "Se cerrarán las sesiones de los sitios y se recargarán las pestañas abiertas del navegador.",
+          "Se cerrará la sesión en los sitios y se recargarán las pestañas abiertas del navegador.",
+        confirmProfileClearTitle: "¿Borrar datos de {{name}}?",
+        confirmProfileClearMessage:
+          "Se cerrará la sesión en los sitios y se recargarán las pestañas abiertas con {{name}}.",
+        confirmRemoveTitle: "¿Eliminar el perfil {{name}}?",
+        confirmRemoveMessage:
+          "Esto elimina permanentemente sus cookies, caché y datos de sitios del disco.",
+        confirmRemoveWithTabsMessage:
+          "Esto elimina permanentemente sus cookies, caché y datos de sitios del disco. Se cerrarán {{count}} pestañas abiertas.",
         success: "Datos del navegador borrados.",
         error: "No se pudieron borrar los datos del navegador.",
+        removeSuccess: "Perfil {{name}} eliminado.",
+        removeError: "No se pudo eliminar el perfil del navegador.",
       },
       defaultSend: {
         label: "Envío predeterminado",
@@ -3034,9 +3336,28 @@ export const es: TranslationResources = {
         stable: "Stable",
         beta: "Beta",
       },
+      autoUpdate: {
+        label: "Actualizaciones automáticas",
+        options: {
+          automatic: "Auto",
+          notify: "Notificar",
+          off: "Desactivado",
+        },
+        descriptions: {
+          automatic: "Buscar y descargar actualizaciones en segundo plano",
+          notify: "Buscar actualizaciones, pero descargar solo cuando lo elijas",
+          off: "No buscar automáticamente. Solo buscar al hacer clic en Comprobar",
+        },
+      },
       updates: {
         label: "Actualizaciones de aplicaciones",
         readyToInstall: "Listo para instalar:{{version}}",
+        downloadTitle: "Descargar actualización de escritorio",
+        downloadMessage: "Esto descarga e instala la actualización de Paseo en esta computadora.",
+        downloadConfirm: "Descargar e instalar",
+        download: "Descargar",
+        downloadTo: "Descargar {{version}}",
+        downloading: "Descargando...",
         installTitle: "Instalar actualización de escritorio",
         installMessage: "Esto actualizaPaseoen esta computadora.",
         installConfirm: "Instalar actualización",
@@ -3322,9 +3643,7 @@ export const es: TranslationResources = {
         timeout: "Se acabó el tiempo",
       },
       pairDevices: {
-        title: "Emparejar dispositivos",
         rowTitle: "Emparejar un dispositivo",
-        rowHint: "Escanee un códigoQRo copie un enlace para conectar su teléfono a este host",
       },
       skills: {
         ...en.settings.host.skills,
@@ -3365,14 +3684,38 @@ export const es: TranslationResources = {
           delete: "Eliminar habilidad",
         },
       },
+      tools: {
+        instructionsTitle: "Instrucciones",
+        toolsTitle: "Herramientas de agentes",
+        pluginNote: "Las herramientas de los plugins también siguen Habilitar herramientas",
+        updateHostForGroups: "Actualiza este host para configurar grupos de herramientas",
+        groups: {
+          orchestration: {
+            title: "Orquestación",
+            hint: "Gestiona workspaces, agentes, terminales y scripts",
+          },
+          schedules: {
+            title: "Programaciones",
+            hint: "Crea y gestiona programaciones y heartbeats",
+          },
+          changeRequests: {
+            title: "Seguimiento de PR",
+            hint: "Supervisa pull requests y merge requests para ver actualizaciones",
+          },
+          browser: {
+            title: "Navegador",
+            hint: "Controla las pestañas del navegador de Paseo, incluido el estado con sesión iniciada. Actívalo solo para agentes de confianza.",
+          },
+        },
+      },
       orchestration: {
         title: "Orquestación",
         unavailable: "Conéctese a este host para administrar la orquestación",
         enableTools: {
-          title: "Habilitar herramientasPaseo",
-          hint: "Los agentes podrán gestionar árboles de trabajo y agentes.",
-          accessibilityLabel: "Inyectar herramientasPaseo",
-          updateFailed: "No se pudieron actualizar las herramientas de Paseo.",
+          title: "Habilitar herramientas",
+          hint: "Permite que Paseo y los plugins proporcionen herramientas a los agentes.",
+          accessibilityLabel: "Habilitar herramientas",
+          updateFailed: "No se pudieron actualizar las herramientas.",
         },
         systemPrompt: {
           title: "Aviso del sistema",
@@ -3431,6 +3774,8 @@ export const es: TranslationResources = {
       },
       agentProfiles: {
         sectionTitle: "Perfiles de agente",
+        sectionDescription:
+          "Guarda configuraciones de agente que puedes elegir rápido y que los agentes pueden usar para delegar trabajo",
         unavailable: "Conéctese a este host para administrar perfiles de agente",
         unsupported: "Este host ejecuta un daemon que aún no admite perfiles de agente",
         emptyState:
@@ -3455,6 +3800,9 @@ export const es: TranslationResources = {
         featuresLabel: "Características",
         featureCount: "{{count}} características",
         featureCountOne: "{{count}} característica",
+        systemPromptLabel: "Aviso del sistema",
+        systemPromptPlaceholder: "Enfócate en el diseño, la accesibilidad y los tokens de diseño.",
+        systemPromptHint: "Solo se aplica a agentes nuevos",
         notesLabel: "Cuándo usarlo",
         notesPlaceholder: "Úselo para trabajo de UI: componentes, diseño y tokens de diseño.",
         notesHint: "Ayuda a los agentes a elegir este perfil al iniciar otro agente.",
@@ -3492,6 +3840,7 @@ export const es: TranslationResources = {
         },
       },
       daemon: {
+        runtimeTitle: "Ejecución de agentes",
         rename: {
           editLabel: "Editar etiqueta",
           title: "Cambiar nombre de host",
@@ -3671,6 +4020,14 @@ export const es: TranslationResources = {
         retrying: "Reintentando...",
         noSearchMatches: "Ningún modelo coincide con tu búsqueda",
         noneDetected: "No se detectaron modelos",
+        shownInfo:
+          "Los modelos marcados aparecen primero en los selectores. La búsqueda sigue encontrando el resto.",
+        shownCount: "Visibles ({{count}})",
+        allShown: "Todos los modelos visibles",
+        resetShown: "Restablecer",
+        resetShownLabel: "Mostrar todos los modelos en los selectores",
+        shownReset: "Mostrando todos los modelos",
+        failedToSaveShown: "No se pudieron guardar los modelos visibles",
         noCustom: "No hay modelos personalizados",
         title: "Modelos",
         custom: "Modelos personalizados",

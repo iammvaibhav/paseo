@@ -108,6 +108,7 @@ export function MobileTabTrailingAccessory({
   menuEntries,
   reminderMenu,
   openWith,
+  fileMenu,
 }: {
   menuTestIDBase: string;
   presentationLabel: string;
@@ -116,6 +117,8 @@ export function MobileTabTrailingAccessory({
   reminderMenu?: AgentReminderMenu;
   /** A file tab's "Open with…" row and its page. */
   openWith?: FilePanelOpenWithMenu;
+  /** A file tab's reveal, open, download and copy rows. */
+  fileMenu?: ReactElement | null;
 }): ReactElement {
   const { t } = useTranslation();
   const pages = useMemo(
@@ -147,6 +150,8 @@ export function MobileTabTrailingAccessory({
               return <DropdownMenuSeparator key={entry.key} />;
             case "remind-me":
               return <Fragment key={entry.key}>{reminderMenu?.trigger ?? null}</Fragment>;
+            case "file-actions":
+              return <Fragment key={entry.key}>{fileMenu}</Fragment>;
             case "file-panel-open-with":
               return <Fragment key={entry.key}>{openWith?.trigger ?? null}</Fragment>;
             case "item":

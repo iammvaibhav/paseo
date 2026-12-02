@@ -1,7 +1,7 @@
 import type { CommandCenterContribution } from "./contributions";
 import {
   buildContributionSections,
-  compareBuiltInScores,
+  compareCommandCenterScores,
   LEADING_SECTION_BAND,
   PINNED_SECTION_BAND,
   scoreSearchFields,
@@ -81,7 +81,7 @@ function projectsSection(input: CommandCenterSectionsInput): CommandCenterResult
     });
     if (score) scored.push({ project, score });
   }
-  scored.sort((left, right) => compareBuiltInScores(left.score, right.score));
+  scored.sort((left, right) => compareCommandCenterScores(left.score, right.score));
   return {
     id: "projects",
     band: PINNED_SECTION_BAND,

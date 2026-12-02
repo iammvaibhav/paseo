@@ -208,6 +208,8 @@ export class TranscriptSearchService {
   ): Promise<void> {
     if (!record) return;
     const source = await loadTranscriptSource(record, { logger: this.logger });
+    // stop() closes the database while the transcript is being read.
+    if (this.stopped) return;
     const mtimeMs = source?.mtimeMs ?? Date.parse(record.updatedAt) ?? 0;
     if (!options.force) {
       const previous = this.db

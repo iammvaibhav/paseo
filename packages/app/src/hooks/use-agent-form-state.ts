@@ -67,6 +67,7 @@ export interface UseAgentFormStateResult {
   setModelFromUser: (modelId: string) => void;
   selectedThinkingOptionId: string;
   setThinkingOptionFromUser: (thinkingOptionId: string, retainedOptions?: ProviderOptions) => void;
+  selectedSystemPrompt: string;
   workingDir: string;
   providerDefinitions: AgentProviderDefinition[];
   providerDefinitionMap: Map<AgentProvider, AgentProviderDefinition>;
@@ -129,7 +130,7 @@ function buildProviderModelsByProvider(
   for (const entry of snapshotEntries ?? []) {
     map.set(
       entry.provider,
-      entry.status === "ready" ? filterSelectableModels(entry.models ?? null) : null,
+      entry.status === "ready" ? filterSelectableModels(entry.models ?? []) : null,
     );
   }
   return map;
@@ -319,8 +320,11 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
     }
     return modes;
   }, [snapshotSelectedProviderModes, supportsAiReviewer]);
+  const selectedProviderHasError =
+    snapshotSelectedEntry?.status === "error" || snapshotSelectedEntry?.status === "unavailable";
   const isModelSelectionLoading =
     isConnected &&
+    !selectedProviderHasError &&
     (resolution.status === "pending" || snapshotIsLoading || selectedProviderIsLoading);
   const isAllModelsLoading = isModelSelectionLoading;
 
@@ -406,6 +410,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
         modelId: profile.modelId,
         modeId: profile.modeId,
         thinkingOptionId: profile.thinkingOptionId,
+        systemPrompt: profile.systemPrompt,
         providerDef,
         providerModels,
         providerPrefs,
@@ -560,6 +565,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
       setModelFromUser,
       selectedThinkingOptionId: formState.thinkingOptionId,
       setThinkingOptionFromUser,
+      selectedSystemPrompt: formState.systemPrompt,
       workingDir,
       providerDefinitions,
       providerDefinitionMap,
@@ -589,6 +595,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
       formState.modeId,
       formState.model,
       formState.thinkingOptionId,
+      formState.systemPrompt,
       workingDir,
       setModeFromUser,
       setModelFromUser,

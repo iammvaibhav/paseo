@@ -49,6 +49,15 @@ export interface ImportWorkspaceResult<T> {
   createdWorkspace: PersistedWorkspaceRecord | null;
 }
 
+interface CreateDirectoryWorkspaceContext {
+  expectsInitialAgent?: boolean;
+  workspaceId?: string;
+  metadata?: Record<string, JsonValue>;
+  background?: boolean;
+  callerWorkspaceId?: string;
+  inheritWorktreeProject?: boolean;
+}
+
 export interface CreateWorktreeWorkspaceInput {
   sourceCwd: string;
   projectId?: string;
@@ -78,13 +87,7 @@ export interface WorkspaceProvisioningService {
     cwd: string,
     title?: string | null,
     projectId?: string,
-    context?: {
-      expectsInitialAgent?: boolean;
-      workspaceId?: string;
-      metadata?: Record<string, JsonValue>;
-      background?: boolean;
-      callerWorkspaceId?: string;
-    },
+    context?: CreateDirectoryWorkspaceContext,
   ): Promise<PersistedWorkspaceRecord>;
   createWorkspaceForWorktree(
     input: CreateWorktreeWorkspaceInput,
@@ -309,20 +312,30 @@ export function createWorkspaceProvisioningService(deps: {
     cwd: string,
     title?: string | null,
     projectId?: string,
-    context?: {
-      expectsInitialAgent?: boolean;
-      workspaceId?: string;
-      metadata?: Record<string, JsonValue>;
-      background?: boolean;
-      callerWorkspaceId?: string;
-    },
+    context?: CreateDirectoryWorkspaceContext,
   ): Promise<PersistedWorkspaceRecord> {
     const normalizedCwd = canonicalizePath(cwd);
     const checkout = await workspaceGitService.getCheckout(normalizedCwd);
-    const project = projectId
-      ? await refreshProjectKind(await requireActiveProject(projectId), normalizedCwd, checkout)
-      : // COMPAT(workspaceCreateMissingProjectId): added in v0.1.107, remove after 2027-01-15.
-        await findOrCreateProjectForDirectory(normalizedCwd);
+    let project: PersistedProjectRecord;
+    if (projectId) {
+      project = await refreshProjectKind(
+        await requireActiveProject(projectId),
+        normalizedCwd,
+        checkout,
+      );
+    } else if (
+      context?.inheritWorktreeProject &&
+      checkout.isPaseoOwnedWorktree &&
+      checkout.mainRepoRoot
+    ) {
+      project = await resolveSourceProjectForWorktree({
+        sourceCwd: normalizedCwd,
+        repoRoot: checkout.mainRepoRoot,
+      });
+    } else {
+      // COMPAT(workspaceCreateMissingProjectId): added in v0.1.107, remove after 2027-01-15.
+      project = await findOrCreateProjectForDirectory(normalizedCwd);
+    }
     const create = async () => {
       const baseMetadata =
         checkout.isGit && checkout.isPaseoOwnedWorktree
@@ -637,6 +650,46 @@ export function createWorkspaceProvisioningService(deps: {
     }
   }
 
+  async function commitUnarchivedWorkspaceAndAgents(input: {
+    workspace: PersistedWorkspaceRecord;
+    next: PersistedWorkspaceRecord | null;
+    archivedAt: string | null;
+  }): Promise<PersistedWorkspaceRecord> {
+    const { workspace, next, archivedAt } = input;
+    const deferPublish = Boolean(
+      archivedAt && workspaceRegistry.publishUpsert && (next || workspaceRegistry.deferBroadcast),
+    );
+    const deferToken = deferPublish ? Symbol("workspace-unarchive") : undefined;
+    if (next) {
+      // Persist the recovered workspace before unarchiving agents so a failed write leaves
+      // agents archived for retry, while deferring broadcast until agents finish unarchiving.
+      await workspaceRegistry.upsert(
+        next,
+        deferPublish ? { publish: false, deferToken } : undefined,
+      );
+    } else if (deferPublish && deferToken) {
+      // Canceled mid-teardown undo: the workspace record is still active, so keep it visible
+      // in WorkspaceDirectory reads for other clients while holding `workspace_update`
+      // broadcast until all workspace-archived agents finish unarchiving.
+      workspaceRegistry.deferBroadcast?.(workspace.workspaceId, deferToken);
+    }
+    // A canceled archive supplies a modern stamp before the record itself is archived.
+    if (archivedAt) {
+      try {
+        await deps.unarchiveWorkspaceAgents({
+          workspaceId: workspace.workspaceId,
+          archivedAt,
+          allowLegacyFallback: Boolean(workspace.archivedAt),
+        });
+      } finally {
+        if (deferPublish) {
+          await workspaceRegistry.publishUpsert?.(next ?? workspace, { deferToken });
+        }
+      }
+    }
+    return next ?? workspace;
+  }
+
   async function ensureWorkspaceRecordUnarchived(
     archivedWorkspace: PersistedWorkspaceRecord,
     archivedAt = archivedWorkspace.archivedAt,
@@ -671,16 +724,7 @@ export function createWorkspaceProvisioningService(deps: {
     }
     await reconcileRestoredProject({ project, workspace, checkout, timestamp });
     if (!next && rehomed) next = { ...workspace, updatedAt: timestamp };
-    if (next) await workspaceRegistry.upsert(next);
-    // A canceled archive supplies a modern stamp before the record itself is archived.
-    if (archivedAt) {
-      await deps.unarchiveWorkspaceAgents({
-        workspaceId: workspace.workspaceId,
-        archivedAt,
-        allowLegacyFallback: Boolean(workspace.archivedAt),
-      });
-    }
-    return next ?? workspace;
+    return commitUnarchivedWorkspaceAndAgents({ workspace, next, archivedAt });
   }
 
   async function refreshWorkspaceRecord(

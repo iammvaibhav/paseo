@@ -10,14 +10,8 @@ import {
   type AskField,
   type AskTextField,
 } from "./ask-form.js";
-import {
-  buildAskFormDialogResponse,
-  mapAskFormDialogRequest,
-  parseAskFormDialog,
-  type AskFormDialog,
-} from "./ask-form-dialog.js";
-import type { OmpAgentMessage, OmpRuntimeEvent } from "./rpc-types.js";
-import type { OmpExtensionUiResponse } from "./runtime.js";
+import { OmpFormQuestion } from "./form-question.js";
+import type { OmpAgentMessage, OmpExtensionUiResponse, OmpRuntimeEvent } from "./rpc-types.js";
 
 type UiRequest = Extract<OmpRuntimeEvent, { type: "extension_ui_request" }>;
 type SendResponse = (id: string, response: OmpExtensionUiResponse) => void;
@@ -256,8 +250,8 @@ function answerPlayback(choice: AskedChoice, answer: unknown): Playback | null {
 /**
  * Owns OMP question mapping and the ask tool's answer sequence.
  *
- * OMP 19.4 and later send the whole ask form as one `form` request, which
- * becomes one Paseo question card (`ask-form-dialog.ts`). Earlier versions walk
+ * OMP 19.1 and later send the whole ask form as one `form` request, which
+ * becomes one Paseo question card (`form-question.ts`). Earlier versions walk
  * its named fields in order: a `select` per choice field (again after every pick
  * of a multi-select, until its Done row), an `input` for a typed "Other" answer,
  * and an `input` or `editor` per text field. Each field becomes one Paseo
@@ -274,8 +268,8 @@ export class OmpQuestionUi {
   private current: { title: string; field: AskField } | null = null;
   private choice: AskedChoice | null = null;
   private playback: Playback | null = null;
-  /** Open OMP 19.4+ `form` requests by request id. */
-  private readonly forms = new Map<string, AskFormDialog>();
+  /** Open OMP 19.1+ `form` requests by request id. */
+  private readonly forms = new Map<string, OmpFormQuestion>();
 
   observeMessage(message: OmpAgentMessage): void {
     if (message.role !== "assistant") return;
@@ -304,18 +298,27 @@ export class OmpQuestionUi {
     provider: AgentProvider,
     send: SendResponse,
   ): AgentPermissionRequest | null {
-    if (event.method === "form") {
-      const html = string(event.html);
-      if (html === undefined) return null;
-      const form = parseAskFormDialog(html);
-      this.forms.set(event.id, form);
-      return mapAskFormDialogRequest({ id: event.id, provider, form });
-    }
+    if (event.method === "form") return this.mapForm(event, provider, send);
     if (this.consume(event, send)) return null;
     return this.mapAskField(event, provider) ?? mapGenericQuestion(event, provider);
   }
 
-  /** OMP withdrew a request (its timeout passed or the tool was aborted). */
+  /** OMP 19.1+ asks with one HTML form; an empty one is cancelled so the tool does not wait. */
+  private mapForm(
+    event: UiRequest,
+    provider: AgentProvider,
+    send: SendResponse,
+  ): AgentPermissionRequest | null {
+    if (!event.html?.trim()) {
+      send(event.id, { cancelled: true });
+      return null;
+    }
+    const form = OmpFormQuestion.fromHtml({ id: event.id, html: event.html, provider });
+    this.forms.set(event.id, form);
+    return form.request;
+  }
+
+  /** OMP settled the request itself (its timeout passed or the tool was aborted); drop it without replying. */
   forget(requestId: string): void {
     this.forms.delete(requestId);
   }
@@ -325,10 +328,10 @@ export class OmpQuestionUi {
     response: AgentPermissionResponse,
     send: SendResponse,
   ): void {
-    if (request.metadata?.ompAskForm === true) {
-      const form = this.forms.get(request.id);
+    const form = this.forms.get(request.id);
+    if (form) {
       this.forms.delete(request.id);
-      send(request.id, form ? buildAskFormDialogResponse(form, response) : { cancelled: true });
+      send(request.id, form.response(response));
       return;
     }
     if (request.metadata?.ompAsk !== true) {

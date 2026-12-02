@@ -15,6 +15,7 @@ import {
 import { useFilePanelOpenWithMenu } from "@/file-panels";
 import { useAgentReminderMenu } from "@/agent-reminders/reminder-menu";
 import { useToast } from "@/contexts/toast-context";
+import { useFileTabMenu } from "@/screens/workspace/use-file-tab-menu";
 import { MobileTabTrailingAccessory } from "@/screens/workspace/workspace-tab-trailing-accessory";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { useSessionStore } from "@/stores/session-store";
@@ -157,7 +158,6 @@ interface MobileWorkspaceTabSwitcherProps {
   onCopyResumeCommand: (agentId: string) => Promise<void> | void;
   onCopyAgentId: (agentId: string) => Promise<void> | void;
   onCopyTerminalId: (terminalId: string) => Promise<void> | void;
-  onCopyFilePath: (path: string) => Promise<void> | void;
   onReloadAgent: (agentId: string) => Promise<void> | void;
   onRenameTab: (tab: WorkspaceTabDescriptor) => void;
   onCloseTab: (tabId: string) => Promise<void> | void;
@@ -178,13 +178,13 @@ function MobileWorkspaceTabOption({
   onCopyResumeCommand,
   onCopyAgentId,
   onCopyTerminalId,
-  onCopyFilePath,
   onReloadAgent,
   onRenameTab,
   onCloseTab,
   onCloseTabsAbove,
   onCloseTabsBelow,
   onCloseOtherTabs,
+  onDismissSwitcher,
 }: {
   tab: WorkspaceTabDescriptor;
   tabIndex: number;
@@ -197,13 +197,13 @@ function MobileWorkspaceTabOption({
   onCopyResumeCommand: (agentId: string) => Promise<void> | void;
   onCopyAgentId: (agentId: string) => Promise<void> | void;
   onCopyTerminalId: (terminalId: string) => Promise<void> | void;
-  onCopyFilePath: (path: string) => Promise<void> | void;
   onReloadAgent: (agentId: string) => Promise<void> | void;
   onRenameTab: (tab: WorkspaceTabDescriptor) => void;
   onCloseTab: (tabId: string) => Promise<void> | void;
   onCloseTabsAbove: (tabId: string) => Promise<void> | void;
   onCloseTabsBelow: (tabId: string) => Promise<void> | void;
   onCloseOtherTabs: (tabId: string) => Promise<void> | void;
+  onDismissSwitcher: () => void;
 }) {
   const { t } = useTranslation();
   const tabAgent = useSessionStore((state) =>
@@ -268,7 +268,6 @@ function MobileWorkspaceTabOption({
       copyResumeCommand: t("workspace.tabs.menu.copyResumeCommand"),
       copyAgentId: t("workspace.tabs.menu.copyAgentId"),
       copyTerminalId: t("workspace.tabs.menu.copyTerminalId"),
-      copyFilePath: t("workspace.tabs.menu.copyFilePath"),
       moveToNewWorkspace: t("workspace.tabs.menu.moveToNewWorkspace"),
       openInNewWindow: t("workspace.tabs.menu.openInNewWindow"),
       rename: t("workspace.tabs.menu.rename"),
@@ -296,7 +295,6 @@ function MobileWorkspaceTabOption({
     onCopyResumeCommand,
     onCopyAgentId,
     onCopyTerminalId,
-    onCopyFilePath,
     onReloadAgent,
     onMoveToNewWorkspace: handleMoveToNewWorkspace,
     onRenameTab,
@@ -332,6 +330,13 @@ function MobileWorkspaceTabOption({
     agentId: tab.target.kind === "agent" ? tab.target.agentId : "",
     testIDBase: menuTestIDBase,
   });
+  const fileMenu = useFileTabMenu({
+    serverId: normalizedServerId,
+    workspaceId: normalizedWorkspaceId,
+    tab,
+    testIDBase: menuTestIDBase,
+    onRevealInFiles: onDismissSwitcher,
+  });
   const trailingAccessory = useMemo(
     () => (
       <MobileTabTrailingAccessory
@@ -340,9 +345,10 @@ function MobileWorkspaceTabOption({
         menuEntries={menuEntries}
         reminderMenu={reminderMenu}
         openWith={openWith}
+        fileMenu={fileMenu}
       />
     ),
-    [menuTestIDBase, fallbackLabel, menuEntries, reminderMenu, openWith],
+    [menuTestIDBase, fallbackLabel, menuEntries, reminderMenu, openWith, fileMenu],
   );
 
   const renderPresentation = useCallback(
@@ -382,7 +388,6 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
   onCopyResumeCommand,
   onCopyAgentId,
   onCopyTerminalId,
-  onCopyFilePath,
   onReloadAgent,
   onRenameTab,
   onCloseTab,
@@ -472,6 +477,8 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
     [createTerminalDisabled, handleNewAgent, handleNewTerminal, t],
   );
 
+  const dismissSwitcher = useCallback(() => setIsOpen(false), []);
+
   const renderTabOption = useCallback(
     ({
       option,
@@ -505,13 +512,13 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
           onCopyResumeCommand={onCopyResumeCommand}
           onCopyAgentId={onCopyAgentId}
           onCopyTerminalId={onCopyTerminalId}
-          onCopyFilePath={onCopyFilePath}
           onReloadAgent={onReloadAgent}
           onRenameTab={onRenameTab}
           onCloseTab={onCloseTab}
           onCloseTabsAbove={onCloseTabsAbove}
           onCloseTabsBelow={onCloseTabsBelow}
           onCloseOtherTabs={onCloseOtherTabs}
+          onDismissSwitcher={dismissSwitcher}
         />
       );
     },
@@ -524,13 +531,13 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
       onCopyResumeCommand,
       onCopyAgentId,
       onCopyTerminalId,
-      onCopyFilePath,
       onReloadAgent,
       onRenameTab,
       onCloseTab,
       onCloseTabsAbove,
       onCloseTabsBelow,
       onCloseOtherTabs,
+      dismissSwitcher,
     ],
   );
 

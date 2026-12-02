@@ -30,7 +30,6 @@ import {
 } from "@/provider-selection/provider-selection";
 import { findThinkingOptionReplacement } from "@/provider-selection/resolve-agent-form";
 import { useDraftStore, type DraftInput } from "@/stores/draft-store";
-import { AfterPaintPublication } from "@/composer/after-paint-publication";
 import { useShallow } from "zustand/shallow";
 import type { ComposerTextSource } from "@/composer/text-source";
 import { isWeb } from "@/constants/platform";
@@ -164,14 +163,6 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     [draftKey],
   );
 
-  const textPublication = useMemo(
-    () =>
-      new AfterPaintPublication<string>((nextText) => {
-        useDraftStore.getState().editDraftText({ draftKey, text: nextText });
-      }),
-    [draftKey],
-  );
-
   // Text another module put in the draft (a plugin writing to a composer that is not on screen)
   // reaches the input the way a rewind restore does.
   const replacementRequest = useDraftStore(
@@ -182,30 +173,28 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     const shown = shownReplacementRequestRef.current;
     if (shown.draftKey === draftKey && shown.request === replacementRequest) return;
     shownReplacementRequestRef.current = { draftKey, request: replacementRequest };
-    textPublication.cancel();
     publishTextReplacement("replace", textSource.getSnapshot());
-  }, [draftKey, publishTextReplacement, replacementRequest, textPublication, textSource]);
+  }, [draftKey, publishTextReplacement, replacementRequest, textSource]);
 
   const editText = useCallback(
     (nextText: string) => {
       localTextRef.current = nextText;
       if (isWeb) {
-        textPublication.stage(nextText);
+        useDraftStore.getState().stageDraftText({ draftKey, text: nextText });
       } else {
         useDraftStore.getState().editDraftText({ draftKey, text: nextText });
       }
     },
-    [draftKey, textPublication],
+    [draftKey],
   );
 
   const replaceText = useCallback(
     (nextText: string) => {
-      textPublication.cancel();
       localTextRef.current = nextText;
       useDraftStore.getState().editDraftText({ draftKey, text: nextText });
       publishTextReplacement("replace", nextText);
     },
-    [draftKey, publishTextReplacement, textPublication],
+    [draftKey, publishTextReplacement],
   );
 
   const setAttachments = useCallback(
@@ -227,19 +216,18 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
 
   const clear = useCallback(
     (lifecycle: "sent" | "abandoned") => {
-      textPublication.cancel();
       localTextRef.current = "";
       useDraftStore.getState().clearDraftInput({ draftKey, lifecycle });
       if (lifecycle === "sent") useDraftStore.getState().clearDraftMetadata({ draftKey });
     },
-    [draftKey, textPublication],
+    [draftKey],
   );
 
   useEffect(() => {
+    const flush = () => useDraftStore.getState().flushDraftText(draftKey);
     const flushWhenHidden = () => {
-      if (document.visibilityState === "hidden") textPublication.flush();
+      if (document.visibilityState === "hidden") flush();
     };
-    const flush = () => textPublication.flush();
     const canListenForPageHide =
       isWeb && typeof window !== "undefined" && typeof window.addEventListener === "function";
     if (isWeb && typeof document !== "undefined") {
@@ -255,12 +243,15 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
       if (canListenForPageHide) {
         window.removeEventListener("pagehide", flush);
       }
-      textPublication.flush();
+      flush();
     };
-  }, [textPublication]);
+  }, [draftKey]);
 
   useEffect(() => {
     let cancelled = false;
+    // Another pane may still hold this draft's latest keystrokes unpublished; the text this
+    // pane hydrates from is the store's, so publish them first.
+    useDraftStore.getState().flushDraftText(draftKey);
     void (async () => {
       await useDraftStore.getState().hydrateDraftInput({ draftKey });
       if (!cancelled) {
@@ -296,12 +287,11 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
           replaceText(currentText);
         } else {
           localTextRef.current = currentText;
-          textPublication.cancel();
           publishTextReplacement("replace", currentText);
         }
       }
     });
-  }, [draftKey, publishTextReplacement, replaceText, textPublication]);
+  }, [draftKey, publishTextReplacement, replaceText]);
 
   // External actions (such as selection-ask) can prefill the composer while this draft is mounted.
   useEffect(() => {

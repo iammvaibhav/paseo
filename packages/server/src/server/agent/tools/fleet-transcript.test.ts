@@ -5,7 +5,8 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AgentManager } from "../agent-manager.js";
 import type { AgentStorage } from "../agent-storage.js";
 import type { AgentTimelineItem } from "../agent-sdk-types.js";
-import { InMemoryAgentTimelineStore } from "../agent-timeline-store.js";
+import { AgentTimeline, type TimelineEntry } from "../timeline/index.js";
+import { MemoryTimelineBackend } from "../timeline/internal/memory-backend.js";
 import type { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
 import type { PeerManager } from "../../peers/peer-manager.js";
 import { createPaseoToolCatalog } from "./paseo-tools.js";
@@ -28,8 +29,8 @@ function createHarness(
   options: { peerClient?: Partial<DaemonClient>; answer?: (turn: number) => string } = {},
 ) {
   const peerClient = options.peerClient;
-  const store = new InMemoryAgentTimelineStore();
-  const items: Array<{ item: AgentTimelineItem; turnId: string }> = [];
+  const timeline = new AgentTimeline(new MemoryTimelineBackend());
+  const items: TimelineEntry[] = [];
   for (let turn = 1; turn <= turns; turn += 1) {
     const turnId = `turn-${turn}`;
     items.push({ turnId, item: { type: "user_message", text: `ask ${turn}` } });
@@ -50,19 +51,22 @@ function createHarness(
     });
   }
   const loadAgent = vi.fn();
+  // The closed agent's history is already stored: reading it never needs its provider.
+  const stored = timeline.create({ agentId: AGENT_ID }, { entries: items });
   const agentManager = {
     getAgent: () => null,
     listAgents: () => [],
-    hasTimeline: (id: string) => store.has(id),
-    seedTimelineForRehydrate: async (id: string) => {
-      if (store.has(id)) return false;
-      store.initialize(id);
-      for (const { item, turnId } of items) store.append(id, item, { turnId });
-      return true;
+    hasStoredHistory: async (id: string) => {
+      await stored;
+      return (await timeline.describe({ agentId: id })) !== null;
     },
-    seedTimelineFromItems: (id: string) => store.initialize(id),
-    fetchTimeline: (id: string, fetchOptions: Parameters<InMemoryAgentTimelineStore["fetch"]>[1]) =>
-      store.fetch(id, fetchOptions),
+    fetchTimeline: async (
+      id: string,
+      fetchOptions: Parameters<AgentManager["fetchTimeline"]>[1],
+    ) => {
+      await stored;
+      return timeline.fetch({ agentId: id }, fetchOptions);
+    },
     // Reading a transcript must never start the provider.
     ensureAgentLoaded: loadAgent,
     resumeAgentFromPersistence: loadAgent,

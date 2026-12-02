@@ -169,8 +169,8 @@ describe("MissionControlService terminal-state guarantee", () => {
       timelineClassification: "machinery",
       classification: "normal",
     });
-    // The steer prompt rides a <paseo-system> envelope the renderers hide.
-    expect((steers()[0] as { message?: string }).message).toMatch(/^<paseo-system>/);
+    // The steer prompt is a marked daemon notice the renderers hide.
+    expect((steers()[0] as { message?: string }).message).toMatch(/\n\n<paseo-message [^\n]*\/>$/);
     expect((steers()[0] as { message?: string }).message).toContain("report_status");
     // No other proposals (no recovery, no escalation).
     expect(createProposal).toHaveBeenCalledTimes(1);

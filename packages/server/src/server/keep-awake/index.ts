@@ -247,13 +247,12 @@ export class KeepAwakeService {
     };
   }
 
-  private isBusy(): boolean {
-    return (
-      this.agentManager.listAgents().some((agent) => agent.lifecycle === "running") ||
-      this.agentManager
-        .listProviderSubagentActivity()
-        .some((subagent) => subagent.status === "running")
-    );
+  private async isBusy(): Promise<boolean> {
+    if (this.agentManager.listAgents().some((agent) => agent.lifecycle === "running")) {
+      return true;
+    }
+    const subagents = await this.agentManager.listProviderSubagentActivity();
+    return subagents.some((subagent) => subagent.status === "running");
   }
 
   private async reconcile(): Promise<void> {
@@ -266,7 +265,12 @@ export class KeepAwakeService {
       await this.releaseAll();
       return;
     }
-    this.updateHeld(this.isBusy(), settings.releaseGraceMs);
+    const busy = await this.isBusy();
+    // Stopped while the subagent activity was read.
+    if (this.stopped) {
+      return;
+    }
+    this.updateHeld(busy, settings.releaseGraceMs);
     if (!this.held) {
       await this.releaseAll();
       return;

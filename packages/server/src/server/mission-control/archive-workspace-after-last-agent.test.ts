@@ -120,7 +120,7 @@ describe("MissionControlService archives a workspace after its last agent is arc
       hasInFlightRun: vi.fn(() => false),
       cancelAgentRun: vi.fn(async () => ({ status: "not_running" })),
       clearAgentAttention: vi.fn(async () => undefined),
-      archiveAgent: vi.fn(async (agentId: string) => {
+      archiveAgentForClient: vi.fn(async (agentId: string) => {
         const existing = storedRecords.get(agentId);
         if (existing) {
           storedRecords.set(agentId, { ...existing, archivedAt: new Date().toISOString() });

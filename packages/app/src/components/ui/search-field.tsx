@@ -7,11 +7,12 @@ import {
 } from "react-native";
 import { Search, X } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import type { Theme } from "@/styles/theme";
+import { ICON_SIZE, type Theme } from "@/styles/theme";
 import {
   EditingTextInput as TextInput,
   type EditingTextInputHandle,
 } from "@/components/ui/text-input";
+import { CONTROL_HEIGHTS } from "@/components/ui/control-geometry";
 
 const ThemedSearch = withUnistyles(Search);
 const ThemedX = withUnistyles(X);
@@ -32,6 +33,15 @@ export interface SearchFieldProps {
   clearAccessibilityLabel: string;
   /** Fill the container, for a search that heads one list. Defaults to the filter rail's width. */
   fullWidth?: boolean;
+  /** `sm` heads a list in tight chrome such as a sidebar pane. */
+  size?: "sm" | "md";
+  /**
+   * `card` matches a compact `SettingsCard` row's height, corner radius, horizontal inset, and
+   * leading glyph rail so a docked sheet search aligns with the cards above it.
+   */
+  variant?: "default" | "card";
+  /** Escape empties the field. Off where Escape already closes the surface around it. */
+  clearOnEscape?: boolean;
   testID?: string;
   clearTestID?: string;
   autoFocus?: boolean;
@@ -55,6 +65,9 @@ export function SearchField({
   accessibilityLabel,
   clearAccessibilityLabel,
   fullWidth = false,
+  size = "md",
+  variant = "default",
+  clearOnEscape = false,
   testID,
   clearTestID,
   autoFocus,
@@ -93,16 +106,28 @@ export function SearchField({
   }, [handleChangeText]);
   const handleKeyPress = useCallback(
     (event: NativeSyntheticEvent<TextInputKeyPressEventData>) => {
-      if (event.nativeEvent.key === "Escape") onEscape?.();
+      if (event.nativeEvent.key !== "Escape") return;
+      if (clearOnEscape) handleClear();
+      onEscape?.();
     },
-    [onEscape],
+    [clearOnEscape, handleClear, onEscape],
   );
+  const small = size === "sm";
+  const card = variant === "card";
+  const leadingIcon = <ThemedSearch size={ICON_SIZE.sm} uniProps={mutedColorMapping} />;
 
   return (
     <View
-      style={[styles.field, fullWidth && styles.fieldFullWidth, isFocused && styles.fieldFocused]}
+      testID={testID ? `${testID}-container` : undefined}
+      style={[
+        styles.field,
+        small && styles.fieldSmall,
+        card && styles.fieldCard,
+        fullWidth && styles.fieldFullWidth,
+        isFocused && styles.fieldFocused,
+      ]}
     >
-      <ThemedSearch size={14} uniProps={mutedColorMapping} />
+      {card ? <View style={styles.leadingSlot}>{leadingIcon}</View> : leadingIcon}
       <ThemedTextInput
         testID={testID}
         ref={inputRef}
@@ -111,13 +136,13 @@ export function SearchField({
         onFocus={handleFocus}
         onBlur={handleBlur}
         autoFocus={autoFocus}
-        onKeyPress={onEscape ? handleKeyPress : undefined}
         placeholder={placeholder}
         accessibilityLabel={accessibilityLabel ?? placeholder}
         autoCapitalize="none"
         autoCorrect={false}
         returnKeyType="search"
-        style={styles.input}
+        onKeyPress={clearOnEscape || onEscape ? handleKeyPress : undefined}
+        style={[styles.input, small && styles.inputSmall]}
       />
       {value.length > 0 ? (
         <Pressable
@@ -126,8 +151,9 @@ export function SearchField({
           accessibilityRole="button"
           accessibilityLabel={clearAccessibilityLabel}
           hitSlop={8}
+          style={card ? styles.clearSlot : undefined}
         >
-          <ThemedX size={14} uniProps={mutedColorMapping} />
+          <ThemedX size={ICON_SIZE.sm} uniProps={mutedColorMapping} />
         </Pressable>
       ) : null}
     </View>
@@ -151,6 +177,30 @@ const styles = StyleSheet.create((theme) => ({
     borderWidth: theme.borderWidth[1],
     borderColor: theme.colors.border,
   },
+  fieldSmall: {
+    height: CONTROL_HEIGHTS.sm,
+    paddingVertical: 0,
+    paddingHorizontal: theme.spacing[1.5],
+  },
+  fieldCard: {
+    // Matches a collapsed SettingsCard row: 44pt inner row height + 1px top/bottom border = 46pt.
+    height: 46,
+    paddingVertical: 0,
+    paddingHorizontal: { xs: theme.spacing[4], md: theme.spacing[3] },
+    borderRadius: theme.borderRadius.lg,
+  },
+  leadingSlot: {
+    width: 16,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  clearSlot: {
+    width: ICON_SIZE.sm,
+    height: ICON_SIZE.sm,
+    marginRight: -theme.spacing[1],
+    alignItems: "center",
+    justifyContent: "center",
+  },
   fieldFullWidth: {
     maxWidth: "100%",
   },
@@ -162,12 +212,15 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minWidth: 0,
     padding: 0,
-    height: 20,
+    minHeight: 20,
     // The browser's focus ring would sit inside the field's own focus border.
     // `outlineWidth` is typed on ViewStyle since RN 0.81 and is a no-op on
     // native, so this needs neither a cast nor a platform branch.
     outlineWidth: 0,
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
+  },
+  inputSmall: {
+    fontSize: theme.fontSize.sm,
   },
 }));

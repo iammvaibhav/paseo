@@ -6,7 +6,7 @@ import {
 } from "./agent-manager.js";
 import { toStoredAgentRecord, type ManagedAgent } from "./agent-projections.js";
 import { parseStoredAgentRecord } from "./agent-storage.js";
-import { InMemoryAgentTimelineStore } from "./agent-timeline-store.js";
+import { AgentTimeline } from "./timeline/index.js";
 import { projectTimelineRows } from "./timeline-projection.js";
 import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
 import type { AgentUsage } from "./agent-sdk-types.js";
@@ -18,10 +18,12 @@ const METRICS: AgentUsage = {
   model: "test-model",
 };
 
-function seedTurn(store: InMemoryAgentTimelineStore, agentId: string, turnId: string): void {
-  store.initialize(agentId);
-  store.append(agentId, { type: "user_message", text: "hi", clientMessageId: "c1" }, { turnId });
-  store.append(agentId, { type: "assistant_message", text: "hello" }, { turnId });
+async function seedTurn(timeline: AgentTimeline, agentId: string, turnId: string): Promise<void> {
+  await timeline.create({ agentId });
+  await timeline.append({ agentId }, [
+    { item: { type: "user_message", text: "hi", clientMessageId: "c1" }, turnId },
+    { item: { type: "assistant_message", text: "hello" }, turnId },
+  ]);
 }
 
 describe("stampTurnCompletionUsage", () => {
@@ -63,23 +65,58 @@ describe("stampTurnCompletionUsage", () => {
   });
 });
 
-describe("updateRowMetrics", () => {
-  it("stamps the assistant row of the turn", () => {
-    const store = new InMemoryAgentTimelineStore();
-    seedTurn(store, "agent-1", "turn-1");
-    const updated = store.updateRowMetrics("agent-1", "turn-1", METRICS);
+describe("stampRowMetrics", () => {
+  it("stamps the assistant row of the turn", async () => {
+    const timeline = new AgentTimeline();
+    await seedTurn(timeline, "agent-1", "turn-1");
+    const updated = await timeline.stampRowMetrics({ agentId: "agent-1" }, "turn-1", METRICS);
     expect(updated).toMatchObject({ turnId: "turn-1", metrics: METRICS });
-    const rows = store.getCommittedRows("agent-1");
+    const rows = await timeline.readRows({ agentId: "agent-1" });
     expect(rows.find((row) => row.item.type === "assistant_message")).toMatchObject({
       metrics: METRICS,
     });
     expect(rows.find((row) => row.item.type === "user_message")?.metrics).toBeUndefined();
   });
 
-  it("returns null when the turn has no assistant row", () => {
-    const store = new InMemoryAgentTimelineStore();
-    store.initialize("agent-2");
-    expect(store.updateRowMetrics("agent-2", "missing", METRICS)).toBeNull();
+  it("returns null when the turn has no assistant row", async () => {
+    const timeline = new AgentTimeline();
+    await timeline.create({ agentId: "agent-2" });
+    expect(await timeline.stampRowMetrics({ agentId: "agent-2" }, "missing", METRICS)).toBeNull();
+  });
+
+  it("keeps the stamp when a later chunk of the same message streams in", async () => {
+    const timeline = new AgentTimeline();
+    await seedTurn(timeline, "agent-3", "turn-1");
+    await timeline.stampRowMetrics({ agentId: "agent-3" }, "turn-1", METRICS);
+    await timeline.append({ agentId: "agent-3" }, [
+      { item: { type: "assistant_message", text: " more" }, turnId: "turn-1" },
+    ]);
+    const rows = await timeline.readRows({ agentId: "agent-3" });
+    expect(rows.find((row) => row.item.type === "assistant_message")).toMatchObject({
+      metrics: METRICS,
+    });
+  });
+});
+
+describe("findOldestUnenrichedPromptByText", () => {
+  it("returns submitted prompts of the same text oldest first until one is acknowledged", async () => {
+    const timeline = new AgentTimeline();
+    const scope = { agentId: "agent-fifo" };
+    await timeline.create(scope);
+    await timeline.ingest(scope, {
+      item: { type: "user_message", text: "same", clientMessageId: "a" },
+    });
+    await timeline.ingest(scope, {
+      item: { type: "user_message", text: "same", clientMessageId: "b" },
+    });
+    expect((await timeline.findOldestUnenrichedPromptByText(scope, "same"))?.item).toMatchObject({
+      clientMessageId: "a",
+    });
+    await timeline.attachProviderMessageId(scope, "a", "provider-a");
+    expect((await timeline.findOldestUnenrichedPromptByText(scope, "same"))?.item).toMatchObject({
+      clientMessageId: "b",
+    });
+    expect(await timeline.findOldestUnenrichedPromptByText(scope, "other")).toBeNull();
   });
 });
 
@@ -135,75 +172,48 @@ describe("recordTurnMetrics size bound", () => {
   });
 });
 
-describe("reAttachMetrics after a rebuild", () => {
-  it("re-attaches metrics to assistant rows by matchKey (messageId)", () => {
-    const store = new InMemoryAgentTimelineStore();
+describe("reAttachRowMetrics after a rebuild", () => {
+  it("re-attaches metrics to assistant rows by matchKey (messageId)", async () => {
+    const timeline = new AgentTimeline();
+    const scope = { agentId: "agent-rebuild" };
     // Simulate a timeline rebuilt from provider history (no turnId, but assistant has messageId)
-    store.initialize("agent-rebuild");
-    store.append("agent-rebuild", { type: "user_message", text: "what is 2+2?" });
-    store.append("agent-rebuild", {
-      type: "assistant_message",
-      text: "4",
-      messageId: "msg-assistant-1",
-    });
-
-    const metricsMap = new Map<string, AgentUsage>([
-      ["msg-assistant-1", { inputTokens: 42, outputTokens: 1, durationMs: 500, model: "e2e-fast" }],
+    await timeline.create(scope);
+    await timeline.append(scope, [
+      { item: { type: "user_message", text: "what is 2+2?" } },
+      { item: { type: "assistant_message", text: "4", messageId: "msg-assistant-1" } },
     ]);
+    const usage = { inputTokens: 42, outputTokens: 1, durationMs: 500, model: "e2e-fast" };
 
-    const result = store.reAttachMetrics("agent-rebuild", metricsMap);
+    const result = await timeline.reAttachRowMetrics(scope, new Map([["msg-assistant-1", usage]]));
     expect(result.attachedCount).toBe(1);
     expect(result.droppedKeys).toEqual([]);
 
-    const rows = store.getCommittedRows("agent-rebuild");
-    const assistantRow = rows.find((r) => r.item.type === "assistant_message");
-    expect(assistantRow?.metrics).toEqual({
-      inputTokens: 42,
-      outputTokens: 1,
-      durationMs: 500,
-      model: "e2e-fast",
-    });
-
-    // Also check projected fetch result
-    const page = store.fetch("agent-rebuild");
-    const projectedAssistant = page.rows.find((r) => r.item.type === "assistant_message");
-    expect(projectedAssistant?.metrics).toEqual({
-      inputTokens: 42,
-      outputTokens: 1,
-      durationMs: 500,
-      model: "e2e-fast",
-    });
+    const page = await timeline.fetch(scope);
+    expect(page.rows.find((r) => r.item.type === "assistant_message")?.metrics).toEqual(usage);
   });
-});
 
-describe("turn without a matching row is dropped", () => {
-  it("drops metrics when no assistant row matches the matchKey", () => {
-    const store = new InMemoryAgentTimelineStore();
-    store.initialize("agent-orphan");
-    store.append("agent-orphan", { type: "user_message", text: "hello" });
-    // Assistant message has id 'msg-real'
-    store.append("agent-orphan", {
-      type: "assistant_message",
-      text: "hi",
-      messageId: "msg-real",
-    });
-
-    const metricsMap = new Map<string, AgentUsage>([
-      ["msg-real", { inputTokens: 10, outputTokens: 2 }],
-      ["msg-orphaned-turn", { inputTokens: 99, outputTokens: 99 }],
+  it("drops metrics when no assistant row matches the matchKey", async () => {
+    const timeline = new AgentTimeline();
+    const scope = { agentId: "agent-orphan" };
+    await timeline.create(scope);
+    await timeline.append(scope, [
+      { item: { type: "user_message", text: "hello" } },
+      { item: { type: "assistant_message", text: "hi", messageId: "msg-real" } },
     ]);
-
-    const result = store.reAttachMetrics("agent-orphan", metricsMap);
+    const result = await timeline.reAttachRowMetrics(
+      scope,
+      new Map([
+        ["msg-real", { inputTokens: 10, outputTokens: 2 }],
+        ["msg-orphaned-turn", { inputTokens: 99, outputTokens: 99 }],
+      ]),
+    );
     expect(result.attachedCount).toBe(1);
     expect(result.droppedKeys).toEqual(["msg-orphaned-turn"]);
-
-    const rows = store.getCommittedRows("agent-orphan");
-    // Only msg-real has metrics
+    const rows = await timeline.readRows(scope);
     expect(rows.find((r) => r.item.type === "assistant_message")?.metrics).toEqual({
       inputTokens: 10,
       outputTokens: 2,
     });
-    // No row in the timeline carries the orphaned metrics
     expect(rows.some((r) => r.metrics?.inputTokens === 99)).toBe(false);
   });
 });
@@ -237,7 +247,6 @@ describe("persist and reload turn metrics", () => {
       finalizedForegroundTurnIds: new Map(),
       unsubscribeSession: null,
       persistence: null,
-      historyPrimed: true,
       lastUserMessageAt: null,
       attention: { requiresAttention: false },
       labels: {},

@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { supportsUsageReports } from "@getpaseo/client/internal/daemon-client";
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo } from "react";
+import { UsageReportChangedStatusPayloadSchema } from "@getpaseo/protocol/messages";
 import {
   useMutation,
   useQueryClient,
@@ -9,8 +10,10 @@ import {
 } from "@tanstack/react-query";
 import { useShallow } from "zustand/shallow";
 import { useFetchQuery } from "@/data/query";
+import { useHostFeature } from "@/runtime/host-features";
 import {
   getHostRuntimeStore,
+  useHostRuntimeClient,
   useHostRuntimeConnectionStatuses,
   useHostRuntimeIsConnected,
   useHosts,
@@ -19,6 +22,7 @@ import { useSessionStore, type SessionState } from "@/stores/session-store";
 import { useUsageSetting } from "./setting";
 import { usageCopy } from "./copy";
 import {
+  applyPushedReport,
   markUsageRefreshFailure,
   replaceReport,
   resolveAgentUsageView,
@@ -139,6 +143,48 @@ async function getReport(
   );
 }
 
+/**
+ * Applies the reports a host updates on its own (from live Claude or Codex rate-limit telemetry)
+ * to every usage list of that host showing the account, so they move without a poll.
+ */
+function useLiveUsageReports(serverId: string | null, enabled: boolean): void {
+  const queryClient = useQueryClient();
+  const client = useHostRuntimeClient(serverId ?? "");
+  const connected = useHostRuntimeIsConnected(serverId ?? "");
+  // COMPAT(usageReportUpdates): added in v0.18.2, remove gate after 2027-05-27.
+  // Older hosts reject the event name, so subscribe only once the host advertises it.
+  const supported = useHostFeature(serverId, "usageReportUpdates");
+  useEffect(() => {
+    if (!serverId || !client || !connected || !supported || !enabled) return;
+    const feed = client.observeEvents(["status.usage_report_changed"]);
+    feed.subscribe({
+      snapshot: () => {},
+      update: (message) => {
+        if (message.type !== "status") return;
+        const parsed = UsageReportChangedStatusPayloadSchema.safeParse(message.payload);
+        if (!parsed.success) return;
+        for (const query of queryClient
+          .getQueryCache()
+          .findAll({ queryKey: hostUsageQueryKey(serverId) })) {
+          const current = query.state.data as UsageReportEntry[] | undefined;
+          const next = applyPushedReport(current, parsed.data.report);
+          if (!next || next === current) continue;
+          // Preserve `dataUpdatedAt` so pushing one source never postpones the poll schedule
+          // (or failed-report retry) of other sources in the same list.
+          queryClient.setQueryData<UsageReportEntry[]>(query.queryKey, next, {
+            updatedAt: query.state.dataUpdatedAt,
+          });
+        }
+      },
+    });
+    return () => {
+      void feed
+        .release()
+        .catch((error) => console.warn("[Usage] Failed to release the usage report feed", error));
+    };
+  }, [client, connected, enabled, queryClient, serverId, supported]);
+}
+
 function supportsUsage(session: SessionState | undefined): boolean {
   return supportsUsageReports(session?.serverInfo?.features);
 }
@@ -172,6 +218,7 @@ export function useHostUsage(serverId: string): { view: UsageView; refresh: () =
     dataShape: "value",
     staleTimeMs: REPORTS_STALE_TIME_MS,
   });
+  useLiveUsageReports(serverId, isConnected && isSupported && setting.enabled);
   const mutation = useMutation({
     mutationKey: [...usageReportsQueryKey(serverId), "refresh"],
     mutationFn: (hostId: string) => refreshReports(queryClient, hostId),
@@ -220,6 +267,7 @@ export function useAgentUsage(serverId: string, agentId: string): AgentUsageView
     retry: false,
     staleTimeMs: REPORTS_STALE_TIME_MS,
   });
+  useLiveUsageReports(serverId, canReport);
   const { t } = useTranslation();
   return resolveAgentUsageView({ canReport, query: toQueryState(query) }, t);
 }

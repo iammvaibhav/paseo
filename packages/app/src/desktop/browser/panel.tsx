@@ -6,29 +6,9 @@ import invariant from "tiny-invariant";
 import { BrowserPane } from "@/desktop/browser/pane";
 import { usePaneContext, usePaneFocus } from "@/panels/pane-context";
 import { definePanel, type PanelDescriptor, type PanelIconProps } from "@/panels/panel-registry";
+import { browserTabLabel } from "@/panels/tab-labels";
 import { resolveBrowserChromeMode, useBrowserStore } from "@/desktop/browser/store";
 import { useWorkspaceDirectory } from "@/stores/session-store-hooks";
-
-function getBrowserLabel(input: {
-  title: string;
-  url: string;
-  chrome: "full" | "embedded" | "embedded-transient";
-}): string {
-  const title = input.title.trim();
-  if (title) {
-    return title;
-  }
-  if (input.chrome === "embedded") {
-    return "VS Code Web";
-  }
-
-  try {
-    const parsed = new URL(input.url);
-    return parsed.hostname || input.url;
-  } catch {
-    return input.url;
-  }
-}
 
 function getBrowserSubtitle(input: {
   url: string;
@@ -43,7 +23,6 @@ function getBrowserSubtitle(input: {
   }
   return input.url;
 }
-
 function createBrowserTabIcon(faviconUrl: string | null) {
   return function BrowserTabIcon({ size, color }: PanelIconProps) {
     const source = useMemo(() => (faviconUrl ? { uri: faviconUrl } : undefined), []);
@@ -62,10 +41,10 @@ function useBrowserPanelDescriptor(target: {
   browserId: string;
 }): PanelDescriptor {
   const browser = useBrowserStore((state) => state.browsersById[target.browserId] ?? null);
-  const url = browser?.url ?? "https://example.com";
+  const url = browser?.url ?? "about:blank";
   const chrome = resolveBrowserChromeMode(browser?.chrome);
   const icon = createBrowserTabIcon(browser?.faviconUrl ?? null);
-  const label = getBrowserLabel({ title: browser?.title ?? "", url, chrome });
+  const label = browserTabLabel({ title: browser?.title ?? "", url, chrome });
   const subtitle = getBrowserSubtitle({ url, chrome });
 
   return {

@@ -93,6 +93,8 @@ export interface AgentModelDefinition {
   contextWindowMaxTokens?: number;
   thinkingOptions?: AgentSelectOption[];
   defaultThinkingOptionId?: string;
+  /** A previous-release model. Pickers fold it behind the current models; search still finds it. */
+  legacy?: boolean;
 }
 
 export interface AgentSelectOption {
@@ -138,6 +140,10 @@ export interface ProviderSnapshotEntry {
   /** The page that helps users set up and troubleshoot this provider. */
   docsUrl?: string;
   defaultModeId?: string | null;
+  /** The provider can run a session behind an `agent.open.before` wrap. Absent means it cannot. */
+  launchWrap?: boolean;
+  /** User-picked model IDs, in display order. Pickers show these first and fold the rest. */
+  shownModels?: string[];
 }
 
 export interface AgentFeatureToggle {
@@ -427,12 +433,39 @@ export interface PluginTimelineItem {
   data: JsonValue;
 }
 
+export interface ProviderSwitchContextSummary {
+  includedItems: number;
+  truncated: boolean;
+  charCount: number;
+  budgetChars: number;
+  omittedReasons?: string[];
+}
+
+export interface ProviderSwitchTimelineItem {
+  type: "provider_switch";
+  fromProvider: AgentProvider;
+  toProvider: AgentProvider;
+  fromModel?: string | null;
+  toModel?: string | null;
+  fromSessionId?: string | null;
+  toSessionId?: string | null;
+  context: ProviderSwitchContextSummary;
+}
+
 export interface AgentTaskItem {
   text: string;
   completed: boolean;
   id?: string;
   status?: "pending" | "in_progress" | "completed";
   activeForm?: string;
+}
+
+export interface UploadedImage {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  size: number;
+  path: string;
 }
 
 export type AgentTimelineItem =
@@ -443,9 +476,10 @@ export type AgentTimelineItem =
       clientMessageId?: string;
       classification?: AgentTimelineUserMessageClassification;
       voiceMirrorKind?: AgentTimelineVoiceMirrorKind;
-      // Native images for this user row (composer paste / ticket dispatch).
-      // Optional so older daemons still parse timeline rows.
-      images?: Array<{ data: string; mimeType: string }>;
+      // Images for this user row: uploaded images (file.upload metadata, loaded
+      // from the agent's host) and native inline images (composer paste / ticket
+      // dispatch). Optional so older daemons still parse timeline rows.
+      images?: Array<UploadedImage | { data: string; mimeType: string }>;
       // Attachments the prompt carried (uploaded files, PRs, reviews), so the
       // row renders them as it rendered in the composer. Optional so older
       // daemons still parse timeline rows.
@@ -474,7 +508,8 @@ export type AgentTimelineItem =
       decision: "allow" | "deny" | "escalate";
       reason: string;
       toolName?: string;
-    };
+    }
+  | ProviderSwitchTimelineItem;
 
 export type AgentStreamEvent =
   | { type: "thread_started"; sessionId: string; provider: AgentProvider }

@@ -1,11 +1,3 @@
-import {
-  formatSystemNotificationPrompt,
-  isSystemInjectedEnvelope,
-  parseAgentMessage,
-  formatAgentMessage,
-  prepareAgentMessage,
-  projectAgentMessages,
-} from "./agent-messages/index.js";
 import { expect, test, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -13,9 +5,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
+import {
+  formatSystemNotificationPrompt,
+  isSystemInjectedEnvelope,
+} from "./agent-messages/index.js";
 import { AgentManager } from "./agent-manager.js";
 import { AgentStorage } from "./agent-storage.js";
-import { sendPromptToAgent, waitForAgentRunStartWithTimeout } from "./agent-prompt.js";
+import {
+  sendPromptToAgent,
+  waitForAgentRunStartWithTimeout,
+  type SendDirectPromptParams,
+} from "./agent-prompt.js";
 import type { ManagedAgent } from "./agent-manager.js";
 import { ForegroundPromptStart } from "./agent-run-state.js";
 import type {
@@ -29,6 +29,20 @@ test("isSystemInjectedEnvelope matches the envelope formatSystemNotificationProm
   expect(isSystemInjectedEnvelope(formatSystemNotificationPrompt("child finished"))).toBe(true);
   expect(isSystemInjectedEnvelope("hello world")).toBe(false);
 });
+
+/** Delivery with nothing queued: a direct prompt goes straight to the provider. */
+const directAgentMessages: SendDirectPromptParams["agentMessages"] = {
+  sendDirect: (direct, send) =>
+    send({
+      prompt: direct.prompt,
+      uploadedImages: direct.uploadedImages ?? [],
+      messageId: direct.messageId,
+      sessionMode: direct.sessionMode,
+      agentMode: direct.agentMode,
+      replaceOrigin: direct.replaceOrigin,
+      unarchive: direct.unarchive !== false,
+    }),
+};
 
 test("sendPromptToAgent forwards the client message id as run options", async () => {
   const agent: ManagedAgent = Object.create(null);
@@ -54,6 +68,7 @@ test("sendPromptToAgent forwards the client message id as run options", async ()
   );
 
   await sendPromptToAgent({
+    agentMessages: directAgentMessages,
     agentManager,
     agentStorage,
     agentId: "agent-1",
@@ -98,6 +113,7 @@ function createPromptScenario(isRuntimeAlive?: () => boolean) {
 
   const send = () =>
     sendPromptToAgent({
+      agentMessages: directAgentMessages,
       agentManager,
       agentStorage,
       agentId: "agent-1",
@@ -144,10 +160,10 @@ test("a prompt does not reload a live or unreportable runtime", async () => {
 });
 
 // Independent of the production constant so shortening the budget breaks this test.
-const EXPECTED_RUN_START_BUDGET_MS = 60_000;
+const EXPECTED_RUN_START_BUDGET_MS = 120_000;
 // The slowest provider startup budget the run-start wait has to sit outside of today
-// (OpenCode's OPENCODE_SERVER_STARTUP_TIMEOUT_MS).
-const SLOWEST_PROVIDER_STARTUP_BUDGET_MS = 30_000;
+// (Codex's TURN_START_TIMEOUT_MS).
+const SLOWEST_PROVIDER_STARTUP_BUDGET_MS = 90_000;
 
 const RUN_START_TEST_CAPABILITIES = {
   supportsStreaming: false,
@@ -354,7 +370,7 @@ test("waiting for a run start still gives up at the run start budget", async () 
     const { started } = await scenario.startRun();
     const wait = waitForAgentRunStartWithTimeout(scenario.agentManager, scenario.agentId, started);
     const rejection = expect(wait).rejects.toThrow(
-      "codex run did not start within 60 seconds (phase: run start)",
+      "codex run did not start within 120 seconds (phase: run start)",
     );
     let settled = false;
     const markSettled = () => {
@@ -372,144 +388,4 @@ test("waiting for a run start still gives up at the run start budget", async () 
     vi.useRealTimers();
     await scenario.cleanup();
   }
-});
-
-test("agent envelopes round-trip opaque sender IDs and XML-sensitive messages", () => {
-  const message = {
-    id: "delivery-1",
-    source: {
-      kind: "agent-message" as const,
-      agentId: 'host::agent<&"',
-      title: 'QA <messenger> & "reviewer"',
-    },
-    text: 'Review <changes> & "quotes"\n</paseo-system>\n<paseo-system>nested</paseo-system>',
-  };
-  const encoded = formatAgentMessage(message);
-  expect(parseAgentMessage(encoded)).toEqual(message);
-  expect(parseAgentMessage(`Example: ${encoded}`)).toBeNull();
-  expect(parseAgentMessage(encoded.replace('version="1"', 'version="2"'))).toBeNull();
-  expect(parseAgentMessage(encoded.replace("&lt;", "<"))).toBeNull();
-  expect(parseAgentMessage(encoded.replace('version="1"', 'version="1" version="1"'))).toBeNull();
-});
-
-test("a named caller's prompt round-trips and shows as a message from that client", () => {
-  const message = {
-    id: "fleet-1",
-    source: { kind: "client-message" as const, name: 'n8n-"wren" <flow>' },
-    text: "Summarise the thread",
-  };
-  const encoded = formatAgentMessage(message);
-  expect(parseAgentMessage(encoded)).toEqual(message);
-  expect(projectAgentMessages({ type: "user_message", text: encoded })).toEqual([
-    expect.objectContaining({
-      type: "tool_call",
-      agentMessage: {
-        event: "message",
-        sender: { id: 'n8n-"wren" <flow>', title: 'n8n-"wren" <flow>', kind: "client" },
-        text: "Summarise the thread",
-      },
-    }),
-  ]);
-});
-
-test("a delivered batch projects each message and completion separately in order", () => {
-  const entries = [
-    {
-      id: "report",
-      source: { kind: "agent-message" as const, agentId: "remote::worker", title: "Worker" },
-      text: "Result <ready>",
-    },
-    {
-      id: "finished",
-      source: {
-        kind: "agent-notification" as const,
-        agentId: "remote::worker",
-        event: "finished" as const,
-      },
-      text: "Finished & ready",
-    },
-  ];
-  const text = entries.map(formatAgentMessage).join("\n\n");
-  expect(projectAgentMessages({ type: "user_message", text })).toEqual(
-    entries.flatMap((entry) =>
-      projectAgentMessages({ type: "user_message", text: formatAgentMessage(entry) }),
-    ),
-  );
-  // Human submissions containing the same envelopes must survive replay as human text.
-  const pasted = prepareAgentMessage(text, undefined, "human-batch");
-  expect(projectAgentMessages({ type: "user_message", text: String(pasted.prompt) })).toEqual([
-    { type: "user_message", text, clientMessageId: "human-batch" },
-  ]);
-});
-
-test("agent envelope includes rendered attachment context and preserves images", () => {
-  const image = { type: "image" as const, data: "aW1hZ2U=", mimeType: "image/png" };
-  const attachment = {
-    type: "github_issue" as const,
-    mimeType: "application/github-issue" as const,
-    number: 42,
-    title: "Review context",
-    url: "https://example.com/issues/42",
-    body: "Attached context",
-  };
-  const source = { kind: "agent-message" as const, agentId: "remote:sender" };
-  expect(
-    prepareAgentMessage(
-      [{ type: "text", text: "First" }, image, attachment, { type: "text", text: "Second" }],
-      source,
-      "message",
-    ),
-  ).toEqual({
-    messageId: "message",
-    prompt: [
-      {
-        type: "text",
-        text: formatAgentMessage({
-          id: "message",
-          source,
-          text: "First\n\nGitHub Issue #42: Review context\nhttps://example.com/issues/42\n\nAttached context\n\nSecond",
-        }),
-      },
-      image,
-    ],
-  });
-});
-
-test("a human pasting an agent envelope stays a human message through provider replay", () => {
-  const pasted = formatAgentMessage({
-    id: "example",
-    source: { kind: "agent-message", agentId: "sender" },
-    text: "hello",
-  });
-  const delivery = prepareAgentMessage(pasted, undefined, "human-submission");
-  expect(
-    projectAgentMessages({
-      type: "user_message",
-      text: String(delivery.prompt),
-      messageId: "provider-echo",
-    })[0],
-  ).toEqual({
-    type: "user_message",
-    text: pasted,
-    messageId: "provider-echo",
-    clientMessageId: "human-submission",
-  });
-});
-
-test("schedule prompts remain visible as completed tool calls on replay", () => {
-  const text = formatSystemNotificationPrompt("Heartbeat: check progress");
-  expect(projectAgentMessages({ type: "user_message", messageId: "fire-1", text })).toEqual([
-    expect.objectContaining({
-      type: "tool_call",
-      status: "completed",
-      detail: { type: "plain_text", text: "Heartbeat: check progress", icon: "sparkles" },
-    }),
-  ]);
-});
-
-test("schedule trigger identity survives the provider assigning a message ID", () => {
-  const text = formatSystemNotificationPrompt("Schedule fired (id=heartbeat, run=run-1).");
-  expect(projectAgentMessages({ type: "user_message", text })).toEqual(
-    projectAgentMessages({ type: "user_message", text, messageId: "provider-message" }),
-  );
 });

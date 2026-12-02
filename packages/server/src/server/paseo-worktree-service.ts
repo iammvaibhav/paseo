@@ -112,6 +112,7 @@ async function createPaseoWorktreeWithPriority(
           path: createdWorktree.worktree.worktreePath,
           branch: createdWorktree.worktree.branchName,
           sourceCheckout: workspaceCwdPlan.sourceCheckout,
+          untrusted: Boolean(createdWorktree.untrustedSource),
         },
       });
     }

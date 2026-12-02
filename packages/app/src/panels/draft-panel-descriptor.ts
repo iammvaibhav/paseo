@@ -2,6 +2,7 @@ import type { ComponentType } from "react";
 import { i18n } from "@/i18n/i18next";
 import type { PanelDescriptor, PanelIconProps } from "@/panels/panel-registry";
 import { stripTicketPrefix } from "@/agent-presentation/title";
+import { draftTabLabel } from "@/panels/tab-labels";
 
 export function buildDraftPanelDescriptor(input: {
   isCreating: boolean;
@@ -10,9 +11,9 @@ export function buildDraftPanelDescriptor(input: {
 }): PanelDescriptor {
   const { icon, isCreating, pendingPrompt } = input;
   const newAgentLabel = i18n.t("panels.draft.newAgent");
-  const trimmedPrompt = pendingPrompt?.trim();
+  const draftLabel = draftTabLabel({ isCreating, pendingPrompt, newAgentLabel });
   const creatingLabel =
-    (trimmedPrompt ? stripTicketPrefix(trimmedPrompt) : null) || trimmedPrompt || newAgentLabel;
+    draftLabel === newAgentLabel ? draftLabel : stripTicketPrefix(draftLabel) || draftLabel;
   if (isCreating) {
     return {
       label: creatingLabel,

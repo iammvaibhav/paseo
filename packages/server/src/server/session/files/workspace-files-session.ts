@@ -1,3 +1,4 @@
+import path from "node:path";
 import type pino from "pino";
 import type { SessionDelivery } from "../owned-subscriptions/index.js";
 import type { FileVersion } from "@getpaseo/protocol/messages";
@@ -38,6 +39,7 @@ import {
 import { FileExplorerWriteStore } from "../../file-explorer/write-store.js";
 import { workspaceFileObserver, type FileObserver } from "../../file-explorer/observer.js";
 import { getProjectIcon } from "../../../utils/project-icon.js";
+import { DAEMON_STATE_ACCESS_MESSAGE, type DaemonStateGuard } from "../../daemon-state-guard.js";
 
 /**
  * What a workspace file-access request reaches outside its own domain: the
@@ -55,6 +57,7 @@ export interface WorkspaceFilesSessionOptions {
   host: WorkspaceFilesSessionHost;
   downloadTokenStore: DownloadTokenStore;
   paseoHome: string;
+  daemonState: DaemonStateGuard;
   logger: pino.Logger;
   fileObserver?: FileObserver;
 }
@@ -64,7 +67,8 @@ export interface WorkspaceFilesSessionOptions {
  * contents (inline JSON or binary frames), receiving uploads, issuing download
  * tokens, and reading project icons. It owns the upload store and reaches no
  * workspace-git, registry, or subscription state — file I/O scoped to a cwd is
- * the whole concern.
+ * the whole concern. Every request is refused when its path resolves into the
+ * daemon's own state, whatever cwd the client names.
  */
 export class WorkspaceFilesSession {
   private readonly host: WorkspaceFilesSessionHost;
@@ -73,6 +77,7 @@ export class WorkspaceFilesSession {
   private readonly fileUploads: FileUploadStore;
   private readonly fileWrites: FileExplorerWriteStore;
   private readonly fileObserver: FileObserver;
+  private readonly daemonState: DaemonStateGuard;
 
   constructor(options: WorkspaceFilesSessionOptions) {
     this.host = options.host;
@@ -81,6 +86,15 @@ export class WorkspaceFilesSession {
     this.fileUploads = new FileUploadStore({ paseoHome: options.paseoHome });
     this.fileWrites = new FileExplorerWriteStore();
     this.fileObserver = options.fileObserver ?? workspaceFileObserver;
+    this.daemonState = options.daemonState;
+  }
+
+  private reachesDaemonState(cwd: string, relativePath: string): boolean {
+    return this.daemonState.reachesDaemonState({ cwd, relativePath });
+  }
+
+  private assertOutsideDaemonState(cwd: string, relativePath: string): void {
+    if (this.reachesDaemonState(cwd, relativePath)) throw new Error(DAEMON_STATE_ACCESS_MESSAGE);
   }
 
   async handleFileSubscribeRequest(
@@ -107,6 +121,7 @@ export class WorkspaceFilesSession {
         payload: { subscriptionId: owner.responseId, version },
       });
     try {
+      this.assertOutsideDaemonState(request.cwd, request.path);
       bootstrap = this.fileObserver.subscribe(
         { cwd: request.cwd, path: request.path },
         (version) => {
@@ -160,14 +175,16 @@ export class WorkspaceFilesSession {
   }
 
   async handleFileWriteRequest(request: FileWriteRequest): Promise<void> {
-    const result = await writeExplorerFile({
-      root: request.cwd,
-      relativePath: request.path,
-      content: request.content,
-      contentEncoding: request.contentEncoding,
-      expectedModifiedAt: request.expectedModifiedAt,
-      expectedRevision: request.expectedRevision,
-    });
+    const result = this.reachesDaemonState(request.cwd, request.path)
+      ? ({ status: "error", error: DAEMON_STATE_ACCESS_MESSAGE } as const)
+      : await writeExplorerFile({
+          root: request.cwd,
+          relativePath: request.path,
+          content: request.content,
+          contentEncoding: request.contentEncoding,
+          expectedModifiedAt: request.expectedModifiedAt,
+          expectedRevision: request.expectedRevision,
+        });
     this.host.emit({
       type: "fs.file.write.response",
       payload: { result, requestId: request.requestId },
@@ -175,12 +192,17 @@ export class WorkspaceFilesSession {
   }
 
   async handleFileEntryCreateRequest(request: FileEntryCreateRequest): Promise<void> {
-    const result = await createExplorerEntry({
-      root: request.cwd,
-      parentPath: request.parentPath,
-      name: request.name,
-      kind: request.kind,
-    });
+    const targetPath = path.join(request.parentPath, request.name);
+    const result =
+      this.reachesDaemonState(request.cwd, request.parentPath) ||
+      this.reachesDaemonState(request.cwd, targetPath)
+        ? DAEMON_STATE_REFUSAL
+        : await createExplorerEntry({
+            root: request.cwd,
+            parentPath: request.parentPath,
+            name: request.name,
+            kind: request.kind,
+          });
     this.host.emit({
       type: "fs.entry.create.response",
       payload: {
@@ -195,11 +217,16 @@ export class WorkspaceFilesSession {
   }
 
   async handleFileEntryRenameRequest(request: FileEntryRenameRequest): Promise<void> {
-    const result = await renameExplorerEntry({
-      root: request.cwd,
-      relativePath: request.path,
-      name: request.name,
-    });
+    const renamedPath = path.join(path.dirname(request.path), request.name);
+    const result =
+      this.reachesDaemonState(request.cwd, request.path) ||
+      this.reachesDaemonState(request.cwd, renamedPath)
+        ? DAEMON_STATE_REFUSAL
+        : await renameExplorerEntry({
+            root: request.cwd,
+            relativePath: request.path,
+            name: request.name,
+          });
     this.host.emit({
       type: "fs.entry.rename.response",
       payload: {
@@ -214,10 +241,12 @@ export class WorkspaceFilesSession {
   }
 
   async handleFileEntryDuplicateRequest(request: FileEntryDuplicateRequest): Promise<void> {
-    const result = await duplicateExplorerEntry({
-      root: request.cwd,
-      relativePath: request.path,
-    });
+    const result = this.reachesDaemonState(request.cwd, request.path)
+      ? DAEMON_STATE_REFUSAL
+      : await duplicateExplorerEntry({
+          root: request.cwd,
+          relativePath: request.path,
+        });
     this.host.emit({
       type: "fs.entry.duplicate.response",
       payload: {
@@ -232,10 +261,12 @@ export class WorkspaceFilesSession {
   }
 
   async handleFileEntryDeleteRequest(request: FileEntryDeleteRequest): Promise<void> {
-    const result = await deleteExplorerEntry({
-      root: request.cwd,
-      relativePath: request.path,
-    });
+    const result = this.reachesDaemonState(request.cwd, request.path)
+      ? DAEMON_STATE_REFUSAL
+      : await deleteExplorerEntry({
+          root: request.cwd,
+          relativePath: request.path,
+        });
     this.host.emit({
       type: "fs.entry.delete.response",
       payload: {
@@ -271,11 +302,16 @@ export class WorkspaceFilesSession {
     }
 
     try {
+      this.assertOutsideDaemonState(cwd, requestedPath);
       if (mode === "list") {
-        const directory = await listDirectoryEntries({
+        const listed = await listDirectoryEntries({
           root: cwd,
           relativePath: requestedPath,
         });
+        const directory = {
+          ...listed,
+          entries: listed.entries.filter((entry) => !this.reachesDaemonState(cwd, entry.path)),
+        };
 
         this.host.emit(
           {
@@ -465,6 +501,7 @@ export class WorkspaceFilesSession {
     );
 
     try {
+      this.assertOutsideDaemonState(cwd, requestedPath);
       const info = await getDownloadableEntryInfo({
         root: cwd,
         relativePath: requestedPath,
@@ -513,3 +550,5 @@ export class WorkspaceFilesSession {
     }
   }
 }
+
+const DAEMON_STATE_REFUSAL = { status: "error", error: DAEMON_STATE_ACCESS_MESSAGE } as const;

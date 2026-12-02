@@ -23,21 +23,25 @@ vi.mock("@react-native-async-storage/async-storage", () => {
   };
 });
 
-const { configState, daemonClient, connectionState } = vi.hoisted(() => ({
-  configState: {
-    config: null as MutableDaemonConfig | null,
-  },
-  daemonClient: {
-    getDaemonConfig: vi.fn(async () => ({ requestId: "r", config: configState.config })),
-    patchDaemonConfig: vi.fn(async (patch: Partial<MutableDaemonConfig>) => ({
-      requestId: "r",
-      config: { ...configState.config, ...patch },
-    })),
-  },
-  connectionState: {
-    isConnected: false,
-  },
-}));
+const { configState, daemonClient, connectionState, hostFeatures, patchConfig } = vi.hoisted(
+  () => ({
+    configState: {
+      config: null as MutableDaemonConfig | null,
+    },
+    hostFeatures: { providerShownModels: false },
+    patchConfig: vi.fn(async (_patch: unknown) => undefined),
+    daemonClient: {
+      getDaemonConfig: vi.fn(async () => ({ requestId: "r", config: configState.config })),
+      patchDaemonConfig: vi.fn(async (patch: Partial<MutableDaemonConfig>) => ({
+        requestId: "r",
+        config: { ...configState.config, ...patch },
+      })),
+    },
+    connectionState: {
+      isConnected: false,
+    },
+  }),
+);
 
 vi.mock("react-native-unistyles", () => ({
   StyleSheet: {
@@ -53,7 +57,12 @@ vi.mock("react-native-unistyles", () => ({
 
 vi.mock("lucide-react-native", () => {
   const icon = (name: string) => () => React.createElement("span", { "data-icon": name });
-  return { Check: icon("Check"), Plus: icon("Plus"), Trash2: icon("Trash2") };
+  return {
+    Check: icon("Check"),
+    Plus: icon("Plus"),
+    Star: icon("Star"),
+    Trash2: icon("Trash2"),
+  };
 });
 
 vi.mock("react-native", () => ({
@@ -108,6 +117,8 @@ vi.mock("@/styles/settings", () => ({
 }));
 
 vi.mock("@/components/settings", () => ({
+  SettingsRow: ({ children }: { children?: React.ReactNode }) =>
+    React.createElement("div", null, children),
   SettingsSection: ({
     title,
     trailing,
@@ -158,6 +169,19 @@ vi.mock("@/components/ui/pane-content-toolbar", () => ({
   paneContentToolbarIconSize: () => 16,
 }));
 
+vi.mock("@/components/ui/independent-scroll-boundary", () => ({
+  IndependentScrollBoundary: ({ children }: { children?: React.ReactNode }) =>
+    React.createElement(React.Fragment, null, children),
+}));
+
+vi.mock("@/contexts/toast-context", () => ({
+  useToast: () => ({ show: vi.fn(() => vi.fn()), error: vi.fn(), copied: vi.fn() }),
+}));
+
+vi.mock("@/runtime/host-features", () => ({
+  useHostFeature: (_serverId: string, feature: "providerShownModels") => hostFeatures[feature],
+}));
+
 vi.mock("@/components/ui/search-field", () => ({
   SearchField: () => React.createElement("input", { type: "search" }),
 }));
@@ -171,7 +195,7 @@ vi.mock("@/hooks/use-daemon-config", () => ({
   useDaemonConfig: () => ({
     config: configState.config,
     isLoading: false,
-    patchConfig: vi.fn(async () => undefined),
+    patchConfig,
   }),
 }));
 
@@ -245,6 +269,7 @@ describe("ProviderModels model visibility", () => {
     document.body.appendChild(container);
     root = createRoot(container);
     connectionState.isConnected = false;
+    hostFeatures.providerShownModels = false;
     useHiddenModelsStore.setState({ hiddenKeys: new Set(["claude:claude-haiku-3.5"]) });
     configState.config = {
       mcp: { injectIntoAgents: true },
@@ -344,5 +369,28 @@ describe("ProviderModels model visibility", () => {
         ],
       }),
     );
+  });
+
+  it("offers show-first stars only on a host that supports them, apart from visibility", async () => {
+    renderModels();
+    expect(
+      container.querySelector('[data-testid="provider-shown-model-claude-opus-5"]'),
+    ).toBeNull();
+    act(() => root.unmount());
+
+    hostFeatures.providerShownModels = true;
+    root = createRoot(container);
+    renderModels();
+
+    press("provider-shown-model-claude-opus-5");
+
+    await vi.waitFor(() =>
+      expect(patchConfig).toHaveBeenCalledWith({
+        providers: { claude: { shownModels: ["claude-opus-5"] } },
+      }),
+    );
+    // Showing a model first does not change whether it is in the pickers.
+    expect(hiddenKeys()).toEqual(["claude:claude-haiku-3.5"]);
+    expect(checked("model-toggle-claude-opus-5")).toBe("true");
   });
 });

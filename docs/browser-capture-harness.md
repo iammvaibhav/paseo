@@ -37,7 +37,7 @@ pnpm --filter @getpaseo/desktop run build:main
 PASEO_CAPTURE_HARNESS_GROUP=automation pnpm --filter @getpaseo/desktop run capture-harness
 ```
 
-Run the shared browser profile fixture with:
+Run the persistent browser profile fixture with:
 
 ```bash
 PASEO_CAPTURE_HARNESS_GROUP=browser-profile pnpm --filter @getpaseo/desktop run capture-harness
@@ -55,10 +55,11 @@ window movement, including button clicks and a portal over the titlebar. Leave
 the mouse idle during this group. It reads the app's production CSS and writes
 screenshots and window bounds to the output directory.
 
-The browser profile group runs two Electron processes in sequence. It verifies that each
-renderer-side `did-attach` identity maps to the correct main-process guest, that two live
-tabs share cookies and local storage through one persistent session, and that the data is
-still present after the first Electron process exits and the second starts.
+The browser profile group launches two Electron processes against the same test origin
+and user data. It matches renderer registrations to the main-process guests, checks sharing
+within a profile and isolation between named profiles, and verifies that a child popup
+inherits its opener’s session. The second launch checks the saved cookies and local storage.
+The toolbar profile journey runs in the [desktop browser regression](testing.md#desktop-browser-regression).
 
 The automation group uses a real guest webview to verify the page-side ref contract:
 ARIA-like snapshot text includes headings, static text, and controls; refs survive

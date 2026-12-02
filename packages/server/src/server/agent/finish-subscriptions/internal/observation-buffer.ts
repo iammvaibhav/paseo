@@ -6,6 +6,10 @@ export type FinishObservationResult = WaitForFinishResult & {
     | "host unreachable"
     | "host removed"
     | "was interrupted by a daemon restart and did not resume";
+  /** The idle child's background work changed without a turn ending. */
+  workChanged?: true;
+  /** The child already reported to its caller at the end of this turn with no further tool work. */
+  reportedToCaller?: boolean;
 };
 
 /** Coalesces duplicate checkpoints and retains one terminal result while delivery is pending. */
@@ -15,6 +19,8 @@ export function createObservationBuffer(signal: AbortSignal) {
   const resolvedBeforeInitial = new Set<string>();
   let initialPending = true;
   let terminal: FinishObservationResult | undefined;
+  /** A turn end arrived from the stream; the initial wait can only repeat it. */
+  let ended = false;
   let failure: unknown;
   let wake: (() => void) | undefined;
   const abort = () => {
@@ -27,7 +33,10 @@ export function createObservationBuffer(signal: AbortSignal) {
     if (result.status === "permission") {
       for (const request of result.final?.pendingPermissions ?? [])
         if (!delivered.has(request.id)) permissions.set(request.id, result);
-    } else terminal = result;
+    } else if (!result.workChanged || !terminal || terminal.workChanged) {
+      terminal = result;
+      if (!result.workChanged) ended = true;
+    }
     wake?.();
   }
   return {
@@ -40,7 +49,7 @@ export function createObservationBuffer(signal: AbortSignal) {
         if (pendingPermissions.length)
           push({ ...result, final: { ...result.final, pendingPermissions } });
       } else if (
-        !terminal &&
+        !ended &&
         result.final?.status !== "running" &&
         result.final?.status !== "initializing"
       )

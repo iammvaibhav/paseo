@@ -18,7 +18,8 @@ export interface AgentInputSubmitActionInput<TAttachment> {
   dispatchMode?: MessageDispatchMode;
   isAgentRunning: boolean;
   canSubmit: boolean;
-  queueMessage: (input: { message: string; attachments: TAttachment[] }) => void;
+  /** Resolves once the host has the message in its queue. */
+  queueMessage: (input: { message: string; attachments: TAttachment[] }) => Promise<void>;
   submitMessage: (input: {
     message: string;
     attachments: TAttachment[];
@@ -53,14 +54,7 @@ export async function submitAgentInput<TAttachment>(
     return "noop";
   }
 
-  if (input.isAgentRunning && !input.forceSend) {
-    input.queueMessage({ message: trimmedMessage, attachments });
-    if (shouldClearOnSubmit) {
-      input.setUserInput("");
-      input.setAttachments([]);
-    }
-    return "queued";
-  }
+  const shouldQueue = input.isAgentRunning && !input.forceSend;
 
   // Clear immediately so the submitted timeline row and composer state stay in sync.
   if (shouldClearOnSubmit) {
@@ -71,14 +65,18 @@ export async function submitAgentInput<TAttachment>(
   input.setIsProcessing(true);
 
   try {
-    await input.submitMessage({
-      message: trimmedMessage,
-      attachments,
-      ...(input.dispatchMode ? { dispatchMode: input.dispatchMode } : {}),
-    });
+    if (shouldQueue) {
+      await input.queueMessage({ message: trimmedMessage, attachments });
+    } else {
+      await input.submitMessage({
+        message: trimmedMessage,
+        attachments,
+        ...(input.dispatchMode ? { dispatchMode: input.dispatchMode } : {}),
+      });
+    }
     input.clearDraft("sent");
     input.setIsProcessing(false);
-    return "submitted";
+    return shouldQueue ? "queued" : "submitted";
   } catch (error) {
     input.onSubmitError?.(error);
     if (shouldClearOnSubmit) {

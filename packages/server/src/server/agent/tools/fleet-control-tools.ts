@@ -12,11 +12,12 @@ import {
 } from "../lifecycle-command.js";
 import type { FleetIdIndex } from "../../mission-control/fleet-id-index.js";
 import type { PaseoToolConfig, PaseoToolExecutionContext, PaseoToolResult } from "./types.js";
+import type { BuiltInToolName } from "./tool-metadata.js";
 import { FLEET_HOST_HINT_DESCRIPTION } from "../../peers/fleet-hosts.js";
 
 export interface RegisterToolFn {
   <TInput>(
-    name: string,
+    name: BuiltInToolName,
     config: PaseoToolConfig,
     handler: (input: TInput, context: PaseoToolExecutionContext) => Promise<PaseoToolResult>,
   ): void;

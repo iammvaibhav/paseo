@@ -1,6 +1,6 @@
 {
   "name": "paseo",
-  "version": "0.17.4",
+  "version": "0.19.0-beta.1",
   "private": true,
   "description": "Paseo: voice-controlled development environment for local AI coding agents",
   "keywords": [
@@ -45,6 +45,8 @@
     "build:relay:clean": "pnpm --filter @getpaseo/relay run build:clean",
     "build:protocol": "pnpm --filter @getpaseo/protocol run build",
     "build:protocol:clean": "pnpm --filter @getpaseo/protocol run build:clean",
+    "build:workflows": "pnpm --filter @getpaseo/workflows run build",
+    "build:workflows:clean": "pnpm --filter @getpaseo/workflows run build:clean",
     "build:client": "pnpm --filter @getpaseo/client run build",
     "build:client:clean": "pnpm run build:protocol:clean && pnpm --filter @getpaseo/client run build:clean",
     "build:server-deps": "pnpm run build:client && concurrently --kill-others-on-fail --names highlight,plugin,relay --prefix-colors yellow,green,blue \"pnpm run build:highlight\" \"pnpm run build:plugin\" \"pnpm run build:relay\"",
@@ -81,7 +83,7 @@
     "web": "pnpm --filter @getpaseo/app run web",
     "dev:desktop": "cross-env PASEO_LISTEN=127.0.0.1:6768 pnpm --filter @getpaseo/desktop run dev",
     "dev:win:desktop": "pnpm --filter @getpaseo/desktop run dev:win",
-    "build:desktop": "pnpm run build:app-deps:clean && cd packages/app && cross-env PASEO_WEB_PLATFORM=electron npx expo export --platform web && cd ../.. && pnpm --filter @getpaseo/desktop run build:unsigned",
+    "build:desktop": "pnpm run build:app-deps:clean && cd packages/app && cross-env PASEO_WEB_PLATFORM=electron npx expo export --platform web && cd ../.. && node scripts/precompress-assets.mjs packages/app/dist && pnpm --filter @getpaseo/desktop run build:unsigned",
     "db:query": "pnpm --filter @getpaseo/server run db:query --",
     "cli": "./scripts/dev-home.sh npx tsx packages/cli/src/index.js",
     "verify:up": "node scripts/verify/stack.mjs up",
@@ -113,8 +115,8 @@
     "release:publish": "node scripts/publish-release-packages.mjs",
     "release:publish:beta": "node scripts/publish-release-packages.mjs --beta",
     "release:push": "node scripts/push-current-release-tag.mjs",
-    "release:ship": "node scripts/push-current-release-tag.mjs --check && pnpm run release:publish && pnpm run release:push",
-    "release:ship:beta": "node scripts/push-current-release-tag.mjs --check && pnpm run release:publish:beta && pnpm run release:push",
+    "release:ship": "pnpm run release:push && pnpm run release:publish",
+    "release:ship:beta": "pnpm run release:push && pnpm run release:publish:beta",
     "release:reconcile": "node scripts/reconcile-release.mjs"
   },
   "devDependencies": {
@@ -148,6 +150,9 @@
     "ws": "^8.20.0",
     "yaml": "^2.8.4",
     "zod": "^4.4.3"
+  },
+  "engines": {
+    "node": ">=22.16.0"
   },
   "packageManager": "pnpm@11.22.0"
 }

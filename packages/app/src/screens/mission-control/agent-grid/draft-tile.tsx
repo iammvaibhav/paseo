@@ -30,7 +30,7 @@ import { buildDraftStoreKey, generateDraftId } from "@/stores/draft-keys";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { toErrorMessage } from "@/utils/error-messages";
-import { encodeImages } from "@/utils/encode-images";
+import { prepareImageAttachmentsForSend } from "@/attachments/service";
 import { projectIconPlaceholderLabelFromDisplayName } from "@/utils/project-display-name";
 import {
   resolveNewAgentDefaults,
@@ -282,7 +282,14 @@ export const AgentGridDraftTile = memo(function AgentGridDraftTile({
             supportsForgeAttachments: false,
           }),
         });
-        const images = await encodeImages(wirePayload.images);
+        const imagePayload = await prepareImageAttachmentsForSend({
+          client,
+          images: wirePayload.images,
+        });
+        const attachmentsForCreate = [
+          ...wirePayload.attachments,
+          ...(imagePayload.attachments ?? []),
+        ];
         const clientMessageId = `${draftId}:initial-message`;
 
         await client.createAgent({
@@ -290,10 +297,10 @@ export const AgentGridDraftTile = memo(function AgentGridDraftTile({
           workspaceId: selectedWorkspaceId || undefined,
           initialPrompt: text.length > 0 ? text : undefined,
           clientMessageId,
-          ...(images && images.length > 0 ? { images } : {}),
-          ...(wirePayload.attachments && wirePayload.attachments.length > 0
-            ? { attachments: wirePayload.attachments }
+          ...(imagePayload.images && imagePayload.images.length > 0
+            ? { images: imagePayload.images }
             : {}),
+          ...(attachmentsForCreate.length > 0 ? { attachments: attachmentsForCreate } : {}),
           ...(composerState?.agentMode ? { agentMode: composerState.agentMode } : {}),
         });
 

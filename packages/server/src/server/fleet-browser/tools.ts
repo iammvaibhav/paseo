@@ -6,6 +6,7 @@ import type {
   PaseoToolResult,
 } from "../agent/tools/types.js";
 import { PaseoToolInputError } from "../agent/tools/types.js";
+import type { BuiltInToolName } from "../agent/tools/tool-metadata.js";
 import type { FleetBrowserService } from "./service.js";
 
 // Agent tools for the fleet browser. The daemon binds each catalog to its
@@ -14,7 +15,7 @@ import type { FleetBrowserService } from "./service.js";
 
 interface RegisterFleetBrowserToolsOptions {
   registerTool: (
-    name: string,
+    name: BuiltInToolName,
     config: PaseoToolConfig,
     handler: (input: unknown, context: PaseoToolExecutionContext) => Promise<PaseoToolResult>,
   ) => void;

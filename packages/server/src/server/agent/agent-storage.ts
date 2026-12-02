@@ -48,15 +48,14 @@ const SERIALIZABLE_CONFIG_SCHEMA = z
   .nullable()
   .optional();
 
-const PERSISTENCE_HANDLE_SCHEMA = z
-  .object({
-    provider: z.string(),
-    sessionId: z.string(),
-    nativeHandle: z.any().optional(),
-    metadata: z.record(z.string(), z.any()).optional(),
-  })
-  .nullable()
-  .optional();
+const PERSISTENCE_HANDLE_OBJECT_SCHEMA = z.object({
+  provider: z.string(),
+  sessionId: z.string(),
+  nativeHandle: z.any().optional(),
+  metadata: z.record(z.string(), z.any()).optional(),
+});
+
+const PERSISTENCE_HANDLE_SCHEMA = PERSISTENCE_HANDLE_OBJECT_SCHEMA.nullable().optional();
 
 const RAW_STORED_AGENT_SCHEMA = z.object({
   id: z.string(),
@@ -121,6 +120,7 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
       }),
     )
     .optional(),
+  previousSessions: z.array(PERSISTENCE_HANDLE_OBJECT_SCHEMA).optional(),
   sessionMetrics: z.array(AgentMetricSchema).optional(),
   // Callback targets this agent keeps for its turns (fleet_set_agent_notify). Owned by the
   // record, not the runtime: snapshots carry it over.
@@ -172,38 +172,57 @@ export function parseStoredAgentRecord(value: unknown): StoredAgentRecord {
   return STORED_AGENT_SCHEMA.parse(value);
 }
 
+type StoredPersistenceHandle = z.infer<typeof PERSISTENCE_HANDLE_OBJECT_SCHEMA>;
+
+/** Appends a prior persistence handle to `previousSessions`, deduplicating by provider + id. */
+export function appendUniquePreviousSession(
+  previousSessions: readonly StoredPersistenceHandle[] | undefined,
+  handle: StoredPersistenceHandle | null | undefined,
+): StoredPersistenceHandle[] | undefined {
+  const existing = previousSessions ? [...previousSessions] : [];
+  if (!handle) return existing.length > 0 ? existing : undefined;
+  const alreadyPresent = existing.some(
+    (entry) =>
+      entry.provider === handle.provider &&
+      entry.sessionId === handle.sessionId &&
+      entry.nativeHandle === handle.nativeHandle,
+  );
+  if (!alreadyPresent) existing.push(handle);
+  return existing;
+}
+
 /** Resolve the projection overrides for a snapshot, keeping stored fields the projection drops. */
-function buildSnapshotProjectionOptions(
+function resolveSnapshotFields(
   agent: ManagedAgent,
-  existing: StoredAgentRecord | null,
-  options?: { title?: string | null; internal?: boolean; titleAutoDerived?: boolean },
-): { title?: string | null; createdAt?: string; internal?: boolean; titleAutoDerived?: boolean } {
-  const hasTitleOverride =
-    options !== undefined && Object.prototype.hasOwnProperty.call(options, "title");
-  const hasInternalOverride =
-    options !== undefined && Object.prototype.hasOwnProperty.call(options, "internal");
-  const hasTitleAutoDerivedOverride =
-    options !== undefined && Object.prototype.hasOwnProperty.call(options, "titleAutoDerived");
+  existing: StoredAgentRecord | null | undefined,
+  overrides: {
+    hasTitleOverride: boolean;
+    hasInternalOverride: boolean;
+    hasTitleAutoDerivedOverride: boolean;
+    options?: { title?: string | null; internal?: boolean; titleAutoDerived?: boolean };
+  },
+) {
+  const title = overrides.hasTitleOverride
+    ? (overrides.options?.title ?? null)
+    : (existing?.title ?? null);
+  const internal = overrides.hasInternalOverride
+    ? overrides.options?.internal
+    : (agent.internal ?? existing?.internal);
   let titleAutoDerived: boolean | undefined;
-  if (hasTitleAutoDerivedOverride) {
-    titleAutoDerived = options?.titleAutoDerived;
-  } else if (hasTitleOverride) {
+  if (overrides.hasTitleAutoDerivedOverride) {
+    titleAutoDerived = overrides.options?.titleAutoDerived;
+  } else if (overrides.hasTitleOverride) {
     titleAutoDerived = false;
   } else {
     titleAutoDerived = agent.titleAutoDerived ?? existing?.titleAutoDerived;
   }
-  return {
-    title: hasTitleOverride ? (options?.title ?? null) : (existing?.title ?? null),
-    createdAt: existing?.createdAt,
-    internal: hasInternalOverride ? options?.internal : (agent.internal ?? existing?.internal),
-    titleAutoDerived,
-  };
+  return { title, createdAt: existing?.createdAt, internal, titleAutoDerived };
 }
 
 /** Preserve identity and soft-delete fields the snapshot projection doesn't carry. */
 function preserveStoredIdentityFields(
   record: StoredAgentRecord,
-  existing: StoredAgentRecord | null,
+  existing: StoredAgentRecord | null | undefined,
 ): void {
   if (record.name === undefined && existing?.name !== undefined) {
     record.name = existing.name;
@@ -224,6 +243,42 @@ function preserveStoredIdentityFields(
     record.archivedAt = existing.archivedAt;
   }
   if (existing?.persistentNotify) record.persistentNotify = existing.persistentNotify;
+}
+
+function mergeStoredAgentSnapshot(
+  agent: ManagedAgent,
+  existing: StoredAgentRecord | null | undefined,
+  overrides: {
+    hasTitleOverride: boolean;
+    hasInternalOverride: boolean;
+    hasTitleAutoDerivedOverride: boolean;
+    hasPreviousSessionsOverride: boolean;
+    options?: {
+      title?: string | null;
+      internal?: boolean;
+      titleAutoDerived?: boolean;
+      previousSessions?: StoredPersistenceHandle[];
+    };
+  },
+): StoredAgentRecord {
+  const record = toStoredAgentRecord(agent, resolveSnapshotFields(agent, existing, overrides));
+  // Preserve identity fields across snapshot flushes for records where the projection doesn't
+  // carry them yet (e.g. a ManagedAgent restored without its stored identity), plus the
+  // soft-delete/archive status a naive projection would wipe during normal persistence
+  // (including daemon restarts).
+  preserveStoredIdentityFields(record, existing);
+  if (existing?.background) {
+    record.background = true;
+  }
+  const previousSessions = overrides.hasPreviousSessionsOverride
+    ? overrides.options?.previousSessions
+    : existing?.previousSessions;
+  if (previousSessions && previousSessions.length > 0) {
+    record.previousSessions = previousSessions;
+  }
+  record.resumeOnStartup =
+    Boolean(existing?.resumeOnStartup) && agent.lifecycle !== "idle" && agent.lifecycle !== "error";
+  return record;
 }
 
 export class AgentStorage {
@@ -374,13 +429,17 @@ export class AgentStorage {
   async listByProviderSession(
     provider: string,
     providerHandleId: string,
+    options?: { includePreviousSessions?: boolean },
   ): Promise<StoredAgentRecord[]> {
     await this.load();
+    const includePrevious = options?.includePreviousSessions === true;
+    const matchesHandle = (handle: StoredPersistenceHandle | null | undefined) =>
+      handle?.provider === provider &&
+      (handle.sessionId === providerHandleId || handle.nativeHandle === providerHandleId);
     return Array.from(this.cache.values()).filter(
       (record) =>
-        record.persistence?.provider === provider &&
-        (record.persistence.sessionId === providerHandleId ||
-          record.persistence.nativeHandle === providerHandleId),
+        matchesHandle(record.persistence) ||
+        (includePrevious && (record.previousSessions?.some(matchesHandle) ?? false)),
     );
   }
 
@@ -462,6 +521,11 @@ export class AgentStorage {
     this.deleting.add(agentId);
   }
 
+  /** Ends a delete that did not happen; the agent's record takes writes again. */
+  abandonDelete(agentId: string): void {
+    this.deleting.delete(agentId);
+  }
+
   async remove(agentId: string): Promise<void> {
     await this.load();
     this.beginDelete(agentId);
@@ -499,28 +563,33 @@ export class AgentStorage {
 
   async applySnapshot(
     agent: ManagedAgent,
-    options?: { title?: string | null; internal?: boolean },
+    options?: {
+      title?: string | null;
+      internal?: boolean;
+      titleAutoDerived?: boolean;
+      previousSessions?: StoredPersistenceHandle[];
+    },
   ): Promise<void> {
     await this.load();
+    const hasTitleOverride =
+      options !== undefined && Object.prototype.hasOwnProperty.call(options, "title");
+    const hasInternalOverride =
+      options !== undefined && Object.prototype.hasOwnProperty.call(options, "internal");
+    const hasTitleAutoDerivedOverride =
+      options !== undefined && Object.prototype.hasOwnProperty.call(options, "titleAutoDerived");
+    const hasPreviousSessionsOverride =
+      options !== undefined && Object.prototype.hasOwnProperty.call(options, "previousSessions");
     // Project inside the per-agent write queue so concurrent archive/identity
     // mutations cannot be clobbered by a stale pre-archive snapshot.
-    await this.queueRecordMutation(agent.id, (existing) => {
-      const record = toStoredAgentRecord(
-        agent,
-        buildSnapshotProjectionOptions(agent, existing, options),
-      );
-
-      // Preserve identity fields across snapshot flushes for records where the
-      // projection doesn't carry them yet (e.g. a ManagedAgent restored without
-      // its stored identity), plus soft-delete/archive status that a naive
-      // projection would wipe during normal persistence (including daemon restarts).
-      preserveStoredIdentityFields(record, existing);
-      // Background is fixed at creation; a runtime opened without it cannot clear it.
-      if (existing?.background) record.background = true;
-      record.resumeOnStartup =
-        existing?.resumeOnStartup && agent.lifecycle !== "idle" && agent.lifecycle !== "error";
-      return record;
-    });
+    await this.queueRecordMutation(agent.id, (existing) =>
+      mergeStoredAgentSnapshot(agent, existing, {
+        hasTitleOverride,
+        hasInternalOverride,
+        hasTitleAutoDerivedOverride,
+        hasPreviousSessionsOverride,
+        options,
+      }),
+    );
   }
 
   async setTitle(agentId: string, title: string): Promise<void> {

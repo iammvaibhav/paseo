@@ -3,7 +3,7 @@ import { isWeb } from "@/constants/platform";
 import { GLASS_FROST_FILTER_ID } from "@/styles/glass-frost-filter";
 import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
 import { darkHighlightColors, lightHighlightColors } from "@getpaseo/highlight";
-import { deriveSurfaceStates } from "./derive-colors";
+import { deriveSurfaceStates, deriveTreeGuide } from "./derive-colors";
 
 export const baseColors = {
   // Base colors
@@ -292,6 +292,7 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
     surfaceSidebarSelected: tint.surfaceSidebarSelected ?? sidebarStates.selected,
     foregroundSidebarHover: tint.foregroundSidebarHover ?? tint.foregroundExtraMuted,
     foregroundSidebarSelected: tint.foregroundSidebarSelected ?? tint.foregroundExtraMuted,
+    treeGuide: deriveTreeGuide(tint.surfaceSidebar, tint.foreground, "light"),
     surfaceWorkspace: tint.surface0,
     // The window root and the main content pane. A glass theme clears the root so the
     // window's vibrancy shows behind the sidebar, and paints the content pane instead.
@@ -432,6 +433,7 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     surfaceSidebarSelected: tint.surfaceSidebarSelected ?? sidebarStates.selected,
     foregroundSidebarHover: tint.foregroundSidebarHover ?? tint.foregroundExtraMuted,
     foregroundSidebarSelected: tint.foregroundSidebarSelected ?? tint.foregroundExtraMuted,
+    treeGuide: deriveTreeGuide(tint.surfaceSidebar, foreground, "dark"),
     surfaceWorkspace: tint.surface1,
     surfaceApp: tint.surface0,
     surfaceContent: "transparent",

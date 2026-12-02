@@ -172,6 +172,7 @@ function submit(
       effectiveModeId: "build",
       effectiveModelId: "deepseek/deepseek-v4-pro",
       effectiveThinkingOptionId: "high",
+      selectedSystemPrompt: "",
       providerOptions: { webSearch: true },
       metadata: {},
       agentMode: "research",

@@ -5,8 +5,8 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { resolveSubmissionReadiness } from "@/provider-selection/provider-selection";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { buildWorkspaceDraftAgentConfig } from "@/screens/workspace/workspace-draft-agent-config";
-import type { UserMessageImageAttachment } from "@/types/stream";
-import { encodeImages } from "@/utils/encode-images";
+import type { AttachmentMetadata } from "@/attachments/types";
+import { prepareImageAttachmentsForSend, type ImageSendClient } from "@/attachments/service";
 import { draftCreationKey } from "@/composer/draft/creation-key";
 import type { WorkspaceDraftForkSource, WorkspaceDraftTabSetup } from "@/workspace-tabs/model";
 
@@ -16,6 +16,7 @@ export interface WorkspaceDraftAutoSubmitConfig {
   model: string | null;
   thinkingOptionId: string | null;
   providerOptions: Record<string, unknown>;
+  systemPrompt: string | null;
 }
 
 export function shouldAllowEmptyDraftText(input: {
@@ -92,13 +93,15 @@ export function resolveDraftModeId(input: {
   return null;
 }
 
-export type WorkspaceDraftSubmitClient = Pick<DaemonClient, "createAgent" | "forkAgent">;
+export type WorkspaceDraftSubmitClient = Pick<DaemonClient, "createAgent" | "forkAgent"> &
+  ImageSendClient;
 
 interface WorkspaceDraftComposerState {
   selectedProvider: string | null;
   effectiveModeId: string;
   effectiveModelId: string | null;
   effectiveThinkingOptionId: string | null;
+  selectedSystemPrompt: string;
   providerOptions: Record<string, unknown> | undefined;
   metadata: Record<string, JsonValue>;
   agentMode: string;
@@ -108,7 +111,7 @@ export async function submitDraftCreateRequest(input: {
   draftId: string;
   attempt: { clientMessageId: string };
   text: string;
-  images?: UserMessageImageAttachment[];
+  images?: AttachmentMetadata[];
   attachments?: unknown;
   cwd: string;
   client: WorkspaceDraftSubmitClient | null;
@@ -125,14 +128,15 @@ export async function submitDraftCreateRequest(input: {
 }): Promise<{ agentId: string | null; result: AgentSnapshotPayload }> {
   const { attempt, text, images, attachments, composerState } = input;
   const submit = resolveDraftSubmitTarget(input);
-  const imagesData = await encodeImages(images);
-  const attachmentsArray = Array.isArray(attachments) ? attachments : undefined;
+  const imagePayload = await prepareImageAttachmentsForSend({ client: submit.client, images });
+  const attachmentsArray: AgentAttachment[] = Array.isArray(attachments) ? attachments : [];
+  const mergedAttachments = [...attachmentsArray, ...(imagePayload.attachments ?? [])];
   if (submit.kind === "fork") {
     return await submitDraftForkRequest({
       attempt,
       text,
-      images: imagesData,
-      attachments: attachmentsArray,
+      images: imagePayload.images,
+      attachments: mergedAttachments,
       client: submit.client,
       forkSource: submit.forkSource,
       config: submit.config,
@@ -145,8 +149,8 @@ export async function submitDraftCreateRequest(input: {
     ...(text ? { initialPrompt: text } : {}),
     clientMessageId: attempt.clientMessageId,
     ...(Object.keys(composerState.metadata).length > 0 ? { metadata: composerState.metadata } : {}),
-    ...(imagesData && imagesData.length > 0 ? { images: imagesData } : {}),
-    ...(attachmentsArray && attachmentsArray.length > 0 ? { attachments: attachmentsArray } : {}),
+    ...(imagePayload.images ? { images: imagePayload.images } : {}),
+    ...(mergedAttachments.length > 0 ? { attachments: mergedAttachments } : {}),
     agentMode: input.composerState.agentMode,
   };
   // The key names this draft's exact request: a retry after a lost response resumes the
@@ -156,6 +160,30 @@ export async function submitDraftCreateRequest(input: {
     idempotencyKey: draftCreationKey(input.draftId, request),
   });
   return { agentId: result.id, result };
+}
+
+function resolveDraftCreateConfig(input: {
+  provider: string;
+  cwd: string;
+  autoSubmitConfig: WorkspaceDraftAutoSubmitConfig | null;
+  composerState: WorkspaceDraftComposerState;
+}) {
+  const { provider, cwd, autoSubmitConfig, composerState } = input;
+  const modeIdOverride = resolveDraftModeIdOverride({
+    autoSubmitConfig,
+    effectiveModeId: composerState.effectiveModeId,
+  });
+  return buildWorkspaceDraftAgentConfig({
+    provider,
+    cwd,
+    ...modeIdOverride,
+    model: autoSubmitConfig?.model ?? (composerState.effectiveModelId || undefined),
+    thinkingOptionId:
+      autoSubmitConfig?.thinkingOptionId ?? (composerState.effectiveThinkingOptionId || undefined),
+    providerOptions: autoSubmitConfig?.providerOptions ?? composerState.providerOptions,
+    systemPrompt:
+      autoSubmitConfig?.systemPrompt ?? (composerState.selectedSystemPrompt || undefined),
+  });
 }
 
 function resolveDraftSubmitTarget(input: {
@@ -199,19 +227,7 @@ function resolveDraftSubmitTarget(input: {
   if (!provider) {
     throw new Error(input.selectModelMessage);
   }
-  const modeIdOverride = resolveDraftModeIdOverride({
-    autoSubmitConfig,
-    effectiveModeId: composerState.effectiveModeId,
-  });
-  const config = buildWorkspaceDraftAgentConfig({
-    provider,
-    cwd,
-    ...modeIdOverride,
-    model: autoSubmitConfig?.model ?? (composerState.effectiveModelId || undefined),
-    thinkingOptionId:
-      autoSubmitConfig?.thinkingOptionId ?? (composerState.effectiveThinkingOptionId || undefined),
-    providerOptions: autoSubmitConfig?.providerOptions ?? composerState.providerOptions,
-  });
+  const config = resolveDraftCreateConfig({ provider, cwd, autoSubmitConfig, composerState });
   if (forkSource) {
     return { kind: "fork", client, forkSource, config };
   }

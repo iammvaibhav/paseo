@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { formatAgentModeBlock, type AgentModeId } from "@getpaseo/protocol/agent-modes";
 import type { AgentPromptInput } from "../agent-sdk-types.js";
+import { parseAgentMessages } from "../agent-messages/envelope.js";
 
 // Editable instruction text, one markdown file per mode. Copied beside this
 // module into dist by the server build. Read on every injection (a few hundred
@@ -14,9 +15,9 @@ export function buildAgentModeBlock(id: AgentModeId): string {
 }
 
 /**
- * Whether a prompt is a user message that may carry the mode block. Machinery
- * envelopes (`<paseo-system>`) and slash commands (which providers parse from
- * the first character) never do.
+ * Whether a prompt is a user message that may carry the mode block. Messages the daemon marks
+ * (agent messages, client messages, daemon notices) and slash commands (which providers parse
+ * from the first character) never do.
  */
 export function canCarryAgentModeBlock(prompt: AgentPromptInput): boolean {
   const firstText =
@@ -24,9 +25,9 @@ export function canCarryAgentModeBlock(prompt: AgentPromptInput): boolean {
       ? prompt
       : (prompt.find((block): block is { type: "text"; text: string } => block.type === "text")
           ?.text ?? "");
-  const trimmed = firstText.trimStart();
-  // Both `<paseo-system>` notices and versioned `<paseo-system version="1" …>` agent messages.
-  return !trimmed.startsWith("/") && !/^<paseo-system[\s>]/.test(trimmed);
+  if (firstText.trimStart().startsWith("/")) return false;
+  // Trailing `<paseo-message …/>` markers and legacy leading `<paseo-system …>` envelopes.
+  return parseAgentMessages(firstText) === null;
 }
 
 export function prependToPrompt(prompt: AgentPromptInput, prefix: string): AgentPromptInput {

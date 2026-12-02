@@ -10,7 +10,7 @@ import {
   Settings,
 } from "lucide-react-native";
 import { withUnistyles } from "react-native-unistyles";
-import { HostGlyphSlot } from "@/components/hosts/host-picker";
+import { HostStatusIcon } from "@/hosts/host-status-icon";
 import type { SidebarFooterAction } from "@/components/sidebar-footer-layout";
 import {
   DropdownMenu,
@@ -233,8 +233,8 @@ function HostRow({
     [onOpenHostSettings, serverId],
   );
   const leading = useMemo(
-    () => <HostGlyphSlot serverId={serverId} label={label} />,
-    [label, serverId],
+    () => <HostStatusIcon serverId={serverId} size="sm" backdrop="surface1" />,
+    [serverId],
   );
   return (
     <DropdownMenuItem

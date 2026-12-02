@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { DEFAULT_BROWSER_PROFILE_SLUG, isNamedBrowserProfileSlug } from "../profiles";
 
 export type BrowserChromeMode = "full" | "embedded" | "embedded-transient";
 
@@ -6,9 +7,12 @@ export type BrowserViewport =
   | { mode: "responsive" }
   | { mode: "fixed"; width: number; height: number };
 
+export type BrowserRoutingMode = "host" | "local";
+
 export const RESPONSIVE_BROWSER_VIEWPORT: BrowserViewport = { mode: "responsive" };
 
 export interface BrowserRecord {
+  profileSlug: string;
   browserId: string;
   url: string;
   title: string;
@@ -25,6 +29,7 @@ export interface BrowserRecord {
   faviconUrl: string | null;
   lastError: string | null;
   viewport: BrowserViewport;
+  routingMode?: BrowserRoutingMode;
   createdAt: number;
 }
 
@@ -64,7 +69,24 @@ const BrowserViewportSchema = z.discriminatedUnion("mode", [
 
 const BrowserChromeModeSchema = z.enum(["full", "embedded", "embedded-transient"]);
 
+const BrowserRoutingModeSchema = z.enum(["host", "local"]);
+
+function normalizeProfileSlug(value: string | undefined): string {
+  if (!value || value === DEFAULT_BROWSER_PROFILE_SLUG) {
+    return DEFAULT_BROWSER_PROFILE_SLUG;
+  }
+  return isNamedBrowserProfileSlug(value) ? value : DEFAULT_BROWSER_PROFILE_SLUG;
+}
+
+const BrowserProfileSlugSchema = z
+  .string()
+  .refine((value) => value === DEFAULT_BROWSER_PROFILE_SLUG || isNamedBrowserProfileSlug(value))
+  .optional()
+  .default(DEFAULT_BROWSER_PROFILE_SLUG)
+  .catch(DEFAULT_BROWSER_PROFILE_SLUG);
+
 const BrowserRecordSchema = z.strictObject({
+  profileSlug: BrowserProfileSlugSchema,
   browserId: z.string(),
   url: z.string(),
   title: z.string(),
@@ -75,6 +97,7 @@ const BrowserRecordSchema = z.strictObject({
   faviconUrl: z.string().nullable(),
   lastError: z.string().nullable(),
   viewport: BrowserViewportSchema.optional().default(RESPONSIVE_BROWSER_VIEWPORT),
+  routingMode: BrowserRoutingModeSchema.optional(),
   createdAt: z.number(),
 });
 
@@ -135,15 +158,29 @@ export function normalizeBrowserUrl(value: string | null | undefined): string {
   return `https://${trimmed}`;
 }
 
+export function resolveBrowserRoutingMode(
+  record: Pick<BrowserRecord, "routingMode"> | null | undefined,
+  isRemoteHost: boolean,
+): BrowserRoutingMode {
+  if (!isRemoteHost) {
+    return "local";
+  }
+  return record?.routingMode === "local" ? "local" : "host";
+}
+
 export function createBrowserRecord(input: {
   browserId: string;
   initialUrl: string | null | undefined;
+  routingMode?: BrowserRoutingMode;
+  profileSlug?: string;
   now: number;
   chrome?: BrowserChromeMode | null;
 }): BrowserRecord {
+  const url = input.initialUrl == null ? "about:blank" : normalizeBrowserUrl(input.initialUrl);
   return {
     browserId: input.browserId,
-    url: normalizeBrowserUrl(input.initialUrl),
+    profileSlug: normalizeProfileSlug(input.profileSlug),
+    url,
     title: "",
     chrome: resolveBrowserChromeMode(input.chrome),
     isLoading: false,
@@ -152,6 +189,7 @@ export function createBrowserRecord(input: {
     faviconUrl: null,
     lastError: null,
     viewport: RESPONSIVE_BROWSER_VIEWPORT,
+    ...(input.routingMode ? { routingMode: input.routingMode } : {}),
     createdAt: input.now,
   };
 }
@@ -173,9 +211,14 @@ export function applyBrowserPatch<S extends BrowserIndexState>(
   const nextViewport = patch.viewport
     ? normalizeBrowserViewport(patch.viewport)
     : existing.viewport;
+  const nextProfileSlug =
+    patch.profileSlug !== undefined
+      ? normalizeProfileSlug(patch.profileSlug)
+      : existing.profileSlug;
   const nextRecord: BrowserRecord = {
     ...existing,
     ...patch,
+    profileSlug: nextProfileSlug,
     viewport: nextViewport,
     url: normalizeBrowserUrl(patch.url ?? existing.url),
     chrome: resolveBrowserChromeMode(patch.chrome ?? existing.chrome),
@@ -183,6 +226,7 @@ export function applyBrowserPatch<S extends BrowserIndexState>(
 
   if (
     nextRecord.url === existing.url &&
+    nextRecord.profileSlug === existing.profileSlug &&
     nextRecord.title === existing.title &&
     nextRecord.chrome === resolveBrowserChromeMode(existing.chrome) &&
     nextRecord.isLoading === existing.isLoading &&
@@ -190,6 +234,7 @@ export function applyBrowserPatch<S extends BrowserIndexState>(
     nextRecord.canGoForward === existing.canGoForward &&
     nextRecord.faviconUrl === existing.faviconUrl &&
     nextRecord.lastError === existing.lastError &&
+    nextRecord.routingMode === existing.routingMode &&
     browserViewportsEqual(nextRecord.viewport, existing.viewport)
   ) {
     return state;

@@ -1,4 +1,4 @@
-import { Check, Plus, Trash2 } from "lucide-react-native";
+import { Plus, Star, Trash2 } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ScrollView, Text, View } from "react-native";
@@ -11,8 +11,10 @@ import {
   AdaptiveTextInput,
   type SheetHeader,
 } from "@/components/adaptive-modal-sheet";
-import { SettingsSection } from "@/components/settings";
+import { SettingsRow, SettingsSection } from "@/components/settings";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { IndependentScrollBoundary } from "@/components/ui/independent-scroll-boundary";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { ToolbarButton, paneContentToolbarIconSize } from "@/components/ui/pane-content-toolbar";
 import { SearchField } from "@/components/ui/search-field";
@@ -21,6 +23,7 @@ import { isWeb } from "@/constants/platform";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { buildHiddenModelKey } from "@/provider-selection/hidden-models";
 import { useDaemonVisibleModels } from "@/provider-selection/use-daemon-visible-models";
+import { useHostFeature } from "@/runtime/host-features";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import { settingsStyles } from "@/styles/settings";
 import type { Theme } from "@/styles/theme";
@@ -30,14 +33,20 @@ import {
 } from "./discovered-models";
 import type { ProviderEntry } from "./provider-config";
 import { ProviderRefreshButton, useCheckedLabel, type ProviderRefresh } from "./provider-refresh";
+import { arrangeShownFirst, countShownModels } from "./shown-models";
+import { useShownModelsEditor, type ShownModelsEditor } from "./use-shown-models";
 
 const ThemedTrash = withUnistyles(Trash2);
 const destructiveColorMapping = (theme: Theme) => ({ color: theme.colors.destructive });
-const ThemedCheck = withUnistyles(Check);
-const checkedIconMapping = (theme: Theme) => ({ color: theme.colors.accentForeground });
 const ThemedTextInput = withUnistyles(AdaptiveTextInput, (theme: Theme) => ({
   placeholderTextColor: theme.colors.foregroundMuted,
 }));
+const ThemedStar = withUnistyles(Star);
+const shownStarMapping = (theme: Theme) => ({
+  color: theme.colors.accent,
+  fill: theme.colors.accent,
+});
+const unshownStarMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 function rankModels<T>(items: T[], query: string, fields: (item: T) => string[]): T[] {
   if (!query) return items;
@@ -127,9 +136,27 @@ export function ProviderModels({
 
   // Search shows only beside the provider's own models; a query typed then must not hide custom ones.
   const q = discovered ? query.trim() : "";
+
+  // COMPAT(providerShownModels): added in v0.18.1, remove gate after 2027-05-28.
+  const curationSupported = useHostFeature(serverId, "providerShownModels");
+  const curating = discovered && curationSupported && config !== null;
+  const shownEditor = useShownModelsEditor({ provider, config, patchConfig });
+  // Shown models list first, but a check never moves a row under the pointer: the order is taken
+  // when the page opens, a search ends, or the list is reset, and holds while the user checks.
+  const arrangementKey = `${q === "" ? "browse" : "search"}:${curating}:${shownEditor.revision}`;
+  const [arrangement, setArrangement] = useState({
+    key: arrangementKey,
+    shownModels: shownEditor.shownModels,
+  });
+  if (arrangement.key !== arrangementKey) {
+    setArrangement({ key: arrangementKey, shownModels: shownEditor.shownModels });
+  }
   const filteredDiscovered = useMemo(
-    () => rankModels(discoveredModels, q, (m) => [m.label, m.id, m.description ?? ""]),
-    [discoveredModels, q],
+    () =>
+      q === "" && curating
+        ? arrangeShownFirst(discoveredModels, arrangement.shownModels)
+        : rankModels(discoveredModels, q, (m) => [m.label, m.id, m.description ?? ""]),
+    [arrangement.shownModels, curating, discoveredModels, q],
   );
   const filteredCustom = useMemo(
     () => rankModels(additionalModels, q, (m) => [m.label, m.id]),
@@ -212,6 +239,8 @@ export function ProviderModels({
         first={index === 0}
         hidden={hiddenModelIds.has(model.id)}
         onToggleHidden={handleToggleModelHidden}
+        shown={shownEditor.shownModels.includes(model.id)}
+        onToggleShown={curating ? shownEditor.toggle : undefined}
       />
     ));
   }
@@ -238,7 +267,11 @@ export function ProviderModels({
   return (
     <View testID="provider-models">
       {discovered ? (
-        <SettingsSection title={t("settings.providers.models.title")} trailing={discoveredTrailing}>
+        <SettingsSection
+          title={t("settings.providers.models.title")}
+          trailing={discoveredTrailing}
+          info={curating ? t("settings.providers.models.shownInfo") : undefined}
+        >
           <View style={styles.searchRow}>
             <SearchField
               value={query}
@@ -250,15 +283,23 @@ export function ProviderModels({
             />
           </View>
           <View style={settingsStyles.card}>
+            {curating && discoveredModels.length > 0 ? (
+              <ShownModelsBar
+                count={countShownModels(discoveredModels, shownEditor.shownModels)}
+                onReset={shownEditor.reset}
+              />
+            ) : null}
             {/* A provider can report hundreds of models; the rest of the page stays in reach. */}
-            <ScrollView
-              style={styles.discoveredList}
-              // Android scrolls a ScrollView nested in the page or the sheet only with this flag.
-              nestedScrollEnabled
-              testID="provider-discovered-models"
-            >
-              {discoveredBody}
-            </ScrollView>
+            <IndependentScrollBoundary activateOnStart={false}>
+              <ScrollView
+                // Android scrolls a ScrollView nested in the page or the sheet only with this flag.
+                nestedScrollEnabled
+                style={[styles.discoveredList, curating && settingsStyles.rowBorder]}
+                testID="provider-discovered-models"
+              >
+                {discoveredBody}
+              </ScrollView>
+            </IndependentScrollBoundary>
           </View>
         </SettingsSection>
       ) : null}
@@ -377,9 +418,7 @@ function ModelCheckbox({
       aria-checked={!hidden}
       testID={testID}
     >
-      <View style={[styles.checkbox, !hidden && styles.checkboxChecked]}>
-        {hidden ? null : <ThemedCheck size={14} strokeWidth={2.5} uniProps={checkedIconMapping} />}
-      </View>
+      <Checkbox checked={!hidden} />
     </PressHighlight>
   );
 }
@@ -397,11 +436,16 @@ function DiscoveredModelRow({
   first,
   hidden,
   onToggleHidden,
+  shown,
+  onToggleShown,
 }: {
   model: AgentModelDefinition;
   first: boolean;
   hidden: boolean;
   onToggleHidden: (modelId: string, nextHidden: boolean) => void;
+  shown: boolean;
+  /** Set only on a host that lets pickers show chosen models first. */
+  onToggleShown?: ShownModelsEditor["toggle"];
 }) {
   return (
     <View style={[styles.modelRow, !first && settingsStyles.rowBorder]}>
@@ -411,6 +455,74 @@ function DiscoveredModelRow({
         onToggleHidden={onToggleHidden}
         testID={`model-toggle-${model.id}`}
       />
+      <ModelRowText model={model} hidden={hidden} />
+      {onToggleShown ? (
+        <ShownModelToggle model={model} shown={shown} onToggle={onToggleShown} />
+      ) : null}
+    </View>
+  );
+}
+
+/** How many models pickers show first, and the way back to showing all of them. */
+function ShownModelsBar({ count, onReset }: { count: number; onReset: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <SettingsRow
+      label={
+        count > 0
+          ? t("settings.providers.models.shownCount", { count })
+          : t("settings.providers.models.allShown")
+      }
+      testID="provider-shown-models-bar"
+    >
+      {/* Always drawn, so the first check does not move the list below. */}
+      <Button
+        variant="secondary"
+        onPress={onReset}
+        disabled={count === 0}
+        accessibilityLabel={t("settings.providers.models.resetShownLabel")}
+        testID="provider-shown-models-reset"
+      >
+        {t("settings.providers.models.resetShown")}
+      </Button>
+    </SettingsRow>
+  );
+}
+
+/**
+ * Whether pickers list this model first. A star, not a checkbox: the row's checkbox already
+ * decides whether the model is in the pickers at all.
+ */
+function ShownModelToggle({
+  model,
+  shown,
+  onToggle,
+}: {
+  model: AgentModelDefinition;
+  shown: boolean;
+  onToggle: ShownModelsEditor["toggle"];
+}) {
+  const handleToggle = useCallback(() => onToggle(model.id), [model.id, onToggle]);
+  const accessibilityState = useMemo(() => ({ checked: shown }), [shown]);
+  return (
+    <PressHighlight
+      onPress={handleToggle}
+      hitSlop={8}
+      style={styles.shownToggle}
+      accessibilityRole="checkbox"
+      accessibilityLabel={model.label}
+      accessibilityState={accessibilityState}
+      aria-checked={shown}
+      testID={`provider-shown-model-${model.id}`}
+    >
+      <ThemedStar size={16} uniProps={shown ? shownStarMapping : unshownStarMapping} />
+    </PressHighlight>
+  );
+}
+
+function ModelRowText({ model, hidden }: { model: AgentModelDefinition; hidden: boolean }) {
+  return (
+    <>
       <Text style={[styles.modelTitle, hidden && styles.modelTitleHidden]} numberOfLines={1}>
         {model.label}
       </Text>
@@ -422,7 +534,7 @@ function DiscoveredModelRow({
           {model.description}
         </Text>
       ) : null}
-    </View>
+    </>
   );
 }
 
@@ -608,19 +720,9 @@ const styles = StyleSheet.create((theme) => ({
   modelTitleHidden: {
     color: theme.colors.foregroundMuted,
   },
-  checkbox: {
-    width: 18,
-    height: 18,
-    borderRadius: theme.borderRadius.sm,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    backgroundColor: theme.colors.surface2,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  checkboxChecked: {
-    backgroundColor: theme.colors.accent,
-    borderColor: theme.colors.accent,
+  // Pushed to the row's end, whether or not the model has a description.
+  shownToggle: {
+    marginLeft: "auto",
   },
   monoHint: {
     fontFamily: theme.fontFamily.mono,

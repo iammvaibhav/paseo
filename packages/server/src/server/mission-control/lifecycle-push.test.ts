@@ -104,7 +104,7 @@ describe("MissionControlService lifecycle push", () => {
         hasInFlightRun: vi.fn(() => false),
         cancelAgentRun: vi.fn(async () => ({ status: "not_running" })),
         clearAgentAttention: vi.fn(async () => undefined),
-        archiveAgent,
+        archiveAgentForClient: archiveAgent,
         archiveSnapshot: vi.fn(async () => storedRecord("agent-1")),
         subscribe: vi.fn((cb: (event: AgentManagerEvent) => void) => {
           onEvent = cb;
@@ -519,7 +519,7 @@ describe("peer-routed lifecycle actions (Defect 1)", () => {
         hasInFlightRun: vi.fn(() => false),
         cancelAgentRun: vi.fn(async () => ({ status: "not_running" })),
         clearAgentAttention: vi.fn(async () => undefined),
-        archiveAgent: vi.fn(async () => ({ archivedAt: new Date().toISOString() })),
+        archiveAgentForClient: vi.fn(async () => ({ archivedAt: new Date().toISOString() })),
         archiveSnapshot: vi.fn(async () => storedRecord("local-agent-1")),
         subscribe: vi.fn(() => () => {}),
       } as unknown as AgentManager,

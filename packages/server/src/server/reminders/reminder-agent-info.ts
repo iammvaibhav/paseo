@@ -2,7 +2,7 @@ import type { Logger } from "pino";
 import { buildAgentDeepLink, buildAgentDeepLinkRoute } from "@getpaseo/protocol/agent-deep-link";
 import type { AgentManager } from "../agent/agent-manager.js";
 import type { AgentStorage } from "../agent/agent-storage.js";
-import { seedStoredTimeline } from "../agent/tools/fleet-transcript.js";
+import { peekAgentHistory } from "../agent/tools/fleet-transcript.js";
 import type { ReminderAgentInfo } from "./agent-reminder-service.js";
 
 /** The last assistant message rides the event trimmed; the transcript has the rest. */
@@ -23,9 +23,13 @@ async function readLastAssistantMessage(
   agentId: string,
 ): Promise<string | null> {
   try {
-    // A closed agent's timeline is read from the provider's history on disk.
-    await seedStoredTimeline({ ...deps, agentId });
-    const rows = deps.agentManager.fetchTimeline(agentId, { direction: "tail", limit: 200 }).rows;
+    // A closed agent's timeline is read from its stored history; nothing spawns its provider.
+    const { hasHistory } = await peekAgentHistory({ ...deps, agentId });
+    if (!hasHistory) return null;
+    const { rows } = await deps.agentManager.fetchTimeline(agentId, {
+      direction: "tail",
+      limit: 200,
+    });
     const last = rows.findLast((row) => row.item.type === "assistant_message");
     const text = last?.item.type === "assistant_message" ? last.item.text.trim() : "";
     if (!text) return null;

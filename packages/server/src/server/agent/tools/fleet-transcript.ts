@@ -1,5 +1,4 @@
 import { z } from "zod";
-import type { Logger } from "pino";
 import { ensureValidJson } from "../../json-utils.js";
 import type { AgentManager } from "../agent-manager.js";
 import type { AgentStorage } from "../agent-storage.js";
@@ -7,7 +6,6 @@ import type {
   AgentTimelineCursor,
   AgentTimelineFetchDirection,
 } from "../agent-timeline-store-types.js";
-import { supportsDiskTimeline, tryReadProviderTimelineFromDisk } from "../provider-disk-history.js";
 import {
   resolvePeerDaemonClient,
   resolveTargetHost,
@@ -16,46 +14,29 @@ import {
 import { FLEET_HOST_HINT_DESCRIPTION } from "../../peers/fleet-hosts.js";
 
 /**
- * Make an agent's stored timeline fetchable without ever spawning its
- * provider process: live agents already have one; closed agents are seeded
- * from offline provider disk history (or an empty timeline when there is
- * none). Returns the live agent when there is one.
+ * Resolve an agent for reading its timeline without ever spawning its provider
+ * process: a live agent reads from its runtime, a stored agent from the
+ * timeline it already holds. `hasHistory` is false for a stored agent whose
+ * history was never stored; reads then return nothing instead of resuming it.
  */
-export async function seedStoredTimeline(input: {
+export async function peekAgentHistory(input: {
   agentId: string;
   agentManager: AgentManager;
   agentStorage: AgentStorage;
-  logger: Logger;
-}): Promise<{ provider: string; currentModeId: string | null }> {
+}): Promise<{ provider: string; currentModeId: string | null; hasHistory: boolean }> {
   const live = input.agentManager.getAgent(input.agentId);
   if (live) {
-    return { provider: live.provider, currentModeId: live.currentModeId };
+    return { provider: live.provider, currentModeId: live.currentModeId, hasHistory: true };
   }
   const record = await input.agentStorage.get(input.agentId);
   if (!record) {
     throw new Error(`Agent ${input.agentId} not found`);
   }
-  const seeded = await input.agentManager.seedTimelineForRehydrate(input.agentId, async () => {
-    const sessionId = record.persistence?.sessionId;
-    if (!sessionId || !supportsDiskTimeline(record.provider)) {
-      return null;
-    }
-    return tryReadProviderTimelineFromDisk(
-      {
-        provider: record.provider,
-        cwd: record.cwd,
-        sessionId,
-        ...(typeof record.persistence?.nativeHandle === "string"
-          ? { nativeHandle: record.persistence.nativeHandle }
-          : {}),
-      },
-      { logger: input.logger },
-    );
-  });
-  if (!seeded && !input.agentManager.hasTimeline(input.agentId)) {
-    input.agentManager.seedTimelineFromItems(input.agentId, []);
-  }
-  return { provider: record.provider, currentModeId: null };
+  return {
+    provider: record.provider,
+    currentModeId: record.lastModeId ?? null,
+    hasHistory: await input.agentManager.hasStoredHistory(input.agentId),
+  };
 }
 
 const TRANSCRIPT_ITEM_TYPES = [
@@ -149,17 +130,31 @@ async function fetchTranscriptPage(
   const fetchOptions = { direction, ...(cursor ? { cursor } : {}), limit };
   if (target.isLocal) {
     try {
-      await seedStoredTimeline({
+      const { hasHistory } = await peekAgentHistory({
         agentId,
         agentManager: options.agentManager,
         agentStorage: options.agentStorage,
-        logger: options.logger,
       });
+      if (!hasHistory) {
+        return {
+          ok: true,
+          page: {
+            epoch: "",
+            reset: false,
+            staleCursor: false,
+            hasOlder: false,
+            hasNewer: false,
+            startSeq: null,
+            endSeq: null,
+            entries: [],
+          },
+        };
+      }
+      const fetched = await options.agentManager.fetchTimeline(agentId, fetchOptions);
+      return { ok: true, page: { ...fetched, entries: fetched.rows } };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
-    const fetched = options.agentManager.fetchTimeline(agentId, fetchOptions);
-    return { ok: true, page: { ...fetched, entries: fetched.rows } };
   }
   const peer = resolvePeerDaemonClient(target.host, options);
   if (!peer.client) {

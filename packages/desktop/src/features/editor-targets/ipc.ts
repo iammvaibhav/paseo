@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   listAvailableEditorTargets,
   openEditorTarget,
+  openInDefaultApp,
   openRemoteEditorTarget,
 } from "./registry.js";
 import { createEditorTargetRuntime } from "./runtime.js";
@@ -28,6 +29,10 @@ const EditorTargetOpenInputSchema = z.object({
   path: z.string().trim().min(1).optional(),
   cwd: z.string().trim().min(1).optional(),
   sshHost: z.string().trim().min(1).optional(),
+});
+
+const DefaultAppInputSchema = z.object({
+  path: z.string().trim().min(1),
 });
 
 export function registerEditorTargetHandlers(
@@ -71,5 +76,9 @@ export function registerEditorTargetHandlers(
       runtime,
       options.targets,
     );
+  });
+  ipc.handle("paseo:editor:openDefaultApp", async (_event, payload: unknown) => {
+    const { path } = DefaultAppInputSchema.parse(payload);
+    await openInDefaultApp(path, runtime);
   });
 }

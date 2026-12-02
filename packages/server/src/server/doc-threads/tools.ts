@@ -5,11 +5,12 @@ import type {
   PaseoToolExecutionContext,
   PaseoToolResult,
 } from "../agent/tools/types.js";
+import type { BuiltInToolName } from "../agent/tools/tool-metadata.js";
 import type { DocThreadsService } from "./service.js";
 
 interface RegisterDocThreadToolsOptions {
   registerTool: (
-    name: string,
+    name: BuiltInToolName,
     config: PaseoToolConfig,
     handler: (input: unknown, context: PaseoToolExecutionContext) => Promise<PaseoToolResult>,
   ) => void;

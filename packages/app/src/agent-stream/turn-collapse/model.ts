@@ -106,6 +106,7 @@ function staysVisibleWhenCollapsed(item: StreamItem): boolean {
   return (
     isTurnTrigger(item) ||
     item.kind === "compaction" ||
+    item.kind === "provider_switch" ||
     (item.kind === "tool_call" && isShowPageToolCall(item))
   );
 }

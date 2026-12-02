@@ -1,14 +1,11 @@
 import type { ToolCallTimelineItem } from "./agent-types.js";
-import {
-  buildAgentMessageDisplay,
-  buildPaseoToolDisplay,
-} from "./paseo-tool-presentation/index.js";
+import { buildPaseoToolDisplay } from "./paseo-tool-presentation/index.js";
 import { stripCwdPrefix } from "./path-utils.js";
 import { getPaseoToolLeafName, isPaseoToolName } from "./tool-name-normalization.js";
 
 export type ToolCallDisplayInput = Pick<
   ToolCallTimelineItem,
-  "name" | "status" | "error" | "metadata" | "detail" | "agentMessage"
+  "name" | "status" | "error" | "metadata" | "detail"
 > & {
   cwd?: string;
   /**
@@ -530,7 +527,6 @@ function buildUnknownDetailOverride(input: ToolCallDisplayInput): DetailDisplay 
 }
 
 function buildSharedPaseoDisplay(input: ToolCallDisplayInput, fleetLeaf: string | null) {
-  if (input.agentMessage) return buildAgentMessageDisplay(input.agentMessage);
   // Fleet dispatch tools keep their Mission Control badges, matching their detail body; the
   // shared Paseo catalog has no entry for them beyond a humanized name.
   if (fleetLeaf) return null;

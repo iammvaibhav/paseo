@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/cli",
-  "version": "0.17.4",
+  "version": "0.19.0-beta.1",
   "description": "Paseo CLI - control your AI coding agents from the command line",
   "license": "Apache-2.0",
   "bin": {
@@ -17,7 +17,7 @@
   },
   "scripts": {
     "clean": "node ../../scripts/clean-package-dist.mjs",
-    "build": "sh ../../scripts/cpu-slot.sh build tsc -p tsconfig.json --incremental false",
+    "build": "sh ../../scripts/cpu-slot.sh build node scripts/build.mjs",
     "build:clean": "pnpm run clean && pnpm run build",
     "prepack": "pnpm run build:clean",
     "typecheck": "sh ../../scripts/cpu-slot.sh typecheck tsgo --noEmit",
@@ -43,9 +43,13 @@
   "devDependencies": {
     "@types/mime-types": "^3.0.1",
     "@types/ws": "^8.5.8",
+    "esbuild": "0.28.1",
     "tsx": "^4.6.0",
     "typescript": "^5.2.2",
     "vitest": "^4.1.6",
     "zx": "^8.8.5"
+  },
+  "engines": {
+    "node": ">=22.16.0"
   }
 }

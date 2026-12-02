@@ -17,6 +17,8 @@ import {
   asGitHubService,
   asPushNotifications,
   asWorkspaceGitService,
+  createAgentMessageDeliveryStub,
+  createMessageReceiptsStub,
   createProviderSnapshotManagerStub,
 } from "./test-utils/session-stubs.js";
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
@@ -172,6 +174,8 @@ function createHarness(options: TestHarnessOptions) {
     downloadTokenStore: asDownloadTokenStore(),
     pushNotifications: asPushNotifications(),
     paseoHome: "/tmp/paseo-test",
+    messageReceipts: createMessageReceiptsStub(),
+    agentMessages: createAgentMessageDeliveryStub(),
     agentManager,
     agentStorage,
     projectRegistry: {

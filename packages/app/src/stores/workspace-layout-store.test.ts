@@ -165,6 +165,7 @@ it("feeds restored layout to timeline sync as a release signal, not a subscripti
   const sync = createViewedTimelineSync({
     replaceDemandedAgentIds: () => undefined,
     prepare: async () => undefined,
+    isArchived: () => false,
     canCheckFreshness: () => false,
     applyCurrentTimeline: () => undefined,
     observe: (agentIds) => {
@@ -826,6 +827,43 @@ describe("workspace-layout-store tree transforms", () => {
 });
 
 describe("workspace-layout-store actions", () => {
+  // The main canvas draws a group's panes evenly unless the group has explicit sizes.
+  it("gives a split pane the share asked for, out of the target's space only", () => {
+    const workspaceKey = createWorkspaceKey();
+    const store = workspaceLayoutStore.getState();
+    store.showExplorerSidebar(workspaceKey);
+    const explicitSizes = () =>
+      Object.values(workspaceLayoutStore.getState().splitSizesByWorkspace[workspaceKey] ?? {});
+
+    const right = store.splitPaneEmpty(workspaceKey, {
+      targetPaneId: "main",
+      position: "right",
+      newPaneShare: 0.4,
+    })!;
+
+    expect(explicitSizes()).toEqual([[expect.closeTo(0.6), expect.closeTo(0.4)]]);
+
+    store.splitPaneEmpty(workspaceKey, {
+      targetPaneId: right,
+      position: "right",
+      newPaneShare: 0.5,
+    });
+
+    expect(explicitSizes()).toEqual([
+      [expect.closeTo(0.6), expect.closeTo(0.2), expect.closeTo(0.2)],
+    ]);
+  });
+
+  it("leaves a split with no share to be drawn evenly", () => {
+    const workspaceKey = createWorkspaceKey();
+    const store = workspaceLayoutStore.getState();
+    store.showExplorerSidebar(workspaceKey);
+
+    store.splitPaneEmpty(workspaceKey, { targetPaneId: "main", position: "right" });
+
+    expect(workspaceLayoutStore.getState().splitSizesByWorkspace[workspaceKey]).toBeUndefined();
+  });
+
   it("creates duplicate Changes instances while reveal keeps the first instance", () => {
     const workspaceKey = createWorkspaceKey();
     const store = workspaceLayoutStore.getState();

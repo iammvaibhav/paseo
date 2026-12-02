@@ -88,7 +88,7 @@ export class IdleCloseOmpService {
 
     const cutoffMs = Date.now() - thresholdSeconds * 1000;
     const runningSubagentParentIds = new Set<string>();
-    for (const subagent of this.agentManager.listProviderSubagentActivity()) {
+    for (const subagent of await this.agentManager.listProviderSubagentActivity()) {
       if (subagent.status === "running") {
         runningSubagentParentIds.add(subagent.parentAgentId);
       }

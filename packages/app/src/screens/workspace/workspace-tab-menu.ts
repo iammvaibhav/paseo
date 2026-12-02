@@ -10,7 +10,6 @@ export interface WorkspaceTabMenuLabels {
   copyResumeCommand: string;
   copyAgentId: string;
   copyTerminalId: string;
-  copyFilePath: string;
   moveToNewWorkspace: string;
   moveAgent?: string;
   openInNewWindow: string;
@@ -30,7 +29,6 @@ export const DEFAULT_WORKSPACE_TAB_MENU_LABELS: WorkspaceTabMenuLabels = {
   copyResumeCommand: i18n.t("workspace.tabs.menu.copyResumeCommand"),
   copyAgentId: i18n.t("workspace.tabs.menu.copyAgentId"),
   copyTerminalId: i18n.t("workspace.tabs.menu.copyTerminalId"),
-  copyFilePath: i18n.t("workspace.tabs.menu.copyFilePath"),
   moveToNewWorkspace: i18n.t("workspace.tabs.menu.moveToNewWorkspace"),
   moveAgent: i18n.t("workspace.tabs.menu.moveAgent", { defaultValue: "Move agent..." }),
   openInNewWindow: i18n.t("workspace.tabs.menu.openInNewWindow"),
@@ -82,6 +80,11 @@ export type WorkspaceTabMenuEntry =
       testIDBase: string;
     }
   | {
+      /** Where a file tab's reveal, open, download and copy rows go. */
+      kind: "file-actions";
+      key: string;
+    }
+  | {
       /** Where the file tab's "Open with…" row goes; it renders only for files with several panels. */
       kind: "file-panel-open-with";
       key: string;
@@ -102,7 +105,6 @@ interface BuildWorkspaceTabMenuEntriesInput {
   onCopyResumeCommand: (agentId: string) => Promise<void> | void;
   onCopyAgentId: (agentId: string) => Promise<void> | void;
   onCopyTerminalId: (terminalId: string) => Promise<void> | void;
-  onCopyFilePath: (path: string) => Promise<void> | void;
   onReloadAgent: (agentId: string) => Promise<void> | void;
   onMoveToNewWorkspace?: (agentId: string) => Promise<void> | void;
   onMoveAgent?: (agentId: string) => Promise<void> | void;
@@ -128,7 +130,6 @@ interface BuildWorkspaceDesktopTabActionsInput {
   onCopyResumeCommand: (agentId: string) => Promise<void> | void;
   onCopyAgentId: (agentId: string) => Promise<void> | void;
   onCopyTerminalId: (terminalId: string) => Promise<void> | void;
-  onCopyFilePath: (path: string) => Promise<void> | void;
   onReloadAgent: (agentId: string) => Promise<void> | void;
   onMoveToNewWorkspace?: (agentId: string) => Promise<void> | void;
   onMoveAgent?: (agentId: string) => Promise<void> | void;
@@ -224,7 +225,6 @@ export function buildWorkspaceTabMenuEntries(
     onCopyResumeCommand,
     onCopyAgentId,
     onCopyTerminalId,
-    onCopyFilePath,
     onReloadAgent,
     onMoveToNewWorkspace,
     onMoveAgent,
@@ -325,18 +325,9 @@ export function buildWorkspaceTabMenuEntries(
   }
 
   if (tab.target.kind === "file") {
-    const filePath = tab.target.path;
-    entries.push({
-      kind: "item",
-      key: "copy-file-path",
-      label: labels.copyFilePath,
-      icon: "copy",
-      testID: `${menuTestIDBase}-copy-file-path`,
-      onSelect: () => {
-        void onCopyFilePath(filePath);
-      },
-    });
+    entries.push({ kind: "file-actions", key: "file-actions" });
     entries.push({ kind: "file-panel-open-with", key: "file-panel-open-with" });
+    entries.push({ kind: "separator", key: "file-separator" });
   }
 
   if (onOpenInNewWindow) {
@@ -449,7 +440,6 @@ export function buildWorkspaceDesktopTabActions(
       onCopyResumeCommand: input.onCopyResumeCommand,
       onCopyAgentId: input.onCopyAgentId,
       onCopyTerminalId: input.onCopyTerminalId,
-      onCopyFilePath: input.onCopyFilePath,
       onReloadAgent: input.onReloadAgent,
       onMoveToNewWorkspace: input.onMoveToNewWorkspace,
       onMoveAgent: input.onMoveAgent,

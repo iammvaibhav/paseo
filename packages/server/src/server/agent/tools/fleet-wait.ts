@@ -9,7 +9,6 @@ import {
   resolveTargetHost,
   type RegisterFleetControlToolsOptions,
 } from "./fleet-control-tools.js";
-import { seedStoredTimeline } from "./fleet-transcript.js";
 import type { PaseoToolExecutionContext } from "./types.js";
 import { FLEET_HOST_HINT_DESCRIPTION } from "../../peers/fleet-hosts.js";
 
@@ -87,9 +86,17 @@ function currentTurnId(agentManager: AgentManager, agentId: string): string | nu
   return live?.activeTurnId ?? live?.activeForegroundTurnId ?? null;
 }
 
-function lastTimelineTurnId(agentManager: AgentManager, agentId: string): string | null {
-  if (!agentManager.hasTimeline(agentId)) return null;
-  const rows = agentManager.fetchTimeline(agentId, { direction: "tail", limit: 1 }).rows;
+/** A live agent, or a stored one whose history the timeline holds; reading never spawns a provider. */
+async function hasReadableTimeline(agentManager: AgentManager, agentId: string): Promise<boolean> {
+  return agentManager.getAgent(agentId) !== null || (await agentManager.hasStoredHistory(agentId));
+}
+
+async function lastTimelineTurnId(
+  agentManager: AgentManager,
+  agentId: string,
+): Promise<string | null> {
+  if (!(await hasReadableTimeline(agentManager, agentId))) return null;
+  const rows = (await agentManager.fetchTimeline(agentId, { direction: "tail", limit: 1 })).rows;
   return rows.at(-1)?.turnId ?? null;
 }
 
@@ -98,18 +105,19 @@ function lastTimelineTurnId(agentManager: AgentManager, agentId: string): string
  * A failed turn ends with the manager's "[System Error] …" assistant row (or an error item).
  * A turn the agent canceled (Stop, or a prompt that interrupted it) is "interrupted".
  */
-function findTurnOutcome(
+async function findTurnOutcome(
   agentManager: AgentManager,
   agentId: string,
   turnId: string,
-): {
+): Promise<{
   status: "idle" | "error" | "interrupted";
   lastMessage: string | null;
   error: string | null;
-} | null {
-  const rows = agentManager
-    .fetchTimeline(agentId, { direction: "tail", limit: 0 })
-    .rows.filter((row) => row.turnId === turnId);
+} | null> {
+  if (!(await hasReadableTimeline(agentManager, agentId))) return null;
+  const rows = (
+    await agentManager.fetchTimeline(agentId, { direction: "tail", limit: 0 })
+  ).rows.filter((row) => row.turnId === turnId);
   if (rows.length === 0) return null;
   const lastAssistant = rows.findLast((row) => row.item.type === "assistant_message");
   const lastMessage =
@@ -147,13 +155,13 @@ async function readBucket(
 }
 
 /** A turn that is not running: its outcome from the timeline, or "pending" when it never ran. */
-function turnOutcomeResult(
+async function turnOutcomeResult(
   agentManager: AgentManager,
   scope: WaitScope,
   turnId: string,
   title: string | null,
-): FleetAgentWaitResult {
-  const outcome = findTurnOutcome(agentManager, scope.base.agentId, turnId);
+): Promise<FleetAgentWaitResult> {
+  const outcome = await findTurnOutcome(agentManager, scope.base.agentId, turnId);
   if (outcome) return waitResult(scope.base, { ...outcome, turnId, title });
   return waitResult(scope.base, {
     status: "pending",
@@ -177,14 +185,8 @@ async function waitForStoredAgent(
   const title = stored.title ?? null;
   const bucket = await readBucket(deps, agentId);
   if (scope.bound.turnId) {
-    await seedStoredTimeline({
-      agentId,
-      agentManager: deps.agentManager,
-      agentStorage: deps.agentStorage,
-      logger: deps.logger,
-    });
     return {
-      ...turnOutcomeResult(deps.agentManager, scope, scope.bound.turnId, title),
+      ...(await turnOutcomeResult(deps.agentManager, scope, scope.bound.turnId, title)),
       bucket,
     };
   }
@@ -208,7 +210,7 @@ async function waitForLocalAgent(
   const requestedTurn = scope.bound.turnId;
   if (requestedTurn && currentTurnId(agentManager, agentId) !== requestedTurn) {
     return {
-      ...turnOutcomeResult(agentManager, scope, requestedTurn, title),
+      ...(await turnOutcomeResult(agentManager, scope, requestedTurn, title)),
       bucket: await readBucket(deps, agentId),
     };
   }
@@ -238,7 +240,7 @@ async function liveRunResult(
     (activeTurnId !== null || result.status === "running");
   if (boundTurnId && replaced) {
     return {
-      ...turnOutcomeResult(agentManager, scope, boundTurnId, title),
+      ...(await turnOutcomeResult(agentManager, scope, boundTurnId, title)),
       bucket: await readBucket(deps, agentId),
     };
   }
@@ -246,7 +248,7 @@ async function liveRunResult(
     result.status === "error" ? agentManager.getAgent(agentId)?.lastError : undefined;
   // A run that started after the wait was armed (pending at call time)
   // has no captured id; it is the newest turn on the timeline.
-  const turnId = boundTurnId ?? activeTurnId ?? lastTimelineTurnId(agentManager, agentId);
+  const turnId = boundTurnId ?? activeTurnId ?? (await lastTimelineTurnId(agentManager, agentId));
   let status: string = result.status;
   if (result.permission) {
     status = "permission";
@@ -466,7 +468,7 @@ export async function readCurrentTurn(input: {
   if (!input.agentManager) return null;
   return {
     active: currentTurnId(input.agentManager, input.agentId),
-    last: lastTimelineTurnId(input.agentManager, input.agentId),
+    last: await lastTimelineTurnId(input.agentManager, input.agentId),
   };
 }
 

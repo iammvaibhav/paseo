@@ -8,13 +8,14 @@ on:
   merge_group:
   workflow_dispatch:
 
-# A newer push to the same ref cancels the run still in progress, main included.
-# A full run costs about 200 runner-minutes against the org's 20 concurrent
-# jobs, and a superseded main run only answers a question the newer commit
-# answers again.
+# A newer push cancels the run still in progress on every ref except main,
+# because a full run costs about 200 runner-minutes against the org's 20
+# concurrent jobs. A main run finishes: cancelling it mid-flight leaves CANCELLED
+# checks that paint the commit red. Each ref has one run in progress and one
+# pending, so a newer push replaces a pending main run before it starts any job.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   # CI does not use the CUDA execution provider, and the onnxruntime-node
@@ -58,7 +59,7 @@ jobs:
           filters: .github/ci-paths.yml
 
       - name: Validate CI contracts
-        run: node --test scripts/ci-workflow.test.mjs scripts/daemon-launch-contract.test.mjs scripts/changelog-utils.test.mjs scripts/release-version-utils.test.mjs scripts/publish-release-packages.test.mjs scripts/push-current-release-tag.test.mjs scripts/reconcile-release.test.mjs scripts/sync-fdroid-changelogs.test.mjs scripts/sync-release-notes-from-changelog.test.mjs scripts/upload-release-assets.test.mjs
+        run: node --test scripts/ci-workflow.test.mjs scripts/daemon-launch-contract.test.mjs scripts/changelog-utils.test.mjs scripts/release-version-utils.test.mjs scripts/publish-release-packages.test.mjs scripts/push-current-release-tag.test.mjs scripts/reconcile-release.test.mjs scripts/sync-fdroid-changelogs.test.mjs scripts/sync-release-notes-from-changelog.test.mjs scripts/upload-release-assets.test.mjs scripts/precompress-assets.test.mjs
 
   quality:
     name: quality
@@ -125,9 +126,42 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' && (needs.changes.outputs.full != 'false' || needs.changes.outputs.sdk != 'false') }}
         run: pnpm --filter @getpaseo/highlight run test
 
+      - name: Build workflows package
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && (needs.changes.outputs.full != 'false' || needs.changes.outputs.sdk != 'false') }}
+        run: pnpm run build:workflows
+
+      - name: Run workflows tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && (needs.changes.outputs.full != 'false' || needs.changes.outputs.sdk != 'false') }}
+        run: pnpm --filter @getpaseo/workflows run test
+
       - name: Typecheck client examples
         if: ${{ !cancelled() && steps.install.outcome == 'success' && (needs.changes.outputs.full != 'false' || needs.changes.outputs.sdk != 'false') }}
         run: pnpm --filter @getpaseo/client run typecheck:examples
+
+  # Plugin process launches and launch wraps quote for cmd.exe, which only real Windows checks.
+  sdk-tests-windows:
+    name: sdk-tests (windows-latest)
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.sdk != 'false') }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: node scripts/pnpm-retry.mjs install --frozen-lockfile
+
+      - name: Build plugin SDK
+        run: pnpm run build:relay && pnpm run build:client && pnpm run build:plugin
+
+      - name: Run plugin SDK tests
+        run: pnpm --filter @getpaseo/plugin run test
 
   # The locked Playwright installers do not support ubuntu-latest's Ubuntu 26.04.
   typecheck:
@@ -150,6 +184,9 @@ jobs:
 
       - name: Verify patched dependencies
         run: node --test scripts/patched-dependencies.test.mjs
+
+      - name: Verify daemon runtime trace contract
+        run: node --test scripts/trace-daemon.test.mjs
 
       - name: Build server stack
         run: pnpm run build:server
@@ -189,6 +226,15 @@ jobs:
 
       - name: Verify website mockups
         run: pnpm --filter @getpaseo/website run test:e2e
+
+      - name: Upload website test artifacts
+        uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: website-playwright-results
+          path: packages/website/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Verify public package contents
         run: |
@@ -326,6 +372,8 @@ jobs:
         run: |
           pnpm --filter @getpaseo/server run test:unit -- \
             src/server/file-observer \
+            src/server/workspace-reconciliation-observation.test.ts \
+            src/utils/checkout-git-identity.test.ts \
             src/server/workspace-git-service.observation.test.ts \
             src/server/workspace-git-service.observation.integration.test.ts \
             --bail=1

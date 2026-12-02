@@ -21,7 +21,12 @@ import type { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
 import { startCreatedAgentInitialPrompt } from "../agent-prompt.js";
 
 import { resolveCreateAgentTitles } from "../create-agent-title.js";
-import { buildAgentPrompt, storePromptImages } from "../prompt-attachments.js";
+import {
+  buildAgentPrompt,
+  resolveAgentPrompt,
+  storePromptImages,
+  type ResolvedAgentPrompt,
+} from "../prompt-attachments.js";
 import { normalizeClientMessageId, resolveClientMessageId } from "../../client-message-id.js";
 import { canonicalProviderModel } from "@getpaseo/protocol/provider-model";
 import { resolveRequiredProviderModel, type ResolvedProviderModel } from "../mcp-shared.js";
@@ -32,7 +37,7 @@ import {
   resolveCreateAgentIntent,
   type CreateAgentPlacement,
 } from "./intent.js";
-import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
+import type { ProviderOptions, UploadedImage } from "@getpaseo/protocol/agent-types";
 import { foldFeatureValues, type LegacyFeatureValues } from "../option-controls.js";
 
 /** How a workspace this creation makes inherits its creator's visibility. */
@@ -91,6 +96,7 @@ export interface CreateAgentFromSessionInput {
   outputSchema?: Record<string, unknown>;
   images?: Array<{ data: string; mimeType: string }>;
   attachments?: AgentAttachment[];
+  resolvedPrompt?: ResolvedAgentPrompt;
   labels: Record<string, string>;
   // Agent mode (Do it yourself, Orchestrator, …). Stamped onto the agent at
   // registration; its block rides the first user message.
@@ -199,6 +205,7 @@ interface ResolvedCreateAgent {
   config: AgentSessionConfig;
   createOptions: CreateAgentOptions;
   prompt?: AgentPromptInput;
+  uploadedImages?: readonly UploadedImage[];
   source?: AgentPromptSource;
   runOptions?: AgentRunOptions;
   turnOrigin?: TurnOrigin;
@@ -286,11 +293,16 @@ async function resolveSessionCreateAgent(
     modeId: resolvedCreateConfig.modeId,
     providerOptions: resolvedCreateConfig.providerOptions,
   };
-  const prompt = buildAgentPrompt(
-    trimmedPrompt ?? "",
-    input.images,
-    await storePromptImages(dependencies.paseoHome, input.images, input.attachments),
-  );
+  const { prompt, uploadedImages } =
+    input.resolvedPrompt ??
+    (await resolveAgentPrompt({
+      paseoHome: dependencies.paseoHome,
+      text: trimmedPrompt ?? "",
+      images: input.images,
+      // Inline images also ride as stored files, so the agent can name their path.
+      attachments: await storePromptImages(dependencies.paseoHome, input.images, input.attachments),
+      logger: dependencies.logger,
+    }));
   const hasPromptContent = Array.isArray(prompt) ? prompt.length > 0 : prompt.length > 0;
   const clientMessageId = normalizeClientMessageId(input.clientMessageId);
   const runOptions: AgentRunOptions | undefined =
@@ -305,6 +317,7 @@ async function resolveSessionCreateAgent(
   return {
     config: sessionConfig,
     createOptions: {
+      approveProjectResources: true,
       labels: input.labels,
       metadata: input.metadata,
       initialPrompt: trimmedPrompt,
@@ -318,6 +331,7 @@ async function resolveSessionCreateAgent(
       background: input.background,
     },
     prompt: hasPromptContent ? prompt : undefined,
+    ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
     source: input.source,
     runOptions,
     ...(input.turnOrigin ? { turnOrigin: input.turnOrigin } : {}),
@@ -561,6 +575,7 @@ async function sendInitialPrompt(
       agentId: snapshot.id,
       snapshot,
       prompt,
+      ...(resolved.uploadedImages ? { uploadedImages: resolved.uploadedImages } : {}),
       source: resolved.source,
       // A create is a prompt even when its first message names an agent sender.
       runOptions: { ...resolved.runOptions, turnOrigin: resolved.turnOrigin ?? "prompt" },

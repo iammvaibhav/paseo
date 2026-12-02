@@ -17,6 +17,7 @@ export interface FormInitialValues {
   modeId?: string | null;
   model?: string | null;
   thinkingOptionId?: string | null;
+  systemPrompt?: string | null;
 }
 
 export interface FormState {
@@ -24,6 +25,7 @@ export interface FormState {
   modeId: string;
   model: string;
   thinkingOptionId: string;
+  systemPrompt: string;
 }
 
 export interface UserModifiedFields {
@@ -31,6 +33,7 @@ export interface UserModifiedFields {
   modeId: boolean;
   model: boolean;
   thinkingOptionId: boolean;
+  systemPrompt: boolean;
 }
 
 export type ProviderModelsByProvider = Map<AgentProvider, AgentModelDefinition[] | null>;
@@ -53,6 +56,7 @@ export const INITIAL_USER_MODIFIED: UserModifiedFields = {
   modeId: false,
   model: false,
   thinkingOptionId: false,
+  systemPrompt: false,
 };
 
 export const PENDING_AGENT_FORM_RESOLUTION: AgentFormResolutionState = { status: "pending" };
@@ -103,6 +107,7 @@ export type AgentFormAction =
       modelId: string;
       modeId: string;
       thinkingOptionId: string;
+      systemPrompt: string;
       providerDef: AgentProviderDefinition | undefined;
       providerModels: AgentModelDefinition[] | null;
       providerPrefs?: ProviderPrefs | undefined;
@@ -142,7 +147,11 @@ function resolveCanonicalModelId(
 ): string {
   const normalizedModelId = normalizeSelectedModelId(modelId);
   if (!normalizedModelId || !availableModels) return normalizedModelId;
-  return findModelByReference(availableModels, normalizedModelId)?.id ?? "";
+  const model = findModelByReference(availableModels, normalizedModelId);
+  if (model) return model.id;
+  // COMPAT(default-model-id): added in v0.7.2, remove after 2026-12-06.
+  // Older drafts used "default" before providers exposed concrete model IDs.
+  return normalizedModelId === "default" ? resolveDefaultModelId(availableModels) : "";
 }
 
 export function resolveEffectiveModel(
@@ -241,7 +250,8 @@ export function hasFormStateChanged(prev: FormState, next: FormState): boolean {
     prev.provider !== next.provider ||
     prev.modeId !== next.modeId ||
     prev.model !== next.model ||
-    prev.thinkingOptionId !== next.thinkingOptionId
+    prev.thinkingOptionId !== next.thinkingOptionId ||
+    prev.systemPrompt !== next.systemPrompt
   );
 }
 
@@ -318,22 +328,16 @@ function resolveModelField(input: {
   if (!provider) return "";
   const initialModel = normalizeSelectedModelId(initialValues?.model);
   const preferredModel = normalizeSelectedModelId(providerPrefs?.model);
-  // COMPAT(default-model-id): added in v0.7.2, remove after 2026-12-06.
-  // Older drafts used "default" before providers exposed concrete model IDs.
-  if ((initialModel || preferredModel) === "default" && availableModels?.length) {
-    return (
-      findModelByReference(availableModels, "default")?.id || resolveDefaultModelId(availableModels)
-    );
-  }
   if (initialModel) {
     return !availableModels
       ? initialModel
       : resolveCanonicalModelId(availableModels, initialModel) || initialModel;
   }
   if (preferredModel) {
-    return !availableModels
+    return !availableModels?.length
       ? preferredModel
-      : resolveCanonicalModelId(availableModels, preferredModel) || preferredModel;
+      : resolveCanonicalModelId(availableModels, preferredModel) ||
+          resolveDefaultModelId(availableModels);
   }
   return "";
 }
@@ -358,8 +362,11 @@ function resolveThinkingOption(input: {
   } = input;
   if (!provider) return "";
   if (userModified) return currentThinkingOptionId;
+  const initialModel = normalizeSelectedModelId(initialValues?.model);
+  const matchesInitialModel =
+    !initialModel || resolveCanonicalModelId(availableModels, initialModel) === modelId;
   const initialThinkingOptionId =
-    typeof initialValues?.thinkingOptionId === "string"
+    matchesInitialModel && typeof initialValues?.thinkingOptionId === "string"
       ? initialValues.thinkingOptionId.trim()
       : "";
   const preferredThinking = resolvePreferredThinkingOptionId({
@@ -389,6 +396,10 @@ export function resolveFormState(
     preferences,
   });
 
+  const providerInitialValues =
+    initialValues?.provider && initialValues.provider !== result.provider
+      ? undefined
+      : initialValues;
   const providerDef = result.provider ? allowedProviderMap.get(result.provider) : undefined;
   const providerPrefs = result.provider
     ? preferences?.providerPreferences?.[result.provider]
@@ -398,7 +409,7 @@ export function resolveFormState(
     provider: result.provider,
     userModified: userModified.modeId,
     currentModeId: result.modeId,
-    initialValues,
+    initialValues: providerInitialValues,
     providerDef,
     providerPrefs,
   });
@@ -407,7 +418,7 @@ export function resolveFormState(
     provider: result.provider,
     userModified: userModified.model,
     currentModel: result.model,
-    initialValues,
+    initialValues: providerInitialValues,
     providerPrefs,
     availableModels,
   });
@@ -417,7 +428,7 @@ export function resolveFormState(
     userModified: userModified.thinkingOptionId,
     currentThinkingOptionId: result.thinkingOptionId,
     modelId: result.model,
-    initialValues,
+    initialValues: providerInitialValues,
     providerPrefs,
     availableModels,
   });
@@ -429,6 +440,10 @@ export function resolveFormState(
       requestedThinkingOptionId: result.thinkingOptionId,
     });
   }
+
+  result.systemPrompt = userModified.systemPrompt
+    ? result.systemPrompt
+    : normalizeSelectedModelId(initialValues?.systemPrompt);
 
   return result;
 }
@@ -546,9 +561,14 @@ function completeResolution(
     state.form,
     action.allowedProviderMap,
   );
-  const nextState = { ...state, resolution: { status: "completed" } as const };
-  if (!hasFormStateChanged(state.form, resolved)) return nextState;
-  return { ...nextState, form: resolved };
+  const waitingForModels =
+    resolved.provider !== null && action.providerModelsByProvider.get(resolved.provider) === null;
+  const resolution = waitingForModels
+    ? PENDING_AGENT_FORM_RESOLUTION
+    : ({ status: "completed" } as const);
+  const form = hasFormStateChanged(state.form, resolved) ? resolved : state.form;
+  if (form === state.form && resolution.status === state.resolution.status) return state;
+  return { ...state, resolution, form };
 }
 
 function applyProfile(state: AgentFormReducerState, action: ApplyProfileAction) {
@@ -579,6 +599,7 @@ function applyProfile(state: AgentFormReducerState, action: ApplyProfileAction) 
       model: nextModelId,
       modeId: nextModeId,
       thinkingOptionId: nextThinkingOptionId,
+      systemPrompt: action.systemPrompt,
     },
     userModified: {
       ...state.userModified,
@@ -586,6 +607,7 @@ function applyProfile(state: AgentFormReducerState, action: ApplyProfileAction) 
       model: true,
       modeId: true,
       thinkingOptionId: true,
+      systemPrompt: true,
     },
   };
 }
@@ -595,7 +617,8 @@ function sameInitialValues(left: FormInitialValues = {}, right: FormInitialValue
     left.provider === right.provider &&
     left.model === right.model &&
     left.modeId === right.modeId &&
-    left.thinkingOptionId === right.thinkingOptionId
+    left.thinkingOptionId === right.thinkingOptionId &&
+    left.systemPrompt === right.systemPrompt
   );
 }
 
@@ -665,8 +688,9 @@ export function resolveAgentForm(
           model: nextModelId,
           modeId: nextModeId,
           thinkingOptionId: nextThinkingOptionId,
+          systemPrompt: "",
         },
-        userModified: { ...state.userModified, provider: true, model: true },
+        userModified: { ...state.userModified, provider: true, model: true, systemPrompt: true },
       };
     }
 
@@ -698,8 +722,9 @@ export function resolveAgentForm(
           ...state.form,
           model: nextModelId,
           thinkingOptionId: nextThinkingOptionId,
+          systemPrompt: "",
         },
-        userModified: { ...state.userModified, model: true },
+        userModified: { ...state.userModified, model: true, systemPrompt: true },
       };
     }
 
@@ -712,6 +737,7 @@ export function resolveAgentForm(
           model: "",
           modeId: "",
           thinkingOptionId: "",
+          systemPrompt: "",
         },
         userModified: {
           ...state.userModified,
@@ -719,6 +745,7 @@ export function resolveAgentForm(
           model: true,
           modeId: true,
           thinkingOptionId: true,
+          systemPrompt: true,
         },
       };
 

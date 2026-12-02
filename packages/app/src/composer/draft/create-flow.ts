@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useReducer } from "react";
 import { useTranslation } from "react-i18next";
-import type { ComposerAttachment } from "@/attachments/types";
+import type { AttachmentMetadata, ComposerAttachment } from "@/attachments/types";
 import {
   resolveComposerAttachmentSubmitFormat,
   splitComposerAttachmentsForSubmit,
@@ -13,18 +13,14 @@ import {
   clearPendingAgentLoaderSpan,
   resolvePendingAgentLoaderSpan,
 } from "@/utils/agent-loader-span";
-import {
-  createUserMessage,
-  generateMessageId,
-  type UserMessageImageAttachment,
-} from "@/types/stream";
+import { createUserMessage, generateMessageId } from "@/types/stream";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
 
 interface CreateAttempt {
   clientMessageId: string;
   text: string;
   timestamp: Date;
-  images?: UserMessageImageAttachment[];
+  images?: AttachmentMetadata[];
   attachments?: AgentAttachment[];
 }
 
@@ -122,7 +118,7 @@ function buildCreateAttemptFromInput(input: {
 interface CreateRequestContext {
   attempt: CreateAttempt;
   text: string;
-  images?: UserMessageImageAttachment[];
+  images?: AttachmentMetadata[];
   attachments?: AgentAttachment[];
   cwd: string;
 }

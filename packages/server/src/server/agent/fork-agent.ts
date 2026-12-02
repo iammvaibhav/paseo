@@ -175,7 +175,7 @@ async function tryNativeSessionFork(params: {
     return null;
   }
 
-  const targetUserTurnCount = resolveForkTargetUserTurnCount(input);
+  const targetUserTurnCount = await resolveForkTargetUserTurnCount(input);
   const clonedFile = await cloneOmpSessionFile(
     resolvedFile,
     targetUserTurnCount !== undefined ? { targetUserTurnCount } : undefined,
@@ -201,11 +201,11 @@ async function tryNativeSessionFork(params: {
   return { agentId: resumed.id };
 }
 
-function resolveForkTargetUserTurnCount(input: ForkAgentInput): number | undefined {
+async function resolveForkTargetUserTurnCount(input: ForkAgentInput): Promise<number | undefined> {
   if (!input.boundary?.cursor && !input.boundary?.messageId) {
     return undefined;
   }
-  const timeline = input.agentManager.fetchTimeline(input.sourceAgentId, {
+  const timeline = await input.agentManager.fetchTimeline(input.sourceAgentId, {
     direction: "tail",
     limit: 0,
   });
@@ -273,7 +273,7 @@ async function createSnapshotFork(params: {
   provisionalTitle: string | null;
 }): Promise<{ agentId: string; attachments: AgentAttachment[] }> {
   const { input, source, provisionalTitle } = params;
-  const timeline = input.agentManager.fetchTimeline(input.sourceAgentId, {
+  const timeline = await input.agentManager.fetchTimeline(input.sourceAgentId, {
     direction: "tail",
     limit: 0,
   });

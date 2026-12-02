@@ -1,4 +1,5 @@
 import React, { act, useEffect, useState, type ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRoot, type Root } from "react-dom/client";
 import { Text, View } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -30,11 +31,14 @@ interface Mounted {
 
 const mounted: Mounted[] = [];
 
+// The fork's floating surfaces read the glass settings, which live in React Query.
 function mount(node: ReactNode): void {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  act(() => root.render(node));
+  act(() =>
+    root.render(<QueryClientProvider client={new QueryClient()}>{node}</QueryClientProvider>),
+  );
   mounted.push({ root, container });
 }
 
@@ -190,5 +194,63 @@ describe("submenu flyout on a touch screen", () => {
     await wait(HOVER_CLOSE_SETTLED_MS);
 
     expect(document.querySelector('[data-testid="show-option"]')).not.toBeNull();
+  });
+});
+
+/**
+ * A flyout overlaps its parent by a few points (`SUBMENU_OVERLAP`, plus the surface border on the
+ * left side). It must stop short of the 13pt inset where the parent's labels start.
+ */
+const MAX_OVERLAP = 12;
+/** Past the hover-open delay and the surface's first placement. */
+const FLYOUT_PLACED_MS = 400;
+
+const AT_RIGHT_EDGE = { position: "absolute", top: 40, right: 8 } as const;
+const AWAY_FROM_EDGE = { position: "absolute", top: 40, left: 40 } as const;
+
+function mountSubmenuAt(position: typeof AT_RIGHT_EDGE | typeof AWAY_FROM_EDGE): void {
+  mount(
+    <View style={position}>
+      <MenuRoot>
+        <MenuTrigger testID="pill" accessibilityLabel="Open menu">
+          <Text>Open menu</Text>
+        </MenuTrigger>
+        <MenuSurface pages={SUB_PAGES} align="end" minWidth={220} testID="panel">
+          <MenuSubTrigger id="show" testID="show-row">
+            Show
+          </MenuSubTrigger>
+        </MenuSurface>
+      </MenuRoot>
+    </View>,
+  );
+  act(() => element("pill").click());
+}
+
+describe("submenu flyout side", () => {
+  beforeEach(async () => {
+    await page.viewport(1280, 900);
+  });
+
+  it("opens to the left of a menu at the right edge instead of covering it", async () => {
+    mountSubmenuAt(AT_RIGHT_EDGE);
+    await wait(FLYOUT_PLACED_MS);
+    act(() => element("show-row").click());
+    await wait(FLYOUT_PLACED_MS);
+
+    const panel = element("panel").getBoundingClientRect();
+    const flyout = element("panel-show").getBoundingClientRect();
+    expect(flyout.right).toBeLessThanOrEqual(panel.left + MAX_OVERLAP);
+    expect(flyout.left).toBeGreaterThanOrEqual(0);
+  });
+
+  it("opens to the right when there is room", async () => {
+    mountSubmenuAt(AWAY_FROM_EDGE);
+    await wait(FLYOUT_PLACED_MS);
+    act(() => element("show-row").click());
+    await wait(FLYOUT_PLACED_MS);
+
+    const panel = element("panel").getBoundingClientRect();
+    const flyout = element("panel-show").getBoundingClientRect();
+    expect(flyout.left).toBeGreaterThanOrEqual(panel.right - MAX_OVERLAP);
   });
 });

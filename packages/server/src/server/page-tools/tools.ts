@@ -6,12 +6,13 @@ import type {
   PaseoToolExecutionContext,
   PaseoToolResult,
 } from "../agent/tools/types.js";
+import type { BuiltInToolName } from "../agent/tools/tool-metadata.js";
 import type { PageStore } from "./page-store.js";
 import type { PagePreviewBrowser } from "./preview-browser.js";
 
 export interface RegisterPageToolsOptions {
   registerTool: <TInput>(
-    name: string,
+    name: BuiltInToolName,
     config: PaseoToolConfig,
     handler: (input: TInput, context: PaseoToolExecutionContext) => Promise<PaseoToolResult>,
   ) => void;

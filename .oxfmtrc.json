@@ -17,6 +17,7 @@
     "**/*.gen.tsx",
     "plugins/**",
     "scripts/omp-proxy/**",
+    "**/*.icon/**",
     "packages/react-native-enriched-markdown/**"
   ]
 }
