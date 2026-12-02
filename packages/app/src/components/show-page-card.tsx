@@ -202,6 +202,8 @@ interface ShowPageCardProps {
   detail: ToolCallDetail;
   status: string;
   serverId: string;
+  /** Identifies this card's page across remounts; see `PageFrameProps.stateKey`. */
+  stateKey?: string;
 }
 
 /**
@@ -238,6 +240,7 @@ function ShowPageCardImpl({
   detail,
   status,
   serverId,
+  stateKey,
   themeJson,
 }: ShowPageCardProps & { themeJson?: string }) {
   const { t } = useTranslation();
@@ -270,6 +273,7 @@ function ShowPageCardImpl({
   const body =
     note === null && resolved.state === "ready" ? (
       <PageFrame
+        stateKey={stateKey}
         source={resolved.source}
         title={title}
         tokens={tokens}

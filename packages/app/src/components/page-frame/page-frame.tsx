@@ -11,6 +11,7 @@ import {
 } from "@getpaseo/protocol/page/kit";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { framedPageSource, resolvePageFrameHeight, type PageFrameProps } from "./types";
+import { pageStateStore } from "./page-state-store";
 
 const ORIGIN_WHITELIST = ["*"];
 
@@ -32,6 +33,7 @@ export function PageFrame({
   onOpenUrl,
   onEscape,
   testID,
+  stateKey,
 }: PageFrameProps) {
   const source = useMemo(() => framedPageSource(requestedSource), [requestedSource]);
   const webViewRef = useRef<WebView | null>(null);
@@ -41,12 +43,19 @@ export function PageFrame({
   const kitThemeRef = useRef(kitTheme);
   kitThemeRef.current = kitTheme;
   const html = source.kind === "html" ? source.html : null;
+  const stateKeyRef = useRef(stateKey);
+  stateKeyRef.current = stateKey;
   const webViewSource = useMemo(
     () =>
       html === null
         ? { uri: source.kind === "url" ? source.url : "about:blank" }
         : {
-            html: buildPageDocument({ html, theme: kitThemeRef.current, bridge: "webview" }),
+            html: buildPageDocument({
+              html,
+              theme: kitThemeRef.current,
+              bridge: "webview",
+              state: stateKeyRef.current ? pageStateStore.get(stateKeyRef.current) : null,
+            }),
           },
     [html, source],
   );
@@ -86,9 +95,11 @@ export function PageFrame({
       if (message.type === "height") setContentHeight(message.height);
       else if (message.type === "open") onOpenUrl(message.url);
       else if (message.type === "escape") onEscape?.();
-      else injectTheme();
+      else if (message.type === "state") {
+        if (stateKey) pageStateStore.set(stateKey, message.state);
+      } else injectTheme();
     },
-    [injectTheme, onEscape, onOpenUrl],
+    [injectTheme, onEscape, onOpenUrl, stateKey],
   );
 
   const pageOrigin = source.kind === "url" ? originOf(source.url) : null;

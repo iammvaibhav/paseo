@@ -24,10 +24,17 @@ export interface PageKitTheme {
   palette: readonly string[];
 }
 
+/**
+ * What a page reports so a fresh load of it can pick up where the reader left off. Opaque to
+ * hosts: they store the last report per page and hand it back to `buildPageDocument`.
+ */
+export type PageState = Record<string, unknown>;
+
 export type PageFrameMessage =
   | { source: typeof PAGE_FRAME_SOURCE; type: "ready" }
   | { source: typeof PAGE_FRAME_SOURCE; type: "height"; height: number }
   | { source: typeof PAGE_FRAME_SOURCE; type: "open"; url: string }
+  | { source: typeof PAGE_FRAME_SOURCE; type: "state"; state: PageState }
   /** Escape pressed in the page and not handled by it. */
   | { source: typeof PAGE_FRAME_SOURCE; type: "escape" };
 
@@ -58,6 +65,14 @@ export function parsePageFrameMessage(value: unknown): PageFrameMessage | null {
   if (record.type === "escape") return { source: PAGE_FRAME_SOURCE, type: "escape" };
   if (record.type === "height" && typeof record.height === "number" && record.height >= 0) {
     return { source: PAGE_FRAME_SOURCE, type: "height", height: record.height };
+  }
+  if (
+    record.type === "state" &&
+    record.state !== null &&
+    typeof record.state === "object" &&
+    !Array.isArray(record.state)
+  ) {
+    return { source: PAGE_FRAME_SOURCE, type: "state", state: record.state as PageState };
   }
   if (
     record.type === "open" &&
@@ -252,10 +267,176 @@ const KIT_SCRIPT = `
       return entry.instance;
     });
   }
+  // Reader state that outlives the frame. The chat unmounts a frame when its tab is evicted
+  // or its row scrolls out of the virtualized list, and the next mount loads a fresh
+  // document. The kit reports scroll positions, form values, open <details>, and selected
+  // tabs to the host (state messages); the host hands the last report back at load. Pages
+  // keep anything else through paseo.state.
+  var state = { scroll: {}, forms: {}, details: {}, selected: [], user: {} };
+  var initialState = __STATE__;
+  var restoring = false;
+  if (initialState && typeof initialState === "object") {
+    for (var stateKey in state) {
+      var stored = initialState[stateKey];
+      if (stored && typeof stored === "object" && Array.isArray(stored) === Array.isArray(state[stateKey])) state[stateKey] = stored;
+    }
+    restoring = state.selected.length > 0 || Object.keys(state.scroll).length > 0 || Object.keys(state.forms).length > 0 || Object.keys(state.details).length > 0;
+  }
+  var SELECTED = '[role="tab"][aria-selected="true"],[aria-pressed="true"],button.active';
+  var saveTimer = 0;
+  function saveState(){
+    if (saveTimer) return;
+    saveTimer = setTimeout(function(){
+      saveTimer = 0;
+      if (!restoring) post({ type: "state", state: state });
+    }, 100);
+  }
+  // Elements are addressed by id, else by child indexes down from <body>.
+  function pathOf(element){
+    if (element.id) return "#" + element.id;
+    var parts = [];
+    while (element && element !== document.body) {
+      var parent = element.parentElement;
+      if (!parent) return null;
+      var index = 0, sibling = element;
+      while ((sibling = sibling.previousElementSibling)) index++;
+      parts.unshift(index);
+      element = parent;
+    }
+    return element ? parts.join(".") : null;
+  }
+  function resolvePath(path){
+    if (path.charAt(0) === "#") return document.getElementById(path.slice(1));
+    var element = document.body, parts = path.split(".");
+    for (var i = 0; element && i < parts.length; i++) element = element.children[Number(parts[i])];
+    return element || null;
+  }
+  document.addEventListener("scroll", function(event){
+    if (restoring) return;
+    var target = event.target;
+    if (target === document) state.scroll.doc = [window.scrollX, window.scrollY];
+    else if (target && target.nodeType === 1) {
+      var path = pathOf(target);
+      if (path !== null) state.scroll[path] = [target.scrollLeft, target.scrollTop];
+    }
+    saveState();
+  }, true);
+  function onField(event){
+    if (restoring) return;
+    var target = event.target;
+    var tag = target && target.tagName;
+    if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") return;
+    if (target.type === "password" || target.type === "file") return;
+    var path = pathOf(target);
+    if (path === null) return;
+    state.forms[path] = target.type === "checkbox" || target.type === "radio" ? { c: target.checked } : { v: target.value };
+    saveState();
+  }
+  document.addEventListener("input", onField, true);
+  document.addEventListener("change", onField, true);
+  document.addEventListener("toggle", function(event){
+    var target = event.target;
+    if (restoring || !target || target.tagName !== "DETAILS") return;
+    var path = pathOf(target);
+    if (path === null) return;
+    state.details[path] = target.open;
+    saveState();
+  }, true);
+  // A tab switch is a click whose handler runs after this one, so read the result next tick.
+  document.addEventListener("click", function(){
+    if (restoring) return;
+    setTimeout(function(){
+      if (restoring) return;
+      var nodes = document.querySelectorAll(SELECTED), paths = [];
+      for (var i = 0; i < nodes.length && paths.length < 64; i++) {
+        var path = pathOf(nodes[i]);
+        if (path !== null) paths.push(path);
+      }
+      state.selected = paths;
+      saveState();
+    }, 0);
+  }, true);
+  // The page builds its content on its own schedule (module scripts, CDN imports), so each
+  // piece of state is applied once its element exists. Scroll is retried until the content
+  // is tall enough. The reader's first input ends the restore, and nothing reports while it
+  // runs: a scroll clamped by half-built content must not overwrite the saved position.
+  var applied = {};
+  var restoreStartedAt = 0;
+  function applyState(){
+    var done = true, i, path, element;
+    for (i = 0; i < state.selected.length; i++) {
+      path = state.selected[i];
+      if (applied["s" + path]) continue;
+      element = resolvePath(path);
+      if (!element) { done = false; continue; }
+      applied["s" + path] = true;
+      if (!element.matches(SELECTED)) element.click();
+    }
+    for (path in state.forms) {
+      if (applied["f" + path]) continue;
+      element = resolvePath(path);
+      if (!element) { done = false; continue; }
+      applied["f" + path] = true;
+      var field = state.forms[path];
+      if (field && field.c !== undefined) {
+        if (element.checked !== field.c) { element.checked = field.c; element.dispatchEvent(new Event("change", { bubbles: true })); }
+      } else if (field && element.value !== field.v) {
+        element.value = field.v;
+        element.dispatchEvent(new Event("input", { bubbles: true }));
+        element.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    }
+    for (path in state.details) {
+      if (applied["d" + path]) continue;
+      element = resolvePath(path);
+      if (!element) { done = false; continue; }
+      applied["d" + path] = true;
+      element.open = !!state.details[path];
+    }
+    for (path in state.scroll) {
+      var position = state.scroll[path];
+      if (!position || position.length !== 2) continue;
+      if (path === "doc") {
+        window.scrollTo(position[0], position[1]);
+        if (Math.abs(window.scrollY - position[1]) > 2) done = false;
+        continue;
+      }
+      element = resolvePath(path);
+      if (!element) { done = false; continue; }
+      element.scrollLeft = position[0];
+      element.scrollTop = position[1];
+      if (Math.abs(element.scrollTop - position[1]) > 2) done = false;
+    }
+    return done;
+  }
+  function endRestore(){
+    if (!restoring) return;
+    restoring = false;
+    saveState();
+  }
+  function restoreTick(){
+    if (!restoring) return;
+    if (applyState() || Date.now() - restoreStartedAt > 5000) endRestore();
+    else setTimeout(restoreTick, 100);
+  }
+  function startRestore(){
+    if (!restoring) return;
+    restoreStartedAt = Date.now();
+    restoreTick();
+  }
+  function readerInput(event){ if (event.isTrusted) endRestore(); }
+  window.addEventListener("pointerdown", readerInput, true);
+  window.addEventListener("wheel", readerInput, true);
+  window.addEventListener("keydown", readerInput, true);
+  window.addEventListener("touchstart", readerInput, true);
   window.paseo = {
     get theme(){ return theme; },
     chart: chart,
-    open: function(url){ post({ type: "open", url: String(url) }); }
+    open: function(url){ post({ type: "open", url: String(url) }); },
+    state: {
+      get: function(key){ return state.user[key]; },
+      set: function(key, value){ state.user[key] = value; saveState(); }
+    }
   };
   function receive(message){
     if (!message || message.source !== ${JSON.stringify(PAGE_HOST_SOURCE)}) return;
@@ -293,6 +474,7 @@ const KIT_SCRIPT = `
     }
     if (window.MutationObserver) new MutationObserver(scheduleMeasure).observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true });
     post({ type: "ready" });
+    startRestore();
   });
   window.addEventListener("load", measure);
 })();
@@ -312,7 +494,7 @@ function scriptJson(value: unknown): string {
     .replace(/\u2029/g, "\\u2029");
 }
 
-function buildKitHead(theme: PageKitTheme, bridge: PageBridge): string {
+function buildKitHead(theme: PageKitTheme, bridge: PageBridge, state: PageState | null): string {
   // A `<` in a value could close the style element; no valid color or font stack needs one.
   const rootVars = Object.entries(theme.vars)
     .map(([key, value]) => `${key}:${value.replace(/[<>]/g, "")}`)
@@ -320,6 +502,7 @@ function buildKitHead(theme: PageKitTheme, bridge: PageBridge): string {
   // Replacer functions: a `$` in the JSON must not read as a replacement pattern.
   const script = KIT_SCRIPT.replace("__BRIDGE__", () => scriptJson(bridge))
     .replace("__THEME__", () => scriptJson(theme))
+    .replace("__STATE__", () => scriptJson(state))
     .replace("__RECOLOR__", () => scriptJson(RECOLOR_INDEX));
   return [
     '<meta charset="utf-8">',
@@ -342,8 +525,10 @@ export function buildPageDocument(input: {
   html: string;
   theme: PageKitTheme;
   bridge: PageBridge;
+  /** What the page last reported through a `state` message; the kit restores it on load. */
+  state?: PageState | null;
 }): string {
-  const head = buildKitHead(input.theme, input.bridge);
+  const head = buildKitHead(input.theme, input.bridge, input.state ?? null);
   const { html } = input;
   const headMatch = HEAD_OPEN_RE.exec(html);
   if (headMatch) {

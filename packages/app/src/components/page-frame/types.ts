@@ -25,6 +25,12 @@ export interface PageFrameProps {
   onOpenUrl: (url: string) => void;
   /** Escape pressed inside the page and not handled by it. Only the full-size viewer acts on it. */
   onEscape?: () => void;
+  /**
+   * Names this page for the reader state it reports (scroll, tabs, form values). A frame that
+   * mounts again under the same key, after its tab was evicted or its row scrolled out of the
+   * chat's virtual list, loads the page where the reader left it. No key, no restore.
+   */
+  stateKey?: string;
   testID?: string;
 }
 

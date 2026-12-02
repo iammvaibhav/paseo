@@ -55,6 +55,7 @@ const PAGE_RULES = [
   "Charts: call paseo.chart(elementOrSelector, spec) with a Flint ChartAssemblyInput (same format as the flint fence) or a raw ECharts option. It loads ECharts and Flint and applies the reader's theme. A Flint chart takes the height Flint lays it out for; set chart_spec.baseSize to change it. A raw ECharts option fills the element, so give that element a fixed pixel height.",
   "Blend with the chat: leave html, body, and the outer element without a background, border, or banner title. Use fluid width with no outer horizontal padding. Never set a page background color. Never use backdrop-filter.",
   "Let content set the height. Do not use 100vh or height:100% on html or body.",
+  "The chat unmounts and reloads a page when its tab is evicted or its row scrolls away, so a page runs its scripts again. The kit restores scroll positions (page and scrollable elements), form fields, open <details>, and selected tabs ([role=tab][aria-selected=true], [aria-pressed=true], button.active) once the page has built them. Keep any other UI state with paseo.state.get(key) and paseo.state.set(key, jsonValue), and read it at load.",
   "Links open in the reader's browser; window.open and popups are routed there too.",
 ];
 

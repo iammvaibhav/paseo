@@ -50,6 +50,14 @@ The client renders from the `show_page` call in the transcript: `html` and `url`
 
 `buildPageDocument` (`packages/protocol/src/page/kit.ts`) puts the kit first in the page head: `--paseo-*` CSS variables, base styles, helper classes, and a script that reports the content height, routes links and `window.open` to the host, applies live theme updates, and exposes `paseo.chart(el, spec)`. `paseo.chart` loads pinned ECharts and Flint builds from jsDelivr and applies the same ECharts theme as chat charts. The daemon preview and the client use the same builder, so the agent previews what the reader sees.
 
+### Reader state survives remounts
+
+The chat keeps at most three tabs per pane mounted (`useMountedTabSet`, `cap: 3`); a fourth evicts the least recently used one, and the chat's virtual list unmounts rows that scroll far away. A hidden-but-mounted tab keeps its iframe's scroll (`display: none` does not reload it), so the reset only appears after an eviction or a row remount, when the frame loads a fresh document.
+
+The kit reports the reader's state to the host as `state` messages: scroll offsets (page and scrollable elements), form values, open `<details>`, and selected tabs (`[role=tab][aria-selected=true]`, `[aria-pressed=true]`, `button.active`), plus whatever the page stores with `paseo.state.set(key, value)`. The host keeps the last report per page in `pageStateStore` (in memory), keyed by `stateKey` (`server:agent:stream item id`, passed by `ShowPageCard`), and passes it to `buildPageDocument({ state })` on the next mount.
+
+Restore runs after the page's own load: each piece is applied once its element exists, and scroll is retried until the content is tall enough (up to 5 seconds). Nothing is reported while it runs, so a scroll clamped by half-built content cannot overwrite the saved position. The reader's first trusted input ends the restore. Elements are matched by id, else by child indexes from `<body>`, so a page whose structure changes between loads restores what still matches. A page with other UI state keeps it in `paseo.state`. The full-size viewer has no `stateKey` and always starts fresh.
+
 ### Media starts paused
 
 Opening a workspace, switching tabs, or scrolling a page back into view remounts its frame, so anything that starts on load replays every time. Media in a page therefore waits for the reader:

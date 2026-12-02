@@ -7,6 +7,7 @@ import {
   type PageHostThemeMessage,
 } from "@getpaseo/protocol/page/kit";
 import { framedPageSource, resolvePageFrameHeight, type PageFrameProps } from "./types";
+import { pageStateStore } from "./page-state-store";
 
 // A page is its own opaque origin: it runs scripts and loads the network, but it cannot
 // reach this document, its storage, or the daemon session. No popups: the kit routes
@@ -61,6 +62,7 @@ export function PageFrame({
   onOpenUrl,
   onEscape,
   testID,
+  stateKey,
 }: PageFrameProps) {
   const source = useMemo(() => framedPageSource(requestedSource), [requestedSource]);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -71,11 +73,18 @@ export function PageFrame({
   const kitThemeRef = useRef(kitTheme);
   kitThemeRef.current = kitTheme;
   const html = source.kind === "html" ? source.html : null;
+  const stateKeyRef = useRef(stateKey);
+  stateKeyRef.current = stateKey;
   const srcDoc = useMemo(
     () =>
       html === null
         ? undefined
-        : buildPageDocument({ html, theme: kitThemeRef.current, bridge: "iframe" }),
+        : buildPageDocument({
+            html,
+            theme: kitThemeRef.current,
+            bridge: "iframe",
+            state: stateKeyRef.current ? pageStateStore.get(stateKeyRef.current) : null,
+          }),
     [html],
   );
   const [contentHeight, setContentHeight] = useState<number | null>(null);
@@ -101,7 +110,9 @@ export function PageFrame({
       if (message.type === "height") setContentHeight(message.height);
       else if (message.type === "open") onOpenUrlRef.current(message.url);
       else if (message.type === "escape") onEscapeRef.current?.();
-      else postTheme();
+      else if (message.type === "state") {
+        if (stateKeyRef.current) pageStateStore.set(stateKeyRef.current, message.state);
+      } else postTheme();
     }
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
