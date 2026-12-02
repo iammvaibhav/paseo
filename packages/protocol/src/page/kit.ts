@@ -44,6 +44,13 @@ export interface PageHostThemeMessage {
   theme: PageKitTheme;
 }
 
+/** The host tells a page when its frame loses or regains a layout box (hidden tab, row). */
+export interface PageHostVisibilityMessage {
+  source: typeof PAGE_HOST_SOURCE;
+  type: "visibility";
+  visible: boolean;
+}
+
 /** How the page talks to its host: `postMessage` to a parent frame, or the RN WebView bridge. */
 export type PageBridge = "iframe" | "webview";
 
@@ -187,9 +194,11 @@ const KIT_SCRIPT = `
     for (var i = 0; i < charts.length; i++) charts[i].redraw();
   }
   var lastHeight = -1;
+  // False while an ancestor of this frame is display:none: nothing has a box then.
+  function shown(){ return document.documentElement.getClientRects().length > 0 && window.innerHeight > 0; }
   function measure(){
     var body = document.body;
-    if (!body) return;
+    if (!body || !shown()) return;
     var rect = body.getBoundingClientRect();
     var style = window.getComputedStyle(body);
     var height = Math.ceil(rect.height + parseFloat(style.marginTop || "0") + parseFloat(style.marginBottom || "0"));
@@ -312,7 +321,8 @@ const KIT_SCRIPT = `
     return element || null;
   }
   document.addEventListener("scroll", function(event){
-    if (restoring) return;
+    // See setVisible: the scroll event of a reset arrives while wasHidden is still set.
+    if (restoring || wasHidden || !shown()) return;
     var target = event.target;
     if (target === document) state.scroll.doc = [window.scrollX, window.scrollY];
     else if (target && target.nodeType === 1) {
@@ -393,6 +403,11 @@ const KIT_SCRIPT = `
       applied["d" + path] = true;
       element.open = !!state.details[path];
     }
+    if (!applyScroll()) done = false;
+    return done;
+  }
+  function applyScroll(){
+    var done = true, path, element;
     for (path in state.scroll) {
       var position = state.scroll[path];
       if (!position || position.length !== 2) continue;
@@ -425,6 +440,26 @@ const KIT_SCRIPT = `
     restoreTick();
   }
   function readerInput(event){ if (event.isTrusted) endRestore(); }
+  // Chromium (Electron included) drops the viewport scroll offset of a frame whose ancestor
+  // goes display:none, without reloading it: a retained chat tab hidden behind another tab
+  // comes back at the top. A hidden frame runs no observers, so the host, which sees the
+  // frame lose and regain its box, reports it (a visibility message). While hidden nothing
+  // is recorded, because the reset arrives as a scroll event to 0 once the frame is shown
+  // again; the saved offsets are put back then.
+  var wasHidden = false;
+  function setVisible(visible){
+    if (!visible) { wasHidden = true; return; }
+    if (!wasHidden) return;
+    wasHidden = false;
+    restoring = true;
+    restoreStartedAt = Date.now();
+    resumeTick();
+  }
+  function resumeTick(){
+    if (!restoring) return;
+    if (applyScroll() || Date.now() - restoreStartedAt > 2000) endRestore();
+    else setTimeout(resumeTick, 50);
+  }
   window.addEventListener("pointerdown", readerInput, true);
   window.addEventListener("wheel", readerInput, true);
   window.addEventListener("keydown", readerInput, true);
@@ -441,6 +476,7 @@ const KIT_SCRIPT = `
   function receive(message){
     if (!message || message.source !== ${JSON.stringify(PAGE_HOST_SOURCE)}) return;
     if (message.type === "theme" && message.theme) applyTheme(message.theme);
+    if (message.type === "visibility") setVisible(message.visible === true);
   }
   window.__paseoPageReceive = receive;
   window.addEventListener("message", function(event){ receive(event.data); });

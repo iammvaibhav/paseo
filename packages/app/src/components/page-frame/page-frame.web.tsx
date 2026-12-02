@@ -5,6 +5,7 @@ import {
   PAGE_HOST_SOURCE,
   parsePageFrameMessage,
   type PageHostThemeMessage,
+  type PageHostVisibilityMessage,
 } from "@getpaseo/protocol/page/kit";
 import { framedPageSource, resolvePageFrameHeight, type PageFrameProps } from "./types";
 import { pageStateStore } from "./page-state-store";
@@ -127,6 +128,27 @@ export function PageFrame({
     };
     iframeRef.current?.contentWindow?.postMessage(message, "*");
   }, [kitTheme, source.kind]);
+
+  // A hidden tab or chat puts the frame under display: none; Chromium then drops the page's
+  // scroll offset. The page cannot see that itself, so tell it when its box goes and returns.
+  useEffect(() => {
+    const element = iframeRef.current;
+    if (!element) return;
+    let visible = true;
+    const observer = new ResizeObserver(() => {
+      const next = element.getClientRects().length > 0;
+      if (next === visible) return;
+      visible = next;
+      const message: PageHostVisibilityMessage = {
+        source: PAGE_HOST_SOURCE,
+        type: "visibility",
+        visible: next,
+      };
+      element.contentWindow?.postMessage(message, "*");
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
 
   const height = resolvePageFrameHeight({ source, fill, contentHeight, maxHeight }) ?? "100%";
 

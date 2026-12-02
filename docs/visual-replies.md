@@ -52,7 +52,10 @@ The client renders from the `show_page` call in the transcript: `html` and `url`
 
 ### Reader state survives remounts
 
-The chat keeps at most three tabs per pane mounted (`useMountedTabSet`, `cap: 3`); a fourth evicts the least recently used one, and the chat's virtual list unmounts rows that scroll far away. A hidden-but-mounted tab keeps its iframe's scroll (`display: none` does not reload it), so the reset only appears after an eviction or a row remount, when the frame loads a fresh document.
+Two things reset a page's scroll, and they need different fixes:
+
+- **A hidden frame (the common one).** Switching to another tab hides the chat with `display: none` but keeps it mounted. Electron's Chromium drops the viewport scroll of an iframe under a `display: none` ancestor without reloading it; plain Chromium (Playwright) keeps it, so only the desktop app shows the bug. A hidden frame runs no observers, so the page cannot notice. `PageFrame` (web) watches its own box and posts `visibility` messages (`PageHostVisibilityMessage`); the kit ignores scroll events while hidden (the reset arrives as a scroll event to 0 after the frame is shown, before any message) and re-applies the saved offsets on `visible: true`. Scrollers inside the page (`overflow: auto` elements) keep their offsets. Only Electron shows the reset, so `show-page-hidden-tab-scroll` passes on the harness Chromium either way; run it against Electron (`ELECTRON_CDP`, launcher in `scripts/verify/electron-cdp-launch.cjs`) to see it fail without the fix.
+- **A remount.** The pane keeps at most three tabs mounted (`useMountedTabSet`, `cap: 3`) and the chat's virtual list unmounts rows that scroll far away. The frame then loads a fresh document, which the state restore below handles.
 
 The kit reports the reader's state to the host as `state` messages: scroll offsets (page and scrollable elements), form values, open `<details>`, and selected tabs (`[role=tab][aria-selected=true]`, `[aria-pressed=true]`, `button.active`), plus whatever the page stores with `paseo.state.set(key, value)`. The host keeps the last report per page in `pageStateStore` (in memory), keyed by `stateKey` (`server:agent:stream item id`, passed by `ShowPageCard`), and passes it to `buildPageDocument({ state })` on the next mount.
 

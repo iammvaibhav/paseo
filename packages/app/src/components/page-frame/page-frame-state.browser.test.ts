@@ -68,6 +68,8 @@ const PAGE = `<style>
       window.scrollTo(0, 700);
       paseo.state.set("note", "kept");
     }
+    // What Chromium (Electron) does to a frame under display: none: the viewport goes to 0.
+    if (event.data === "reset") window.scrollTo(0, 0);
     if (event.data === "report") position();
   });
 </script>`;
@@ -159,6 +161,24 @@ describe("a page frame that mounts again", () => {
       detailsOpen: true,
       user: "kept",
     });
+  });
+
+  it("puts the viewport scroll back when a hidden frame is shown again", async () => {
+    const frame = mount(null);
+    await readPosition(frame, (p) => p.innerTop === 0);
+    frame.contentWindow?.postMessage("act", "*");
+    await readPosition(frame, (p) => p.scrollY === 700);
+    // Electron's Chromium resets the viewport of a frame whose ancestor is display: none, and
+    // reports it as a scroll event once the frame is shown. The host tells the page about the
+    // hide and the show (see page-frame.web.tsx).
+    const hidden = { source: "paseo-page-host", type: "visibility", visible: false };
+    frame.contentWindow?.postMessage(hidden, "*");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    frame.contentWindow?.postMessage("reset", "*");
+    await readPosition(frame, (p) => p.scrollY === 0);
+    frame.contentWindow?.postMessage({ ...hidden, visible: true }, "*");
+    const shown = await readPosition(frame, (p) => p.scrollY === 700);
+    expect(shown).toMatchObject({ scrollY: 700, innerTop: 150, tab: "t-bench" });
   });
 
   it("leaves a page with no stored state at the top", async () => {
