@@ -78,6 +78,7 @@ import {
   Copy,
   FileSymlink,
   Info,
+  Mic,
   MicVocal,
   Plus,
   Scissors,
@@ -136,6 +137,8 @@ interface UserMessageProps {
   disableOuterSpacing?: boolean;
   /** Agent mode whose block rode this message; renders a small label above it. */
   agentModeLabel?: string;
+  /** A spoken utterance from a live voice session, marked "Voice". Pass no `capabilities`: it is never rewindable. */
+  isVoice?: boolean;
 }
 
 const MessageOuterSpacingContext = createContext(false);
@@ -160,6 +163,7 @@ function useDisableOuterSpacing(disableOuterSpacing: boolean | undefined) {
 }
 
 const ThemedMicVocal = withUnistyles(MicVocal);
+const ThemedMic = withUnistyles(Mic);
 const ThemedFileSymlinkIcon = withUnistyles(FileSymlink);
 const ThemedTriangleAlertIcon = withUnistyles(TriangleAlertIcon);
 const ThemedChevronRightIcon = withUnistyles(ChevronRight);
@@ -379,6 +383,17 @@ const userMessageStylesheet = StyleSheet.create((theme) => ({
     fontSize: STREAM_METADATA_FONT_SIZE,
     marginBottom: theme.spacing[1],
   },
+  voiceMarker: {
+    alignSelf: "flex-end",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+    marginBottom: theme.spacing[1],
+  },
+  voiceMarkerText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: STREAM_METADATA_FONT_SIZE,
+  },
 }));
 
 interface LocalUserMessageImagePillProps {
@@ -548,6 +563,17 @@ function UserMessageImagePill({
 
 const MESSAGE_TEXT_DATASET = { messageText: "true" };
 
+function UserMessageVoiceMarker({ visible }: { visible: boolean | undefined }) {
+  const { t } = useTranslation();
+  if (!visible) return null;
+  return (
+    <View style={userMessageStylesheet.voiceMarker} testID="user-message-voice-marker">
+      <ThemedMic size={12} uniProps={foregroundMutedColorMapping} />
+      <Text style={userMessageStylesheet.voiceMarkerText}>{t("message.voice.marker")}</Text>
+    </View>
+  );
+}
+
 export const UserMessage = memo(function UserMessage({
   itemId,
   sender,
@@ -565,6 +591,7 @@ export const UserMessage = memo(function UserMessage({
   isPending = false,
   disableOuterSpacing,
   agentModeLabel,
+  isVoice,
 }: UserMessageProps) {
   const isCompact = useIsCompactFormFactor();
   const { t } = useTranslation();
@@ -647,6 +674,7 @@ export const UserMessage = memo(function UserMessage({
         onPointerLeave={handlePointerLeave}
       >
         {sender ? <MessageSender sender={sender} serverId={serverId} /> : null}
+        <UserMessageVoiceMarker visible={isVoice} />
         {agentModeLabel ? (
           <Text style={userMessageStylesheet.modeChip} testID="user-message-agent-mode">
             {t("agentMode.messageChip", { mode: agentModeLabel })}
@@ -995,6 +1023,8 @@ interface AssistantMessageProps {
   client?: DaemonClient | null;
   spacing?: "default" | "compactTop" | "compactBottom" | "compactBoth";
   phase: MarkdownPhase;
+  /** A reply spoken by the live voice model, not the agent: labelled "Gemini Live". */
+  isVoice?: boolean;
 }
 
 export const assistantMessageStylesheet = StyleSheet.create((theme) => ({
@@ -1007,6 +1037,16 @@ export const assistantMessageStylesheet = StyleSheet.create((theme) => ({
   },
   containerCompactBottom: {
     paddingBottom: 0,
+  },
+  voiceLabel: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+    marginBottom: theme.spacing[1],
+  },
+  voiceLabelText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: STREAM_METADATA_FONT_SIZE,
   },
   cappedNotice: {
     marginTop: theme.spacing[3],
@@ -1219,6 +1259,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   client,
   spacing = "default",
   phase,
+  isVoice = false,
 }: AssistantMessageProps) {
   const { t } = useTranslation();
   const renderedMessage = useMemo(
@@ -1265,6 +1306,14 @@ export const AssistantMessage = memo(function AssistantMessage({
       style={assistantContainerStyle}
       onLayout={measureMessage}
     >
+      {isVoice ? (
+        <View style={assistantMessageStylesheet.voiceLabel} testID="assistant-message-voice-label">
+          <ThemedMicVocal size={12} uniProps={foregroundMutedColorMapping} />
+          <Text style={assistantMessageStylesheet.voiceLabelText}>
+            {t("message.voice.assistantLabel")}
+          </Text>
+        </View>
+      ) : null}
       <MarkdownRenderer
         text={revealedMessage}
         agentCommands

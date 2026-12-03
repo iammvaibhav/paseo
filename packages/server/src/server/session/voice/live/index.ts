@@ -1,0 +1,103 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import type pino from "pino";
+import type { AgentManager } from "../../../agent/agent-manager.js";
+import { ensureAgentLoaded } from "../../../agent/agent-loading.js";
+import type { AgentMessageDelivery } from "../../../agent/agent-messages/delivery.js";
+import {
+  AgentTurnBusyError,
+  sendPromptToAgent,
+  sendWhenIdle,
+  type SendDirectPromptParams,
+} from "../../../agent/agent-prompt.js";
+import type { AgentStorage } from "../../../agent/agent-storage.js";
+import { resolveVaultSecret, type ResolveSecret } from "../../../secrets/vault-secret.js";
+import { ASK_AGENT_TIMEOUT_MS } from "./ask-agent.js";
+import type { LiveVoiceConfig } from "./config.js";
+import type { LiveVoiceDeps } from "./session.js";
+
+export { LiveVoiceSession, type LiveVoiceDeps } from "./session.js";
+export {
+  createLiveVoiceConfigSource,
+  resolveLiveVoiceConfig,
+  MISSING_LIVE_VOICE_KEY_MESSAGE,
+  type LiveVoiceConfig,
+} from "./config.js";
+
+/** What VoiceSessions needs from the session to run Gemini Live; the socket supplies emit/onEnded. */
+export type LiveVoiceHostDeps = Omit<LiveVoiceDeps, "emit" | "onEnded">;
+
+const IDLE_POLL_MS = 500;
+
+async function waitUntilIdle(
+  agentManager: AgentManager,
+  agentId: string,
+  timeoutMs: number,
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (agentManager.hasInFlightRun(agentId)) {
+    if (Date.now() >= deadline) return false;
+    await sleep(IDLE_POLL_MS);
+  }
+  return true;
+}
+
+/**
+ * Delivers an ask_agent question the way a steer does, without ever cancelling the agent's
+ * turn: a busy agent that can steer takes it into its running turn, any other busy agent gets it
+ * once that turn ends, and an idle agent runs it. Every path reaches AgentManager's run start or
+ * steer admission, which attach the pending voice conversation. (The OMP `/steer` out-of-band
+ * path that dispatchLocalPromptMode prefers bypasses both, so it is not used here.)
+ */
+async function dispatchAskAgentPrompt(
+  send: Omit<SendDirectPromptParams, "idleOnly">,
+): Promise<void> {
+  const { agentManager, agentId, prompt, messageId } = send;
+  if (agentManager.hasInFlightRun(agentId) && agentManager.canSteer(agentId)) {
+    const steered = await agentManager
+      .steerAgentRun(agentId, prompt, messageId ? { clientMessageId: messageId } : undefined)
+      .catch(() => ({ status: "unavailable" as const }));
+    if (steered.status === "accepted") return;
+  }
+  if (!agentManager.hasInFlightRun(agentId)) {
+    try {
+      await sendPromptToAgent({ ...send, idleOnly: true });
+      return;
+    } catch (error) {
+      if (!(error instanceof AgentTurnBusyError)) throw error;
+    }
+  }
+  sendWhenIdle({
+    ...send,
+    waitForIdle: () => waitUntilIdle(agentManager, agentId, ASK_AGENT_TIMEOUT_MS),
+  });
+}
+
+/** Wires the engine to the real agent manager, storage and message delivery. */
+export function createLiveVoiceHostDeps(input: {
+  agentManager: AgentManager;
+  agentStorage: AgentStorage;
+  agentMessages: AgentMessageDelivery;
+  logger: pino.Logger;
+  getConfig: () => LiveVoiceConfig;
+  resolveSecret?: ResolveSecret;
+}): LiveVoiceHostDeps {
+  const { agentManager, agentStorage, agentMessages, logger } = input;
+  return {
+    agentManager,
+    loadAgent: (agentId) => ensureAgentLoaded(agentId, { agentManager, agentStorage, logger }),
+    dispatchPrompt: ({ agentId, prompt, messageId }) =>
+      dispatchAskAgentPrompt({
+        agentManager,
+        agentStorage,
+        agentMessages,
+        agentId,
+        prompt,
+        messageId,
+        runOptions: { turnOrigin: "prompt" },
+        logger,
+      }),
+    logger,
+    getConfig: input.getConfig,
+    resolveSecret: input.resolveSecret ?? resolveVaultSecret,
+  };
+}

@@ -24,6 +24,8 @@ const translations: Record<string, string> = {
   "composer.voice.unmuteVoice": "Unmute voice",
   "composer.voice.muteVoice": "Mute voice",
   "composer.voice.dictation": "Dictation",
+  "composer.voice.liveTalk": "Talk with Gemini Live",
+  "composer.voice.liveStop": "Stop voice",
 };
 
 const t = ((key: string) => translations[key] ?? key) as never;
@@ -203,5 +205,30 @@ describe("composer input labels", () => {
         t,
       }),
     ).toBe("Send");
+  });
+
+  it("labels the mic as the live voice toggle on a live host", () => {
+    const off = { isRealtimeVoiceForCurrentAgent: false, isMuted: false, isLiveVoice: true, t };
+    const on = { ...off, isRealtimeVoiceForCurrentAgent: true };
+    expect(resolveVoiceAccessibilityLabel({ ...off, isDictating: false })).toBe(
+      "Talk with Gemini Live",
+    );
+    expect(resolveVoiceAccessibilityLabel({ ...on, isDictating: false })).toBe("Stop voice");
+    expect(resolveVoiceTooltipText(off)).toBe("Talk with Gemini Live");
+    expect(resolveVoiceTooltipText(on)).toBe("Stop voice");
+  });
+
+  it("keeps the dictation labels without live voice", () => {
+    expect(
+      resolveVoiceAccessibilityLabel({
+        isRealtimeVoiceForCurrentAgent: false,
+        isMuted: false,
+        isDictating: false,
+        t,
+      }),
+    ).toBe("Start dictation");
+    expect(
+      resolveVoiceTooltipText({ isRealtimeVoiceForCurrentAgent: false, isMuted: false, t }),
+    ).toBe("Dictation");
   });
 });

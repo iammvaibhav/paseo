@@ -3,7 +3,12 @@ import type { TurnTiming } from "@/timeline/turn-time";
 import { getAssistantReply, type StreamItem } from "@/types/stream";
 import { getAssistantMessageSpacing, getGapBetweenStreamItems } from "./spacing";
 import type { StreamFrameChildOrder, StreamStrategy } from "./strategy";
-import { continuesResponse, continuesTurn, isResponseBoundary } from "./turn-membership";
+import {
+  continuesResponse,
+  continuesTurn,
+  isResponseBoundary,
+  isVoiceRow,
+} from "./turn-membership";
 
 export type StreamToolSequence = "single" | "first" | "middle" | "last" | "none";
 
@@ -95,6 +100,10 @@ function findTurnFooterSource(input: {
   boundaryAboveIndex?: number | null;
 }): TurnFooterSource | null {
   const last = input.items[input.startIndex];
+  // A live voice conversation is not an agent turn: no footer, however it was spoken.
+  if (last && isVoiceRow(last)) {
+    return null;
+  }
   const toolFallback: TurnFooterSource | null =
     last?.kind === "tool_call" ? { item: last, items: input.items, index: input.startIndex } : null;
   let items = input.items;

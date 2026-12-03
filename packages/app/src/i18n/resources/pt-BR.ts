@@ -178,6 +178,8 @@ export const ptBR: TranslationResources = {
       muteVoice: "Silenciar voz",
       dictation: "Ditado",
       interruptBeforeVoice: "Interrompa o agente antes de iniciar o modo de voz",
+      liveTalk: "Falar com o Gemini Live",
+      liveStop: "Parar voz",
     },
     queue: {
       title: "Mensagens na fila",
@@ -531,6 +533,10 @@ export const ptBR: TranslationResources = {
     },
     speak: {
       header: "Falou",
+    },
+    voice: {
+      marker: "Voz",
+      assistantLabel: "Gemini Live",
     },
     activity: {
       details: "Detalhes",
@@ -2481,7 +2487,15 @@ export const ptBR: TranslationResources = {
     },
   },
   realtimeVoice: {
+    live: {
+      title: "Gemini Live",
+      listening: "Ouvindo",
+      speaking: "Falando",
+      askingAgent: "Perguntando ao agente…",
+      reconnecting: "Reconectando…",
+    },
     actions: {
+      stopLive: "Encerrar a conversa por voz",
       mute: "Silenciar voz em tempo real",
       unmute: "Ativar voz em tempo real",
       stop: "Parar voz em tempo real e interromper a resposta",
@@ -3076,6 +3090,9 @@ export const ptBR: TranslationResources = {
       nameModelKeyHint: "Chave para o modelo de nome.",
       metadataModelKey: "Chave da API do modelo de metadados",
       metadataModelKeyHint: "Chave para o modelo de metadados.",
+      geminiKey: "Chave de API do Gemini",
+      geminiKeyHint:
+        "Chave para a voz ao vivo (Gemini Live). Uma referência de cofre aside:// funciona.",
       keySaved: "Salvo.",
       keyMissing: "Não definido.",
     },

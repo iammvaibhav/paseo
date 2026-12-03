@@ -45,11 +45,14 @@ export type RoutingConfig = z.infer<typeof RoutingConfigSchema>;
 
 // Secrets live beside `routing` in central config. They are replicated to
 // peers (each daemon calls the APIs itself) but never sent to clients:
-// config.get/patch responses carry only which keys are set.
+// config.get/patch responses carry only which keys are set. Besides routing,
+// they hold the other daemon-side model keys, e.g. the Gemini key live voice uses.
 export const RoutingSecretsSchema = z.object({
   typesafeApiKey: z.string().optional(),
   nameModelApiKey: z.string().optional(),
   metadataModelApiKey: z.string().optional(),
+  // Gemini API key for live voice (Gemini Live).
+  geminiApiKey: z.string().optional(),
 });
 export type RoutingSecrets = z.infer<typeof RoutingSecretsSchema>;
 
@@ -57,6 +60,7 @@ export const ROUTING_SECRET_KEYS = [
   "typesafeApiKey",
   "nameModelApiKey",
   "metadataModelApiKey",
+  "geminiApiKey",
 ] as const;
 export type RoutingSecretKey = (typeof ROUTING_SECRET_KEYS)[number];
 

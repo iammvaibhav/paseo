@@ -13,6 +13,8 @@ import {
   runAlternateSendAction,
   runDefaultSendAction,
   runMessageInputKeyboardAction,
+  resolveMicPressAction,
+  resolveVoiceButtonState,
   stopRealtimeVoice,
 } from "./state";
 
@@ -642,6 +644,93 @@ describe("stopRealtimeVoice", () => {
     });
 
     expect(calls).toEqual(["cancel agent", "stop voice"]);
+  });
+});
+
+describe("live voice stop", () => {
+  it("stops a live conversation without cancelling the agent's running turn", async () => {
+    const cancelAgent = vi.fn().mockResolvedValue(undefined);
+    const stopVoice = vi.fn().mockResolvedValue(undefined);
+
+    await stopRealtimeVoice({
+      voice: { stopVoice },
+      isRealtimeVoiceForCurrentAgent: true,
+      isAgentRunning: true,
+      isLiveVoice: true,
+      client: { cancelAgent },
+      voiceAgentId: "agent-1",
+    });
+
+    expect(cancelAgent).not.toHaveBeenCalled();
+    expect(stopVoice).toHaveBeenCalledOnce();
+  });
+});
+
+describe("resolveVoiceButtonState", () => {
+  const base = {
+    isLiveVoice: false,
+    isConnected: true,
+    disabled: false,
+    isDictationStartEnabled: false,
+    isDictating: false,
+    isRealtimeVoiceForCurrentAgent: false,
+    isMuted: false,
+  };
+
+  it("enables the live mic whenever the host is connected, even when dictation is not ready", () => {
+    expect(resolveVoiceButtonState({ ...base, isLiveVoice: true }).isEnabled).toBe(true);
+    expect(
+      resolveVoiceButtonState({ ...base, isLiveVoice: true, isConnected: false }).isEnabled,
+    ).toBe(false);
+    expect(resolveVoiceButtonState({ ...base, isLiveVoice: true, disabled: true }).isEnabled).toBe(
+      false,
+    );
+  });
+
+  it("gates the mic on dictation readiness without live voice", () => {
+    expect(resolveVoiceButtonState(base).isEnabled).toBe(false);
+    expect(resolveVoiceButtonState({ ...base, isDictationStartEnabled: true }).isEnabled).toBe(
+      true,
+    );
+  });
+
+  it("shows a stop disc while dictating or talking live, and a muted mic only for classic voice", () => {
+    expect(resolveVoiceButtonState({ ...base, isDictating: true }).isActive).toBe(true);
+    expect(
+      resolveVoiceButtonState({ ...base, isLiveVoice: true, isRealtimeVoiceForCurrentAgent: true })
+        .isActive,
+    ).toBe(true);
+    const classic = { ...base, isRealtimeVoiceForCurrentAgent: true, isMuted: true };
+    expect(resolveVoiceButtonState(classic)).toMatchObject({ isActive: false, showsMuted: true });
+    expect(resolveVoiceButtonState({ ...classic, isLiveVoice: true }).showsMuted).toBe(false);
+  });
+});
+
+describe("resolveMicPressAction", () => {
+  it("dictates and mutes the classic voice mode exactly as before without live voice", () => {
+    const base = { isLiveVoice: false };
+    expect(
+      resolveMicPressAction({ ...base, isRealtimeVoiceForCurrentAgent: false, isDictating: false }),
+    ).toBe("startDictation");
+    expect(
+      resolveMicPressAction({ ...base, isRealtimeVoiceForCurrentAgent: false, isDictating: true }),
+    ).toBe("cancelDictation");
+    expect(
+      resolveMicPressAction({ ...base, isRealtimeVoiceForCurrentAgent: true, isDictating: false }),
+    ).toBe("toggleMute");
+  });
+
+  it("starts and stops live voice on a live host", () => {
+    const base = { isLiveVoice: true };
+    expect(
+      resolveMicPressAction({ ...base, isRealtimeVoiceForCurrentAgent: false, isDictating: false }),
+    ).toBe("startLiveVoice");
+    expect(
+      resolveMicPressAction({ ...base, isRealtimeVoiceForCurrentAgent: true, isDictating: false }),
+    ).toBe("stopLiveVoice");
+    expect(
+      resolveMicPressAction({ ...base, isRealtimeVoiceForCurrentAgent: false, isDictating: true }),
+    ).toBe("cancelDictation");
   });
 });
 

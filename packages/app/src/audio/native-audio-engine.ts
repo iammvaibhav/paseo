@@ -8,7 +8,7 @@ import type {
 import { AudioCaptureStartError } from "./audio-engine-types";
 import { createNativeEngineLease, type NativeEngineLease } from "./native-engine-lease";
 import { createPlaybackQueue } from "./playback";
-import { playPcm16 } from "./pcm";
+import { playPcm16, toNativePlaybackPcm } from "./pcm";
 
 interface NativeSubscription {
   remove(): void;
@@ -80,11 +80,13 @@ export function createNativeAudioEngine(
     captureActive: boolean;
     muted: boolean;
     destroyed: boolean;
+    streamDrainAtMs: number;
   } = {
     initialized: false,
     captureActive: false,
     muted: false,
     destroyed: false,
+    streamDrainAtMs: 0,
   };
 
   const microphoneSubscription = native.addExpoTwoWayAudioEventListener(
@@ -209,6 +211,16 @@ export function createNativeAudioEngine(
   }
   const playback = createPlaybackQueue(playAudio, releaseSessionIfIdle);
 
+  function stopStream(): void {
+    const wasStreaming = refs.streamDrainAtMs > Date.now();
+    refs.streamDrainAtMs = 0;
+    if (!wasStreaming) {
+      return;
+    }
+    native.stopPlayback();
+    releaseSessionIfIdle();
+  }
+
   return {
     async initialize() {
       await ensureInitialized();
@@ -221,6 +233,7 @@ export function createNativeAudioEngine(
       refs.destroyed = true;
       try {
         playback.destroy();
+        stopStream();
         if (refs.captureActive) {
           refs.captureActive = false;
           native.toggleRecording(false);
@@ -288,5 +301,23 @@ export function createNativeAudioEngine(
     stop: playback.stop,
     clearQueue: playback.clearQueue,
     isPlaying: playback.isPlaying,
+
+    // The native player queues every buffer it is handed, so streamed audio is fed straight
+    // through; only the drain time is tracked here.
+    streamPcm(pcm, mimeType) {
+      if (refs.destroyed || !refs.initialized) {
+        throw new Error("Audio engine is not initialized");
+      }
+      const { pcm: nativePcm, durationMs } = toNativePlaybackPcm(pcm, mimeType);
+      if (nativePcm.length === 0) {
+        return Math.max(0, refs.streamDrainAtMs - Date.now());
+      }
+      const now = Date.now();
+      native.resumePlayback();
+      native.playPCMData(nativePcm);
+      refs.streamDrainAtMs = Math.max(now, refs.streamDrainAtMs) + durationMs;
+      return refs.streamDrainAtMs - now;
+    },
+    stopStream,
   };
 }

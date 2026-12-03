@@ -66,6 +66,50 @@ function completedFooterIds(layout: ReturnType<typeof layoutFor>["layout"]): str
   ];
 }
 
+function voice(kind: "user_message" | "assistant_message", id: string, second: number): StreamItem {
+  return { kind, id, text: id, timestamp: at(second), voiceMirrorKind: "qa" };
+}
+
+describe("live voice rows", () => {
+  it("never continue an agent turn, and nothing continues them", () => {
+    const reply = assistant("reply", 2, "turn-1");
+    const spoken = voice("assistant_message", "spoken", 3);
+
+    expect(continuesTurn(reply, spoken)).toBe(false);
+    expect(continuesTurn(spoken, assistant("next", 4, "turn-2"))).toBe(false);
+    expect(continuesTurn(voice("user_message", "heard", 3), spoken)).toBe(false);
+  });
+
+  it("leave the agent turn's footer on the agent's own last message and give voice rows none", () => {
+    const items = [
+      user("prompt", 1, "turn-1"),
+      assistant("reply", 2, "turn-1"),
+      voice("user_message", "heard", 3),
+      voice("assistant_message", "spoken", 4),
+    ];
+
+    expect(completedFooterIds(layoutFor(items, false).layout)).toEqual(["reply"]);
+  });
+
+  it("render no footer for a voice-only segment", () => {
+    const items = [voice("user_message", "heard", 1), voice("assistant_message", "spoken", 2)];
+
+    expect(completedFooterIds(layoutFor(items, false).layout)).toEqual([]);
+  });
+
+  it("keep footers on agent turns that run between voice conversations", () => {
+    const items = [
+      voice("user_message", "heard", 1),
+      voice("assistant_message", "spoken", 2),
+      runningTool("ask-tool", 3, "turn-1"),
+      assistant("answer", 4, "turn-1"),
+      voice("assistant_message", "summary", 5),
+    ];
+
+    expect(completedFooterIds(layoutFor(items, false).layout)).toEqual(["answer"]);
+  });
+});
+
 describe("canonical turn membership", () => {
   it("uses trigger fallback for missing IDs without pretending to recover batching", () => {
     const previous = assistant("reply", 1, "first");

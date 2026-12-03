@@ -157,6 +157,34 @@ Environment variables:
 
 Defaults when Fish is selected: model `s2.1-pro-free`, Sarah voice id `933563129e564b19a115bedd57b7406a`, `latency=balanced`, `speed=1.35`, streamed MP3.
 
+## Live voice (Gemini Live)
+
+With a Gemini API key on the host, voice mode runs on Gemini Live (`gemini-4-live`) instead of the speech providers above. You talk with a fast voice model about the agent you started it from:
+
+- It knows the agent's recent conversation when the session starts and reads older parts on demand.
+- Ask it to "think deeply" or "ask the agent" and it sends the question to the agent, waits for the agent's reply, and summarizes it out loud. A busy agent takes the question into its running turn, or gets it when that turn ends; voice never cancels the agent's work.
+- What you say and what it answers appear in the agent's chat, marked as voice, and the agent sees that conversation with your next message.
+
+The composer microphone starts and stops it (dictation keeps its keyboard shortcut). Live voice needs no local speech models, so it works with dictation and the local voice pipeline turned off.
+
+The key stays on the host; the app never receives it. Set either:
+
+- `GEMINI_API_KEY` in the daemon's environment, or
+- **Settings > Mission Control > Routing > Gemini API key** (`routingSecrets.geminiApiKey` in the Mission Control config). It is copied to every host in a fleet and accepts an Aside vault reference (`aside://<account>/<itemId>`).
+
+Optional per-host settings:
+
+```json
+{
+  "version": 1,
+  "features": {
+    "liveVoice": { "enabled": true, "model": "gemini-4-live", "voice": "Puck" }
+  }
+}
+```
+
+Set `enabled: false` (or `PASEO_LIVE_VOICE_ENABLED=0`) to keep a host on the local voice pipeline. Live sessions use Gemini's fast mode and resume across Gemini's ~10-minute connection limit. On a free-tier key, Google may use the audio and transcripts to improve its products.
+
 ## Environment Variables
 
 Provider, enablement, model, language, voice and tuning env vars override config.
@@ -173,6 +201,8 @@ Keys and base URLs follow the fallback rule above.
 - `OPENAI_TTS_API_KEY`, `OPENAI_TTS_BASE_URL`, OpenAI text-to-speech endpoint (voice mode TTS)
 - `FISH_AUDIO_API_KEY`, Fish Audio text-to-speech credentials (voice mode TTS)
 - `FISH_AUDIO_TTS_MODEL`, `FISH_AUDIO_TTS_VOICE`, `FISH_AUDIO_TTS_LATENCY`, `FISH_AUDIO_TTS_SPEED`, optional Fish TTS knobs
+- `GEMINI_API_KEY`, Gemini API key for live voice (Gemini Live)
+- `PASEO_LIVE_VOICE_ENABLED`, live voice enablement
 - `PASEO_LOCAL_MODELS_DIR`, local model storage directory
 - `PASEO_DICTATION_LOCAL_STT_MODEL`, local dictation STT model ID
 - `PASEO_VOICE_LOCAL_STT_MODEL`, `PASEO_VOICE_LOCAL_TTS_MODEL`, local voice STT/TTS model IDs

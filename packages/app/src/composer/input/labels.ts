@@ -44,8 +44,15 @@ export function resolveVoiceAccessibilityLabel(input: {
   isRealtimeVoiceForCurrentAgent: boolean;
   isMuted: boolean;
   isDictating: boolean;
+  /** The host runs voice on Gemini Live, so the mic button starts and stops that session. */
+  isLiveVoice?: boolean;
   t: TFunction;
 }): string {
+  if (input.isLiveVoice && !input.isDictating) {
+    return input.isRealtimeVoiceForCurrentAgent
+      ? input.t("composer.voice.liveStop")
+      : input.t("composer.voice.liveTalk");
+  }
   if (input.isRealtimeVoiceForCurrentAgent) {
     return input.isMuted
       ? input.t("composer.voice.unmuteVoiceMode")
@@ -58,8 +65,15 @@ export function resolveVoiceAccessibilityLabel(input: {
 export function resolveVoiceTooltipText(input: {
   isRealtimeVoiceForCurrentAgent: boolean;
   isMuted: boolean;
+  isLiveVoice?: boolean;
+  isDictating?: boolean;
   t: TFunction;
 }): string {
+  if (input.isLiveVoice && !input.isDictating) {
+    return input.isRealtimeVoiceForCurrentAgent
+      ? input.t("composer.voice.liveStop")
+      : input.t("composer.voice.liveTalk");
+  }
   if (input.isRealtimeVoiceForCurrentAgent) {
     return input.isMuted
       ? input.t("composer.voice.unmuteVoice")

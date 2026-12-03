@@ -1,0 +1,416 @@
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import path from "node:path";
+
+// Live voice (Gemini Live) end to end on the real web UI, against real Gemini Live and a real
+// omp agent. The microphone is synthetic: a getUserMedia override feeds TTS clips (local
+// Phonon TTS, 24 kHz PCM16 WAV) into a MediaStream, the way a person speaking into a mic would.
+// Every 24 kHz buffer the app plays (the voice model's audio) is recorded too, so the check can
+// write the whole spoken conversation next to the video.
+//
+// Needs: the Gemini key in Aside vault (central config routingSecrets.geminiApiKey is set to the
+// vault ref) and the clips in LIVE_VOICE_CLIPS_DIR (default ~/.cache/paseo-verify/live-voice):
+//   q1.wav "…What is the project codename the agent told me earlier? Also remember that I want
+//          the release notes in French."
+//   q2.wav "Okay. Please ask the bigger model to think deeply about this: what is seventeen times
+//          twenty three? Then tell me its answer."
+//   q3.wav "Thanks. One more thing for later: the demo is on Thursday at four p m."
+
+export const meta = {
+  name: "live-voice",
+  tier: "ui",
+  hosts: 1,
+  video: true,
+  browserArgs: ["--autoplay-policy=no-user-gesture-required"],
+  description:
+    "Composer mic starts Gemini Live voice mode on an existing omp agent: the voice model answers from the agent's transcript, 'ask the bigger model' reaches the real agent and its reply is spoken back, the voice turns land in the agent chat, and the agent's next typed turn knows what was said by voice.",
+};
+
+const GEMINI_KEY_REF =
+  process.env.LIVE_VOICE_KEY_REF ?? "aside://iammvaibhav@gmail.com/XY6zHQGf422JauA3";
+const CLIPS_DIR =
+  process.env.LIVE_VOICE_CLIPS_DIR ??
+  path.join(process.env.HOME ?? "", ".cache", "paseo-verify", "live-voice");
+const UI_TIMEOUT_MS = 60_000;
+
+const state = {
+  agentId: null,
+  workspaceId: null,
+  videoT0: null,
+};
+
+function readWavPcm16(file) {
+  const buf = fs.readFileSync(file);
+  const rate = buf.readUInt32LE(24);
+  const dataIdx = buf.indexOf("data");
+  const size = buf.readUInt32LE(dataIdx + 4);
+  return { rate, pcm: buf.subarray(dataIdx + 8, dataIdx + 8 + size) };
+}
+
+async function pollUntil(fn, { timeoutMs, intervalMs = 500, description }) {
+  const started = Date.now();
+  let last;
+  while (Date.now() - started < timeoutMs) {
+    last = await fn();
+    if (last) return last;
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+  throw new Error(`Timed out after ${timeoutMs} ms waiting for ${description}`);
+}
+
+async function timelineItems(ctx) {
+  const page = await ctx.host().client.fetchAgentTimeline(state.agentId, { limit: 200 });
+  const rows = page?.rows ?? page?.entries ?? page?.items ?? [];
+  return rows.map((row) => row.item ?? row);
+}
+
+function voiceRows(items, type) {
+  return items.filter((item) => item.type === type && item.voiceMirrorKind);
+}
+
+async function say(ctx, clip) {
+  const { rate, pcm } = readWavPcm16(path.join(CLIPS_DIR, clip));
+  const seconds = await ctx.page.evaluate(
+    ({ base64, sampleRate }) => window.__liveVoiceTest.say(base64, sampleRate),
+    { base64: pcm.toString("base64"), sampleRate: rate },
+  );
+  // Let the clip play out, plus a beat of silence for Gemini's end-of-speech detection.
+  await new Promise((resolve) => setTimeout(resolve, Math.ceil(seconds * 1000) + 1500));
+  return seconds;
+}
+
+/** Synthetic mic + playback recorder, installed before the app loads. */
+function installSyntheticMic() {
+  const recorder = { ctx: null, dest: null, nextAt: 0, inputs: [], outputs: [] };
+  const ensure = () => {
+    if (!recorder.ctx) {
+      recorder.ctx = new AudioContext({ sampleRate: 48000 });
+      recorder.dest = recorder.ctx.createMediaStreamDestination();
+    }
+    return recorder.ctx;
+  };
+  const toInt16 = (floats) => {
+    const out = new Int16Array(floats.length);
+    for (let i = 0; i < floats.length; i += 1) {
+      out[i] = Math.max(-1, Math.min(1, floats[i])) * 0x7fff;
+    }
+    return out;
+  };
+  const mediaDevices = navigator.mediaDevices;
+  const originalGetUserMedia = mediaDevices.getUserMedia.bind(mediaDevices);
+  mediaDevices.getUserMedia = async (constraints) => {
+    if (constraints && constraints.audio) {
+      const ctx = ensure();
+      await ctx.resume().catch(() => undefined);
+      return recorder.dest.stream;
+    }
+    return originalGetUserMedia(constraints);
+  };
+  const originalStart = AudioBufferSourceNode.prototype.start;
+  AudioBufferSourceNode.prototype.start = function start(when = 0, ...rest) {
+    try {
+      const buffer = this.buffer;
+      if (buffer && this.context !== recorder.ctx && buffer.sampleRate === 24000) {
+        const ctx = this.context;
+        const at = Math.max(when || 0, ctx.currentTime);
+        recorder.outputs.push({
+          wall: Date.now() + (at - ctx.currentTime) * 1000,
+          rate: buffer.sampleRate,
+          pcm: toInt16(buffer.getChannelData(0)),
+        });
+      }
+    } catch {
+      // Recording is best effort; playback must never break.
+    }
+    return originalStart.call(this, when, ...rest);
+  };
+  const encode = (int16) => {
+    const bytes = new Uint8Array(int16.buffer, int16.byteOffset, int16.byteLength);
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    }
+    return btoa(binary);
+  };
+  window.__liveVoiceTest = {
+    async say(base64, sampleRate) {
+      const ctx = ensure();
+      await ctx.resume().catch(() => undefined);
+      const binary = atob(base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+      const pcm = new Int16Array(bytes.buffer, 0, Math.floor(bytes.length / 2));
+      const buffer = ctx.createBuffer(1, pcm.length, sampleRate);
+      const channel = buffer.getChannelData(0);
+      for (let i = 0; i < pcm.length; i += 1) channel[i] = pcm[i] / 0x8000;
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(recorder.dest);
+      const at = Math.max(ctx.currentTime + 0.05, recorder.nextAt);
+      originalStart.call(source, at);
+      recorder.nextAt = at + buffer.duration;
+      recorder.inputs.push({
+        wall: Date.now() + (at - ctx.currentTime) * 1000,
+        rate: sampleRate,
+        pcm,
+      });
+      return buffer.duration;
+    },
+    dump() {
+      const pack = (list) =>
+        list.map((clip) => ({ wall: clip.wall, rate: clip.rate, pcm: encode(clip.pcm) }));
+      return { inputs: pack(recorder.inputs), outputs: pack(recorder.outputs) };
+    },
+    playedSeconds() {
+      return recorder.outputs.reduce((sum, clip) => sum + clip.pcm.length / clip.rate, 0);
+    },
+  };
+}
+
+/** Mix the recorded clips onto one 24 kHz track aligned with the video's first frame. */
+function writeConversationWav(file, dump, t0, endWall) {
+  const rate = 24000;
+  const total = Math.max(1, Math.ceil(((endWall - t0) / 1000) * rate));
+  const mix = new Float32Array(total);
+  for (const clip of [...dump.inputs, ...dump.outputs]) {
+    const pcm = Buffer.from(clip.pcm, "base64");
+    const samples = pcm.length / 2;
+    const offset = Math.round(((clip.wall - t0) / 1000) * rate);
+    const step = clip.rate / rate;
+    const outLength = Math.floor(samples / step);
+    for (let i = 0; i < outLength; i += 1) {
+      const target = offset + i;
+      if (target < 0 || target >= total) continue;
+      mix[target] += pcm.readInt16LE(Math.min(samples - 1, Math.floor(i * step)) * 2) / 0x8000;
+    }
+  }
+  const data = Buffer.alloc(total * 2);
+  for (let i = 0; i < total; i += 1) {
+    data.writeInt16LE(Math.round(Math.max(-1, Math.min(1, mix[i])) * 0x7fff), i * 2);
+  }
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(36 + data.length, 4);
+  header.write("WAVE", 8);
+  header.write("fmt ", 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(rate, 24);
+  header.writeUInt32LE(rate * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(data.length, 40);
+  fs.writeFileSync(file, Buffer.concat([header, data]));
+}
+
+export const steps = [
+  {
+    id: "setup",
+    label: "Gemini key in central config; an omp agent learns a codename",
+    narrate:
+      "A real omp agent is told the project codename. Live voice gets its key from the vault.",
+    async run(ctx) {
+      for (const clip of ["q1.wav", "q2.wav", "q3.wav"]) {
+        ctx.expect(
+          fs.existsSync(path.join(CLIPS_DIR, clip)),
+          `clip ${clip} exists in ${CLIPS_DIR}`,
+        );
+      }
+      state.videoT0 = await ctx.page.evaluate(() => performance.timeOrigin);
+      await ctx.page.addInitScript(installSyntheticMic);
+
+      const client = ctx.host().client;
+      const patched = await client.missionControlConfigPatch({
+        routingSecrets: { geminiApiKey: GEMINI_KEY_REF },
+      });
+      ctx.expect(
+        (patched.config?.routingSecretsSet ?? []).includes("geminiApiKey"),
+        "central config reports routingSecretsSet geminiApiKey",
+      );
+
+      const dir = path.join(ctx.host().home, "projects", `live-voice-${Date.now()}`);
+      await fsp.mkdir(dir, { recursive: true });
+      state.workspaceId = (
+        await client.createWorkspace({ source: { kind: "directory", path: dir } })
+      ).workspace?.id;
+      ctx.expect(Boolean(state.workspaceId), "workspace created");
+      const model = (ctx.stack.commanderModel ?? "").replace(/^omp\//, "");
+      ctx.expect(Boolean(model), "stack resolved an omp model");
+      const agent = await client.createAgent({
+        provider: "omp",
+        model,
+        cwd: dir,
+        workspaceId: state.workspaceId,
+        title: "Live voice check",
+      });
+      state.agentId = agent.id;
+      await client.sendAgentMessage(
+        state.agentId,
+        "For this test, remember: our project codename is BLUE HERON and the launch date is March 14. " +
+          "Do not use any tools. Reply with one short sentence confirming.",
+      );
+      const finished = await client.waitForFinish(state.agentId, 240_000);
+      ctx.expect(finished.status === "idle", `context turn ended idle (got ${finished.status})`);
+      return `agent ${state.agentId} (${model}): ${JSON.stringify(finished.lastMessage ?? "")}`;
+    },
+  },
+  {
+    id: "start-voice",
+    label: "The composer mic starts Gemini Live voice mode",
+    narrate: "Clicking the composer microphone starts a live voice session on this agent.",
+    async run(ctx) {
+      const page = ctx.page;
+      const host = ctx.host();
+      const url = `${host.httpUrl}/h/${encodeURIComponent(host.serverId)}/workspace/${encodeURIComponent(state.workspaceId)}?open=agent:${encodeURIComponent(state.agentId)}`;
+      await page.goto(url, { waitUntil: "domcontentloaded", timeout: UI_TIMEOUT_MS });
+      await page
+        .getByText(/blue heron/i)
+        .first()
+        .waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
+      const mic = page.getByRole("button", { name: "Talk with Gemini Live" }).first();
+      await mic.waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
+      await ctx.shot("before");
+      await mic.click();
+      await page
+        .getByText(/Gemini Live/)
+        .first()
+        .waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
+      await page
+        .getByText(/Listening/)
+        .first()
+        .waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
+      await ctx.shot("voice-listening");
+      return "voice mode on; overlay shows Gemini Live · Listening";
+    },
+  },
+  {
+    id: "context-answer",
+    label: "The voice model answers from the agent's transcript",
+    narrate:
+      "Asked by voice for the codename, Gemini Live answers Blue Heron from the agent's chat.",
+    async run(ctx) {
+      await say(ctx, "q1.wav");
+      const answered = await pollUntil(
+        async () => {
+          const items = await timelineItems(ctx);
+          const user = voiceRows(items, "user_message").find((item) =>
+            /code ?name/i.test(item.text),
+          );
+          const reply = voiceRows(items, "assistant_message").find((item) =>
+            /heron/i.test(item.text),
+          );
+          return user && reply ? { user, reply } : null;
+        },
+        { timeoutMs: 60_000, description: "voice rows: codename question and a Blue Heron answer" },
+      );
+      await ctx.page
+        .getByText(/heron/i)
+        .last()
+        .waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
+      await ctx.shot("context-answer");
+      return `heard: ${JSON.stringify(answered.user.text)} | spoke: ${JSON.stringify(answered.reply.text)}`;
+    },
+  },
+  {
+    id: "ask-the-agent",
+    label: '"Ask the bigger model" reaches the real agent and the reply is spoken back',
+    narrate:
+      "Asked to think deeply, the voice model hands the question to the agent, then speaks its answer.",
+    async run(ctx) {
+      const before = await ctx.page.evaluate(() => window.__liveVoiceTest.playedSeconds());
+      await say(ctx, "q2.wav");
+      const result = await pollUntil(
+        async () => {
+          const items = await timelineItems(ctx);
+          const askedIndex = items.findIndex(
+            (item) =>
+              item.type === "user_message" &&
+              !item.voiceMirrorKind &&
+              item.text.startsWith("Asked by voice:"),
+          );
+          if (askedIndex === -1) return null;
+          const later = items.slice(askedIndex + 1);
+          const agentReply = later.find(
+            (item) =>
+              item.type === "assistant_message" && !item.voiceMirrorKind && /391/.test(item.text),
+          );
+          const spoken = voiceRows(later, "assistant_message").find((item) =>
+            /391|three hundred (and )?ninety[- ]one/i.test(item.text),
+          );
+          return agentReply && spoken ? { asked: items[askedIndex], agentReply, spoken } : null;
+        },
+        {
+          timeoutMs: 240_000,
+          intervalMs: 1000,
+          description: "voice question to the agent, agent reply 391, spoken summary",
+        },
+      );
+      const after = await ctx.page.evaluate(() => window.__liveVoiceTest.playedSeconds());
+      ctx.expect(after > before, "the app played the voice model's audio after the question");
+      await ctx.shot("agent-reply-spoken");
+      return `asked: ${JSON.stringify(result.asked.text)} | agent: ${JSON.stringify(result.agentReply.text.slice(0, 200))} | spoke: ${JSON.stringify(result.spoken.text)}`;
+    },
+  },
+  {
+    id: "stop-voice",
+    label: "A last voice-only fact, then voice mode stops",
+    narrate: "One more thing is said by voice only, then the session ends.",
+    async run(ctx) {
+      await say(ctx, "q3.wav");
+      await pollUntil(
+        async () => {
+          const items = await timelineItems(ctx);
+          return (
+            voiceRows(items, "user_message").find((item) => /thursday/i.test(item.text)) ?? null
+          );
+        },
+        { timeoutMs: 60_000, description: "voice row mentioning Thursday" },
+      );
+      // Give the voice model a moment to acknowledge before stopping.
+      await new Promise((resolve) => setTimeout(resolve, 6000));
+      const page = ctx.page;
+      await page.getByRole("button", { name: "End voice conversation" }).click();
+      await page
+        .getByRole("button", { name: "Talk with Gemini Live" })
+        .first()
+        .waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
+      return "voice mode stopped";
+    },
+  },
+  {
+    id: "agent-knows",
+    label: "The agent's next typed turn knows what was said by voice",
+    narrate:
+      "Back in the composer, the agent knows the demo day and the release notes language from the voice chat.",
+    async run(ctx) {
+      const page = ctx.page;
+      const client = ctx.host().client;
+      const input = page.getByRole("textbox").last();
+      await input.click();
+      await input.fill(
+        "Without using any tools: when is the demo, and in what language do I want the release notes? Answer in one short sentence.",
+      );
+      await page.keyboard.press("Enter");
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      const finished = await client.waitForFinish(state.agentId, 240_000);
+      const reply = finished.lastMessage ?? "";
+      ctx.expect(
+        /thursday/i.test(reply),
+        `agent reply names Thursday (got ${JSON.stringify(reply)})`,
+      );
+      ctx.expect(/french/i.test(reply), `agent reply names French (got ${JSON.stringify(reply)})`);
+      await page
+        .getByText(/french/i)
+        .last()
+        .waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
+      await ctx.shot("after");
+
+      const dump = await page.evaluate(() => window.__liveVoiceTest.dump());
+      const wav = path.join(ctx.artifactsDir, "live-voice-conversation.wav");
+      writeConversationWav(wav, dump, state.videoT0, Date.now());
+      return `agent: ${JSON.stringify(reply)} | conversation audio: ${wav} (${dump.inputs.length} clips in, ${dump.outputs.length} chunks out)`;
+    },
+  },
+];

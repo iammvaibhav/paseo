@@ -9,6 +9,7 @@ import {
 } from "@/utils/thinking-tone.native-pcm";
 
 const PCM_MIME_TYPE = "audio/pcm;rate=16000;bits=16";
+const LIVE_STREAM_MIME_TYPE = "audio/pcm;rate=24000;bits=16";
 const KEEP_AWAKE_TAG = "paseo:voice";
 const THINKING_TONE_REPEAT_GAP_MS = 350;
 /**
@@ -38,6 +39,13 @@ export type VoiceRuntimePhase =
   | "stopping";
 
 export type VoiceSendBehavior = "interrupt" | "queue";
+/** Live voice (Gemini Live) session state; null when the session is not a live one. */
+export type VoiceLiveStatus = "ready" | "asking_agent" | "reconnecting";
+export interface VoiceLiveStatusPayload {
+  agentId: string;
+  state: VoiceLiveStatus | "error";
+  message?: string | null;
+}
 export interface VoiceRuntimeSnapshot {
   phase: VoiceRuntimePhase;
   isVoiceMode: boolean;
@@ -46,6 +54,7 @@ export interface VoiceRuntimeSnapshot {
   sendBehavior: VoiceSendBehavior;
   activeServerId: string | null;
   activeAgentId: string | null;
+  liveStatus: VoiceLiveStatus | null;
 }
 
 export interface VoiceRuntimeTelemetrySnapshot {
@@ -72,6 +81,8 @@ export interface VoiceRuntimeDeps {
   getServerInfo(serverId: string): DaemonServerInfo | null;
   activateKeepAwake(tag: string): Promise<void>;
   deactivateKeepAwake(tag: string): Promise<void>;
+  /** Tell the user a live voice session ended with an error. */
+  reportLiveVoiceError(message: string): void;
 }
 
 interface RuntimeSessionState {
@@ -94,6 +105,9 @@ interface RuntimeState {
   segmentDurationTimer: ReturnType<typeof setInterval> | null;
   lastDisplayVolumePublishMs: number;
   serverSpeechStartedAt: number | null;
+  /** True from the first streamed chunk until the streamed audio has drained or been cut. */
+  streamPlaying: boolean;
+  streamDrainTimer: ReturnType<typeof setTimeout> | null;
 }
 
 type AudioOutputPayload = Extract<SessionOutboundMessage, { type: "audio_output" }>["payload"];
@@ -136,6 +150,7 @@ const INITIAL_SNAPSHOT: VoiceRuntimeSnapshot = {
   sendBehavior: "interrupt",
   activeServerId: null,
   activeAgentId: null,
+  liveStatus: null,
 };
 
 const INITIAL_TELEMETRY: VoiceRuntimeTelemetrySnapshot = {
@@ -154,7 +169,8 @@ function snapshotsEqual(left: VoiceRuntimeSnapshot, right: VoiceRuntimeSnapshot)
     left.isMuted === right.isMuted &&
     left.sendBehavior === right.sendBehavior &&
     left.activeServerId === right.activeServerId &&
-    left.activeAgentId === right.activeAgentId
+    left.activeAgentId === right.activeAgentId &&
+    left.liveStatus === right.liveStatus
   );
 }
 
@@ -179,6 +195,7 @@ export interface VoiceRuntime {
   handleCapturePcm(chunk: Uint8Array): void;
   handleCaptureVolume(level: number): void;
   handleAudioOutput(serverId: string, payload: AudioOutputPayload): void;
+  handleLiveStatus(serverId: string, payload: VoiceLiveStatusPayload): void;
   startVoice(
     serverId: string,
     agentId: string,
@@ -212,6 +229,8 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     segmentDurationTimer: null,
     lastDisplayVolumePublishMs: 0,
     serverSpeechStartedAt: null,
+    streamPlaying: false,
+    streamDrainTimer: null,
   };
   const playback: RuntimePlaybackState = {
     groups: new Map(),
@@ -301,7 +320,22 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     };
   }
 
+  function clearStreamDrainTimer(): void {
+    if (state.streamDrainTimer) {
+      clearTimeout(state.streamDrainTimer);
+      state.streamDrainTimer = null;
+    }
+  }
+
+  /** Cut streamed (live) audio now and forget that it was playing. */
+  function stopStreamedAudio(): void {
+    clearStreamDrainTimer();
+    state.streamPlaying = false;
+    deps.engine.stopStream();
+  }
+
   function resetPlaybackState(): void {
+    stopStreamedAudio();
     playback.generation += 1;
     playback.groups.clear();
     playback.orderedGroupIds = [];
@@ -444,6 +478,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
 
   function canPlayCue(): boolean {
     return (
+      state.snapshot.liveStatus === null &&
       state.snapshot.isVoiceMode &&
       state.snapshot.phase === "waiting" &&
       !state.telemetry.isSpeaking
@@ -592,6 +627,32 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     }
   }
 
+  function playStreamedChunk(serverId: string, payload: AudioOutputPayload): void {
+    if (!api.shouldPlayVoiceAudio(serverId)) {
+      return;
+    }
+    let drainMs: number;
+    try {
+      drainMs = deps.engine.streamPcm(decodeAudioChunk(payload.audio), LIVE_STREAM_MIME_TYPE);
+    } catch (error) {
+      console.error(`[VoiceRuntime#${instanceId}] Failed to stream audio:`, error);
+      return;
+    }
+    if (!state.streamPlaying) {
+      state.streamPlaying = true;
+      api.onAssistantAudioStarted(serverId);
+    }
+    clearStreamDrainTimer();
+    state.streamDrainTimer = setTimeout(
+      () => {
+        state.streamDrainTimer = null;
+        state.streamPlaying = false;
+        api.onAssistantAudioFinished(serverId);
+      },
+      Math.max(0, drainMs),
+    );
+  }
+
   const api: VoiceRuntime = {
     subscribe(listener) {
       listeners.add(listener);
@@ -683,6 +744,11 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
         return;
       }
 
+      if (payload.stream === true) {
+        playStreamedChunk(serverId, payload);
+        return;
+      }
+
       const groupId = payload.groupId ?? payload.id;
       const chunkIndex = payload.chunkIndex ?? 0;
       const decoded = decodeAudioChunk(payload.audio);
@@ -718,6 +784,29 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       void processPlaybackQueue(serverId);
     },
 
+    handleLiveStatus(serverId, payload) {
+      if (
+        serverId !== state.snapshot.activeServerId ||
+        payload.agentId !== state.snapshot.activeAgentId ||
+        state.snapshot.phase === "disabled" ||
+        state.snapshot.phase === "stopping"
+      ) {
+        return;
+      }
+      if (payload.state === "error") {
+        // The daemon already ended the session; only the local side is left to tear down.
+        state.generation += 1;
+        const message = payload.message?.trim();
+        void performLocalStop().finally(() => {
+          if (message) {
+            deps.reportLiveVoiceError(message);
+          }
+        });
+        return;
+      }
+      patchSnapshot({ liveStatus: payload.state });
+    },
+
     async startVoice(serverId, agentId, options) {
       const session = sessions.get(serverId);
       if (!session) {
@@ -728,10 +817,15 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       }
 
       const serverInfo = deps.getServerInfo(serverId);
-      const unavailableMessage = resolveVoiceUnavailableMessage({
-        serverInfo,
-        mode: "voice",
-      });
+      const live = serverInfo?.features?.liveVoice === true;
+      // A live host runs voice on Gemini Live, not the speech-to-text/text-to-speech providers
+      // the readiness check describes.
+      const unavailableMessage = live
+        ? null
+        : resolveVoiceUnavailableMessage({
+            serverInfo,
+            mode: "voice",
+          });
       if (unavailableMessage) {
         throw new Error(unavailableMessage);
       }
@@ -750,6 +844,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
         sendBehavior,
         activeServerId: serverId,
         activeAgentId: agentId,
+        liveStatus: live ? "ready" : null,
       }));
 
       try {
@@ -943,7 +1038,15 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
 
       state.serverSpeechDetected = isSpeaking;
       state.serverSpeechStartedAt = isSpeaking ? (state.serverSpeechStartedAt ?? Date.now()) : null;
-      if (isSpeaking && state.snapshot.sendBehavior !== "queue") {
+      if (isSpeaking && state.snapshot.liveStatus !== null) {
+        // Barge-in on the voice model: silence it at once and go back to listening.
+        const wasPlaying = state.snapshot.phase === "playing";
+        resetPlaybackState();
+        getActiveSession()?.adapter.setAssistantAudioPlaying(false);
+        if (wasPlaying) {
+          patchSnapshot((prev) => ({ ...prev, phase: "listening" }));
+        }
+      } else if (isSpeaking && state.snapshot.sendBehavior !== "queue") {
         const shouldInterruptPlayback =
           state.snapshot.phase === "playing" || playback.groups.size > 0;
         resetPlaybackState();
@@ -963,7 +1066,9 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     },
 
     onTurnEvent(serverId, agentId, eventType) {
+      // A live session's phase follows the voice model; the agent's turns do not drive it.
       if (
+        state.snapshot.liveStatus !== null ||
         !state.snapshot.isVoiceMode ||
         state.snapshot.activeServerId !== serverId ||
         state.snapshot.activeAgentId !== agentId

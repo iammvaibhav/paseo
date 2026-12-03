@@ -20,6 +20,7 @@ import {
   type TimelineScope,
 } from "./index.js";
 import { UnknownTimelineError } from "./internal/backend.js";
+import { createVoiceMirrorItem } from "../voice-mirror.js";
 
 const root = (agentId: string): TimelineScope => ({ agentId });
 
@@ -210,6 +211,34 @@ describe.each(
       { item: { type: "assistant_message", text: "Bye" } },
     ]);
     expect(await timeline.lastAssistantMessage(root("a"))).toBe("Bye");
+  });
+
+  it("never reads a live voice reply as the agent's last message", async () => {
+    const timeline = createTimeline();
+    const scope = root("a");
+    await timeline.create(scope);
+    const voiceOnly = createVoiceMirrorItem("assistant", "I only talk.");
+    await timeline.append(scope, [{ item: voiceOnly }]);
+    expect(await timeline.lastAssistantMessage(scope)).toBeNull();
+
+    await timeline.append(scope, [
+      {
+        turnId: "t",
+        item: { type: "assistant_message", text: "Agent part one, ", messageId: "m1" },
+      },
+      { item: createVoiceMirrorItem("user", "what did it say?") },
+      { item: createVoiceMirrorItem("assistant", "Let me check.") },
+      { turnId: "t", item: { type: "assistant_message", text: "part two.", messageId: "m1" } },
+      { item: createVoiceMirrorItem("assistant", "It said part one, part two.") },
+    ]);
+
+    expect(await timeline.lastAssistantMessage(scope)).toBe("Agent part one, part two.");
+    await timeline.append(scope, [
+      { item: { type: "user_message", text: "A real prompt" } },
+      { item: { type: "assistant_message", text: "Agent answer" } },
+      { item: createVoiceMirrorItem("assistant", "Spoken summary") },
+    ]);
+    expect(await timeline.lastAssistantMessage(scope)).toBe("Agent answer");
   });
 
   it.each([
@@ -1348,6 +1377,49 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
     for (const entry of entries) await timeline.ingest(scope, entry);
     return { backend, timeline };
   }
+
+  it("keeps live voice rows out of the prompts", async () => {
+    const { timeline } = await owned([prompt("a"), reply("A")]);
+    const voiceUser = createVoiceMirrorItem("user", "hey, how is it going?");
+    await timeline.append(scope, [
+      { item: voiceUser },
+      { item: createVoiceMirrorItem("assistant", "Going well.") },
+      prompt("b"),
+    ]);
+
+    const { rows } = await timeline.readPrompts(scope);
+
+    expect(rows.map((row) => row.item)).toEqual([
+      expect.objectContaining({ messageId: "a" }),
+      expect.objectContaining({ messageId: "b" }),
+    ]);
+    expect(await timeline.readRows(scope)).toContainEqual(
+      expect.objectContaining({ item: voiceUser }),
+    );
+  });
+
+  it("does not read trailing live voice rows as a prompt the provider missed", async () => {
+    const { timeline } = await owned([prompt("a"), reply("A")]);
+    await timeline.append(scope, [
+      { item: createVoiceMirrorItem("user", "quick thought") },
+      { item: createVoiceMirrorItem("assistant", "Noted.") },
+    ]);
+    const before = await timeline.readRows(scope);
+
+    expect(await timeline.reconcileProviderHistory(scope, [prompt("a"), reply("A")])).toEqual({
+      kind: "unchanged",
+    });
+    const result = await timeline.reconcileProviderHistory(scope, [
+      prompt("a"),
+      reply("A"),
+      prompt("b"),
+      reply("B"),
+    ]);
+
+    expect(result).toMatchObject({ kind: "appended" });
+    expect(texts((await timeline.readRows(scope)).slice(0, before.length))).toEqual(texts(before));
+    expect(texts((await timeline.readRows(scope)).slice(before.length))).toEqual(["b", "B"]);
+  });
 
   it("imports history into a scope that has none, once", async () => {
     const timeline = new AgentTimeline(new DeferredTimelineBackend(create()));

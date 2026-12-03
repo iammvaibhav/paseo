@@ -178,6 +178,8 @@ export const ru: TranslationResources = {
       muteVoice: "Отключить голос",
       dictation: "Диктовка",
       interruptBeforeVoice: "Остановите агента перед запуском голосового режима",
+      liveTalk: "Говорить с Gemini Live",
+      liveStop: "Остановить голос",
     },
     queue: {
       title: "Сообщения в очереди",
@@ -531,6 +533,10 @@ export const ru: TranslationResources = {
     },
     speak: {
       header: "Сказал",
+    },
+    voice: {
+      marker: "Голос",
+      assistantLabel: "Gemini Live",
     },
     activity: {
       details: "Подробности",
@@ -2482,7 +2488,15 @@ export const ru: TranslationResources = {
     },
   },
   realtimeVoice: {
+    live: {
+      title: "Gemini Live",
+      listening: "Слушает",
+      speaking: "Говорит",
+      askingAgent: "Спрашивает агента…",
+      reconnecting: "Переподключение…",
+    },
     actions: {
+      stopLive: "Завершить голосовой разговор",
       mute: "Отключить микрофон в голосовом режиме реального времени",
       unmute: "Включить микрофон в голосовом режиме реального времени",
       stop: "Остановить голосовой режим реального времени и прервать текущий ответ",
@@ -3078,6 +3092,8 @@ export const ru: TranslationResources = {
       nameModelKeyHint: "Ключ для модели именования.",
       metadataModelKey: "Ключ API модели метаданных",
       metadataModelKeyHint: "Ключ для модели метаданных.",
+      geminiKey: "Ключ API Gemini",
+      geminiKeyHint: "Ключ для живого голоса (Gemini Live). Подойдёт ссылка на хранилище aside://.",
       keySaved: "Сохранено.",
       keyMissing: "Не установлено.",
     },

@@ -1,5 +1,6 @@
 import type { AgentTimelineItem } from "./agent-sdk-types.js";
 import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
+import { isVoiceMirrorItem } from "./voice-mirror.js";
 
 type MessageRow = Pick<AgentTimelineRow, "item" | "turnId">;
 type AssistantMessage = Extract<AgentTimelineItem, { type: "assistant_message" }>;
@@ -9,6 +10,8 @@ export function continuesAssistantMessage(previous: MessageRow, next: MessageRow
   return (
     previous.item.type === "assistant_message" &&
     next.item.type === "assistant_message" &&
+    // A live voice reply never merges with the agent's own chunks, nor the reverse.
+    isVoiceMirrorItem(previous.item) === isVoiceMirrorItem(next.item) &&
     previous.turnId === next.turnId &&
     (next.item.messageId === undefined || next.item.messageId === previous.item.messageId)
   );
@@ -21,7 +24,10 @@ export function lastAssistantMessageText(rows: readonly MessageRow[]): string | 
   return readLastAssistantMessage(newestFirst());
 }
 
-/** The row order lets durable backends load text only for chunks in the selected reply. */
+/**
+ * The row order lets durable backends load text only for chunks in the selected reply. Live voice
+ * rows are not the agent's words: they are skipped, and do not interrupt a reply.
+ */
 export function readLastAssistantMessage<Row extends MessageRow>(
   newestFirst: Iterable<Row>,
   readText: (row: Row, item: AssistantMessage) => string = (_row, item) => item.text,
@@ -31,6 +37,7 @@ export function readLastAssistantMessage<Row extends MessageRow>(
 
   for (const row of newestFirst) {
     const { item, turnId } = row;
+    if (isVoiceMirrorItem(item)) continue;
     if (next && !continuesAssistantMessage(row, next)) {
       // A notice can interrupt a stream. Only a matching message ID can join chunks across it.
       if (

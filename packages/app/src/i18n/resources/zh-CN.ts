@@ -177,6 +177,8 @@ export const zhCN: TranslationResources = {
       muteVoice: "静音",
       dictation: "听写",
       interruptBeforeVoice: "启动语音模式前请先中断 Agent",
+      liveTalk: "与 Gemini Live 对话",
+      liveStop: "停止语音",
     },
     queue: {
       title: "排队消息",
@@ -526,6 +528,10 @@ export const zhCN: TranslationResources = {
     },
     speak: {
       header: "已朗读",
+    },
+    voice: {
+      marker: "语音",
+      assistantLabel: "Gemini Live",
     },
     activity: {
       details: "详情",
@@ -2412,7 +2418,15 @@ export const zhCN: TranslationResources = {
     },
   },
   realtimeVoice: {
+    live: {
+      title: "Gemini Live",
+      listening: "正在聆听",
+      speaking: "正在说话",
+      askingAgent: "正在询问 Agent…",
+      reconnecting: "正在重新连接…",
+    },
     actions: {
+      stopLive: "结束语音对话",
       mute: "静音 realtime voice",
       unmute: "取消静音 realtime voice",
       stop: "停止 realtime voice 并中断 turn",
@@ -2998,6 +3012,8 @@ export const zhCN: TranslationResources = {
       nameModelKeyHint: "命名模型的密钥。",
       metadataModelKey: "元数据模型 API 密钥",
       metadataModelKeyHint: "元数据模型的密钥。",
+      geminiKey: "Gemini API 密钥",
+      geminiKeyHint: "实时语音（Gemini Live）的密钥。可使用 aside:// 保险库引用。",
       keySaved: "已保存。",
       keyMissing: "未设置。",
     },

@@ -48,6 +48,8 @@ interface StopRealtimeVoiceContext {
   voice: { stopVoice: () => Promise<unknown> } | null | undefined;
   isRealtimeVoiceForCurrentAgent: boolean;
   isAgentRunning: boolean;
+  /** The session runs on Gemini Live: the agent's turn is its own, not the voice turn. */
+  isLiveVoice?: boolean;
   client: { cancelAgent: (agentId: string) => Promise<unknown> } | null;
   voiceAgentId: string | undefined;
 }
@@ -267,10 +269,57 @@ export function runMessageInputKeyboardAction(
   return false;
 }
 
+export type MicPressAction =
+  | "toggleMute"
+  | "stopLiveVoice"
+  | "startLiveVoice"
+  | "cancelDictation"
+  | "startDictation";
+
+/**
+ * What the toolbar mic button does. On a Gemini Live host it is the live voice toggle;
+ * otherwise it dictates, and mutes the classic voice mode while that runs.
+ */
+export function resolveMicPressAction(input: {
+  isLiveVoice: boolean;
+  isRealtimeVoiceForCurrentAgent: boolean;
+  isDictating: boolean;
+}): MicPressAction {
+  if (input.isRealtimeVoiceForCurrentAgent) {
+    return input.isLiveVoice ? "stopLiveVoice" : "toggleMute";
+  }
+  if (input.isDictating) return "cancelDictation";
+  return input.isLiveVoice ? "startLiveVoice" : "startDictation";
+}
+
+/** How the toolbar mic button looks and whether it can be pressed. */
+export function resolveVoiceButtonState(input: {
+  isLiveVoice: boolean;
+  isConnected: boolean;
+  disabled: boolean;
+  isDictationStartEnabled: boolean;
+  isDictating: boolean;
+  isRealtimeVoiceForCurrentAgent: boolean;
+  isMuted: boolean;
+}): { isEnabled: boolean; isActive: boolean; showsMuted: boolean } {
+  const liveOn = input.isLiveVoice && input.isRealtimeVoiceForCurrentAgent;
+  return {
+    // Live voice needs only a connected host, not dictation readiness.
+    isEnabled: input.isLiveVoice
+      ? input.isConnected && !input.disabled
+      : input.isDictationStartEnabled,
+    // Dictating, or talking live: the mic button is a stop disc.
+    isActive: input.isDictating || liveOn,
+    showsMuted: !input.isLiveVoice && input.isRealtimeVoiceForCurrentAgent && input.isMuted,
+  };
+}
+
 export async function stopRealtimeVoice(ctx: StopRealtimeVoiceContext): Promise<void> {
   if (!ctx.voice || !ctx.isRealtimeVoiceForCurrentAgent) return;
 
-  if (ctx.isAgentRunning) {
+  // Stopping a live conversation never cancels the agent: its running turn may be the
+  // question the voice model escalated to it.
+  if (ctx.isAgentRunning && !ctx.isLiveVoice) {
     if (!ctx.client || !ctx.voiceAgentId) {
       throw new Error("Cannot stop the running voice agent while the host is unavailable");
     }

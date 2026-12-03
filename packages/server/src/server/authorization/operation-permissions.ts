@@ -675,6 +675,7 @@ const OUTBOUND_PERMISSION = {
   update_agent_response: "workspace.write",
   validate_branch_response: "workspace.read",
   voice_input_state: "workspace.write",
+  "voice.live.status": "workspace.write",
   wait_for_finish_response: "workspace.read",
   "workspace.clear_attention.response": "workspace.write",
   "workspace.mark_unread.response": "workspace.write",

@@ -268,6 +268,7 @@ import {
   setProjectCustomIcon,
 } from "../utils/project-custom-icon.js";
 import { VoiceSessions } from "./session/voice/index.js";
+import { createLiveVoiceHostDeps, type LiveVoiceConfig } from "./session/voice/live/index.js";
 import { CheckoutSession } from "./session/checkout/checkout-session.js";
 import {
   createWorkspaceGitObserverService,
@@ -772,6 +773,8 @@ export interface SessionOptions {
   voice?: {
     turnDetection?: Resolvable<TurnDetectionProvider | null>;
   };
+  /** Current live voice (Gemini Live) settings; read at each voice-mode start. Absent = no live voice. */
+  getLiveVoiceConfig?: () => LiveVoiceConfig;
   voiceBridge?: {
     registerVoiceSpeakHandler?: (agentId: string, handler: VoiceSpeakHandler) => void;
     unregisterVoiceSpeakHandler?: (agentId: string) => void;
@@ -1304,6 +1307,7 @@ export class Session {
       getDaemonTcpHost,
       resolveScriptHealth,
       voice,
+      getLiveVoiceConfig,
       voiceBridge,
       dictation,
       serverId,
@@ -1848,6 +1852,15 @@ export class Session {
       },
       this.delivery,
       () => this.refreshObservationProducers(),
+      getLiveVoiceConfig
+        ? createLiveVoiceHostDeps({
+            agentManager: this.agentManager,
+            agentStorage: this.agentStorage,
+            agentMessages: this.agentMessages,
+            logger: this.sessionLogger,
+            getConfig: getLiveVoiceConfig,
+          })
+        : undefined,
     );
 
     this.sessionLogger.trace({}, "agent.session.lifecycle.created");

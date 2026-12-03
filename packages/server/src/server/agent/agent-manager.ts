@@ -9,8 +9,14 @@ import type { RuntimeCleanupCandidate } from "./idle-runtime-cleanup/index.js";
 import { AgentNotFoundError, ensureAgentLoaded } from "./agent-loading.js";
 import { AgentTurnBusyError, AgentTurnChangedError } from "./agent-prompt.js";
 import { isUploadedFileCopy } from "./prompt-attachments.js";
-import { TimelineProjection } from "./timeline-projection.js";
+import { TimelineProjection, type ProjectedTimelineRow } from "./timeline-projection.js";
 import { lastAssistantMessageText } from "./assistant-message.js";
+import {
+  buildVoiceContextAttachment,
+  prependVoiceContext,
+  VOICE_CONTEXT_SCAN_PAGE_ROWS,
+} from "./voice-context.js";
+import { isVoiceMirrorItem } from "./voice-mirror.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/index.js";
 import { applyRecordPatch } from "../record-patch.js";
@@ -356,6 +362,24 @@ function mergeAgentUsage(
 
 /** How settling an open rewind ended: nothing open, retired, abandoned unchanged, or still open. */
 type RewindSettlement = "none" | "retired" | "abandoned" | "open";
+
+/** A prompt the agent's model received: a typed one, not a voice row or one the provider refused. */
+function isDeliveredPromptRow(row: { item: AgentTimelineItem; rejected?: boolean }): boolean {
+  return row.item.type === "user_message" && !isVoiceMirrorItem(row.item) && !row.rejected;
+}
+
+/**
+ * Hidden context rides a prompt that may have had no client message id. The provider echoes such
+ * a prompt with the context rendered into its text, so only a canonical row under a client
+ * message id of our own keeps the visible text the user's.
+ */
+function withProvidedClientMessageId<T extends { clientMessageId?: string }>(
+  options: T | undefined,
+  needed: boolean,
+): T | (T & { clientMessageId: string }) | undefined {
+  if (!needed || options?.clientMessageId) return options;
+  return { ...options, clientMessageId: randomUUID() } as T & { clientMessageId: string };
+}
 
 // A run can be started with a bare string, a content-block array, or a legacy
 // `{ text }` object, so both helpers narrow to the array form before walking it.
@@ -1836,6 +1860,11 @@ export class AgentManager implements DaemonPermissionHost {
     string,
     { displayText: string; providerPromptText: string }
   >();
+  /**
+   * Per agent, the timeline seq through which voice transcript rows reached the agent's model.
+   * Lost on restart; the next delivery re-derives it from the rows after the last non-voice row.
+   */
+  private readonly voiceDelivered = new Map<string, { epoch: string; seq: number }>();
   private readonly agentStreamCoalescer: AgentStreamCoalescer;
   private mcpBaseUrl: string | null;
   private readonly mcpAuthToken: string | null;
@@ -5972,6 +6001,78 @@ export class AgentManager implements DaemonPermissionHost {
     return prependHandoffAttachment(prompt, handoff.attachment);
   }
 
+  /**
+   * Adds the voice transcript rows the agent's model has not seen to a prompt, as hidden context.
+   * `carrier` is the prompt as the user sent it: slash commands and daemon messages cannot carry
+   * context. `commit` marks the rows delivered once the provider accepted the prompt.
+   */
+  private async attachVoiceContext(
+    agentId: string,
+    prompt: AgentPromptInput,
+    carrier: AgentPromptInput,
+  ): Promise<{ prompt: AgentPromptInput; attached: boolean; commit: () => void }> {
+    const none = { prompt, attached: false, commit: () => {} };
+    const carries = canCarryAgentModeBlock(carrier);
+    // Even a prompt that cannot carry fixes the watermark first: the row it adds must not read
+    // as proof that earlier voice rows were delivered.
+    if (!carries && this.voiceDelivered.has(agentId)) return none;
+    const pending = await this.readPendingVoiceRows(agentId);
+    if (!carries || !pending) return none;
+    const commit = () => {
+      const delivered = this.voiceDelivered.get(agentId);
+      if (delivered?.epoch === pending.epoch && delivered.seq >= pending.through) return;
+      this.voiceDelivered.set(agentId, { epoch: pending.epoch, seq: pending.through });
+    };
+    const attachment = buildVoiceContextAttachment(pending.rows);
+    if (!attachment) return { prompt, attached: false, commit };
+    return { prompt: prependVoiceContext(prompt, attachment), attached: true, commit };
+  }
+
+  /**
+   * Voice mirror rows after the delivery watermark. Without one (the daemon restarted), rows after
+   * the last prompt the agent's model received are pending: a prompt carries every voice row
+   * before it, while the agent's own output after a voice row proves nothing was delivered.
+   */
+  private async readPendingVoiceRows(
+    agentId: string,
+  ): Promise<{ epoch: string; through: number; rows: ProjectedTimelineRow[] } | null> {
+    const scope: TimelineScope = { agentId };
+    const head = await this.timeline.describe(scope);
+    if (!head || head.seq === 0) return null;
+    const known = this.voiceDelivered.get(agentId);
+    const watermark = known?.epoch === head.epoch ? known.seq : null;
+    if (watermark !== null && watermark >= head.seq) return null;
+
+    // Pages from the newest row back, until the watermark or a non-voice row is in hand.
+    const pages: ProjectedTimelineRow[][] = [];
+    let cursor: { epoch: string; seq: number } | undefined;
+    for (;;) {
+      const page = await this.timeline.fetch(scope, {
+        direction: cursor ? "before" : "tail",
+        ...(cursor ? { cursor } : {}),
+        limit: VOICE_CONTEXT_SCAN_PAGE_ROWS,
+      });
+      if (page.epoch !== head.epoch) return null;
+      pages.unshift(page.rows);
+      if (!page.hasOlder || page.startSeq === null) break;
+      if (watermark !== null ? page.startSeq <= watermark : page.rows.some(isDeliveredPromptRow)) {
+        break;
+      }
+      cursor = { epoch: page.epoch, seq: page.startSeq };
+    }
+
+    const rows = pages.flat();
+    const after = watermark ?? rows.findLast(isDeliveredPromptRow)?.seqEnd ?? 0;
+    if (watermark === null) this.voiceDelivered.set(agentId, { epoch: head.epoch, seq: after });
+    const voiceRows = rows.filter((row) => row.seqStart > after && isVoiceMirrorItem(row.item));
+    if (voiceRows.length === 0) return null;
+    return {
+      epoch: head.epoch,
+      through: Math.max(...voiceRows.map((row) => row.seqEnd)),
+      rows: voiceRows,
+    };
+  }
+
   private trackPendingSubmittedPrompt(
     options: AgentRunOptions | undefined,
     effectivePrompt: AgentPromptInput,
@@ -5996,26 +6097,38 @@ export class AgentManager implements DaemonPermissionHost {
     prompt: AgentPromptInput;
     options?: AgentPromptSubmissionOptions;
     promptStart?: ForegroundPromptStart;
-  }): Promise<{ turnId: string; effectivePrompt: AgentPromptInput } | null> {
+  }): Promise<{
+    turnId: string;
+    effectivePrompt: AgentPromptInput;
+    options: AgentPromptSubmissionOptions | undefined;
+  } | null> {
     const { agent, agentId, pendingRun, prompt, options, promptStart } = params;
     if (promptStart?.admit?.() === false) {
       this.runs.settleForegroundRun(agentId, pendingRun.token);
       return null;
     }
     let effectivePrompt = prompt;
+    let effectiveOptions = options;
     try {
       // A rewind still open from an earlier failure must settle before the conversation moves on.
       await this.settleOpenRewind(agent, { judge: false });
       effectivePrompt = await this.maybeAttachEmptySegmentHandoff(agent, prompt);
-      this.trackPendingSubmittedPrompt(options, effectivePrompt);
-      const result = await agent.session.startTurn(effectivePrompt, toProviderRunOptions(options));
+      const voice = await this.attachVoiceContext(agentId, effectivePrompt, prompt);
+      effectivePrompt = voice.prompt;
+      effectiveOptions = withProvidedClientMessageId(options, voice.attached);
+      this.trackPendingSubmittedPrompt(effectiveOptions, effectivePrompt);
+      const result = await agent.session.startTurn(
+        effectivePrompt,
+        toProviderRunOptions(effectiveOptions),
+      );
       if (pendingRun.settled) {
-        this.clearPendingSubmittedPrompt(options);
+        this.clearPendingSubmittedPrompt(effectiveOptions);
         throw new Error(`Agent ${agentId} run was canceled before its turn started`);
       }
-      return { turnId: result.turnId, effectivePrompt };
+      voice.commit();
+      return { turnId: result.turnId, effectivePrompt, options: effectiveOptions };
     } catch (error) {
-      this.clearPendingSubmittedPrompt(options);
+      this.clearPendingSubmittedPrompt(effectiveOptions);
       if (error instanceof AgentTurnStartCanceledError) {
         if (!pendingRun.settled) {
           if (options?.clientMessageId) {
@@ -6274,7 +6387,7 @@ export class AgentManager implements DaemonPermissionHost {
         yield canceledEvent;
         return;
       }
-      const { turnId, effectivePrompt } = startedTurn;
+      const { turnId, effectivePrompt, options: startedOptions } = startedTurn;
 
       if (isReplacement) {
         agent.pendingReplacement = false;
@@ -6319,7 +6432,7 @@ export class AgentManager implements DaemonPermissionHost {
         agent,
         pendingRun,
         prompt: effectivePrompt,
-        options: runOptions,
+        options: startedOptions,
         turnId,
       });
       for (const stagedEvent of pendingRun.stagedEvents.splice(0)) {
@@ -6540,15 +6653,18 @@ export class AgentManager implements DaemonPermissionHost {
     options: AgentPromptSteerOptions | undefined,
   ): Promise<SteerResult> {
     const moded = this.withAgentModePrefix(agent.id, prompt);
-    const admission = await agent.session.steerActiveTurn!(moded.prompt, {
-      ...toProviderSteerOptions(options),
+    const voice = await this.attachVoiceContext(agent.id, moded.prompt, prompt);
+    const steerOptions = withProvidedClientMessageId(options, voice.attached);
+    const admission = await agent.session.steerActiveTurn!(voice.prompt, {
+      ...toProviderSteerOptions(steerOptions),
       expectedTurnId,
     });
     if (admission.status === "accepted") {
+      voice.commit();
       await this.recordAcceptedSteer(
         agent,
-        moded.prompt,
-        options?.clientMessageId,
+        voice.prompt,
+        steerOptions?.clientMessageId,
         expectedTurnId,
         admission.providerMessageId,
         options?.uploadedImages,

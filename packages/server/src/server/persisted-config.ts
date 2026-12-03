@@ -235,6 +235,16 @@ const FeatureVoiceModeSchema = z
   })
   .strict();
 
+// Live voice (Gemini Live). The API key is not here: it comes from GEMINI_API_KEY or the central
+// Mission Control `routingSecrets.geminiApiKey`, so this strict per-host schema stays old-daemon safe.
+const FeatureLiveVoiceSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    model: z.string().trim().min(1).optional(),
+    voice: z.string().trim().min(1).optional(),
+  })
+  .strict();
+
 const FeatureWebUiSchema = z
   .object({
     enabled: z.boolean().optional(),
@@ -582,6 +592,7 @@ export const PersistedConfigSchema = z
       .object({
         dictation: FeatureDictationSchema.optional(),
         voiceMode: FeatureVoiceModeSchema.optional(),
+        liveVoice: FeatureLiveVoiceSchema.optional(),
         webUi: FeatureWebUiSchema.optional(),
       })
       .strict()

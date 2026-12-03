@@ -2,16 +2,21 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { Pressable, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { Mic, MicOff, Square } from "lucide-react-native";
 import { FOOTER_HEIGHT } from "@/constants/layout";
 import { useVoiceTelemetry } from "@/contexts/voice-context";
+import type { VoiceLiveStatus } from "@/voice/voice-runtime";
 import { VolumeMeter } from "./volume-meter";
 
 type VoiceSendBehavior = "interrupt" | "queue";
 
 interface RealtimeVoiceOverlayProps {
+  /** Set while the session runs on Gemini Live; null for the classic voice pipeline. */
+  liveStatus: VoiceLiveStatus | null;
+  /** The voice model is audibly talking. */
+  isAssistantSpeaking: boolean;
   isMuted: boolean;
   isSwitching: boolean;
   sendBehavior: VoiceSendBehavior;
@@ -24,6 +29,8 @@ const OVERLAY_BUTTON_SIZE = 44;
 const OVERLAY_VERTICAL_PADDING = (FOOTER_HEIGHT - OVERLAY_BUTTON_SIZE) / 2;
 
 export function RealtimeVoiceOverlay({
+  liveStatus,
+  isAssistantSpeaking,
   isMuted,
   isSwitching,
   sendBehavior,
@@ -60,8 +67,27 @@ export function RealtimeVoiceOverlay({
     [t],
   );
 
+  let liveStateLabel: string | null = null;
+  if (liveStatus === "asking_agent") liveStateLabel = t("realtimeVoice.live.askingAgent");
+  else if (liveStatus === "reconnecting") liveStateLabel = t("realtimeVoice.live.reconnecting");
+  else if (liveStatus === "ready") {
+    liveStateLabel = isAssistantSpeaking
+      ? t("realtimeVoice.live.speaking")
+      : t("realtimeVoice.live.listening");
+  }
+
   return (
     <View style={styles.container}>
+      {liveStateLabel ? (
+        <View style={styles.liveLabel} testID="realtime-voice-live-label">
+          <Text style={styles.liveTitle} numberOfLines={1}>
+            {t("realtimeVoice.live.title")}
+          </Text>
+          <Text style={styles.liveState} numberOfLines={1}>
+            {liveStateLabel}
+          </Text>
+        </View>
+      ) : null}
       <View style={styles.meterContainer}>
         <VolumeMeter
           volume={volume}
@@ -71,14 +97,16 @@ export function RealtimeVoiceOverlay({
         />
       </View>
 
-      <View style={styles.modeContainer}>
-        <SegmentedControl
-          size="sm"
-          value={sendBehavior}
-          onValueChange={onSendBehaviorChange}
-          options={sendBehaviorOptions}
-        />
-      </View>
+      {liveStatus === null ? (
+        <View style={styles.modeContainer}>
+          <SegmentedControl
+            size="sm"
+            value={sendBehavior}
+            onValueChange={onSendBehaviorChange}
+            options={sendBehaviorOptions}
+          />
+        </View>
+      ) : null}
 
       <View style={styles.actionsContainer}>
         <Pressable
@@ -101,7 +129,11 @@ export function RealtimeVoiceOverlay({
           onPress={onStop}
           disabled={isSwitching}
           accessibilityRole="button"
-          accessibilityLabel={t("realtimeVoice.actions.stop")}
+          accessibilityLabel={
+            liveStatus === null
+              ? t("realtimeVoice.actions.stop")
+              : t("realtimeVoice.actions.stopLive")
+          }
           style={stopButtonStyle}
         >
           {isSwitching ? (
@@ -128,6 +160,20 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: FOOTER_HEIGHT,
     paddingVertical: OVERLAY_VERTICAL_PADDING,
     gap: theme.spacing[2],
+  },
+  liveLabel: {
+    flexShrink: 1,
+    maxWidth: "40%",
+    justifyContent: "center",
+  },
+  liveTitle: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.normal,
+  },
+  liveState: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
   },
   meterContainer: {
     flex: 1,

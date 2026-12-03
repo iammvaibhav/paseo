@@ -20,6 +20,8 @@ function createAudioEngineMock(): AudioEngine {
     stop: vi.fn(),
     clearQueue: vi.fn(),
     isPlaying: vi.fn().mockReturnValue(false),
+    streamPcm: vi.fn().mockReturnValue(500),
+    stopStream: vi.fn(),
   };
 }
 
@@ -52,6 +54,23 @@ function createAudioPayload(args: {
   } as const;
 }
 
+function createLiveServerInfo(): DaemonServerInfo {
+  return { ...createServerInfo(), features: { liveVoice: true } };
+}
+
+function createStreamPayload(id: string, overrides?: { isLastChunk?: boolean }) {
+  return {
+    id,
+    groupId: "turn-1",
+    chunkIndex: 0,
+    isLastChunk: overrides?.isLastChunk ?? false,
+    isVoiceMode: true,
+    stream: true,
+    format: "pcm",
+    audio: Buffer.from(new Uint8Array([1, 0, 2, 0])).toString("base64"),
+  } as const;
+}
+
 function createServerInfo(): DaemonServerInfo {
   return {
     serverId: "server-1",
@@ -72,14 +91,16 @@ function createRuntime(options?: {
 }) {
   const engine = options?.engine ?? createAudioEngineMock();
   const deactivateKeepAwake = vi.fn().mockResolvedValue(undefined);
+  const reportLiveVoiceError = vi.fn();
   const runtime = createVoiceRuntime({
     engine,
     getServerInfo: options?.getServerInfo ?? (() => createServerInfo()),
     activateKeepAwake: vi.fn().mockResolvedValue(undefined),
     deactivateKeepAwake,
+    reportLiveVoiceError,
   });
 
-  return { runtime, engine, deactivateKeepAwake };
+  return { runtime, engine, deactivateKeepAwake, reportLiveVoiceError };
 }
 
 describe("voice runtime", () => {
@@ -576,5 +597,155 @@ describe("voice runtime", () => {
 
     expect(listener).not.toHaveBeenCalled();
     unsubscribe();
+  });
+});
+
+describe("live voice runtime", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function startLive() {
+    const adapter = createSessionAdapter();
+    const created = createRuntime({ getServerInfo: () => createLiveServerInfo() });
+    created.runtime.registerSession(adapter);
+    await created.runtime.startVoice("server-1", "agent-1");
+    return { adapter, ...created };
+  }
+
+  it("marks the session live and starts even when speech providers are not ready", async () => {
+    const adapter = createSessionAdapter();
+    const { runtime } = createRuntime({
+      getServerInfo: () => ({
+        ...createLiveServerInfo(),
+        capabilities: {
+          voice: {
+            dictation: { enabled: false, reason: "no stt" },
+            voice: { enabled: false, reason: "no tts" },
+          },
+        },
+      }),
+    });
+    runtime.registerSession(adapter);
+
+    await runtime.startVoice("server-1", "agent-1");
+
+    expect(runtime.getSnapshot()).toMatchObject({ isVoiceMode: true, liveStatus: "ready" });
+  });
+
+  it("plays streamed chunks gaplessly without acks and finishes when the audio drains", async () => {
+    const { runtime, engine, adapter } = await startLive();
+
+    runtime.handleAudioOutput("server-1", createStreamPayload("c0"));
+    const [streamedBytes, streamedMime] = vi.mocked(engine.streamPcm).mock.calls[0];
+    expect(Array.from(streamedBytes)).toEqual([1, 0, 2, 0]);
+    expect(streamedMime).toBe("audio/pcm;rate=24000;bits=16");
+    expect(engine.play).not.toHaveBeenCalled();
+    expect(runtime.getSnapshot().phase).toBe("playing");
+    expect(adapter.setAssistantAudioPlaying).toHaveBeenCalledWith(true);
+
+    // A later chunk pushes the drain deadline out.
+    await vi.advanceTimersByTimeAsync(400);
+    vi.mocked(engine.streamPcm).mockReturnValue(500);
+    runtime.handleAudioOutput("server-1", createStreamPayload("c1"));
+    await vi.advanceTimersByTimeAsync(400);
+    expect(runtime.getSnapshot().phase).toBe("playing");
+
+    await vi.advanceTimersByTimeAsync(101);
+    expect(runtime.getSnapshot().phase).toBe("listening");
+    expect(adapter.setAssistantAudioPlaying).toHaveBeenLastCalledWith(false);
+    expect(adapter.audioPlayed).not.toHaveBeenCalled();
+    expect(engine.streamPcm).toHaveBeenCalledTimes(2);
+  });
+
+  it("cuts streamed audio when the user barges in, and ignores the stale drain timer", async () => {
+    const { runtime, engine, adapter } = await startLive();
+    runtime.handleAudioOutput("server-1", createStreamPayload("c0"));
+    expect(runtime.getSnapshot().phase).toBe("playing");
+
+    runtime.onServerSpeechStateChanged("server-1", true);
+
+    expect(engine.stopStream).toHaveBeenCalled();
+    expect(runtime.getSnapshot().phase).toBe("listening");
+    expect(adapter.setAssistantAudioPlaying).toHaveBeenLastCalledWith(false);
+
+    vi.mocked(adapter.setAssistantAudioPlaying).mockClear();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(adapter.setAssistantAudioPlaying).not.toHaveBeenCalled();
+  });
+
+  it("barges in on a live session even when the send behavior is queue", async () => {
+    const adapter = createSessionAdapter();
+    const { runtime, engine } = createRuntime({ getServerInfo: () => createLiveServerInfo() });
+    runtime.registerSession(adapter);
+    await runtime.startVoice("server-1", "agent-1", { sendBehavior: "queue" });
+    runtime.handleAudioOutput("server-1", createStreamPayload("c0"));
+
+    runtime.onServerSpeechStateChanged("server-1", true);
+
+    expect(engine.stopStream).toHaveBeenCalled();
+  });
+
+  it("never plays the thinking cue in a live session", async () => {
+    const { runtime, engine } = await startLive();
+
+    runtime.onTranscriptionResult("server-1", "hello");
+    runtime.handleCaptureVolume(0.5);
+    await vi.advanceTimersByTimeAsync(THINKING_TONE_MIN_SILENCE_MS + 100);
+
+    expect(engine.play).not.toHaveBeenCalled();
+  });
+
+  it("keeps listening state when the agent's turns start and end during a live session", async () => {
+    const { runtime } = await startLive();
+
+    runtime.onTurnEvent("server-1", "agent-1", "turn_started");
+
+    expect(runtime.getSnapshot().phase).toBe("listening");
+  });
+
+  it("stops streamed audio when voice is stopped", async () => {
+    const { runtime, engine } = await startLive();
+    runtime.handleAudioOutput("server-1", createStreamPayload("c0"));
+
+    await runtime.stopVoice();
+
+    expect(engine.stopStream).toHaveBeenCalled();
+    expect(runtime.getSnapshot()).toMatchObject({ isVoiceMode: false, liveStatus: null });
+  });
+
+  it("tracks live status pushes for the active agent", async () => {
+    const { runtime } = await startLive();
+
+    runtime.handleLiveStatus("server-1", { agentId: "agent-1", state: "asking_agent" });
+    expect(runtime.getSnapshot().liveStatus).toBe("asking_agent");
+
+    runtime.handleLiveStatus("server-1", { agentId: "other", state: "reconnecting" });
+    expect(runtime.getSnapshot().liveStatus).toBe("asking_agent");
+
+    runtime.handleLiveStatus("server-1", { agentId: "agent-1", state: "reconnecting" });
+    expect(runtime.getSnapshot().liveStatus).toBe("reconnecting");
+  });
+
+  it("stops voice locally and reports the message when the live session errors", async () => {
+    const { runtime, engine, adapter, reportLiveVoiceError } = await startLive();
+    vi.mocked(adapter.setVoiceMode).mockClear();
+
+    runtime.handleLiveStatus("server-1", {
+      agentId: "agent-1",
+      state: "error",
+      message: "Gemini quota exceeded",
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(engine.stopCapture).toHaveBeenCalled();
+    expect(engine.stopStream).toHaveBeenCalled();
+    expect(adapter.setVoiceMode).not.toHaveBeenCalled();
+    expect(runtime.getSnapshot()).toMatchObject({ isVoiceMode: false, phase: "disabled" });
+    expect(reportLiveVoiceError).toHaveBeenCalledWith("Gemini quota exceeded");
   });
 });

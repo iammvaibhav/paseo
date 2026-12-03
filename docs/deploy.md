@@ -80,8 +80,9 @@ Secrets live in `~/.paseo/deploy.env` (`chmod 600`) on the deploy host:
 - `PASEO_PASSWORD` — daemon auth password for the local host.
 - `PASEO_HOST_PASSWORD_<HOST>` — peer passwords for remote hosts (e.g. `PASEO_HOST_PASSWORD_PROD`).
 - `VERCEL_TOKEN` — token for publishing web exports to Vercel (skips Vercel when unset).
-- `GEMINI_API_KEY` — API key for Commander Voice.
 - `GITHUB_TOKEN` — optional GitHub token to raise rate limits during `omp update`; falls back to `gh auth token`.
+
+The Gemini key for [live voice](live-voice.md) is not a deploy secret: it lives in central config (`routingSecrets.geminiApiKey`, a vault reference), which every config sync copies to each host.
 
 ## Change detection
 

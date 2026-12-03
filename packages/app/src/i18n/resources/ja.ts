@@ -178,6 +178,8 @@ export const ja: TranslationResources = {
       muteVoice: "音声をミュート",
       dictation: "音声入力",
       interruptBeforeVoice: "音声モードを開始する前にエージェントを中断してください",
+      liveTalk: "Gemini Live と話す",
+      liveStop: "音声を停止",
     },
     queue: {
       title: "キュー内のメッセージ",
@@ -532,6 +534,10 @@ export const ja: TranslationResources = {
     },
     speak: {
       header: "読み上げ済み",
+    },
+    voice: {
+      marker: "音声",
+      assistantLabel: "Gemini Live",
     },
     activity: {
       details: "詳細",
@@ -2458,7 +2464,15 @@ export const ja: TranslationResources = {
     },
   },
   realtimeVoice: {
+    live: {
+      title: "Gemini Live",
+      listening: "聞いています",
+      speaking: "話しています",
+      askingAgent: "エージェントに質問中…",
+      reconnecting: "再接続中…",
+    },
     actions: {
+      stopLive: "音声会話を終了",
       mute: "リアルタイム音声をミュート",
       unmute: "リアルタイム音声のミュートを解除",
       stop: "リアルタイム音声を停止してターンを中断",
@@ -3052,6 +3066,8 @@ export const ja: TranslationResources = {
       nameModelKeyHint: "名前モデルのキー。",
       metadataModelKey: "Metadata model API key",
       metadataModelKeyHint: "メタデータモデルのキー。",
+      geminiKey: "Gemini API キー",
+      geminiKeyHint: "ライブ音声（Gemini Live）用のキー。aside:// ボールト参照も使えます。",
       keySaved: "保存されました。",
       keyMissing: "設定されていません。",
     },

@@ -4,6 +4,7 @@ import type { AgentTimelineItem } from "./agent-sdk-types.js";
 import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
 import { formatAgentMessage, projectAgentMessages } from "./agent-messages/index.js";
 import { AgentTimeline } from "./timeline/index.js";
+import { createVoiceMirrorItem } from "./voice-mirror.js";
 
 function toolCallItem(params: {
   callId: string;
@@ -168,6 +169,25 @@ describe("curateAgentActivity", () => {
     expect(result).toContain("[User] Hello");
     expect(result).toContain("Hi");
     expect(result).toContain("[Thought] Thinking");
+  });
+
+  it("labels live voice rows apart from the user's typed prompts and the agent's replies", () => {
+    const timeline: AgentTimelineItem[] = [
+      { type: "user_message", text: "Typed prompt" },
+      { type: "assistant_message", text: "Agent reply" },
+      createVoiceMirrorItem("user", "  spoken question "),
+      createVoiceMirrorItem("assistant", "spoken answer"),
+      { type: "assistant_message", text: "Agent follow-up" },
+    ];
+
+    expect(curateAgentActivity(timeline, { labelAssistantMessages: true }).split("\n")).toEqual([
+      "[User] Typed prompt",
+      "[Assistant] Agent reply",
+      "[User, by voice] spoken question",
+      "[Voice assistant] spoken answer",
+      "[Assistant] Agent follow-up",
+    ]);
+    expect(curateAgentActivity(timeline)).toContain("[Voice assistant] spoken answer");
   });
 
   it("uses detail enrichment for tool summaries", () => {

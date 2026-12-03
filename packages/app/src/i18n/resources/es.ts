@@ -178,6 +178,8 @@ export const es: TranslationResources = {
       muteVoice: "voz muda",
       dictation: "Dictado",
       interruptBeforeVoice: "Interrumpir al agente antes de iniciar el modo de voz.",
+      liveTalk: "Hablar con Gemini Live",
+      liveStop: "Detener la voz",
     },
     queue: {
       title: "Mensajes en cola",
@@ -533,6 +535,10 @@ export const es: TranslationResources = {
     },
     speak: {
       header: "Habló",
+    },
+    voice: {
+      marker: "Voz",
+      assistantLabel: "Gemini Live",
     },
     activity: {
       details: "Detalles",
@@ -2498,7 +2504,15 @@ export const es: TranslationResources = {
     },
   },
   realtimeVoice: {
+    live: {
+      title: "Gemini Live",
+      listening: "Escuchando",
+      speaking: "Hablando",
+      askingAgent: "Preguntando al agente…",
+      reconnecting: "Reconectando…",
+    },
     actions: {
+      stopLive: "Terminar la conversación de voz",
       mute: "Silenciar voz en tiempo real",
       unmute: "Activar voz en tiempo real",
       stop: "Detener la voz en tiempo real e interrumpir el turno.",
@@ -3093,6 +3107,9 @@ export const es: TranslationResources = {
       nameModelKeyHint: "Clave para el modelo de nombre.",
       metadataModelKey: "Clave de API del modelo de metadatos",
       metadataModelKeyHint: "Clave para el modelo de metadatos.",
+      geminiKey: "Clave de API de Gemini",
+      geminiKeyHint:
+        "Clave para la voz en vivo (Gemini Live). Funciona una referencia de bóveda aside://.",
       keySaved: "Guardado.",
       keyMissing: "No establecido.",
     },

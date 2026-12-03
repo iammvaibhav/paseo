@@ -17,4 +17,9 @@ describe("timeline turn triggers", () => {
     expect(isTimelineTurnTrigger({ type: "tool_call", name: "Bash" })).toBe(false);
     expect(isTimelineTurnTrigger({ type: "user_message" })).toBe(true);
   });
+
+  it("a live voice row starts its own turn whatever its type", () => {
+    expect(isTimelineTurnTrigger({ type: "assistant_message", voiceMirrorKind: "qa" })).toBe(true);
+    expect(isTimelineTurnTrigger({ type: "assistant_message" })).toBe(false);
+  });
 });

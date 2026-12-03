@@ -24,6 +24,15 @@ export interface AudioEngine {
   stop(): void;
   clearQueue(): void;
   isPlaying(): boolean;
+
+  /**
+   * Queue PCM16 mono audio for gapless playback right after the audio streamed before it.
+   * Returns the milliseconds until everything streamed so far has finished playing.
+   * Independent of the `play()` queue.
+   */
+  streamPcm(pcm: Uint8Array, mimeType: string): number;
+  /** Silence and discard everything streamed with `streamPcm`. */
+  stopStream(): void;
 }
 
 export interface AudioEngineOptions {

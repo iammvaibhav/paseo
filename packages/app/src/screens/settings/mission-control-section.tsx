@@ -751,6 +751,11 @@ const ROUTING_SECRET_ROWS: ReadonlyArray<{
     titleKey: "settings.routing.metadataModelKey",
     hintKey: "settings.routing.metadataModelKeyHint",
   },
+  {
+    key: "geminiApiKey",
+    titleKey: "settings.routing.geminiKey",
+    hintKey: "settings.routing.geminiKeyHint",
+  },
 ];
 
 /**

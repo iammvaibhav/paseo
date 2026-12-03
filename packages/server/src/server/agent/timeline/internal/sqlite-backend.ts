@@ -8,6 +8,7 @@ import type {
   AgentTimelineRow,
 } from "../../agent-timeline-store-types.js";
 import { continuesAssistantMessage, readLastAssistantMessage } from "../../assistant-message.js";
+import { isVoiceMirrorItem } from "../../voice-mirror.js";
 import {
   TimelineProjection,
   coalesceTimelineRetirements,
@@ -257,13 +258,17 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
     return this.database.read((sql) => {
       const { id } = requireScope(sql, scope);
       // A prompt's text is in its row; only streamed text rows keep chunks beside it.
-      return sql
-        .all<RowRecord>(
-          `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
-            "AND item_type = 'user_message' ORDER BY seq_start",
-          id,
-        )
-        .map(parseRow);
+      return (
+        sql
+          .all<RowRecord>(
+            `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
+              "AND item_type = 'user_message' ORDER BY seq_start",
+            id,
+          )
+          .map(parseRow)
+          // Live voice utterances are display rows, never prompts.
+          .filter((row) => !isVoiceMirrorItem(row.item))
+      );
     });
   }
 
@@ -560,20 +565,34 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
   lastAssistantMessage(scope: TimelineScope): string | null {
     return this.database.read((sql) => {
       const { id } = requireScope(sql, scope);
-      const last = sql.get<{ seq_start: number }>(
-        `SELECT seq_start FROM timeline_rows WHERE ${ACTIVE} ` +
-          "AND item_type = 'assistant_message' ORDER BY seq_start DESC LIMIT 1",
+      // Live voice replies are not the agent's words; the newest other assistant row anchors it.
+      let last: number | undefined;
+      for (const record of sql.iterate<RowRecord>(
+        `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
+          "AND item_type = 'assistant_message' ORDER BY seq_start DESC",
         id,
-      );
-      if (!last) return null;
+      )) {
+        if (!isVoiceMirrorItem(parseRow(record).item)) {
+          last = record.seq_start;
+          break;
+        }
+      }
+      if (last === undefined) return null;
       const records = sql.iterate<Pick<RowRecord, "item_type" | "row">>(
         `SELECT item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
           "AND seq_start <= ? ORDER BY seq_start DESC",
         id,
-        last.seq_start,
+        last,
       );
       function* newestFirst() {
         for (const record of records) {
+          if (record.item_type === "user_message") {
+            // Voice utterances between chunks of one reply do not end it; a prompt does.
+            const row = parseRow(record);
+            if (isVoiceMirrorItem(row.item)) yield row;
+            else break;
+            continue;
+          }
           if (record.item_type !== "assistant_message" && record.item_type !== "notification")
             break;
           yield parseRow(record);

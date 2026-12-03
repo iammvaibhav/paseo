@@ -564,6 +564,11 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       voiceRuntime?.onServerSpeechStateChanged(serverId, message.payload.isSpeaking);
     });
 
+    const unsubVoiceLiveStatus = client.on("voice.live.status", (message) => {
+      if (message.type !== "voice.live.status") return;
+      voiceRuntime?.handleLiveStatus(serverId, message.payload);
+    });
+
     const unsubTerminalAttention = onFeed("terminal_attention_required", (message) => {
       if (message.type !== "terminal_attention_required") {
         return;
@@ -590,6 +595,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       unsubActivity();
       unsubTranscription();
       unsubVoiceInputState();
+      unsubVoiceLiveStatus();
       unsubTerminalAttention();
     };
   }, [

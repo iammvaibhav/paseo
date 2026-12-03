@@ -9,6 +9,7 @@ import {
 } from "react";
 import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
 import { useSessionStore } from "@/stores/session-store";
+import { useToast } from "@/contexts/toast-context";
 import { createAudioEngine } from "@/audio";
 import type { AudioEngine } from "@/audio";
 import {
@@ -34,6 +35,7 @@ const EMPTY_SNAPSHOT: VoiceRuntimeSnapshot = {
   sendBehavior: "interrupt",
   activeServerId: null,
   activeAgentId: null,
+  liveStatus: null,
 };
 
 const EMPTY_TELEMETRY: VoiceRuntimeTelemetrySnapshot = {
@@ -118,6 +120,9 @@ interface VoiceProviderProps {
 export function VoiceProvider({ children }: VoiceProviderProps) {
   const engineRef = useRef<AudioEngine | null>(null);
   const runtimeRef = useRef<VoiceRuntime | null>(null);
+  const toast = useToast();
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
 
   if (!engineRef.current) {
     let runtime: VoiceRuntime | null = null;
@@ -144,6 +149,9 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
       },
       deactivateKeepAwake: async (tag) => {
         await deactivateKeepAwake(tag);
+      },
+      reportLiveVoiceError: (message) => {
+        toastRef.current.error(message);
       },
     });
 

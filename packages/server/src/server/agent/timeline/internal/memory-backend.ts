@@ -21,6 +21,7 @@ import type {
   TimelineScope,
   TimelineSeed,
 } from "./backend.js";
+import { isVoiceMirrorItem } from "../../voice-mirror.js";
 import { UnknownTimelineError } from "./backend.js";
 import { fetchTimelinePage } from "./fetch-page.js";
 import { buildSourceRow } from "./source-row.js";
@@ -146,10 +147,13 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
   }
 
   promptRows(scope: TimelineScope): ProjectedTimelineRow[] {
-    return this.requireState(scope)
-      .projection.getRows()
-      .filter((row) => row.item.type === "user_message")
-      .map(cloneRow);
+    return (
+      this.requireState(scope)
+        .projection.getRows()
+        // Live voice utterances are display rows, never prompts.
+        .filter((row) => row.item.type === "user_message" && !isVoiceMirrorItem(row.item))
+        .map(cloneRow)
+    );
   }
 
   setRewind(scope: TimelineScope, rewind: TimelineRewindIntent | null): TimelineHead {

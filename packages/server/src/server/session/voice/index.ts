@@ -1,5 +1,6 @@
 import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
 import type { OwnedOperation, SessionDelivery } from "../owned-subscriptions/index.js";
+import { LiveVoiceSession, type LiveVoiceHostDeps } from "./live/index.js";
 import { VoiceSession, type VoiceSessionOptions } from "./voice-session.js";
 
 type VoiceMessage = Extract<
@@ -19,6 +20,8 @@ type VoiceMessage = Extract<
 
 interface ActiveVoiceSource {
   voice: VoiceSession;
+  /** The Gemini Live conversation this socket has in voice mode, when live voice runs on the host. */
+  live: LiveVoiceSession | null;
   owner: OwnedOperation;
   pending: Set<Promise<void>>;
   closing: boolean;
@@ -32,6 +35,8 @@ export class VoiceSessions {
     private readonly options: VoiceSessionOptions,
     private readonly delivery: SessionDelivery,
     private readonly demandChanged: () => void,
+    /** Present when this daemon can run voice mode on Gemini Live. */
+    private readonly liveHost?: LiveVoiceHostDeps,
   ) {}
 
   get hasDemand(): boolean {
@@ -40,7 +45,10 @@ export class VoiceSessions {
 
   isActiveForAgent(agentId: string): boolean {
     return [...this.sources.values()].some(
-      (source) => !source.closing && source.voice.isActiveForAgent(agentId),
+      (source) =>
+        !source.closing &&
+        (source.voice.isActiveForAgent(agentId) ||
+          (source.live?.isActive === true && source.live.agentId === agentId)),
     );
   }
 
@@ -51,7 +59,7 @@ export class VoiceSessions {
     if (existing?.closing) return existing.owner.release().then(() => this.handleMessage(message));
     const active = existing ?? this.startSource(source);
     const pending = Promise.resolve().then(() => {
-      return active.closing ? undefined : this.dispatch(active.voice, message);
+      return active.closing ? undefined : this.dispatch(active, message);
     });
     active.pending.add(pending);
     const finished = () => {
@@ -72,7 +80,7 @@ export class VoiceSessions {
         active.voice.cancel();
       } finally {
         await Promise.allSettled(active.pending);
-        await active.voice.cleanup();
+        await Promise.allSettled([active.live?.stop(), active.voice.cleanup()]);
       }
       if (this.sources.get(source) === active) this.sources.delete(source);
     });
@@ -80,6 +88,7 @@ export class VoiceSessions {
       owner,
       pending: new Set(),
       closing: false,
+      live: null,
       voice: new VoiceSession({
         ...this.options,
         host: { ...this.options.host, emit: (message) => owner.emit(message) },
@@ -92,7 +101,14 @@ export class VoiceSessions {
   }
 
   private releaseIdle(source: ActiveVoiceSource): void {
-    if (source.closing || source.pending.size > 0 || source.voice.hasDemand) return;
+    if (
+      source.closing ||
+      source.pending.size > 0 ||
+      source.voice.hasDemand ||
+      source.live?.isActive === true
+    ) {
+      return;
+    }
     void source.owner
       .release()
       .catch((error) =>
@@ -100,30 +116,99 @@ export class VoiceSessions {
       );
   }
 
-  private async dispatch(voice: VoiceSession, message: VoiceMessage): Promise<void> {
+  private async dispatch(active: ActiveVoiceSource, message: VoiceMessage): Promise<void> {
+    const live = active.live?.isActive ? active.live : null;
     switch (message.type) {
       case "voice_audio_chunk":
-        return voice.handleAudioChunk(message);
+        if (live) return live.handleAudioChunk(message.audio, message.format, message.isLast);
+        return active.voice.handleAudioChunk(message);
       case "abort_request":
-        return voice.handleAbort();
+        // Gemini Live handles barge-in itself; there is no pipeline run or playback queue to abort.
+        if (live) return;
+        return active.voice.handleAbort();
       case "audio_played":
-        return voice.handleAudioPlayed(message.id);
+        // Streamed live audio is not acknowledged.
+        if (live) return;
+        return active.voice.handleAudioPlayed(message.id);
       case "set_voice_mode":
-        return voice.handleSetVoiceMode(message.enabled, message.agentId, message.requestId);
+        if (this.liveHost && (message.enabled ? this.liveHost.getConfig().enabled : live)) {
+          return this.handleLiveSetVoiceMode(active, this.liveHost, message);
+        }
+        return active.voice.handleSetVoiceMode(message.enabled, message.agentId, message.requestId);
       case "dictation_stream_start":
-        return voice.handleDictationStreamStart(message);
+        return active.voice.handleDictationStreamStart(message);
       case "dictation_stream_chunk":
-        return voice.handleDictationChunk({
+        return active.voice.handleDictationChunk({
           dictationId: message.dictationId,
           seq: message.seq,
           audioBase64: message.audio,
           format: message.format,
         });
       case "dictation_stream_finish":
-        return voice.handleDictationFinish(message.dictationId, message.finalSeq);
+        return active.voice.handleDictationFinish(message.dictationId, message.finalSeq);
       case "dictation_stream_cancel":
-        return voice.handleDictationCancel(message.dictationId);
+        return active.voice.handleDictationCancel(message.dictationId);
     }
+  }
+
+  private async handleLiveSetVoiceMode(
+    active: ActiveVoiceSource,
+    liveHost: LiveVoiceHostDeps,
+    message: Extract<VoiceMessage, { type: "set_voice_mode" }>,
+  ): Promise<void> {
+    const respond = (live: LiveVoiceSession | null, error: string | null) => {
+      if (!message.requestId) return;
+      active.owner.emit({
+        type: "set_voice_mode_response",
+        payload: {
+          requestId: message.requestId,
+          enabled: error === null && message.enabled,
+          agentId: error === null && message.enabled ? (live?.agentId ?? null) : null,
+          accepted: error === null,
+          error,
+        },
+      });
+    };
+    if (!message.enabled) {
+      const previous = active.live;
+      active.live = null;
+      await previous?.stop();
+      respond(null, null);
+      return;
+    }
+    const agentId = message.agentId?.trim() ?? "";
+    if (!agentId) {
+      respond(null, "set_voice_mode: agentId is required");
+      return;
+    }
+    if (active.live?.isActive && active.live.agentId === agentId) {
+      respond(active.live, null);
+      return;
+    }
+    const previous = active.live;
+    active.live = null;
+    await previous?.stop();
+    const session = new LiveVoiceSession({
+      ...liveHost,
+      emit: (outbound) => active.owner.emit(outbound),
+      onEnded: () => {
+        if (active.live === session) active.live = null;
+        this.releaseIdle(active);
+      },
+    });
+    active.live = session;
+    try {
+      await session.start(agentId);
+    } catch (error) {
+      if (active.live === session) active.live = null;
+      respond(null, error instanceof Error ? error.message : "Failed to start live voice");
+      return;
+    }
+    if (active.closing) {
+      await session.stop();
+      return;
+    }
+    respond(session, null);
   }
 }
 
@@ -132,6 +217,7 @@ function isVoiceOutput(message: SessionOutboundMessage): boolean {
     case "audio_output":
     case "transcription_result":
     case "voice_input_state":
+    case "voice.live.status":
     case "set_voice_mode_response":
     case "dictation_stream_ack":
     case "dictation_stream_partial":

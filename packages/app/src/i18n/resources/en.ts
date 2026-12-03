@@ -175,6 +175,8 @@ export const en = {
       muteVoice: "Mute voice",
       dictation: "Dictation",
       interruptBeforeVoice: "Interrupt the agent before starting voice mode",
+      liveTalk: "Talk with Gemini Live",
+      liveStop: "Stop voice",
     },
     queue: {
       title: "Queued messages",
@@ -526,6 +528,10 @@ export const en = {
     },
     speak: {
       header: "Spoke",
+    },
+    voice: {
+      marker: "Voice",
+      assistantLabel: "Gemini Live",
     },
     activity: {
       details: "Details",
@@ -2478,7 +2484,15 @@ export const en = {
     },
   },
   realtimeVoice: {
+    live: {
+      title: "Gemini Live",
+      listening: "Listening",
+      speaking: "Speaking",
+      askingAgent: "Asking the agent…",
+      reconnecting: "Reconnecting…",
+    },
     actions: {
+      stopLive: "End voice conversation",
       mute: "Mute realtime voice",
       unmute: "Unmute realtime voice",
       stop: "Stop realtime voice and interrupt turn",
@@ -3655,6 +3669,8 @@ export const en = {
       nameModelKeyHint: "Key for the name model.",
       metadataModelKey: "Metadata model API key",
       metadataModelKeyHint: "Key for the metadata model.",
+      geminiKey: "Gemini API key",
+      geminiKeyHint: "Key for live voice (Gemini Live). An aside:// vault reference works.",
       keySaved: "Saved.",
       keyMissing: "Not set.",
     },

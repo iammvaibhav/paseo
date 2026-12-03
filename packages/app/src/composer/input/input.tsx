@@ -56,6 +56,8 @@ import { useDictation } from "@/hooks/use-dictation";
 import { hasFinePointer } from "@/hooks/pointer-capabilities";
 import { DictationOverlay } from "@/components/dictation-controls";
 import { RealtimeVoiceOverlay } from "@/components/realtime-voice-overlay";
+import { useHostFeature } from "@/runtime/host-features";
+import type { VoiceLiveStatus, VoiceRuntimePhase } from "@/voice/voice-runtime";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useSessionStore } from "@/stores/session-store";
 import { useVoiceOptional } from "@/contexts/voice-context";
@@ -124,6 +126,8 @@ import {
   runAlternateSendAction,
   runDefaultSendAction,
   runMessageInputKeyboardAction,
+  resolveMicPressAction,
+  resolveVoiceButtonState,
   stopRealtimeVoice,
   type SendBehavior,
 } from "./state";
@@ -200,6 +204,8 @@ export interface MessageInputProps {
   activeActionContent?: React.ReactNode;
   voiceServerId?: string;
   voiceAgentId?: string;
+  /** Starts live voice for this composer's target; a draft composer creates its agent first. */
+  onStartLiveVoice?: () => void;
   /** When true and there's sendable content, calls onQueue instead of onSubmit */
   isAgentRunning?: boolean;
   /** Controls what the default send action (Enter, send button, dictation) does when the agent is
@@ -661,6 +667,8 @@ function MessageInputOverlay({
     | {
         isMuted: boolean;
         isVoiceSwitching: boolean;
+        liveStatus: VoiceLiveStatus | null;
+        phase: VoiceRuntimePhase;
         sendBehavior: "interrupt" | "queue";
         toggleMute: () => void;
         setSendBehavior: (sendBehavior: "interrupt" | "queue") => Promise<void>;
@@ -700,6 +708,8 @@ function MessageInputOverlay({
   if (showRealtimeOverlay && voice) {
     return (
       <RealtimeVoiceOverlay
+        liveStatus={voice.liveStatus}
+        isAssistantSpeaking={voice.phase === "playing"}
         isMuted={voice.isMuted}
         isSwitching={voice.isVoiceSwitching}
         sendBehavior={voice.sendBehavior}
@@ -851,6 +861,7 @@ function VoiceButtonTooltip({
   renderVoiceButtonIcon,
   voiceTooltipText,
   isRealtimeVoiceForCurrentAgent,
+  isLiveVoice,
   voiceMuteToggleKeys,
   dictationToggleKeys,
 }: {
@@ -862,10 +873,15 @@ function VoiceButtonTooltip({
   renderVoiceButtonIcon: (input: { hovered?: boolean }) => React.ReactElement;
   voiceTooltipText: string;
   isRealtimeVoiceForCurrentAgent: boolean;
+  isLiveVoice: boolean;
   voiceMuteToggleKeys: ShortcutChord | null | undefined;
   dictationToggleKeys: ShortcutChord | null | undefined;
 }) {
-  const shortcut = isRealtimeVoiceForCurrentAgent ? voiceMuteToggleKeys : dictationToggleKeys;
+  // The dictation shortcut still dictates on a live host, so the live toggle shows none.
+  let shortcut: ShortcutChord | null | undefined = null;
+  if (!isLiveVoice) {
+    shortcut = isRealtimeVoiceForCurrentAgent ? voiceMuteToggleKeys : dictationToggleKeys;
+  }
   if (!visible) return null;
   return (
     <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
@@ -1006,6 +1022,8 @@ interface ToggleRealtimeVoiceContext {
   isConnected: boolean;
   disabled: boolean;
   isAgentRunning: boolean;
+  /** The host runs voice on Gemini Live, which can start while the agent works. */
+  isLiveVoice: boolean;
   handleStopRealtimeVoice: () => Promise<unknown> | void;
   toast: { error: (msg: string) => void };
   interruptBeforeVoiceMessage: string;
@@ -1021,7 +1039,7 @@ function toggleRealtimeVoiceImpl(ctx: ToggleRealtimeVoiceContext): void {
     void ctx.handleStopRealtimeVoice();
     return;
   }
-  if (ctx.isAgentRunning) {
+  if (ctx.isAgentRunning && !ctx.isLiveVoice) {
     ctx.toast.error(ctx.interruptBeforeVoiceMessage);
     return;
   }
@@ -1059,22 +1077,28 @@ async function startDictationIfAvailableImpl(ctx: StartDictationContext): Promis
 
 interface VoicePressContext {
   isRealtimeVoiceForCurrentAgent: boolean;
+  isLiveVoice: boolean;
   voice: { toggleMute: () => void } | null | undefined;
   isDictating: boolean;
   cancelDictation: () => Promise<void> | void;
   startDictationIfAvailable: () => Promise<void>;
+  startLiveVoice: (() => void) | undefined;
+  stopLiveVoice: () => Promise<unknown> | void;
 }
 
 async function handleVoicePressImpl(ctx: VoicePressContext): Promise<void> {
-  if (ctx.isRealtimeVoiceForCurrentAgent && ctx.voice) {
-    ctx.voice.toggleMute();
-    return;
-  }
-  if (ctx.isDictating) {
+  const action = resolveMicPressAction(ctx);
+  if (action === "toggleMute") {
+    ctx.voice?.toggleMute();
+  } else if (action === "stopLiveVoice") {
+    await ctx.stopLiveVoice();
+  } else if (action === "startLiveVoice") {
+    ctx.startLiveVoice?.();
+  } else if (action === "cancelDictation") {
     await ctx.cancelDictation();
-    return;
+  } else {
+    await ctx.startDictationIfAvailable();
   }
-  await ctx.startDictationIfAvailable();
 }
 
 interface SendMessageContext {
@@ -1255,6 +1279,7 @@ interface ResolvedMessageInputProps {
   activeActionContent: React.ReactNode;
   voiceServerId: string | undefined;
   voiceAgentId: string | undefined;
+  onStartLiveVoice: (() => void) | undefined;
   isAgentRunning: boolean;
   defaultSendBehavior: SendBehavior;
   sendsOutOfBand: boolean;
@@ -1305,6 +1330,7 @@ function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInpu
     activeActionContent: props.activeActionContent,
     voiceServerId: props.voiceServerId,
     voiceAgentId: props.voiceAgentId,
+    onStartLiveVoice: props.onStartLiveVoice,
     isAgentRunning: props.isAgentRunning ?? false,
     defaultSendBehavior: props.defaultSendBehavior,
     sendsOutOfBand: props.sendsOutOfBand ?? false,
@@ -1389,6 +1415,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       activeActionContent,
       voiceServerId,
       voiceAgentId,
+      onStartLiveVoice,
       isAgentRunning,
       defaultSendBehavior,
       sendsOutOfBand,
@@ -1694,6 +1721,9 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       isConnected,
       disabled,
     );
+    // On a Gemini Live host the toolbar mic starts and stops live voice for this agent. It needs
+    // only a connected host: dictation readiness (speech-to-text providers) does not apply.
+    const isLiveVoice = useHostFeature(voiceServerId, "liveVoice");
 
     const {
       isRecording: isDictating,
@@ -1765,24 +1795,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       exitFullscreen,
     ]);
 
-    const handleVoicePress = useCallback(
-      () =>
-        handleVoicePressImpl({
-          isRealtimeVoiceForCurrentAgent,
-          voice,
-          isDictating,
-          cancelDictation,
-          startDictationIfAvailable,
-        }),
-      [
-        cancelDictation,
-        isDictating,
-        isRealtimeVoiceForCurrentAgent,
-        startDictationIfAvailable,
-        voice,
-      ],
-    );
-
     const handleCancelRecording = useCallback(async () => {
       await cancelDictation();
     }, [cancelDictation]);
@@ -1811,6 +1823,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           voice,
           isRealtimeVoiceForCurrentAgent,
           isAgentRunning,
+          isLiveVoice,
           client,
           voiceAgentId,
         });
@@ -1821,7 +1834,39 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           toast.error(message);
         }
       }
-    }, [client, isAgentRunning, isRealtimeVoiceForCurrentAgent, toast, voice, voiceAgentId]);
+    }, [
+      client,
+      isAgentRunning,
+      isLiveVoice,
+      isRealtimeVoiceForCurrentAgent,
+      toast,
+      voice,
+      voiceAgentId,
+    ]);
+
+    const handleVoicePress = useCallback(
+      () =>
+        handleVoicePressImpl({
+          isRealtimeVoiceForCurrentAgent,
+          isLiveVoice,
+          voice,
+          isDictating,
+          cancelDictation,
+          startDictationIfAvailable,
+          startLiveVoice: onStartLiveVoice,
+          stopLiveVoice: handleStopRealtimeVoice,
+        }),
+      [
+        cancelDictation,
+        handleStopRealtimeVoice,
+        isDictating,
+        isLiveVoice,
+        isRealtimeVoiceForCurrentAgent,
+        onStartLiveVoice,
+        startDictationIfAvailable,
+        voice,
+      ],
+    );
 
     const handleToggleRealtimeVoiceShortcut = useCallback(() => {
       toggleRealtimeVoiceImpl({
@@ -1835,6 +1880,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         isConnected,
         disabled,
         isAgentRunning,
+        isLiveVoice,
         handleStopRealtimeVoice,
         toast,
         interruptBeforeVoiceMessage: t("composer.voice.interruptBeforeVoice"),
@@ -1847,6 +1893,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       exitFullscreen,
       isAgentRunning,
       isConnected,
+      isLiveVoice,
       t,
       toast,
       voice,
@@ -2093,12 +2140,15 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       isRealtimeVoiceForCurrentAgent,
       isMuted: Boolean(voice?.isMuted),
       isDictating,
+      isLiveVoice,
       t,
     });
 
     const voiceTooltipText = resolveVoiceTooltipText({
       isRealtimeVoiceForCurrentAgent,
       isMuted: Boolean(voice?.isMuted),
+      isLiveVoice,
+      isDictating,
       t,
     });
 
@@ -2150,14 +2200,27 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       [isConnected, disabled],
     );
 
+    const {
+      isEnabled: isVoiceButtonEnabled,
+      isActive: isVoiceButtonActive,
+      showsMuted: isVoiceButtonMuted,
+    } = resolveVoiceButtonState({
+      isLiveVoice,
+      isConnected,
+      disabled,
+      isDictationStartEnabled,
+      isDictating,
+      isRealtimeVoiceForCurrentAgent,
+      isMuted: Boolean(voice?.isMuted),
+    });
     const voiceButtonStyle = useCallback(
       ({ hovered, pressed }: { hovered?: boolean; pressed?: boolean }) => [
         styles.voiceButton,
-        Boolean(hovered || pressed) && !isDictating && styles.iconButtonHovered,
-        Boolean(pressed) && isDictating && styles.discPressed,
-        !isDictationStartEnabled && styles.buttonDisabled,
+        Boolean(hovered || pressed) && !isVoiceButtonActive && styles.iconButtonHovered,
+        Boolean(pressed) && isVoiceButtonActive && styles.discPressed,
+        !isVoiceButtonEnabled && styles.buttonDisabled,
       ],
-      [isDictating, isDictationStartEnabled],
+      [isVoiceButtonActive, isVoiceButtonEnabled],
     );
 
     const handleRealtimeVoiceStop = useCallback(() => {
@@ -2244,13 +2307,13 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       ({ hovered }: { hovered?: boolean }) => (
         <VoiceButtonIcon
           hovered={Boolean(hovered)}
-          isDictating={isDictating}
-          isMutedRealtime={Boolean(isRealtimeVoiceForCurrentAgent && voice?.isMuted)}
+          isDictating={isVoiceButtonActive}
+          isMutedRealtime={isVoiceButtonMuted}
           glyph={toolbarGlyph}
           discGlyphSize={discGlyphSize}
         />
       ),
-      [isDictating, isRealtimeVoiceForCurrentAgent, voice?.isMuted, toolbarGlyph, discGlyphSize],
+      [isVoiceButtonActive, isVoiceButtonMuted, toolbarGlyph, discGlyphSize],
     );
 
     const sendButton = useMemo(
@@ -2416,12 +2479,13 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
                 <VoiceButtonTooltip
                   visible={mode.showVoice}
                   onVoicePress={handleVoicePress}
-                  isDictationStartEnabled={isDictationStartEnabled}
+                  isDictationStartEnabled={isVoiceButtonEnabled}
                   voiceButtonAccessibilityLabel={voiceButtonAccessibilityLabel}
                   voiceButtonStyle={voiceButtonStyle}
                   renderVoiceButtonIcon={renderVoiceButtonIcon}
                   voiceTooltipText={voiceTooltipText}
                   isRealtimeVoiceForCurrentAgent={isRealtimeVoiceForCurrentAgent}
+                  isLiveVoice={isLiveVoice}
                   voiceMuteToggleKeys={voiceMuteToggleKeys}
                   dictationToggleKeys={dictationToggleKeys}
                 />
@@ -2447,12 +2511,13 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         showOverlay,
         dictationStartError,
         handleVoicePress,
-        isDictationStartEnabled,
+        isVoiceButtonEnabled,
         voiceButtonAccessibilityLabel,
         voiceButtonStyle,
         renderVoiceButtonIcon,
         voiceTooltipText,
         isRealtimeVoiceForCurrentAgent,
+        isLiveVoice,
         voiceMuteToggleKeys,
         dictationToggleKeys,
         sendButton,

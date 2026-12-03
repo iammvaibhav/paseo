@@ -446,6 +446,8 @@ export function selectAgentSentMessages(
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index];
     if (item.kind !== "user_message" || item.text.trim().length === 0) continue;
+    // Spoken utterances were never typed, so up-arrow does not recall them.
+    if (item.voiceMirrorKind) continue;
     if (messages[messages.length - 1] === item.text) continue;
     messages.push(item.text);
   }

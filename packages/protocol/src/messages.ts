@@ -4757,6 +4757,10 @@ export const AudioOutputMessageSchema = z.object({
     groupId: z.string().optional(), // Logical utterance id
     chunkIndex: z.number().int().nonnegative().optional(),
     isLastChunk: z.boolean().optional(),
+    // Live voice (Gemini Live): a chunk of one continuous stream. Play it gaplessly right
+    // after the previous streamed chunk; the daemon expects no audio_played ack for it.
+    // Older clients ignore the flag and play it through their per-group queue.
+    stream: z.boolean().optional(),
   }),
 });
 
@@ -4779,6 +4783,22 @@ export const VoiceInputStateMessageSchema = z.object({
   type: z.literal("voice_input_state"),
   payload: z.object({
     isSpeaking: z.boolean(),
+  }),
+});
+
+/**
+ * Live voice (Gemini Live) session state for the agent the socket has in voice mode. A push,
+ * not a request/response pair: the daemon sends it to the socket that owns the voice session
+ * whenever the state changes. Older clients drop it as an unknown message type.
+ */
+export const VoiceLiveStatusMessageSchema = z.object({
+  type: z.literal("voice.live.status"),
+  payload: z.object({
+    agentId: z.string(),
+    // ready: listening/talking; asking_agent: a question is with the agent; reconnecting: the
+    // Live connection is being resumed; error: the session ended and voice mode is off.
+    state: z.enum(["ready", "asking_agent", "reconnecting", "error"]),
+    message: z.string().nullable().optional(),
   }),
 });
 
@@ -5276,6 +5296,10 @@ export const ServerInfoStatusPayloadSchema = z
         // Older hosts strip `role: "image"` from `uploaded_file` attachments and render them
         // as plain file-path text instead of vision blocks.
         uploadedImageAttachments: z.boolean().optional(),
+        // COMPAT(liveVoice): added 2026-12-03, remove gate after 2027-06-03.
+        // Voice mode runs on Gemini Live on this host: the composer mic starts voice mode,
+        // audio_output chunks stream, and voice.live.status pushes session state.
+        liveVoice: z.boolean().optional(),
       })
       .optional(),
   })
@@ -9124,6 +9148,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AudioOutputMessageSchema,
   TranscriptionResultMessageSchema,
   VoiceInputStateMessageSchema,
+  VoiceLiveStatusMessageSchema,
   DictationStreamAckMessageSchema,
   DictationStreamFinishAcceptedMessageSchema,
   DictationStreamPartialMessageSchema,
@@ -9396,6 +9421,7 @@ export type ActivityLogMessage = z.infer<typeof ActivityLogMessageSchema>;
 export type AssistantChunkMessage = z.infer<typeof AssistantChunkMessageSchema>;
 export type AudioOutputMessage = z.infer<typeof AudioOutputMessageSchema>;
 export type TranscriptionResultMessage = z.infer<typeof TranscriptionResultMessageSchema>;
+export type VoiceLiveStatusMessage = z.infer<typeof VoiceLiveStatusMessageSchema>;
 export type StatusMessage = z.infer<typeof StatusMessageSchema>;
 export type ServerCapabilityState = z.infer<typeof ServerCapabilityStateSchema>;
 export type ServerVoiceCapabilities = z.infer<typeof ServerVoiceCapabilitiesSchema>;

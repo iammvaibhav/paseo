@@ -1186,12 +1186,17 @@ function offersVoiceMode(input: {
   hasAgent: boolean;
   isDraftComposer: boolean;
   isAgentRunning: boolean;
+  /** The host runs voice on Gemini Live, which may start while the agent works. */
+  isLiveVoice: boolean;
   showVoice: boolean;
 }): boolean {
   // A draft composer can start voice too: starting it creates the agent first.
   const canStartVoiceOnTarget = input.hasAgent || input.isDraftComposer;
   return (
-    input.showVoice && !input.isVoiceModeForAgent && canStartVoiceOnTarget && !input.isAgentRunning
+    input.showVoice &&
+    !input.isVoiceModeForAgent &&
+    canStartVoiceOnTarget &&
+    (!input.isAgentRunning || input.isLiveVoice)
   );
 }
 
@@ -2334,6 +2339,7 @@ function ComposerContentImpl({
   }, []);
 
   const isVoiceModeForAgent = resolveIsVoiceModeForAgent(voice, serverId, agentId);
+  const isLiveVoice = useHostFeature(serverId, "liveVoice");
 
   const handleToggleRealtimeVoice = useCallback(() => {
     attemptStartRealtimeVoice({
@@ -2552,6 +2558,7 @@ function ComposerContentImpl({
         hasAgent,
         isDraftComposer: Boolean(onStartVoiceMode),
         isAgentRunning,
+        isLiveVoice,
         showVoice: mode.showVoice,
       }) ? (
         <View style={styles.rightControls}>
@@ -2572,6 +2579,7 @@ function ComposerContentImpl({
       hasAgent,
       onStartVoiceMode,
       isAgentRunning,
+      isLiveVoice,
       isConnected,
       isVoiceModeForAgent,
       isVoiceSwitching,
@@ -3016,6 +3024,7 @@ function ComposerContentImpl({
         leftContent={leftContent}
         beforeVoiceContent={beforeVoiceContent}
         voiceModeContent={voiceModeContent}
+        onStartLiveVoice={handleToggleRealtimeVoice}
         activeActionContent={activeActionContent}
         voiceServerId={serverId}
         voiceAgentId={agentId}

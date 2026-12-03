@@ -186,3 +186,62 @@ test("a failed native permission request retains the permission reason and origi
   expect(fake.hasEngine()).toBe(false);
   await engine.destroy();
 });
+
+// Live voice streams the model's 24 kHz audio into the native player, which queues every
+// buffer, so chunks are fed straight through and only the drain time is tracked.
+function streamingNative() {
+  const fake = fakeTwoWayAudio();
+  const played: Uint8Array[] = [];
+  let stops = 0;
+  const native: NativeAudioEngineDeps["native"] = {
+    ...fake.native,
+    playPCMData(data: Uint8Array) {
+      played.push(data);
+    },
+    stopPlayback() {
+      stops += 1;
+    },
+  };
+  return { native, played, stops: () => stops };
+}
+
+test("streamed PCM is resampled to the native rate, queued at once, and reports the drain time", async () => {
+  const { native, played } = streamingNative();
+  const engine = createNativeAudioEngine(deps(native), recordingCallbacks);
+  await engine.initialize();
+
+  // 0.3 s of 24 kHz PCM16 is 0.3 s of 16 kHz PCM16.
+  const first = engine.streamPcm(new Uint8Array(24000 * 0.3 * 2), "audio/pcm;rate=24000;bits=16");
+  const second = engine.streamPcm(new Uint8Array(24000 * 0.3 * 2), "audio/pcm;rate=24000;bits=16");
+
+  expect(played.map((chunk) => chunk.length)).toEqual([9600, 9600]);
+  expect(first).toBeCloseTo(300, -1);
+  expect(second).toBeCloseTo(600, -1);
+  await engine.destroy();
+});
+
+test("stopping the stream stops native playback only while streamed audio is queued", async () => {
+  const { native, stops } = streamingNative();
+  const engine = createNativeAudioEngine(deps(native), recordingCallbacks);
+  await engine.initialize();
+
+  engine.stopStream();
+  expect(stops()).toBe(0);
+
+  engine.streamPcm(new Uint8Array(24000 * 2), "audio/pcm;rate=24000;bits=16");
+  engine.stopStream();
+  expect(stops()).toBe(1);
+
+  engine.stopStream();
+  expect(stops()).toBe(1);
+  await engine.destroy();
+});
+
+test("streaming before the native engine is initialized fails instead of dropping audio", () => {
+  const { native } = streamingNative();
+  const engine = createNativeAudioEngine(deps(native), recordingCallbacks);
+
+  expect(() => engine.streamPcm(new Uint8Array(4), "audio/pcm;rate=24000;bits=16")).toThrow(
+    /not initialized/,
+  );
+});

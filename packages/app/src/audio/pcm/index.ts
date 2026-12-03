@@ -91,6 +91,22 @@ interface PcmOutput {
   stopPlayback(): void;
 }
 
+/** Native playback runs at 16 kHz so the capture echo canceller sees the same reference. */
+export const NATIVE_PLAYBACK_SAMPLE_RATE = 16000;
+
+/** Convert received PCM16 to the native playback rate and report how long it plays. */
+export function toNativePlaybackPcm(
+  bytes: Uint8Array,
+  mimeType: string,
+): { pcm: Uint8Array; durationMs: number } {
+  const pcm = resamplePcm16(
+    bytes,
+    parsePcmSampleRate(mimeType) ?? 24000,
+    NATIVE_PLAYBACK_SAMPLE_RATE,
+  );
+  return { pcm, durationMs: (pcm.length / 2 / NATIVE_PLAYBACK_SAMPLE_RATE) * 1000 };
+}
+
 /** Keep voice output on the native communication engine and its echo reference. */
 export function playPcm16(
   bytes: Uint8Array,
@@ -99,8 +115,8 @@ export function playPcm16(
   output: PcmOutput,
 ): Promise<number> {
   if (signal.aborted) return Promise.reject(new Error("Playback stopped"));
-  const pcm = resamplePcm16(bytes, parsePcmSampleRate(mimeType) ?? 24000, 16000);
-  const duration = pcm.length / 2 / 16000;
+  const { pcm, durationMs } = toNativePlaybackPcm(bytes, mimeType);
+  const duration = durationMs / 1000;
   return new Promise((resolve, reject) => {
     let timeout: ReturnType<typeof setTimeout> | undefined;
     const abort = () => {

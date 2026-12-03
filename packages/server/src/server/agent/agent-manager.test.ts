@@ -48,6 +48,7 @@ import {
 } from "./agent-messages/index.js";
 import { AgentTurnBusyError, sendPreparedPromptToAgent, startAgentRun } from "./agent-prompt.js";
 import { renderPromptAttachmentAsText } from "./prompt-attachments.js";
+import { createVoiceMirrorItem } from "./voice-mirror.js";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
 import { dispatchLocalPromptMode } from "./tools/paseo-tools.js";
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
@@ -20881,3 +20882,253 @@ test.each([
     }
   },
 );
+
+describe("live voice rows reaching the agent's model", () => {
+  /** Records the prompts a provider accepted, as start or steer, without echoing them back. */
+  class VoicePromptRecordingSession extends SteeringTestSession {
+    steerPrompts: AgentPromptInput[] = [];
+    rejectNextStart = false;
+
+    override async startTurn(prompt: AgentPromptInput): Promise<{ turnId: string }> {
+      if (this.rejectNextStart) {
+        this.rejectNextStart = false;
+        throw new Error("provider is down");
+      }
+      return super.startTurn(prompt);
+    }
+
+    override async steerActiveTurn(
+      prompt: AgentPromptInput,
+      options: import("./agent-sdk-types.js").SteerActiveTurnOptions,
+    ): Promise<import("./agent-sdk-types.js").SteerResult> {
+      this.steerPrompts.push(prompt);
+      return { status: "accepted", providerMessageId: `provider-${options.clientMessageId}` };
+    }
+
+    completeTurn(): void {
+      this.pushEvent({
+        type: "turn_completed",
+        provider: this.provider,
+        turnId: `active-turn-${this.startCount}`,
+      });
+    }
+  }
+
+  class VoiceRecordingClient extends TestAgentClient {
+    readonly sessions: VoicePromptRecordingSession[] = [];
+
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return this.track(config);
+    }
+
+    override async resumeSession(
+      _handle: AgentPersistenceHandle,
+      config?: Partial<AgentSessionConfig>,
+    ): Promise<AgentSession> {
+      return this.track({ provider: this.provider, cwd: config?.cwd ?? process.cwd() });
+    }
+
+    private track(config: AgentSessionConfig): VoicePromptRecordingSession {
+      const session = new VoicePromptRecordingSession(config);
+      this.sessions.push(session);
+      return session;
+    }
+  }
+
+  function voiceTexts(prompt: AgentPromptInput | undefined): string | null {
+    if (!Array.isArray(prompt)) return null;
+    const block = prompt.find(
+      (candidate) =>
+        candidate.type === "text" &&
+        "contextKind" in candidate &&
+        candidate.contextKind === "chat_history",
+    );
+    return block?.type === "text" ? block.text : null;
+  }
+
+  async function startVoiceAgent(
+    options: { storagePath?: string; database?: ReturnType<typeof openTestTimelineDatabase> } = {},
+  ) {
+    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-voice-context-"));
+    const client = new VoiceRecordingClient();
+    const storage = options.storagePath ? new AgentStorage(options.storagePath, logger) : undefined;
+    const manager = new AgentManager({
+      clients: { codex: client },
+      logger,
+      ...(storage ? { registry: storage } : {}),
+      ...(options.database ? { timeline: createStoredAgentTimeline(options.database) } : {}),
+    });
+    onTestFinished(async () => {
+      await manager.flush();
+      rmSync(workdir, { recursive: true, force: true });
+    });
+    return { manager, client, storage, workdir };
+  }
+
+  async function runTurn(
+    manager: AgentManager,
+    session: VoicePromptRecordingSession,
+    agentId: string,
+    prompt: string,
+    clientMessageId: string,
+  ): Promise<void> {
+    const drained = drainAsyncGenerator(manager.streamAgent(agentId, prompt, { clientMessageId }));
+    await manager.waitForAgentRunStart(agentId);
+    session.completeTurn();
+    await drained;
+  }
+
+  it("carries voice rows on the next prompt as hidden context, once", async () => {
+    const { manager, client, workdir } = await startVoiceAgent();
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const session = client.sessions[0]!;
+    await manager.appendTimelineItem(agent.id, createVoiceMirrorItem("user", "how is the build?"));
+    await manager.appendTimelineItem(agent.id, createVoiceMirrorItem("assistant", "Looks green."));
+
+    await runTurn(manager, session, agent.id, "Please continue", "client-1");
+    await runTurn(manager, session, agent.id, "And again", "client-2");
+    await manager.flush();
+
+    const carried = voiceTexts(session.startPrompts[0]);
+    expect(carried).toContain("User (voice): how is the build?");
+    expect(carried).toContain("Voice assistant: Looks green.");
+    expect(session.startPrompts[0]).toEqual([
+      expect.objectContaining({ contextKind: "chat_history", title: "Voice conversation" }),
+      { type: "text", text: expect.stringMatching(/Please continue$/) },
+    ]);
+    expect(session.startPrompts[1]).toBe("And again");
+    const rows = (await manager.fetchTimeline(agent.id, { limit: 0 })).rows;
+    expect(
+      rows.flatMap((row) =>
+        row.item.type === "user_message" && row.item.clientMessageId
+          ? [[row.item.clientMessageId, row.item.text]]
+          : [],
+      ),
+    ).toEqual([
+      ["client-1", expect.stringMatching(/^(?!.*voice)[\s\S]*Please continue$/i)],
+      ["client-2", "And again"],
+    ]);
+  });
+
+  it("gives a prompt without a client message id one, so its echo cannot show the context", async () => {
+    const { manager, client, workdir } = await startVoiceAgent();
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const session = client.sessions[0]!;
+    await manager.appendTimelineItem(agent.id, createVoiceMirrorItem("user", "remember this"));
+    const startOptions: Array<unknown> = [];
+    const startTurn = session.startTurn.bind(session);
+    session.startTurn = async (prompt, runOptions) => {
+      startOptions.push(runOptions);
+      return startTurn(prompt);
+    };
+
+    const drained = drainAsyncGenerator(manager.streamAgent(agent.id, "no client id"));
+    await manager.waitForAgentRunStart(agent.id);
+    session.completeTurn();
+    await drained;
+    await manager.flush();
+
+    expect(voiceTexts(session.startPrompts[0])).toContain("User (voice): remember this");
+    expect(startOptions).toEqual([{ clientMessageId: expect.any(String) }]);
+    const userRows = (await manager.fetchTimeline(agent.id, { limit: 0 })).rows.filter(
+      (row) => row.item.type === "user_message" && row.item.voiceMirrorKind === undefined,
+    );
+    expect(userRows.map((row) => row.item)).toMatchObject([
+      { text: expect.stringMatching(/^(?!.*voice)[\s\S]*no client id$/i) },
+    ]);
+  });
+
+  it("leaves voice rows pending when the provider refuses the prompt or it is a slash command", async () => {
+    const { manager, client, workdir } = await startVoiceAgent();
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const session = client.sessions[0]!;
+    await manager.appendTimelineItem(agent.id, createVoiceMirrorItem("user", "still pending"));
+
+    session.rejectNextStart = true;
+    await expect(
+      drainAsyncGenerator(manager.streamAgent(agent.id, "refused", { clientMessageId: "c-0" })),
+    ).rejects.toThrow("provider is down");
+    await runTurn(manager, session, agent.id, "/compact", "c-1");
+    await runTurn(manager, session, agent.id, "accepted", "c-2");
+
+    expect(session.startPrompts[0]).toBe("/compact");
+    expect(voiceTexts(session.startPrompts[1])).toContain("User (voice): still pending");
+  });
+
+  it("carries voice rows appended during a running turn on the next steer, once", async () => {
+    const { manager, client, workdir } = await startVoiceAgent();
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const session = client.sessions[0]!;
+    const drained = drainAsyncGenerator(manager.streamAgent(agent.id, "initial"));
+    await manager.waitForAgentRunStart(agent.id);
+    await manager.appendTimelineItem(agent.id, createVoiceMirrorItem("user", "wait, use sqlite"));
+
+    await expect(
+      manager.steerAgentRun(agent.id, "hello", { clientMessageId: "steer-1" }),
+    ).resolves.toMatchObject({ status: "accepted" });
+    await expect(
+      manager.steerAgentRun(agent.id, "again", { clientMessageId: "steer-2" }),
+    ).resolves.toMatchObject({ status: "accepted" });
+    session.completeTurn();
+    await drained;
+    await manager.flush();
+
+    expect(voiceTexts(session.startPrompts[0])).toBeNull();
+    expect(voiceTexts(session.steerPrompts[0])).toContain("User (voice): wait, use sqlite");
+    expect(session.steerPrompts[0]).toEqual([
+      expect.objectContaining({ contextKind: "chat_history" }),
+      { type: "text", text: expect.stringMatching(/hello$/) },
+    ]);
+    expect(session.steerPrompts[1]).toBe("again");
+    const steerRow = (await manager.fetchTimeline(agent.id, { limit: 0 })).rows.find(
+      (row) => row.item.type === "user_message" && row.item.clientMessageId === "steer-1",
+    );
+    expect(steerRow?.item).toMatchObject({ text: "hello" });
+  });
+
+  it("delivers trailing voice rows again after the daemon restarts, but not delivered ones", async () => {
+    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-voice-restart-"));
+    const storagePath = join(workdir, "agents");
+    const database = openTestTimelineDatabase();
+    onTestFinished(() => rmSync(workdir, { recursive: true, force: true }));
+    const first = await startVoiceAgent({ storagePath, database });
+    const agent = await first.manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await first.manager.appendTimelineItem(
+      agent.id,
+      createVoiceMirrorItem("user", "delivered one"),
+    );
+    await runTurn(first.manager, first.client.sessions[0]!, agent.id, "first", "c-1");
+    first.client.sessions[0]!.pushEvent({
+      type: "timeline",
+      provider: "codex",
+      turnId: "active-turn-1",
+      item: { type: "assistant_message", text: "agent reply" },
+    });
+    await first.manager.flush();
+    await first.manager.appendTimelineItem(agent.id, createVoiceMirrorItem("user", "trailing one"));
+    await first.manager.closeAgent(agent.id);
+    await first.manager.flush();
+
+    const second = await startVoiceAgent({ storagePath, database });
+    await ensureAgentLoaded(agent.id, {
+      agentManager: second.manager,
+      agentStorage: second.storage!,
+      logger,
+    });
+    await runTurn(second.manager, second.client.sessions[0]!, agent.id, "second", "c-2");
+
+    const carried = voiceTexts(second.client.sessions[0]!.startPrompts[0]);
+    expect(carried).toContain("User (voice): trailing one");
+    expect(carried).not.toContain("delivered one");
+  });
+});

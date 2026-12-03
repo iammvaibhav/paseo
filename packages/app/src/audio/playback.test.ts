@@ -97,6 +97,8 @@ test("ending the voice waiting cue leaves a plugin's active audio playing", asyn
     stop: output.stop,
     clearQueue: output.clearQueue,
     isPlaying: output.isPlaying,
+    streamPcm: () => 0,
+    stopStream: () => {},
   };
   const runtime = createVoiceRuntime({
     engine,
@@ -110,6 +112,7 @@ test("ending the voice waiting cue leaves a plugin's active audio playing", asyn
     }),
     activateKeepAwake: async () => {},
     deactivateKeepAwake: async () => {},
+    reportLiveVoiceError: () => {},
   });
   runtime.registerSession({
     serverId: "host",

@@ -22,8 +22,14 @@ const DELIVERED_PROMPT_TOOL_NAMES: ReadonlySet<string> = new Set([
   "agent_closed",
 ]);
 
-export function isTimelineTurnTrigger(item: { type: string; name?: string }): boolean {
+export function isTimelineTurnTrigger(item: {
+  type: string;
+  name?: string;
+  voiceMirrorKind?: string;
+}): boolean {
   return (
+    // A live voice row never continues an agent turn: voice rows sit between agent turns.
+    item.voiceMirrorKind !== undefined ||
     item.type === "user_message" ||
     item.type === "provider_switch" ||
     (item.type === "tool_call" &&

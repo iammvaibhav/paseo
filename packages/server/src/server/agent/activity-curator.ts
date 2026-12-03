@@ -46,6 +46,8 @@ function appendTextEntry(
   if (!text) return;
   let prefix = options?.labelAssistantMessages ? "[Assistant] " : "";
   if (item.type === "reasoning") prefix = "[Thought] ";
+  // Live voice replies are the voice model's, not the agent's; they are always labelled.
+  else if (item.voiceMirrorKind !== undefined) prefix = "[Voice assistant] ";
   entries.push(activityEntry(`${prefix}${text}`));
 }
 
@@ -171,7 +173,11 @@ export function curateProjectedActivityEntries(
 
     switch (item.type) {
       case "user_message":
-        entries.push(activityEntry(`[User] ${item.text.trim()}`));
+        entries.push(
+          activityEntry(
+            `${item.voiceMirrorKind !== undefined ? "[User, by voice]" : "[User]"} ${item.text.trim()}`,
+          ),
+        );
         break;
       case "assistant_message":
       case "reasoning":

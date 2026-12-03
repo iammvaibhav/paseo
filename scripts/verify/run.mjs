@@ -415,7 +415,12 @@ async function tearDownStack(stack, viaStackScript) {
   }
 }
 
-async function setupPlaywright(stack, shouldRecordVideo, checkName = "check") {
+async function setupPlaywright(
+  stack,
+  shouldRecordVideo,
+  checkName = "check",
+  extraBrowserArgs = [],
+) {
   const { chromium } = await import("playwright");
 
   const candidates = [
@@ -437,7 +442,8 @@ async function setupPlaywright(stack, shouldRecordVideo, checkName = "check") {
   const browser = await chromium.launch({
     executablePath,
     headless: true,
-    args: ["--no-sandbox", "--disable-dev-shm-usage"],
+    // A check may add flags through `meta.browserArgs`, e.g. an autoplay policy for audio.
+    args: ["--no-sandbox", "--disable-dev-shm-usage", ...extraBrowserArgs],
   });
 
   const videoDir = path.join(stack.runDir, `video-${checkName}-${Date.now()}`);
@@ -1048,7 +1054,8 @@ async function runSingleCheck(checkPath, opts, externalStack = null) {
   const hostClients = await connectHostClients(stack, meta);
   let pw = null;
   if (meta.tier === "ui" || meta.video) {
-    pw = await setupPlaywright(stack, meta.video, meta.name);
+    // An absent meta.browserArgs falls to setupPlaywright's default.
+    pw = await setupPlaywright(stack, meta.video, meta.name, meta.browserArgs);
   }
 
   const runStartedAt = new Date().toISOString();

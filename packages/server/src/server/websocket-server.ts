@@ -133,6 +133,7 @@ import type { ScriptHealthState } from "./script-health-monitor.js";
 import type { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
 import type { SpeechReadinessSnapshot, SpeechService } from "./speech/speech-runtime.js";
 import type { VoiceCallerContext, VoiceSpeakHandler } from "./voice-types.js";
+import { createLiveVoiceConfigSource, type LiveVoiceConfig } from "./session/voice/live/config.js";
 import {
   computeNotificationPlan,
   isPushEligibleAttentionReason,
@@ -508,6 +509,27 @@ function buildServerCapabilities(params: {
   };
 }
 
+/**
+ * Voice mode on Gemini Live needs neither local speech models nor a speech service, so existing
+ * clients' voice start gate must read enabled whenever live voice runs on this host.
+ */
+function withLiveVoiceCapabilities(
+  capabilities: ServerCapabilities | undefined,
+  liveVoiceEnabled: boolean,
+): ServerCapabilities | undefined {
+  if (!liveVoiceEnabled) return capabilities;
+  return {
+    ...capabilities,
+    voice: {
+      dictation: capabilities?.voice?.dictation ?? {
+        enabled: false,
+        reason: "Dictation is unavailable on this host",
+      },
+      voice: { enabled: true, reason: "" },
+    },
+  };
+}
+
 function areServerCapabilitiesEqual(
   current: ServerCapabilities | undefined,
   next: ServerCapabilities | undefined,
@@ -739,6 +761,8 @@ export class VoiceAssistantWebSocketServer {
     | ((workspaceId: string, oldBranch: string | null, newBranch: string | null) => void)
     | null;
   private serverCapabilities: ServerCapabilities | undefined;
+  /** Live voice (Gemini Live) settings, re-read as the config file and central key change. */
+  private readonly liveVoiceConfig: () => LiveVoiceConfig;
   private readonly runtimeMetrics = new WebSocketRuntimeMetricsWindow();
   private lastRuntimeMetricsSnapshot: WebSocketRuntimeDiagnosticPayload | null = null;
   private runtimeMetricsInterval: ReturnType<typeof setInterval> | null = null;
@@ -1004,6 +1028,11 @@ export class VoiceAssistantWebSocketServer {
     this.workspaceAutoName = workspaceAutoName;
     this.downloadTokenStore = downloadTokenStore;
     this.paseoHome = paseoHome;
+    this.liveVoiceConfig = createLiveVoiceConfigSource({
+      paseoHome,
+      getCentralApiKey: () =>
+        this.missionControlService?.getCentralConfig().routingSecrets.geminiApiKey,
+    });
     this.connectedHosts = new ConnectedHosts(paseoHome, {
       serverId,
       label: getHostName(),
@@ -2041,6 +2070,7 @@ export class VoiceAssistantWebSocketServer {
       voice: {
         turnDetection: () => this.speech?.resolveTurnDetection() ?? null,
       },
+      getLiveVoiceConfig: this.liveVoiceConfig,
       voiceBridge: {
         registerVoiceSpeakHandler: (agentId, handler) => {
           if (this.voiceSpeakHandlers.has(agentId))
@@ -2409,6 +2439,8 @@ export class VoiceAssistantWebSocketServer {
   // eslint-disable-next-line complexity -- one entry per advertised feature, the fork's and upstream's
   private buildServerInfoStatusPayload(session: Session): ServerInfoStatusPayload {
     const machineKind = getCachedHostMachineKind();
+    const liveVoiceEnabled = this.liveVoiceConfig().enabled;
+    const capabilities = withLiveVoiceCapabilities(this.serverCapabilities, liveVoiceEnabled);
     return {
       status: "server_info",
       protocolVersion: WS_PROTOCOL_VERSION,
@@ -2429,8 +2461,10 @@ export class VoiceAssistantWebSocketServer {
       permissions: session.getPermissions(),
       // COMPAT(desktopManaged): added in v0.1.X, remove optional parsing after 2027-01-16.
       desktopManaged: this.daemonRuntimeConfig?.desktopManaged === true,
-      ...(this.serverCapabilities ? { capabilities: this.serverCapabilities } : {}),
+      ...(capabilities ? { capabilities } : {}),
       features: {
+        // COMPAT(liveVoice): added 2026-12-03, remove gate after 2027-06-03.
+        ...(liveVoiceEnabled ? { liveVoice: true } : {}),
         connectedHosts: true,
         hostMultiplexing: true,
         // COMPAT(relayProtectedSecurity): added in v0.13.0, remove gate after 2027-04-21.

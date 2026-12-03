@@ -177,6 +177,8 @@ export const ko: TranslationResources = {
       muteVoice: "음성 음소거",
       dictation: "받아쓰기",
       interruptBeforeVoice: "음성 모드를 시작하기 전에 에이전트를 중단하세요",
+      liveTalk: "Gemini Live와 대화",
+      liveStop: "음성 중지",
     },
     queue: {
       title: "대기 중인 메시지",
@@ -528,6 +530,10 @@ export const ko: TranslationResources = {
     },
     speak: {
       header: "말함",
+    },
+    voice: {
+      marker: "음성",
+      assistantLabel: "Gemini Live",
     },
     activity: {
       details: "세부 정보",
@@ -2448,7 +2454,15 @@ export const ko: TranslationResources = {
     },
   },
   realtimeVoice: {
+    live: {
+      title: "Gemini Live",
+      listening: "듣는 중",
+      speaking: "말하는 중",
+      askingAgent: "에이전트에게 묻는 중…",
+      reconnecting: "다시 연결 중…",
+    },
     actions: {
+      stopLive: "음성 대화 종료",
       mute: "실시간 음성 음소거",
       unmute: "실시간 음성 음소거 해제",
       stop: "실시간 음성 중지 및 턴 중단",
@@ -3037,6 +3051,9 @@ export const ko: TranslationResources = {
       nameModelKeyHint: "이름 모델에 대한 키입니다.",
       metadataModelKey: "메타데이터 모델 API 키",
       metadataModelKeyHint: "메타데이터 모델에 대한 키입니다.",
+      geminiKey: "Gemini API 키",
+      geminiKeyHint:
+        "라이브 음성(Gemini Live)용 키입니다. aside:// 볼트 참조도 사용할 수 있습니다.",
       keySaved: "저장됨.",
       keyMissing: "설정되지 않음.",
     },

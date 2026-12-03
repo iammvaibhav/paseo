@@ -177,6 +177,8 @@ export const ar: TranslationResources = {
       muteVoice: "كتم الصوت",
       dictation: "الإملاء",
       interruptBeforeVoice: "قم بمقاطعة الوكيل قبل بدء الوضع الصوتي",
+      liveTalk: "تحدث مع Gemini Live",
+      liveStop: "إيقاف الصوت",
     },
     queue: {
       title: "الرسائل المنتظرة",
@@ -526,6 +528,10 @@ export const ar: TranslationResources = {
     },
     speak: {
       header: "تكلم",
+    },
+    voice: {
+      marker: "صوت",
+      assistantLabel: "Gemini Live",
     },
     activity: {
       details: "تفاصيل",
@@ -2438,7 +2444,15 @@ export const ar: TranslationResources = {
     },
   },
   realtimeVoice: {
+    live: {
+      title: "Gemini Live",
+      listening: "جارٍ الاستماع",
+      speaking: "يتحدث",
+      askingAgent: "جارٍ سؤال الوكيل…",
+      reconnecting: "جارٍ إعادة الاتصال…",
+    },
     actions: {
+      stopLive: "إنهاء المحادثة الصوتية",
       mute: "كتم صوت الوقت الحقيقي",
       unmute: "إلغاء كتم صوت الوقت الحقيقي",
       stop: "إيقاف الصوت في الوقت الحقيقي ومقاطعة الدوران",
@@ -3062,6 +3076,8 @@ export const ar: TranslationResources = {
       nameModelKeyHint: "المفتاح لنموذج الاسم.",
       metadataModelKey: "مفتاح API لنموذج البيانات الوصفية",
       metadataModelKeyHint: "المفتاح لنموذج البيانات الوصفية.",
+      geminiKey: "مفتاح Gemini API",
+      geminiKeyHint: "المفتاح للصوت المباشر (Gemini Live). يعمل مرجع خزنة aside://.",
       keySaved: "تم الحفظ.",
       keyMissing: "غير مضبوط.",
     },
