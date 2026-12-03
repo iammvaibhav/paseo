@@ -1857,6 +1857,7 @@ export class Session {
             agentManager: this.agentManager,
             agentStorage: this.agentStorage,
             agentMessages: this.agentMessages,
+            pages: this.pageStore,
             logger: this.sessionLogger,
             getConfig: getLiveVoiceConfig,
           })

@@ -28,6 +28,7 @@ import {
   readSystemTranscriptTail,
   readTranscriptPage,
   type AgentHeaderInfo,
+  type PageReader,
 } from "./context.js";
 import {
   buildAudioInput,
@@ -73,6 +74,8 @@ export type LiveAgentManager = Pick<
 
 export interface LiveVoiceDeps {
   agentManager: LiveAgentManager;
+  /** The daemon's page store, so pages an agent showed from a file read as text; null without one. */
+  pages?: PageReader | null;
   /** Loads the agent when it is not live. Never rewrites its system prompt or reloads its session. */
   loadAgent(agentId: string): Promise<ManagedAgent>;
   dispatchPrompt: AgentRelayDeps["dispatchPrompt"];
@@ -248,7 +251,11 @@ export class LiveVoiceSession {
     const agentId = this.agentIdValue!;
     const header = agentHeader(await this.deps.loadAgent(agentId));
     if (this.modeValue === "relay") return buildRelayInstruction({ header });
-    const transcriptTail = await readSystemTranscriptTail(this.deps.agentManager, agentId);
+    const transcriptTail = await readSystemTranscriptTail(
+      this.deps.agentManager,
+      this.deps.pages ?? null,
+      agentId,
+    );
     return buildSystemInstruction({ header, transcriptTail });
   }
 
@@ -609,7 +616,12 @@ export class LiveVoiceSession {
           ? requested
           : 0;
       const agentId = this.agentIdValue!;
-      const result = await readTranscriptPage(this.deps.agentManager, agentId, page);
+      const result = await readTranscriptPage(
+        this.deps.agentManager,
+        this.deps.pages ?? null,
+        agentId,
+        page,
+      );
       const agent = this.deps.agentManager.getAgent(agentId);
       const agentStatus = agent ? agentHeader(agent).status : "idle";
       this.respond(epoch, call, { ...result, agentStatus });

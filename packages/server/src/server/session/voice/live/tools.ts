@@ -39,7 +39,7 @@ export function liveVoiceToolDeclarations(): FunctionDeclaration[] {
     {
       name: READ_TRANSCRIPT_TOOL,
       description:
-        "Read part of the agent's chat transcript, including its turn in progress. Page 0 is the newest part, up to this moment; 1, 2, and so on are progressively older. Returns agentStatus (running, idle or needs permission) and hasOlder to say whether older pages exist.",
+        "Read part of the agent's chat transcript, including its turn in progress, its thoughts and the text of pages it showed. Page 0 is the newest part, up to this moment; 1, 2, and so on are progressively older. Returns agentStatus (running, idle or needs permission) and hasOlder to say whether older pages exist.",
       behavior: "BLOCKING",
       parameters: {
         type: "OBJECT",

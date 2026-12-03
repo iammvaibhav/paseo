@@ -13,6 +13,9 @@ Voice mode on a host with a Gemini key runs on Gemini Live (`gemini-4-live`) ins
 A mode is a system instruction and a tool set, both fixed when a Gemini connection opens, so switching opens a fresh connection without a resumption handle. The session object, its pending reply and its transcript survive the switch.
 
 - **Assistant** gets the transcript tail as of the session start, `read_transcript` (page 0 includes the agent's turn in progress, plus the agent's status), `ask_agent` and `tell_agent`. The instruction tells it to call `read_transcript` before answering what the agent is doing or decided, since the tail goes stale while the agent works.
+
+  The transcript (`context.ts`) carries the agent's thoughts, because they are the only record of what a running turn is up to. The newest thoughts are kept whole up to `RECENT_THOUGHT_CHARS`, and older ones shrink to their start and end, so a long session does not spend its pages on old reasoning. A `show_page` call reads as the page's text (`page-text.ts`): from its `html` input, or from the page store for a `path` page. Text a script builds at runtime, such as a chart or a data-driven table, is not in the markup, so the voice model does not see it; a `url` page gives only its address.
+
 - **Relay** gets no tools and no transcript, and is told to answer each utterance with "Sent." The daemon, not the model, sends the user's words: when the model's turn completes, the input transcription collected since the last send goes to the agent untouched. An interrupted model turn means the user kept talking, so the words keep collecting. Nothing is mirrored into the timeline; the prompt itself is the record.
 
 ## Gemini Live rules that cost time to learn

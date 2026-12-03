@@ -13,6 +13,7 @@ import type { AgentStorage } from "../../../agent/agent-storage.js";
 import { resolveVaultSecret, type ResolveSecret } from "../../../secrets/vault-secret.js";
 import { RELAY_REPLY_TIMEOUT_MS, type RelayDelivery } from "./agent-relay.js";
 import type { LiveVoiceConfig } from "./config.js";
+import type { PageReader } from "./context.js";
 import type { LiveVoiceDeps } from "./session.js";
 
 export { LiveVoiceSession, type LiveVoiceDeps } from "./session.js";
@@ -78,6 +79,7 @@ export function createLiveVoiceHostDeps(input: {
   agentManager: AgentManager;
   agentStorage: AgentStorage;
   agentMessages: AgentMessageDelivery;
+  pages: PageReader | null;
   logger: pino.Logger;
   getConfig: () => LiveVoiceConfig;
   resolveSecret?: ResolveSecret;
@@ -85,6 +87,7 @@ export function createLiveVoiceHostDeps(input: {
   const { agentManager, agentStorage, agentMessages, logger } = input;
   return {
     agentManager,
+    pages: input.pages,
     loadAgent: (agentId) => ensureAgentLoaded(agentId, { agentManager, agentStorage, logger }),
     dispatchPrompt: ({ agentId, prompt, messageId }) =>
       dispatchVoicePrompt({

@@ -17,6 +17,7 @@ import path from "node:path";
 //   q3.wav "Thanks. One more thing for later: the demo is on Thursday at four p m."
 //   q4.wav "Please tell the agent that voice mode is working fine."
 //   q5.wav "What is twelve times twelve? Reply with just the number." (said in relay mode)
+//   q6.wav "Which fruit is on the page the agent showed me?"
 
 export const meta = {
   name: "live-voice",
@@ -25,7 +26,7 @@ export const meta = {
   video: true,
   browserArgs: ["--autoplay-policy=no-user-gesture-required"],
   description:
-    "The composer's one voice mode button starts Gemini Live on an existing omp agent: the voice model answers from the agent's transcript, 'ask the bigger model' reaches the real agent and its reply is spoken back, 'tell the agent' passes a statement on as one, relay mode passes the user's own words on and speaks a summary, the voice turns land in the agent chat, and the agent's next typed turn knows what was said by voice.",
+    "The composer's one voice mode button starts Gemini Live on an existing omp agent: the voice model answers from the agent's transcript and from the text of a page the agent showed, 'ask the bigger model' reaches the real agent and its reply is spoken back, 'tell the agent' passes a statement on as one, relay mode passes the user's own words on and speaks a summary, the voice turns land in the agent chat, and the agent's next typed turn knows what was said by voice.",
 };
 
 const GEMINI_KEY_REF =
@@ -214,11 +215,11 @@ function writeConversationWav(file, dump, t0, endWall) {
 export const steps = [
   {
     id: "setup",
-    label: "Gemini key in central config; an omp agent learns a codename",
+    label: "Gemini key in central config; an omp agent learns a codename and shows a page",
     narrate:
-      "A real omp agent is told the project codename. Live voice gets its key from the vault.",
+      "A real omp agent is told the project codename and shows a page it never read. Live voice gets its key from the vault.",
     async run(ctx) {
-      for (const clip of ["q1.wav", "q2.wav", "q3.wav", "q4.wav", "q5.wav"]) {
+      for (const clip of ["q1.wav", "q2.wav", "q3.wav", "q4.wav", "q5.wav", "q6.wav"]) {
         ctx.expect(
           fs.existsSync(path.join(CLIPS_DIR, clip)),
           `clip ${clip} exists in ${CLIPS_DIR}`,
@@ -259,7 +260,31 @@ export const steps = [
       );
       const finished = await client.waitForFinish(state.agentId, 240_000);
       ctx.expect(finished.status === "idle", `context turn ended idle (got ${finished.status})`);
-      return `agent ${state.agentId} (${model}): ${JSON.stringify(finished.lastMessage ?? "")}`;
+
+      // The page's text exists only in the file: the agent never reads it, so the voice model
+      // can know it only from the shown page.
+      const pageFile = path.join(dir, "fruit.html");
+      await fsp.writeFile(
+        pageFile,
+        "<h1>Fruit of the day</h1><p>Today's fruit is <strong>mango</strong>.</p>",
+      );
+      await client.sendAgentMessage(
+        state.agentId,
+        `Call the show_page tool once with title "Fruit of the day" and path "${pageFile}". ` +
+          "Do not read the file and do not use any other tool. Then reply with just: Shown.",
+      );
+      const shown = await client.waitForFinish(state.agentId, 240_000);
+      ctx.expect(shown.status === "idle", `page turn ended idle (got ${shown.status})`);
+      const items = await timelineItems(ctx);
+      ctx.expect(
+        items.some((item) => item.type === "tool_call" && /show_page/.test(item.name)),
+        "the agent showed the page",
+      );
+      ctx.expect(
+        !items.some((item) => item.type !== "tool_call" && /mango/i.test(item.text ?? "")),
+        "no message or thought names the fruit",
+      );
+      return `agent ${state.agentId} (${model}): ${JSON.stringify(finished.lastMessage ?? "")} | then ${JSON.stringify(shown.lastMessage ?? "")}`;
     },
   },
   {
@@ -321,6 +346,28 @@ export const steps = [
         .last()
         .waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
       await ctx.shot("context-answer");
+      return `heard: ${JSON.stringify(answered.user.text)} | spoke: ${JSON.stringify(answered.reply.text)}`;
+    },
+  },
+  {
+    id: "page-content",
+    label: "The voice model knows what a page the agent showed says",
+    narrate:
+      "Asked about the page the agent showed, Gemini Live answers from the page's own text: mango.",
+    async run(ctx) {
+      await say(ctx, "q6.wav");
+      const answered = await pollUntil(
+        async () => {
+          const items = await timelineItems(ctx);
+          const user = voiceRows(items, "user_message").find((item) => /fruit/i.test(item.text));
+          const reply = voiceRows(items, "assistant_message").find((item) =>
+            /mango/i.test(item.text),
+          );
+          return user && reply ? { user, reply } : null;
+        },
+        { timeoutMs: 60_000, description: "voice rows: the fruit question and a mango answer" },
+      );
+      await ctx.shot("page-answer");
       return `heard: ${JSON.stringify(answered.user.text)} | spoke: ${JSON.stringify(answered.reply.text)}`;
     },
   },
