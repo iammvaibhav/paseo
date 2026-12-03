@@ -8,9 +8,11 @@ import type {
 } from "./audio-engine-types";
 
 import { createPlaybackQueue } from "./playback";
+import { createPcmStreamPlayer, type PcmStreamPlayer } from "./pcm-stream-player.web";
 
-// Lead time before the first streamed chunk so scheduling never lands in the past.
-const STREAM_START_LEAD_SEC = 0.05;
+// Streamed voice audio (Gemini Live) is 24 kHz. The playback context runs at that rate, so the
+// stream worklet plays it sample for sample and the browser resamples once, to the device.
+const STREAM_SAMPLE_RATE = 24000;
 
 function getAudioContextCtor(): typeof AudioContext | null {
   if (typeof window === "undefined") {
@@ -65,8 +67,7 @@ export function createAudioEngine(
     gain: GainNode | null;
     started: boolean;
     muted: boolean;
-    streamSources: Set<AudioBufferSourceNode>;
-    streamNextStartTime: number;
+    streamPlayer: PcmStreamPlayer | null;
   } = {
     playbackContext: null,
     captureContext: null,
@@ -76,17 +77,20 @@ export function createAudioEngine(
     gain: null,
     started: false,
     muted: false,
-    streamSources: new Set(),
-    streamNextStartTime: 0,
+    streamPlayer: null,
   };
 
-  async function ensurePlaybackContext(): Promise<AudioContext> {
+  function playbackContextNow(): AudioContext {
     if (!refs.playbackContext) {
       const AudioContextCtor = getAudioContextCtor();
       if (!AudioContextCtor) throw new Error("AudioContext unavailable");
-      refs.playbackContext = new AudioContextCtor();
+      refs.playbackContext = new AudioContextCtor({ sampleRate: STREAM_SAMPLE_RATE });
     }
-    const context = refs.playbackContext;
+    return refs.playbackContext;
+  }
+
+  async function ensurePlaybackContext(): Promise<AudioContext> {
+    const context = playbackContextNow();
     if (context.state === "suspended") {
       let timeout: ReturnType<typeof setTimeout> | undefined;
       try {
@@ -174,49 +178,20 @@ export function createAudioEngine(
   const playback = createPlaybackQueue(playAudio);
 
   function stopStream(): void {
-    const sources = [...refs.streamSources];
-    refs.streamSources.clear();
-    refs.streamNextStartTime = 0;
-    for (const source of sources) {
-      try {
-        source.stop();
-      } catch {
-        // A source that never started or already ended has nothing to stop.
-      }
-      source.disconnect();
-    }
+    refs.streamPlayer?.flush();
   }
 
   function streamPcm(pcm: Uint8Array, mimeType: string): number {
-    if (!refs.playbackContext) {
-      const AudioContextCtor = getAudioContextCtor();
-      if (!AudioContextCtor) throw new Error("AudioContext unavailable");
-      refs.playbackContext = new AudioContextCtor();
-    }
-    const context = refs.playbackContext;
+    const context = playbackContextNow();
     if (context.state === "suspended") {
       void context.resume().catch(() => undefined);
     }
-    const audioBuffer = pcm16LeToAudioBuffer(context, pcm, parsePcmSampleRate(mimeType) ?? 24000);
-    if (audioBuffer.length === 0) {
-      return Math.max(0, (refs.streamNextStartTime - context.currentTime) * 1000);
+    const sampleRate = parsePcmSampleRate(mimeType) ?? STREAM_SAMPLE_RATE;
+    if (sampleRate !== context.sampleRate) {
+      throw new Error(`Streamed audio must be ${context.sampleRate} Hz, got ${sampleRate} Hz`);
     }
-    const source = context.createBufferSource();
-    source.buffer = audioBuffer;
-    source.connect(context.destination);
-    source.addEventListener(
-      "ended",
-      () => {
-        refs.streamSources.delete(source);
-        source.disconnect();
-      },
-      { once: true },
-    );
-    const startAt = Math.max(context.currentTime + STREAM_START_LEAD_SEC, refs.streamNextStartTime);
-    source.start(startAt);
-    refs.streamSources.add(source);
-    refs.streamNextStartTime = startAt + audioBuffer.duration;
-    return (refs.streamNextStartTime - context.currentTime) * 1000;
+    refs.streamPlayer ??= createPcmStreamPlayer(context);
+    return refs.streamPlayer.push(pcm);
   }
 
   async function stopCapture(): Promise<void> {
@@ -261,7 +236,8 @@ export function createAudioEngine(
 
     async destroy() {
       playback.destroy();
-      stopStream();
+      refs.streamPlayer?.close();
+      refs.streamPlayer = null;
       await stopCapture();
 
       const playbackContext = refs.playbackContext;

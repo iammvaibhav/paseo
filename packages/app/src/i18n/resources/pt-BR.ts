@@ -3534,6 +3534,8 @@ export const ptBR: TranslationResources = {
         sendMessage: "Enviar mensagem",
         queueMessage: "Enfileirar mensagem",
         muteUnmuteVoiceMode: "Silenciar/ativar modo de voz",
+        voiceRelayMode: "Mudar a voz para Repasse",
+        voiceAssistantMode: "Mudar a voz para Assistente",
         switchProject: "Trocar projeto",
       },
       helpNotes: {

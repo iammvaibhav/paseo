@@ -88,20 +88,13 @@ async function say(ctx, clip) {
 
 /** Synthetic mic + playback recorder, installed before the app loads. */
 function installSyntheticMic() {
-  const recorder = { ctx: null, dest: null, nextAt: 0, inputs: [], outputs: [] };
+  const recorder = { ctx: null, dest: null, nextAt: 0, streamEnd: 0, inputs: [], outputs: [] };
   const ensure = () => {
     if (!recorder.ctx) {
       recorder.ctx = new AudioContext({ sampleRate: 48000 });
       recorder.dest = recorder.ctx.createMediaStreamDestination();
     }
     return recorder.ctx;
-  };
-  const toInt16 = (floats) => {
-    const out = new Int16Array(floats.length);
-    for (let i = 0; i < floats.length; i += 1) {
-      out[i] = Math.max(-1, Math.min(1, floats[i])) * 0x7fff;
-    }
-    return out;
   };
   const mediaDevices = navigator.mediaDevices;
   const originalGetUserMedia = mediaDevices.getUserMedia.bind(mediaDevices);
@@ -113,23 +106,31 @@ function installSyntheticMic() {
     }
     return originalGetUserMedia(constraints);
   };
-  const originalStart = AudioBufferSourceNode.prototype.start;
-  AudioBufferSourceNode.prototype.start = function start(when = 0, ...rest) {
-    try {
-      const buffer = this.buffer;
-      if (buffer && this.context !== recorder.ctx && buffer.sampleRate === 24000) {
-        const ctx = this.context;
-        const at = Math.max(when || 0, ctx.currentTime);
-        recorder.outputs.push({
-          wall: Date.now() + (at - ctx.currentTime) * 1000,
-          rate: buffer.sampleRate,
-          pcm: toInt16(buffer.getChannelData(0)),
-        });
-      }
-    } catch {
-      // Recording is best effort; playback must never break.
+  // The app streams the voice model's audio into one AudioWorklet ("paseo-pcm-stream") as
+  // PCM16 ArrayBuffers; record each one as it is queued.
+  const OriginalWorkletNode = window.AudioWorkletNode;
+  window.AudioWorkletNode = class extends OriginalWorkletNode {
+    constructor(context, name, options) {
+      super(context, name, options);
+      if (name !== "paseo-pcm-stream") return;
+      const port = this.port;
+      const post = port.postMessage.bind(port);
+      port.postMessage = (message, transfer) => {
+        try {
+          if (message instanceof ArrayBuffer) {
+            const pcm = new Int16Array(message.slice(0));
+            const start = Math.max(Date.now(), recorder.streamEnd);
+            recorder.streamEnd = start + (pcm.length / context.sampleRate) * 1000;
+            recorder.outputs.push({ wall: start, rate: context.sampleRate, pcm });
+          } else if (message === "flush") {
+            recorder.streamEnd = Date.now();
+          }
+        } catch {
+          // Recording is best effort; playback must never break.
+        }
+        return post(message, transfer);
+      };
     }
-    return originalStart.call(this, when, ...rest);
   };
   const encode = (int16) => {
     const bytes = new Uint8Array(int16.buffer, int16.byteOffset, int16.byteLength);
@@ -154,7 +155,7 @@ function installSyntheticMic() {
       source.buffer = buffer;
       source.connect(recorder.dest);
       const at = Math.max(ctx.currentTime + 0.05, recorder.nextAt);
-      originalStart.call(source, at);
+      source.start(at);
       recorder.nextAt = at + buffer.duration;
       recorder.inputs.push({
         wall: Date.now() + (at - ctx.currentTime) * 1000,
@@ -460,26 +461,39 @@ export const steps = [
   },
   {
     id: "relay-mode",
-    label: "Relay mode passes the user's words on untouched and speaks a summary of the reply",
+    label:
+      "R switches to Relay: the user's words go on untouched, the voice model stays silent, and only the reply summary is spoken",
     narrate:
-      "Switched to Relay, the voice model only relays: the agent gets the user's own words with no prefix, and the reply is summarized out loud.",
+      "The R key switches to Relay. The voice model says nothing while the user's own words go to the agent with no prefix; then it speaks a summary of the reply. A switches back.",
     async run(ctx) {
       const page = ctx.page;
-      await page.getByRole("button", { name: "Relay", exact: true }).click();
+      // The keys act outside text fields and in the composer that the voice bar covers.
+      await page.evaluate(() => document.activeElement?.blur());
+      await page.keyboard.press("r");
       await new Promise((resolve) => setTimeout(resolve, MODE_SWITCH_SETTLE_MS));
       await page
         .getByText(/Listening/)
         .first()
         .waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
       await ctx.shot("relay-on");
+      const beforeWords = await page.evaluate(() => window.__liveVoiceTest.playedSeconds());
       await say(ctx, "q5.wav");
+      const isRelayed = (item) =>
+        item.type === "user_message" && !item.voiceMirrorKind && /twelve|12/i.test(item.text);
+      await pollUntil(async () => (await timelineItems(ctx)).some(isRelayed), {
+        timeoutMs: 60_000,
+        intervalMs: 250,
+        description: "the user's words as a prompt",
+      });
+      // The voice model's answer to the user's words ends its turn before the words go on, and
+      // the agent's reply cannot be spoken before the agent has them: anything played by now
+      // would be that answer.
+      const ackSeconds =
+        (await page.evaluate(() => window.__liveVoiceTest.playedSeconds())) - beforeWords;
       const result = await pollUntil(
         async () => {
           const items = await timelineItems(ctx);
-          const relayedIndex = items.findLastIndex(
-            (item) =>
-              item.type === "user_message" && !item.voiceMirrorKind && /twelve|12/i.test(item.text),
-          );
+          const relayedIndex = items.findLastIndex(isRelayed);
           if (relayedIndex === -1) return null;
           const later = items.slice(relayedIndex + 1);
           const agentReply = later.find(
@@ -497,22 +511,24 @@ export const steps = [
         {
           timeoutMs: 240_000,
           intervalMs: 500,
-          description: "the user's words as a prompt and the agent's reply 144",
+          description: "the agent's reply 144",
         },
       );
-      // The voice model says "Sent." before the daemon sends the words on, so any audio from
-      // here on is the spoken summary of the agent's reply.
-      const atReply = await page.evaluate(() => window.__liveVoiceTest.playedSeconds());
       const summarySeconds = await pollUntil(
         async () => {
-          const played = await page.evaluate(() => window.__liveVoiceTest.playedSeconds());
-          return played - atReply >= 1 ? played - atReply : null;
+          const played =
+            (await page.evaluate(() => window.__liveVoiceTest.playedSeconds())) - beforeWords;
+          return played >= 1 ? played : null;
         },
         {
           timeoutMs: 60_000,
           intervalMs: 500,
           description: "a spoken summary of the agent's reply",
         },
+      );
+      ctx.expect(
+        ackSeconds < 0.05,
+        `the voice model said nothing while the words went to the agent (played ${ackSeconds.toFixed(2)} s)`,
       );
       ctx.expect(
         !/^(Asked|Said) by voice:/.test(result.relayed.text),
@@ -528,13 +544,14 @@ export const steps = [
       await unmute.waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
       await ctx.shot("speaker-muted");
       await unmute.click();
-      await page.getByRole("button", { name: "Assistant", exact: true }).click();
+      await page.evaluate(() => document.activeElement?.blur());
+      await page.keyboard.press("a");
       await new Promise((resolve) => setTimeout(resolve, MODE_SWITCH_SETTLE_MS));
       await page
         .getByText(/Listening/)
         .first()
         .waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
-      return `relayed: ${JSON.stringify(result.relayed.text)} | agent: ${JSON.stringify(result.agentReply.text.slice(0, 200))} | summary spoken: ${summarySeconds.toFixed(1)}s | speaker mute toggles | back to assistant`;
+      return `relayed: ${JSON.stringify(result.relayed.text)} | agent: ${JSON.stringify(result.agentReply.text.slice(0, 200))} | acknowledgement played: ${ackSeconds.toFixed(2)}s | summary spoken: ${summarySeconds.toFixed(1)}s | speaker mute toggles | A: back to assistant`;
     },
   },
   {

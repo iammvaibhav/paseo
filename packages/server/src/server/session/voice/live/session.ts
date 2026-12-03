@@ -160,6 +160,10 @@ export class LiveVoiceSession {
   private pendingInjections: string[] = [];
   /** The voice model is mid-utterance: it has spoken since its last turn ended. */
   private modelTurnOpen = false;
+  /** Whether the voice model's turn in progress is played to the user. */
+  private turnAudible = true;
+  /** Relay mode: injected messages (an agent reply, an approval) whose spoken answer has not begun. */
+  private repliesToSpeak = 0;
   private readonly turnEndWaiters = new Set<() => void>();
 
   constructor(private readonly deps: LiveVoiceDeps) {}
@@ -226,6 +230,7 @@ export class LiveVoiceSession {
     this.endPendingSpeech();
     this.modeValue = mode;
     this.resumptionHandle = null;
+    this.repliesToSpeak = 0;
     this.deps.logger.info({ agentId, mode }, "live_voice.mode_switch");
     try {
       this.systemInstruction = await this.buildInstruction();
@@ -335,10 +340,7 @@ export class LiveVoiceSession {
     if (event.resumptionHandle?.resumable) this.resumptionHandle = event.resumptionHandle.newHandle;
     if (event.goAway && this.resumptionHandle) void this.reconnect("go_away");
     if (event.voiceActivity) this.onVoiceActivity(event.voiceActivity);
-    for (const chunk of event.audioChunks) this.emitAudioChunk(chunk);
-    if (event.inputTranscription) this.inputText += event.inputTranscription;
-    if (event.outputTranscription) this.outputText += event.outputTranscription;
-    if (event.audioChunks.length > 0 || event.outputTranscription) this.modelTurnOpen = true;
+    this.onContent(event);
     if (event.interrupted) {
       this.finishAudioGroup();
       if (!this.activityOpen) {
@@ -363,6 +365,31 @@ export class LiveVoiceSession {
   private onVoiceActivity(kind: "start" | "end"): void {
     this.activityOpen = kind === "start";
     this.emitInputState(this.activityOpen);
+  }
+
+  /** What the model said and heard in this event: audio to play and both transcriptions. */
+  private onContent(event: GeminiServerEvent): void {
+    if (!this.modelTurnOpen && (event.audioChunks.length > 0 || event.outputTranscription)) {
+      this.beginModelTurn();
+    }
+    if (this.turnAudible) for (const chunk of event.audioChunks) this.emitAudioChunk(chunk);
+    if (event.inputTranscription) this.inputText += event.inputTranscription;
+    if (event.outputTranscription) this.outputText += event.outputTranscription;
+  }
+
+  /**
+   * Relay mode answers the user's words only to end its turn ("Sent."), which is when Paseo sends
+   * them on; that answer is not played. Only a turn that answers an injected message, the agent's
+   * reply or an approval, is heard.
+   */
+  private beginModelTurn(): void {
+    this.modelTurnOpen = true;
+    if (this.modeValue === "assistant") {
+      this.turnAudible = true;
+      return;
+    }
+    this.turnAudible = this.repliesToSpeak > 0;
+    if (this.turnAudible) this.repliesToSpeak -= 1;
   }
 
   /** `complete`: the voice model finished its turn rather than being interrupted. */
@@ -721,7 +748,10 @@ export class LiveVoiceSession {
   }
 
   private inject(text: string): void {
-    if (this.state === "ready" && this.connection?.send(buildTextInput(text))) return;
+    if (this.state === "ready" && this.connection?.send(buildTextInput(text))) {
+      if (this.modeValue === "relay") this.repliesToSpeak += 1;
+      return;
+    }
     if (!this.isStopped()) this.pendingInjections.push(text);
   }
 

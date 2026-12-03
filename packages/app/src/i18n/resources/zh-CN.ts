@@ -3442,6 +3442,8 @@ export const zhCN: TranslationResources = {
         sendMessage: "发送消息",
         queueMessage: "消息排队",
         muteUnmuteVoiceMode: "静音/取消静音语音模式",
+        voiceRelayMode: "将语音切换到转发模式",
+        voiceAssistantMode: "将语音切换到助手模式",
         switchProject: "切换项目",
       },
       helpNotes: {

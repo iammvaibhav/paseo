@@ -12,6 +12,8 @@ export type KeyboardActionId =
   | "message-input.dictation-confirm"
   | "message-input.voice-toggle"
   | "message-input.voice-mute-toggle"
+  | "message-input.voice-relay-mode"
+  | "message-input.voice-assistant-mode"
   | "message-input.mode-cycle"
   | "message-input.model-toggle"
   | "message-input.effort-cycle"
@@ -71,6 +73,8 @@ export type KeyboardActionDefinition =
   | { id: "message-input.dictation-confirm"; scope: KeyboardActionScope }
   | { id: "message-input.voice-toggle"; scope: KeyboardActionScope }
   | { id: "message-input.voice-mute-toggle"; scope: KeyboardActionScope }
+  | { id: "message-input.voice-relay-mode"; scope: KeyboardActionScope }
+  | { id: "message-input.voice-assistant-mode"; scope: KeyboardActionScope }
   | { id: "message-input.mode-cycle"; scope: KeyboardActionScope }
   | { id: "message-input.model-toggle"; scope: KeyboardActionScope }
   | { id: "message-input.effort-cycle"; scope: KeyboardActionScope }

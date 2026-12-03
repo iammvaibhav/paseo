@@ -1,6 +1,6 @@
 import type { SendShortcut } from "@/hooks/use-settings";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
+import type { ActiveTurnBehavior, LiveVoiceMode } from "@getpaseo/protocol/messages";
 import type { MessagePayload, TextReplacement } from "@/composer/types";
 import type { MessageInputKeyboardActionKind } from "@/keyboard/actions";
 
@@ -138,6 +138,8 @@ interface MessageInputKeyboardActions {
   toggleRealtimeVoice: () => void;
   isRealtimeVoiceActive: boolean;
   toggleRealtimeVoiceMute: () => void;
+  /** Set while this composer's live voice session can switch modes. */
+  switchLiveVoiceMode: ((mode: LiveVoiceMode) => void) | null;
 }
 
 export function computeCanStartDictation(input: {
@@ -248,6 +250,12 @@ export function runMessageInputKeyboardAction(
     if (actions.isRealtimeVoiceActive) {
       actions.toggleRealtimeVoiceMute();
     }
+    return true;
+  }
+  if (action === "voice-relay-mode" || action === "voice-assistant-mode") {
+    // Unhandled outside a live session, so the key reaches the text field.
+    if (!actions.switchLiveVoiceMode) return false;
+    actions.switchLiveVoiceMode(action === "voice-relay-mode" ? "relay" : "assistant");
     return true;
   }
   if (action === "dictation-cancel") {

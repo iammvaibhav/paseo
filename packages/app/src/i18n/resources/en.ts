@@ -4142,6 +4142,8 @@ export const en = {
         sendMessage: "Send message",
         queueMessage: "Queue message",
         muteUnmuteVoiceMode: "Mute/unmute voice mode",
+        voiceRelayMode: "Switch voice to Relay",
+        voiceAssistantMode: "Switch voice to Assistant",
         switchProject: "Switch project",
       },
       helpNotes: {

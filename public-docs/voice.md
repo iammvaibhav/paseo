@@ -161,10 +161,10 @@ Defaults when Fish is selected: model `s2.1-pro-free`, Sarah voice id `933563129
 
 With a Gemini API key on the host, voice mode runs on Gemini Live (`gemini-4-live`) instead of the speech providers above. The composer shows one voice mode button in place of the dictation microphone (dictation keeps its keyboard shortcut). Live voice needs no local speech models, so it works with dictation and the local voice pipeline turned off.
 
-The voice bar has two modes. Switching keeps the session, and the button starts in the mode you used last.
+The voice bar has two modes. Switching keeps the session, and the button starts in the mode you used last. On a keyboard, press R for Relay and A for Assistant while voice runs (not while you type in a text field).
 
 - **Assistant** talks with you about the agent. It knows the agent's conversation, including the agent's thinking and the text of pages it showed, and it reads the latest part, including a turn still running, when you ask what the agent is doing or decided. Say "think deeply" or "ask the agent" and it sends your question as "Asked by voice: …"; say "tell the agent …" and it passes your words on as "Said by voice: …". What you say and what it answers appear in the agent's chat, marked as voice, and the agent sees that conversation with your next message.
-- **Relay** only relays. Everything you say goes to the agent word for word, with no prefix, as soon as you stop talking, and the voice model speaks a short summary of the agent's reply. The full reply stays in the chat.
+- **Relay** only relays. Everything you say goes to the agent word for word, with no prefix, as soon as you stop talking. The voice model stays silent until the agent replies, then speaks a short summary of the reply. The full reply stays in the chat.
 
 In both modes a message reaches the agent at once, even while it is working: it steers into the running turn, or waits for the turn to end when the agent cannot take messages mid-turn. Voice never cancels the agent's work. The agent's reply is spoken when its turn ends.
 

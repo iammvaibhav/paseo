@@ -14,6 +14,8 @@ export type MessageInputKeyboardActionKind =
   | "dictation-confirm"
   | "voice-toggle"
   | "voice-mute-toggle"
+  | "voice-relay-mode"
+  | "voice-assistant-mode"
   | "mode-cycle"
   | "model-toggle"
   | "effort-cycle";

@@ -400,6 +400,20 @@ describe("keyboard-shortcuts", () => {
       action: "message-input.action",
       payload: { kind: "voice-mute-toggle" },
     },
+    {
+      name: "routes R to live voice Relay outside text fields",
+      event: { key: "r", code: "KeyR" },
+      context: { focusScope: "other" },
+      action: "message-input.action",
+      payload: { kind: "voice-relay-mode" },
+    },
+    {
+      name: "routes A to live voice Assistant from the composer a live session covers",
+      event: { key: "a", code: "KeyA" },
+      context: { focusScope: "message-input" },
+      action: "message-input.action",
+      payload: { kind: "voice-assistant-mode" },
+    },
     // macOS rewrites event.key when Option is held (Option+T -> "†",
     // Option+[ -> "“", Option+Shift+W -> "„", etc.). Every Alt-bound
     // letter / bracket shortcut must still resolve.
@@ -588,6 +602,16 @@ describe("keyboard-shortcuts", () => {
       name: "does not cycle agent mode outside the message input",
       event: { key: "Tab", code: "Tab", shiftKey: true },
       context: { focusScope: "other" },
+    },
+    {
+      name: "does not take R or A from a text field outside the composer",
+      event: { key: "r", code: "KeyR" },
+      context: { focusScope: "editable" },
+    },
+    {
+      name: "does not take A from the terminal",
+      event: { key: "a", code: "KeyA" },
+      context: { focusScope: "terminal" },
     },
     {
       name: "does not repeat agent mode cycling while Shift+Tab is held",
@@ -1429,8 +1453,9 @@ describe("direct new-tab target shortcuts", () => {
   ] as const;
 
   it("leaves bare letters to the open menu", () => {
+    // A and R are live voice mode keys, which act only while a live session runs.
     const result = resolveShortcut({
-      event: { key: "a", code: "KeyA" },
+      event: { key: "b", code: "KeyB" },
       context: { ...desktopNonMac, focusScope: "other" },
       bindings: buildEffectiveBindings({}),
     });

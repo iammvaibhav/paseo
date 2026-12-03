@@ -3492,6 +3492,8 @@ export const ko: TranslationResources = {
         sendMessage: "메시지 보내기",
         queueMessage: "메시지 대기열에 추가",
         muteUnmuteVoiceMode: "음성 모드 음소거/해제",
+        voiceRelayMode: "음성을 전달 모드로 전환",
+        voiceAssistantMode: "음성을 어시스턴트 모드로 전환",
         switchProject: "프로젝트 전환",
       },
       helpNotes: {

@@ -3541,6 +3541,8 @@ export const ru: TranslationResources = {
         sendMessage: "Отправить сообщение",
         queueMessage: "Поставить сообщение в очередь",
         muteUnmuteVoiceMode: "Выключить/включить звук в голосовом режиме",
+        voiceRelayMode: "Переключить голос в режим «Передача»",
+        voiceAssistantMode: "Переключить голос в режим «Ассистент»",
         switchProject: "Сменить проект",
       },
       helpNotes: {

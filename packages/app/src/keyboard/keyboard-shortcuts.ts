@@ -211,6 +211,8 @@ export const SHORTCUT_HELP_ROW_ORDER: Record<ShortcutSectionId, readonly string[
     "dictation-toggle",
     "agent-interrupt",
     "voice-mute-toggle",
+    "voice-relay-mode",
+    "voice-assistant-mode",
   ],
 };
 
@@ -264,6 +266,8 @@ const SHORTCUT_HELP_LABEL_KEYS: Record<string, string> = {
   "voice-toggle": "settings.shortcuts.help.toggleVoiceMode",
   "dictation-toggle": "settings.shortcuts.help.startStopDictation",
   "voice-mute-toggle": "settings.shortcuts.help.muteUnmuteVoiceMode",
+  "voice-relay-mode": "settings.shortcuts.help.voiceRelayMode",
+  "voice-assistant-mode": "settings.shortcuts.help.voiceAssistantMode",
 };
 
 const SHORTCUT_HELP_NOTE_KEYS: Record<string, string> = {
@@ -1396,6 +1400,34 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
       id: "voice-mute-toggle",
       section: "agent-input",
       label: "Mute/unmute voice mode",
+    },
+  },
+  // Live voice modes. Outside text fields and in the composer, which a live session covers; the
+  // composer handles them only while live voice runs, so the keys type normally otherwise.
+  {
+    id: "message-input-voice-relay-mode",
+    action: "message-input.action",
+    combo: "R",
+    repeat: false,
+    when: { commandCenter: false, focusScope: ["message-input", "other"] },
+    payload: { type: "message-input", kind: "voice-relay-mode" },
+    help: {
+      id: "voice-relay-mode",
+      section: "agent-input",
+      label: "Switch voice to Relay",
+    },
+  },
+  {
+    id: "message-input-voice-assistant-mode",
+    action: "message-input.action",
+    combo: "A",
+    repeat: false,
+    when: { commandCenter: false, focusScope: ["message-input", "other"] },
+    payload: { type: "message-input", kind: "voice-assistant-mode" },
+    help: {
+      id: "voice-assistant-mode",
+      section: "agent-input",
+      label: "Switch voice to Assistant",
     },
   },
 ];

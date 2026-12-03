@@ -3558,6 +3558,8 @@ export const fr: TranslationResources = {
         sendMessage: "Envoyer le message",
         queueMessage: "Mettre le message en file d’attente",
         muteUnmuteVoiceMode: "Couper/réactiver le micro en mode vocal",
+        voiceRelayMode: "Passer la voix en mode Relais",
+        voiceAssistantMode: "Passer la voix en mode Assistant",
         switchProject: "Changer de projet",
       },
       helpNotes: {

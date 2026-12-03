@@ -16,7 +16,9 @@ A mode is a system instruction and a tool set, both fixed when a Gemini connecti
 
   The transcript (`context.ts`) carries the agent's thoughts, because they are the only record of what a running turn is up to. The newest thoughts are kept whole up to `RECENT_THOUGHT_CHARS`, and older ones shrink to their start and end, so a long session does not spend its pages on old reasoning. A `show_page` call reads as the page's text (`page-text.ts`): from its `html` input, or from the page store for a `path` page. Text a script builds at runtime, such as a chart or a data-driven table, is not in the markup, so the voice model does not see it; a `url` page gives only its address.
 
-- **Relay** gets no tools and no transcript, and is told to answer each utterance with "Sent." The daemon, not the model, sends the user's words: when the model's turn completes, the input transcription collected since the last send goes to the agent untouched. An interrupted model turn means the user kept talking, so the words keep collecting. Nothing is mirrored into the timeline; the prompt itself is the record.
+- **Relay** gets no tools and no transcript, and is told to answer each utterance with "Sent." The daemon, not the model, sends the user's words: when the model's turn completes, the input transcription collected since the last send goes to the agent untouched. An interrupted model turn means the user kept talking, so the words keep collecting. The "Sent." turn exists only to end the model's turn; its audio is dropped. Only a turn that answers an injected `[Agent reply]` or `[Agent needs approval]` is played (`repliesToSpeak` in `session.ts`). Nothing is mirrored into the timeline; the prompt itself is the record.
+
+In the app, R and A switch to Relay and Assistant while live voice runs, outside text fields and in the composer the voice bar covers. Otherwise the keys type as usual.
 
 ## Gemini Live rules that cost time to learn
 
@@ -26,6 +28,10 @@ A mode is a system instruction and a tool set, both fixed when a Gemini connecti
 - Connections last about 10 minutes. `goAway` precedes the close; the session reconnects with the last `sessionResumption` handle. A reply that comes in meanwhile waits and is sent on the resumed connection.
 - The free tier allows 65k tokens per minute. Keep the system instruction compact; `read_transcript` pages the rest on demand.
 - Old clients finish an `audio_output` group only on `isLastChunk`, so each model turn ends with a 10 ms silence chunk marked last. Never send an empty chunk: the web engine cannot create a zero-length buffer.
+
+## Playback in the app
+
+The web engine plays the stream through one AudioWorklet that reads a ring buffer (`packages/app/src/audio/pcm-stream-player.web.ts`), in a playback context that runs at 24 kHz. Never go back to one `AudioBufferSourceNode` per chunk: Chrome 152, the engine of Electron 44, sometimes replaces the start of such a chunk with one 128-sample block repeated about 100 times ([chromium 557605837](https://issues.chromium.org/issues/557605837)). Users hear beeps and sustained tones over the voice, while the PCM the daemon sent is clean, so recording what was sent does not show it. The buffer holds 120 seconds because Gemini sends a whole turn in a burst. The native engine is not affected.
 
 ## Voice rows in the agent timeline
 

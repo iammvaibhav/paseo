@@ -1642,6 +1642,10 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           toggleRealtimeVoice: handleToggleRealtimeVoiceShortcut,
           isRealtimeVoiceActive: isRealtimeVoiceForCurrentAgent,
           toggleRealtimeVoiceMute: () => voice?.toggleMute(),
+          switchLiveVoiceMode:
+            isRealtimeVoiceForCurrentAgent && voice?.liveStatus != null && supportsLiveModes
+              ? handleLiveModeChange
+              : null,
         }),
       getNativeElement: () => (isWeb ? getTextInputNativeElement(textInputRef.current) : null),
     }));

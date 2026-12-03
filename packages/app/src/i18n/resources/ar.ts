@@ -3513,6 +3513,8 @@ export const ar: TranslationResources = {
         sendMessage: "أرسل رسالة",
         queueMessage: "رسالة قائمة الانتظار",
         muteUnmuteVoiceMode: "كتم وضع الصوت /unmute",
+        voiceRelayMode: "تبديل الصوت إلى وضع التمرير",
+        voiceAssistantMode: "تبديل الصوت إلى وضع المساعد",
         switchProject: "تبديل المشروع",
       },
       helpNotes: {

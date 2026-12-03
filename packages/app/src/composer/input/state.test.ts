@@ -44,9 +44,41 @@ function createDictationKeyboard({ startsRecording }: { startsRecording: boolean
         toggleRealtimeVoice: () => undefined,
         isRealtimeVoiceActive: false,
         toggleRealtimeVoiceMute: () => undefined,
+        switchLiveVoiceMode: null,
       }),
   };
 }
+
+describe("live voice mode keys", () => {
+  const keyboardActions = (
+    switchLiveVoiceMode: ((mode: "relay" | "assistant") => void) | null,
+  ) => ({
+    focusInput: () => undefined,
+    isDictationRecording: () => false,
+    markTranscriptForSend: () => undefined,
+    startDictation: () => undefined,
+    confirmDictation: () => undefined,
+    cancelDictation: () => undefined,
+    toggleRealtimeVoice: () => undefined,
+    isRealtimeVoiceActive: switchLiveVoiceMode !== null,
+    toggleRealtimeVoiceMute: () => undefined,
+    switchLiveVoiceMode,
+  });
+
+  it("switch a live session to Relay and to Assistant", () => {
+    const switched: string[] = [];
+    const actions = keyboardActions((mode) => switched.push(mode));
+    expect(runMessageInputKeyboardAction("voice-relay-mode", actions)).toBe(true);
+    expect(runMessageInputKeyboardAction("voice-assistant-mode", actions)).toBe(true);
+    expect(switched).toEqual(["relay", "assistant"]);
+  });
+
+  it("are left for the text field when no live session can switch", () => {
+    const actions = keyboardActions(null);
+    expect(runMessageInputKeyboardAction("voice-relay-mode", actions)).toBe(false);
+    expect(runMessageInputKeyboardAction("voice-assistant-mode", actions)).toBe(false);
+  });
+});
 
 describe("composer surface presentation", () => {
   it("shows only the input when no voice overlay is active", () => {

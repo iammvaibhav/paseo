@@ -585,6 +585,36 @@ describe("LiveVoiceSession", () => {
     expect(manager.appended).toHaveLength(0);
   });
 
+  test("relay mode plays only the answer to an injected reply, never the acknowledgement of the user's words", async () => {
+    const { socket, manager, dispatched, ofType } = await startedTracked({ mode: "relay" });
+    const speech = (data: string) =>
+      serverContent({
+        modelTurn: { parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data } }] },
+      });
+
+    socket.serverSend(serverContent({ inputTranscription: { text: "Run the tests." } }));
+    socket.serverSend(speech("AAAA"));
+    socket.serverSend(serverContent({ outputTranscription: { text: "Sent." } }));
+    socket.serverSend(serverContent({ turnComplete: true }));
+    await vi.waitFor(() => expect(dispatched).toHaveLength(1));
+    expect(ofType("audio_output")).toHaveLength(0);
+
+    deliver(manager, dispatched[0]!.messageId);
+    finishTurn(manager);
+    await vi.waitFor(() => expect(socket.messagesOf("realtimeInput")).toHaveLength(1));
+    socket.serverSend(speech("BBBB"));
+    socket.serverSend(serverContent({ turnComplete: true }));
+    await vi.waitFor(() => expect(ofType("audio_output").length).toBeGreaterThan(0));
+    expect(ofType("audio_output")[0]!.payload.audio).toBe("BBBB");
+    const played = ofType("audio_output").length;
+
+    socket.serverSend(serverContent({ inputTranscription: { text: "Thanks." } }));
+    socket.serverSend(speech("CCCC"));
+    socket.serverSend(serverContent({ turnComplete: true }));
+    await vi.waitFor(() => expect(dispatched).toHaveLength(2));
+    expect(ofType("audio_output")).toHaveLength(played);
+  });
+
   test("switching modes reconnects with the other setup, keeps a pending reply, and the switch is not an error", async () => {
     const { session, socket, sockets, manager, dispatched, ofType, ended } = await startedTracked();
     socket.serverSend(askCall("a1", "Check the tests"));

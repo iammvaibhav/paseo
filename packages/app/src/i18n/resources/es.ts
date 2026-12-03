@@ -3555,6 +3555,8 @@ export const es: TranslationResources = {
         sendMessage: "enviar mensaje",
         queueMessage: "mensaje de cola",
         muteUnmuteVoiceMode: "Silenciar el modo de voz/unmute",
+        voiceRelayMode: "Cambiar la voz a Reenvío",
+        voiceAssistantMode: "Cambiar la voz a Asistente",
         switchProject: "Cambiar proyecto",
       },
       helpNotes: {

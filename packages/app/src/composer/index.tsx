@@ -658,7 +658,12 @@ function dispatchComposerKeyboardAction(args: DispatchComposerKeyboardActionArgs
   const passthroughAction = resolveMessageInputPassthroughAction(action.id);
   if (!passthroughAction) return false;
   const result = messageInputRef.current?.runKeyboardAction(passthroughAction);
-  if (passthroughAction === "send" || passthroughAction === "dictation-confirm") {
+  if (
+    passthroughAction === "send" ||
+    passthroughAction === "dictation-confirm" ||
+    passthroughAction === "voice-relay-mode" ||
+    passthroughAction === "voice-assistant-mode"
+  ) {
     return result ?? false;
   }
   return true;
@@ -712,6 +717,8 @@ function ComposerKeyboardRegistration({
       "message-input.dictation-confirm",
       "message-input.voice-toggle",
       "message-input.voice-mute-toggle",
+      "message-input.voice-relay-mode",
+      "message-input.voice-assistant-mode",
     ],
     enabled: isActiveComposer,
     priority: resolveKeyboardPriority(isMessageInputFocused),
@@ -742,6 +749,10 @@ function resolveMessageInputPassthroughAction(
       return "voice-toggle";
     case "message-input.voice-mute-toggle":
       return "voice-mute-toggle";
+    case "message-input.voice-relay-mode":
+      return "voice-relay-mode";
+    case "message-input.voice-assistant-mode":
+      return "voice-assistant-mode";
     default:
       return null;
   }
