@@ -178,7 +178,6 @@ export const ja: TranslationResources = {
       muteVoice: "音声をミュート",
       dictation: "音声入力",
       interruptBeforeVoice: "音声モードを開始する前にエージェントを中断してください",
-      liveTalk: "Gemini Live と話す",
       liveStop: "音声を停止",
     },
     queue: {
@@ -2468,13 +2467,19 @@ export const ja: TranslationResources = {
       title: "Gemini Live",
       listening: "聞いています",
       speaking: "話しています",
-      askingAgent: "エージェントに質問中…",
+      waitingForAgent: "エージェントを待っています…",
       reconnecting: "再接続中…",
+      modes: {
+        relay: "中継",
+        assistant: "アシスタント",
+      },
     },
     actions: {
       stopLive: "音声会話を終了",
       mute: "リアルタイム音声をミュート",
       unmute: "リアルタイム音声のミュートを解除",
+      muteSpeaker: "音声の返答をミュート",
+      unmuteSpeaker: "音声の返答のミュートを解除",
       stop: "リアルタイム音声を停止してターンを中断",
     },
   },

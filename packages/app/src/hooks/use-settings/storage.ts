@@ -1,5 +1,5 @@
 import { isSyntaxThemeId, type SyntaxThemeId } from "@getpaseo/highlight";
-import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
+import type { ActiveTurnBehavior, LiveVoiceMode } from "@getpaseo/protocol/messages";
 import {
   DEFAULT_NOTIFICATION_PREFERENCES,
   normalizeNotificationPreferences,
@@ -166,6 +166,8 @@ export interface AppSettings {
   pullRequestOpenLocation: PullRequestOpenLocation;
   missionControlApprovalMode: MissionControlApprovalMode;
   missionControlVerbose: boolean;
+  /** The live voice mode the voice button starts in: the one used last. */
+  liveVoiceMode: LiveVoiceMode;
   newAgentDefaults: NewAgentDefaultsPreferences;
   notifications: NotificationPreferences;
 }
@@ -236,6 +238,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   notifications: DEFAULT_NOTIFICATION_PREFERENCES,
   missionControlApprovalMode: DEFAULT_MISSION_CONTROL_APPROVAL_MODE,
   missionControlVerbose: false,
+  liveVoiceMode: "assistant",
   newAgentDefaults: DEFAULT_NEW_AGENT_DEFAULTS,
 };
 export const DEFAULT_APP_SETTINGS: Settings = {
@@ -404,6 +407,7 @@ const StoredAppSettingsSchema = z
       .enum(["ask", "auto"])
       .catch(DEFAULT_MISSION_CONTROL_APPROVAL_MODE),
     missionControlVerbose: z.boolean().catch(false),
+    liveVoiceMode: z.enum(["assistant", "relay"]).catch("assistant"),
     newAgentDefaults: z
       .object({
         projectMode: z.enum(["last-used", "fixed"]).catch("last-used"),

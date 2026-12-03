@@ -4,10 +4,16 @@ import type { AgentTimelineItem } from "../../../agent/agent-sdk-types.js";
 import type { AgentManager, ManagedAgent } from "../../../agent/agent-manager.js";
 import { Pcm16MonoResampler } from "../../../agent/pcm16-resampler.js";
 import { createVoiceMirrorItem } from "../../../agent/voice-mirror.js";
-import type { SessionOutboundMessage } from "../../../messages.js";
+import type { LiveVoiceMode, SessionOutboundMessage } from "../../../messages.js";
 import type { ResolveSecret } from "../../../secrets/vault-secret.js";
 import { parsePcmRateFromFormat } from "../../../speech/audio.js";
-import { AskAgentRun, type AskAgentDeps } from "./ask-agent.js";
+import {
+  AgentRelayBatch,
+  type AgentRelayDeps,
+  type RelayDelivery,
+  type RelayOutcome,
+  type VoiceRelay,
+} from "./agent-relay.js";
 import {
   defaultLiveSocketFactory,
   GeminiLiveConnection,
@@ -17,6 +23,7 @@ import {
 } from "./connection.js";
 import { MISSING_LIVE_VOICE_KEY_MESSAGE, type LiveVoiceConfig } from "./config.js";
 import {
+  buildRelayInstruction,
   buildSystemInstruction,
   readSystemTranscriptTail,
   readTranscriptPage,
@@ -33,21 +40,26 @@ import {
   type GeminiServerEvent,
 } from "./gemini-protocol.js";
 import {
-  ALREADY_ASKING_OUTPUT,
   ASK_AGENT_TOOL,
+  DUPLICATE_RELAY_OUTPUT,
   liveVoiceToolDeclarations,
-  needsPermissionOutput,
   READ_TRANSCRIPT_TOOL,
+  relayDeliveryOutput,
+  TELL_AGENT_TOOL,
 } from "./tools.js";
 
 export const MAX_RECONNECT_ATTEMPTS = 3;
 export const RECONNECT_BACKOFF_MS = 500;
 export const REPLY_MAX_CHARS = 6_000;
-/** How long ask_agent waits for the voice model to finish the sentence it says around the call. */
+/** How long a relay waits for the voice model to finish the sentence it says around the call. */
 export const MODEL_TURN_END_WAIT_MS = 4_000;
+/** A repeat of the same ask_agent or tell_agent call within this window is not sent again. */
+export const RELAY_DEDUPE_MS = 15_000;
 /** 10 ms of PCM16 mono at 24 kHz: the trailing chunk that tells older clients a group ended. */
 const SILENCE_CHUNK_BASE64 = Buffer.alloc(480).toString("base64");
 const FATAL_CLOSE_CODES = new Set([1007, 1008]);
+const SUMMARIZE_REPLY =
+  "Summarize this for the user now in a few spoken sentences, leading with the answer.";
 
 export type LiveAgentManager = Pick<
   AgentManager,
@@ -63,7 +75,7 @@ export interface LiveVoiceDeps {
   agentManager: LiveAgentManager;
   /** Loads the agent when it is not live. Never rewrites its system prompt or reloads its session. */
   loadAgent(agentId: string): Promise<ManagedAgent>;
-  dispatchPrompt: AskAgentDeps["dispatchPrompt"];
+  dispatchPrompt: AgentRelayDeps["dispatchPrompt"];
   logger: pino.Logger;
   getConfig(): LiveVoiceConfig;
   resolveSecret: ResolveSecret;
@@ -76,16 +88,16 @@ export interface LiveVoiceDeps {
 
 type LiveState = "idle" | "starting" | "ready" | "reconnecting" | "closed";
 
-interface PendingAsk {
-  callId: string;
-  epoch: number;
-  question: string;
-  run: AskAgentRun | null;
-  answered: boolean;
-}
-
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** The question (ask_agent) or message (tell_agent) a relay tool call carries; null when empty. */
+function relayOf(call: GeminiFunctionCall): VoiceRelay | null {
+  const kind = call.name === TELL_AGENT_TOOL ? "tell" : "ask";
+  const raw = kind === "tell" ? call.args.message : call.args.question;
+  const text = typeof raw === "string" ? raw.trim() : "";
+  return text ? { kind, text } : null;
 }
 
 function agentHeader(agent: ManagedAgent): AgentHeaderInfo {
@@ -109,6 +121,7 @@ function truncateReply(text: string): string {
 export class LiveVoiceSession {
   private state: LiveState = "idle";
   private agentIdValue: string | null = null;
+  private modeValue: LiveVoiceMode = "assistant";
   private apiKey = "";
   private config: LiveVoiceConfig | null = null;
   private systemInstruction = "";
@@ -116,6 +129,8 @@ export class LiveVoiceSession {
   private epoch = 0;
   private resumptionHandle: string | null = null;
   private reconnecting: Promise<void> | null = null;
+  /** The connection is being replaced for another mode: its close is expected. */
+  private switching = false;
 
   private startedAt = 0;
   private turns = 0;
@@ -135,9 +150,10 @@ export class LiveVoiceSession {
   private stopIdleWatch: (() => void) | null = null;
   private appendChain: Promise<void> = Promise.resolve();
 
-  // Tools
-  private pendingAsk: PendingAsk | null = null;
-  private readonly cancelledCallIds = new Set<string>();
+  // Messages to the agent
+  /** Everything sent to the agent since its last reply; null when no reply is pending. */
+  private batch: AgentRelayBatch | null = null;
+  private lastToolRelay: { key: string; at: number } | null = null;
   private pendingInjections: string[] = [];
   /** The voice model is mid-utterance: it has spoken since its last turn ended. */
   private modelTurnOpen = false;
@@ -149,15 +165,20 @@ export class LiveVoiceSession {
     return this.agentIdValue;
   }
 
+  get mode(): LiveVoiceMode {
+    return this.modeValue;
+  }
+
   /** The session is starting, running or reconnecting. */
   get isActive(): boolean {
     return this.state !== "idle" && this.state !== "closed";
   }
 
-  async start(agentId: string): Promise<void> {
+  async start(agentId: string, mode: LiveVoiceMode = "assistant"): Promise<void> {
     if (this.state !== "idle") throw new Error("Live voice session already started");
     this.state = "starting";
     this.agentIdValue = agentId;
+    this.modeValue = mode;
     try {
       const config = this.deps.getConfig();
       if (!config.apiKey) throw new Error(MISSING_LIVE_VOICE_KEY_MESSAGE);
@@ -165,12 +186,7 @@ export class LiveVoiceSession {
       this.config = config;
       this.apiKey = (await this.resolveKey(config.apiKey)) ?? "";
       if (!this.apiKey) throw new Error(MISSING_LIVE_VOICE_KEY_MESSAGE);
-      const agent = await this.deps.loadAgent(agentId);
-      const transcriptTail = await readSystemTranscriptTail(this.deps.agentManager, agentId);
-      this.systemInstruction = buildSystemInstruction({
-        header: agentHeader(agent),
-        transcriptTail,
-      });
+      this.systemInstruction = await this.buildInstruction();
       this.throwIfStopped();
       const connection = await this.openConnection(null);
       if (this.isStopped()) {
@@ -185,6 +201,55 @@ export class LiveVoiceSession {
       this.state = "closed";
       throw new Error(scrubSecrets(messageOf(error), this.apiKey), { cause: error });
     }
+  }
+
+  /**
+   * Moves a running session to another mode on a fresh Gemini connection, since a mode is a
+   * different system instruction and tool set. A reply the agent still owes carries over.
+   */
+  async setMode(mode: LiveVoiceMode): Promise<void> {
+    if (mode === this.modeValue) return;
+    if (this.state !== "ready")
+      throw new Error("Live voice is reconnecting; try again in a moment");
+    const agentId = this.agentIdValue!;
+    this.switching = true;
+    this.state = "reconnecting";
+    this.emitStatus("reconnecting");
+    const previous = this.connection;
+    this.connection = null;
+    previous?.close();
+    this.finishAudioGroup();
+    this.activityOpen = false;
+    this.endPendingSpeech();
+    this.modeValue = mode;
+    this.resumptionHandle = null;
+    this.deps.logger.info({ agentId, mode }, "live_voice.mode_switch");
+    try {
+      this.systemInstruction = await this.buildInstruction();
+      const connection = await this.openConnection(null);
+      if (this.isStopped()) {
+        connection.close();
+        return;
+      }
+      this.connection = connection;
+      this.state = "ready";
+      this.emitReadyOrAsking();
+      this.flushInjections();
+    } catch (error) {
+      const message = scrubSecrets(messageOf(error), this.apiKey);
+      this.fatal(`Live voice could not switch modes: ${message}`);
+      throw new Error(message, { cause: error });
+    } finally {
+      this.switching = false;
+    }
+  }
+
+  private async buildInstruction(): Promise<string> {
+    const agentId = this.agentIdValue!;
+    const header = agentHeader(await this.deps.loadAgent(agentId));
+    if (this.modeValue === "relay") return buildRelayInstruction({ header });
+    const transcriptTail = await readSystemTranscriptTail(this.deps.agentManager, agentId);
+    return buildSystemInstruction({ header, transcriptTail });
   }
 
   private async resolveKey(value: string): Promise<string | undefined> {
@@ -216,7 +281,7 @@ export class LiveVoiceSession {
         model: config.model,
         voice: config.voice,
         systemInstruction: this.systemInstruction,
-        tools: liveVoiceToolDeclarations(),
+        tools: this.modeValue === "relay" ? [] : liveVoiceToolDeclarations(),
         resumptionHandle: handle,
       }),
       onEvent: (event) => this.onEvent(epoch, event),
@@ -258,7 +323,7 @@ export class LiveVoiceSession {
   // ---- events from Gemini ---------------------------------------------------------------
 
   private onEvent(epoch: number, event: GeminiServerEvent): void {
-    if (epoch !== this.epoch || this.isStopped()) return;
+    if (epoch !== this.epoch || this.isStopped() || this.switching) return;
     if (event.usage?.totalTokenCount) this.tokens += event.usage.totalTokenCount;
     if (event.resumptionHandle?.resumable) this.resumptionHandle = event.resumptionHandle.newHandle;
     if (event.goAway && this.resumptionHandle) void this.reconnect("go_away");
@@ -273,14 +338,13 @@ export class LiveVoiceSession {
         this.emitInputState(true);
         this.emitInputState(false);
       }
-      this.endModelTurn();
+      this.endModelTurn(false);
     }
     if (event.turnComplete) {
       this.turns += 1;
       this.finishAudioGroup();
-      this.endModelTurn();
+      this.endModelTurn(true);
     }
-    for (const id of event.cancelledToolCallIds) this.cancelledCallIds.add(id);
     for (const call of event.toolCalls) {
       void this.handleToolCall(epoch, call).catch((error: unknown) => {
         this.deps.logger.warn({ err: error, tool: call.name }, "live_voice.tool_call.failed");
@@ -294,11 +358,31 @@ export class LiveVoiceSession {
     this.emitInputState(this.activityOpen);
   }
 
-  private endModelTurn(): void {
+  /** `complete`: the voice model finished its turn rather than being interrupted. */
+  private endModelTurn(complete: boolean): void {
     this.modelTurnOpen = false;
-    void this.flushTranscripts();
+    if (this.modeValue === "relay") this.endRelayTurn(complete);
+    else void this.flushTranscripts();
     for (const resume of this.turnEndWaiters) resume();
     this.turnEndWaiters.clear();
+  }
+
+  /**
+   * Relay mode: the voice model only acknowledges, so its words are dropped, and the user's words
+   * go to the agent untouched once the model's turn completes. An interruption means the user is
+   * still talking, so their words keep collecting into one message.
+   */
+  private endRelayTurn(complete: boolean): void {
+    this.outputText = "";
+    if (!complete) return;
+    const text = this.inputText.trim();
+    this.inputText = "";
+    if (!text) return;
+    void this.sendRelay({ kind: "relay", text }).catch((error: unknown) => {
+      this.inject(
+        `[Agent reply] What the user said could not be sent to the agent: ${scrubSecrets(messageOf(error), this.apiKey)}\n\nTell the user in one short sentence.`,
+      );
+    });
   }
 
   /**
@@ -321,7 +405,7 @@ export class LiveVoiceSession {
   }
 
   private onSocketClose(epoch: number, info: LiveCloseInfo): void {
-    if (epoch !== this.epoch || this.isStopped()) return;
+    if (epoch !== this.epoch || this.isStopped() || this.switching) return;
     if (FATAL_CLOSE_CODES.has(info.code) || !this.resumptionHandle) {
       this.fatal(
         `Live voice connection closed (code ${info.code}${info.reason ? `: ${info.reason}` : ""})`,
@@ -350,7 +434,9 @@ export class LiveVoiceSession {
     previous?.close();
     this.finishAudioGroup();
     this.activityOpen = false;
-    void this.flushTranscripts();
+    // A resumed connection is the same conversation: relay mode keeps collecting the user's words.
+    if (this.modeValue === "relay") this.outputText = "";
+    else void this.flushTranscripts();
     this.deps.logger.info({ agentId, reason }, "live_voice.reconnecting");
     let lastError = "";
     for (let attempt = 1; attempt <= MAX_RECONNECT_ATTEMPTS; attempt++) {
@@ -421,15 +507,33 @@ export class LiveVoiceSession {
   private emitStatus(state: "ready" | "asking_agent" | "reconnecting" | "error", message?: string) {
     this.deps.emit({
       type: "voice.live.status",
-      payload: { agentId: this.agentIdValue!, state, message: message ?? null },
+      payload: {
+        agentId: this.agentIdValue!,
+        state,
+        message: message ?? null,
+        mode: this.modeValue,
+      },
     });
   }
 
   private emitReadyOrAsking(): void {
-    this.emitStatus(this.pendingAsk ? "asking_agent" : "ready");
+    this.emitStatus(this.batch ? "asking_agent" : "ready");
   }
 
   // ---- transcripts ----------------------------------------------------------------------
+
+  /**
+   * What was heard and said but not handled yet, when the mode changes. Assistant mode saves it
+   * as voice rows; relay mode drops it, since only a finished turn is sent to the agent.
+   */
+  private endPendingSpeech(): void {
+    if (this.modeValue === "relay") {
+      this.inputText = "";
+      this.outputText = "";
+      return;
+    }
+    void this.flushTranscripts();
+  }
 
   /**
    * Queues what was heard and said since the last flush, the user's words first, and appends it
@@ -504,43 +608,76 @@ export class LiveVoiceSession {
         typeof requested === "number" && Number.isInteger(requested) && requested >= 0
           ? requested
           : 0;
-      const result = await readTranscriptPage(this.deps.agentManager, this.agentIdValue!, page);
-      this.respond(epoch, call, { ...result });
+      const agentId = this.agentIdValue!;
+      const result = await readTranscriptPage(this.deps.agentManager, agentId, page);
+      const agent = this.deps.agentManager.getAgent(agentId);
+      const agentStatus = agent ? agentHeader(agent).status : "idle";
+      this.respond(epoch, call, { ...result, agentStatus });
       return;
     }
-    if (call.name === ASK_AGENT_TOOL) {
-      await this.handleAskAgent(epoch, call);
+    if (call.name === ASK_AGENT_TOOL || call.name === TELL_AGENT_TOOL) {
+      await this.handleAgentRelay(epoch, call);
       return;
     }
     this.respond(epoch, call, { error: `Unknown tool ${call.name}` });
   }
 
-  private callIsLive(ask: PendingAsk): boolean {
-    return (
-      !ask.answered &&
-      ask.epoch === this.epoch &&
-      !this.cancelledCallIds.has(ask.callId) &&
-      this.connection?.isOpen === true
-    );
+  /** Gemini sometimes repeats a call; a repeat within a few seconds is not sent twice. */
+  private isRepeatedToolRelay(relay: VoiceRelay): boolean {
+    const key = `${relay.kind}:${relay.text.replace(/\s+/g, " ").toLowerCase()}`;
+    const now = Date.now();
+    const repeated =
+      this.lastToolRelay?.key === key && now - this.lastToolRelay.at < RELAY_DEDUPE_MS;
+    this.lastToolRelay = { key, at: now };
+    return repeated;
   }
 
-  private async handleAskAgent(epoch: number, call: GeminiFunctionCall): Promise<void> {
-    const question = typeof call.args.question === "string" ? call.args.question.trim() : "";
-    if (!question) {
-      this.respond(epoch, call, { error: "ask_agent needs a question" });
+  /** ask_agent / tell_agent: sent at once, answered at once with how it was delivered. */
+  private async handleAgentRelay(epoch: number, call: GeminiFunctionCall): Promise<void> {
+    const relay = relayOf(call);
+    if (!relay) {
+      const field = call.name === TELL_AGENT_TOOL ? "a message" : "a question";
+      this.respond(epoch, call, { error: `${call.name} needs ${field}` });
       return;
     }
-    if (this.pendingAsk) {
-      this.respond(epoch, call, { ...ALREADY_ASKING_OUTPUT }, "WHEN_IDLE");
+    if (this.isRepeatedToolRelay(relay)) {
+      this.respond(epoch, call, { ...DUPLICATE_RELAY_OUTPUT }, "WHEN_IDLE");
       return;
     }
-    const ask: PendingAsk = { callId: call.id, epoch, question, run: null, answered: false };
-    this.pendingAsk = ask;
     await this.waitForModelTurnEnd(MODEL_TURN_END_WAIT_MS);
     await this.flushTranscripts();
-    if (this.isStopped() || this.pendingAsk !== ask) return;
-    this.emitStatus("asking_agent");
-    ask.run = new AskAgentRun(
+    if (this.isStopped()) return;
+    let delivery: RelayDelivery;
+    try {
+      delivery = await this.sendRelay(relay);
+    } catch (error) {
+      this.respond(
+        epoch,
+        call,
+        { error: `Could not reach the agent: ${scrubSecrets(messageOf(error), this.apiKey)}` },
+        "WHEN_IDLE",
+      );
+      return;
+    }
+    this.respond(epoch, call, relayDeliveryOutput(delivery), "WHEN_IDLE");
+  }
+
+  /**
+   * Sends one relay now, steering into the agent's running turn. Everything sent before the
+   * agent replies shares one batch, and its one reply is spoken when the agent goes idle.
+   */
+  private async sendRelay(relay: VoiceRelay): Promise<RelayDelivery> {
+    let batch = this.batch;
+    if (!batch?.accepting) {
+      batch = this.startBatch();
+      this.batch = batch;
+      if (this.state === "ready") this.emitStatus("asking_agent");
+    }
+    return batch.send(relay);
+  }
+
+  private startBatch(): AgentRelayBatch {
+    const batch = new AgentRelayBatch(
       {
         agentManager: this.deps.agentManager,
         dispatchPrompt: this.deps.dispatchPrompt,
@@ -548,32 +685,24 @@ export class LiveVoiceSession {
       },
       {
         agentId: this.agentIdValue!,
-        question,
-        onNeedsPermission: (what) => {
-          if (!this.callIsLive(ask)) return;
-          ask.answered = true;
-          this.respond(epoch, call, needsPermissionOutput(what), "WHEN_IDLE");
-        },
+        onNeedsPermission: (what) =>
+          this.inject(
+            `[Agent needs approval] The agent is waiting for the user to approve ${what} in Paseo.\n\nTell the user in one short sentence.`,
+          ),
       },
     );
-    const outcome = await ask.run.result;
-    if (outcome.kind === "cancelled") return;
-    if (this.pendingAsk === ask) this.pendingAsk = null;
-    const live = this.callIsLive(ask);
-    ask.answered = true;
+    void batch.result.then((outcome) => this.onBatchSettled(batch, outcome));
+    return batch;
+  }
+
+  private onBatchSettled(batch: AgentRelayBatch, outcome: RelayOutcome): void {
+    if (this.batch === batch) this.batch = null;
+    if (this.isStopped()) return;
     if (outcome.kind === "reply") {
-      const reply = truncateReply(outcome.text);
-      if (live) this.respond(epoch, call, { reply }, "WHEN_IDLE");
-      else {
-        this.inject(
-          `[The agent answered your earlier question: "${question}"] ${reply}\n\nSummarize this for the user now in a few spoken sentences.`,
-        );
-      }
-    } else if (live) {
-      this.respond(epoch, call, { error: outcome.message }, "WHEN_IDLE");
-    } else {
+      this.inject(`[Agent reply] ${truncateReply(outcome.text)}\n\n${SUMMARIZE_REPLY}`);
+    } else if (outcome.kind === "error") {
       this.inject(
-        `[Your earlier question to the agent could not be answered: "${question}"] ${outcome.message}\n\nTell the user briefly.`,
+        `[Agent reply] No reply: ${outcome.message}\n\nTell the user in one short sentence.`,
       );
     }
     if (this.state === "ready") this.emitReadyOrAsking();
@@ -617,14 +746,19 @@ export class LiveVoiceSession {
     this.finishAudioGroup();
     for (const resume of this.turnEndWaiters) resume();
     this.turnEndWaiters.clear();
-    const ask = this.pendingAsk;
-    this.pendingAsk = null;
-    ask?.run?.cancel();
+    const batch = this.batch;
+    this.batch = null;
+    batch?.cancel();
     this.pendingInjections = [];
     const connection = this.connection;
     this.connection = null;
     connection?.close();
-    // The session is ending: whatever is held goes into the timeline now.
+    // The session is ending: whatever is held goes into the timeline now. Relay mode's unsent
+    // words are dropped: only a finished turn goes to the agent.
+    if (this.modeValue === "relay") {
+      this.inputText = "";
+      this.outputText = "";
+    }
     await this.flushTranscripts(true);
     this.stopIdleWatch?.();
     this.stopIdleWatch = null;
@@ -632,6 +766,7 @@ export class LiveVoiceSession {
       this.deps.logger.info(
         {
           agentId: this.agentIdValue,
+          mode: this.modeValue,
           durationMs: Date.now() - this.startedAt,
           turns: this.turns,
           totalTokens: this.tokens,

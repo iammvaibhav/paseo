@@ -50,7 +50,16 @@ import {
   composerToolbarOverhang,
   resolveComposerLeadingEdge,
 } from "@/composer/input/toolbar-rails";
-import { ArrowUp, Mic, MicOff, CornerDownLeft, Plus, Square } from "lucide-react-native";
+import {
+  ArrowUp,
+  AudioLines,
+  Mic,
+  MicOff,
+  CornerDownLeft,
+  Plus,
+  Square,
+} from "lucide-react-native";
+import type { LiveVoiceMode } from "@getpaseo/protocol/messages";
 import * as Haptics from "expo-haptics";
 import { useDictation } from "@/hooks/use-dictation";
 import { hasFinePointer } from "@/hooks/pointer-capabilities";
@@ -389,12 +398,15 @@ function VoiceButtonIcon({
   hovered,
   isDictating,
   isMutedRealtime,
+  isLiveVoice,
   glyph,
   discGlyphSize,
 }: {
   hovered: boolean;
   isDictating: boolean;
   isMutedRealtime: boolean;
+  /** On a Gemini Live host the button is the voice mode button, not dictation. */
+  isLiveVoice: boolean;
   glyph: ToolbarGlyph;
   discGlyphSize: number;
 }) {
@@ -406,7 +418,8 @@ function VoiceButtonIcon({
     );
   }
   const colorMapping = glyphColorMapping(glyph, hovered);
-  const Icon = isMutedRealtime ? ThemedMicOff : ThemedMic;
+  let Icon = isMutedRealtime ? ThemedMicOff : ThemedMic;
+  if (isLiveVoice) Icon = ThemedAudioLines;
   return <Icon size={glyph.size} strokeWidth={glyph.strokeWidth} uniProps={colorMapping} />;
 }
 
@@ -660,17 +673,21 @@ function MessageInputOverlay({
   onRetryFailedRecording,
   onDiscardFailedRecording,
   onRealtimeVoiceStop,
+  onLiveModeChange,
 }: {
   showDictationOverlay: boolean;
   showRealtimeOverlay: boolean;
   voice:
     | {
         isMuted: boolean;
+        isSpeakerMuted: boolean;
         isVoiceSwitching: boolean;
         liveStatus: VoiceLiveStatus | null;
+        liveMode: LiveVoiceMode;
         phase: VoiceRuntimePhase;
         sendBehavior: "interrupt" | "queue";
         toggleMute: () => void;
+        toggleSpeakerMute: () => void;
         setSendBehavior: (sendBehavior: "interrupt" | "queue") => Promise<void>;
       }
     | null
@@ -687,6 +704,8 @@ function MessageInputOverlay({
   onRetryFailedRecording: () => void;
   onDiscardFailedRecording: () => void;
   onRealtimeVoiceStop: () => void;
+  /** Set when the host can switch a live session between relay and assistant. */
+  onLiveModeChange?: (mode: LiveVoiceMode) => void;
 }) {
   if (showDictationOverlay) {
     return (
@@ -711,10 +730,14 @@ function MessageInputOverlay({
         liveStatus={voice.liveStatus}
         isAssistantSpeaking={voice.phase === "playing"}
         isMuted={voice.isMuted}
+        isSpeakerMuted={voice.isSpeakerMuted}
         isSwitching={voice.isVoiceSwitching}
         sendBehavior={voice.sendBehavior}
+        liveMode={voice.liveMode}
         onToggleMute={voice.toggleMute}
+        onToggleSpeakerMute={voice.toggleSpeakerMute}
         onSendBehaviorChange={voice.setSendBehavior}
+        onLiveModeChange={onLiveModeChange}
         onStop={onRealtimeVoiceStop}
       />
     );
@@ -1724,6 +1747,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     // On a Gemini Live host the toolbar mic starts and stops live voice for this agent. It needs
     // only a connected host: dictation readiness (speech-to-text providers) does not apply.
     const isLiveVoice = useHostFeature(voiceServerId, "liveVoice");
+    const supportsLiveModes = useHostFeature(voiceServerId, "liveVoiceModes");
 
     const {
       isRecording: isDictating,
@@ -1816,6 +1840,19 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const handleDiscardFailedRecording = useCallback(() => {
       discardFailedDictation();
     }, [discardFailedDictation]);
+
+    const handleLiveModeChange = useCallback(
+      (liveMode: LiveVoiceMode) => {
+        void voice?.setLiveMode(liveMode).catch((error: unknown) => {
+          console.error("[MessageInput] Failed to switch the live voice mode", error);
+          const message = extractErrorMessage(error);
+          if (message && message.trim().length > 0) {
+            toast.error(message);
+          }
+        });
+      },
+      [toast, voice],
+    );
 
     const handleStopRealtimeVoice = useCallback(async () => {
       try {
@@ -2309,11 +2346,12 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           hovered={Boolean(hovered)}
           isDictating={isVoiceButtonActive}
           isMutedRealtime={isVoiceButtonMuted}
+          isLiveVoice={isLiveVoice}
           glyph={toolbarGlyph}
           discGlyphSize={discGlyphSize}
         />
       ),
-      [isVoiceButtonActive, isVoiceButtonMuted, toolbarGlyph, discGlyphSize],
+      [isVoiceButtonActive, isVoiceButtonMuted, isLiveVoice, toolbarGlyph, discGlyphSize],
     );
 
     const sendButton = useMemo(
@@ -2545,6 +2583,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             onRetryFailedRecording={handleRetryFailedRecording}
             onDiscardFailedRecording={handleDiscardFailedRecording}
             onRealtimeVoiceStop={handleRealtimeVoiceStop}
+            onLiveModeChange={supportsLiveModes ? handleLiveModeChange : undefined}
           />
         </View>
       ),
@@ -2566,6 +2605,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         handleRetryFailedRecording,
         handleDiscardFailedRecording,
         handleRealtimeVoiceStop,
+        supportsLiveModes,
+        handleLiveModeChange,
       ],
     );
     return (
@@ -2841,6 +2882,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
 
 const ThemedPlus = withUnistyles(Plus);
 const ThemedMic = withUnistyles(Mic);
+const ThemedAudioLines = withUnistyles(AudioLines);
 const ThemedMicOff = withUnistyles(MicOff);
 const ThemedArrowUp = withUnistyles(ArrowUp);
 const ThemedCornerDownLeft = withUnistyles(CornerDownLeft);

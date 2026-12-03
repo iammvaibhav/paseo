@@ -118,22 +118,36 @@ export async function readSystemTranscriptTail(
 
 const VOICE_RULES = `You are the voice of Paseo, talking out loud with the user about one of their coding agents.
 Speak in short, natural sentences, the way a person talks. Never read out markdown, bullet lists, code, URLs or file paths; describe them in words instead.
-Ground every answer in the transcript below. Never invent what the agent did or found. If you are not sure, say so.
-The transcript below is only the most recent part of the conversation. Call read_transcript when you need older parts (page 1, 2, and so on) or anything newer than what you see.
-Call ask_agent when the user asks you to think deeply, think harder, ask the bigger, real or main model, or ask the agent, or when the answer needs the agent's own tools (reading code or files, running commands, git, tests) or real reasoning you cannot do from the transcript. Say in a few words that you are asking the agent, and keep talking with the user if they want to. Do not ask the same question again while an answer is pending.
-When the agent's reply arrives, give a short spoken summary that leads with the answer, then offer details.
-This conversation is saved into the agent's chat, so the agent sees it on its next turn.`;
+Ground every answer in the transcript. Never invent what the agent did or found. If you are not sure, say so.
+The agent may still be working, and the transcript below only shows the conversation as it was when this voice session started. Whenever the user asks what the agent is doing, did, decided, changed or found, call read_transcript first: page 0 always has the latest, including the agent's turn in progress. Pages 1, 2 and so on are older.
+Call ask_agent when the user asks you to think deeply, think harder, ask the bigger, real or main model, or ask the agent, or when the answer needs the agent's own tools (reading code or files, running commands, git, tests) or real reasoning you cannot do from the transcript.
+Call tell_agent when the user wants the agent told something now: feedback, a decision, an answer to the agent's question, or an instruction ("tell the agent", "let it know", "pass this on"). Keep the user's own words as far as you can.
+Call these right away instead of promising to. Each call reaches the agent at once, even while it is working, and its result says whether it was delivered or queued: tell the user exactly that, and never say something was sent unless a call said so. Keep talking with the user while the agent works.
+A message starting with [Agent reply] is the agent's reply to what you sent: give a short spoken summary that leads with the answer, then offer details. A message starting with [Agent needs approval] means the agent is waiting for the user to approve something in Paseo: tell the user.
+This conversation is saved into the agent's chat, so the agent sees all of it on its next turn.`;
+
+const RELAY_RULES = `You are Paseo's voice relay between the user and one of their coding agents. You never answer, explain or add anything yourself, and you never ask the user questions.
+Paseo sends everything the user says to the agent, word for word, as soon as they finish speaking. After the user speaks, say only: "Sent."
+A message starting with [Agent reply] is the agent's reply: summarize it for the user in a few short spoken sentences, leading with the answer. Never read out markdown, code, URLs or file paths; describe them in words.
+A message starting with [Agent needs approval] means the agent is waiting for the user to approve something in Paseo: tell the user in one short sentence.`;
+
+function headerLines(header: AgentHeaderInfo): string {
+  return [
+    `Agent: ${header.title?.trim() || "(untitled)"}`,
+    `Provider: ${header.provider}${header.model ? ` / ${header.model}` : ""}`,
+    `Directory: ${header.cwd}`,
+    `Status: ${header.status}`,
+  ].join("\n");
+}
 
 export function buildSystemInstruction(input: {
   header: AgentHeaderInfo;
   transcriptTail: string;
 }): string {
-  const { header } = input;
-  const lines = [
-    `Agent: ${header.title?.trim() || "(untitled)"}`,
-    `Provider: ${header.provider}${header.model ? ` / ${header.model}` : ""}`,
-    `Directory: ${header.cwd}`,
-    `Status: ${header.status}`,
-  ];
-  return `${VOICE_RULES}\n\n${lines.join("\n")}\n\nTranscript (most recent part):\n${input.transcriptTail}`;
+  return `${VOICE_RULES}\n\n${headerLines(input.header)}\n\nTranscript (as of the start of this voice session):\n${input.transcriptTail}`;
+}
+
+/** Relay mode never answers from the transcript, so it gets none: only who it relays to. */
+export function buildRelayInstruction(input: { header: AgentHeaderInfo }): string {
+  return `${RELAY_RULES}\n\n${headerLines(input.header)}`;
 }

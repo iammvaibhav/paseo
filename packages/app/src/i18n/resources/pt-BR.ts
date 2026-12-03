@@ -178,7 +178,6 @@ export const ptBR: TranslationResources = {
       muteVoice: "Silenciar voz",
       dictation: "Ditado",
       interruptBeforeVoice: "Interrompa o agente antes de iniciar o modo de voz",
-      liveTalk: "Falar com o Gemini Live",
       liveStop: "Parar voz",
     },
     queue: {
@@ -2491,13 +2490,19 @@ export const ptBR: TranslationResources = {
       title: "Gemini Live",
       listening: "Ouvindo",
       speaking: "Falando",
-      askingAgent: "Perguntando ao agente…",
+      waitingForAgent: "Aguardando o agente…",
       reconnecting: "Reconectando…",
+      modes: {
+        relay: "Repasse",
+        assistant: "Assistente",
+      },
     },
     actions: {
       stopLive: "Encerrar a conversa por voz",
       mute: "Silenciar voz em tempo real",
       unmute: "Ativar voz em tempo real",
+      muteSpeaker: "Silenciar respostas de voz",
+      unmuteSpeaker: "Ativar respostas de voz",
       stop: "Parar voz em tempo real e interromper a resposta",
     },
   },

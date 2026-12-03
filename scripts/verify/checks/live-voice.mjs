@@ -15,6 +15,8 @@ import path from "node:path";
 //   q2.wav "Okay. Please ask the bigger model to think deeply about this: what is seventeen times
 //          twenty three? Then tell me its answer."
 //   q3.wav "Thanks. One more thing for later: the demo is on Thursday at four p m."
+//   q4.wav "Please tell the agent that voice mode is working fine."
+//   q5.wav "What is twelve times twelve? Reply with just the number." (said in relay mode)
 
 export const meta = {
   name: "live-voice",
@@ -23,7 +25,7 @@ export const meta = {
   video: true,
   browserArgs: ["--autoplay-policy=no-user-gesture-required"],
   description:
-    "Composer mic starts Gemini Live voice mode on an existing omp agent: the voice model answers from the agent's transcript, 'ask the bigger model' reaches the real agent and its reply is spoken back, the voice turns land in the agent chat, and the agent's next typed turn knows what was said by voice.",
+    "The composer's one voice mode button starts Gemini Live on an existing omp agent: the voice model answers from the agent's transcript, 'ask the bigger model' reaches the real agent and its reply is spoken back, 'tell the agent' passes a statement on as one, relay mode passes the user's own words on and speaks a summary, the voice turns land in the agent chat, and the agent's next typed turn knows what was said by voice.",
 };
 
 const GEMINI_KEY_REF =
@@ -32,6 +34,10 @@ const CLIPS_DIR =
   process.env.LIVE_VOICE_CLIPS_DIR ??
   path.join(process.env.HOME ?? "", ".cache", "paseo-verify", "live-voice");
 const UI_TIMEOUT_MS = 60_000;
+/** The composer's voice mode button on a Gemini Live host (composer.voice.enableVoiceMode). */
+const VOICE_BUTTON = "Enable Voice mode";
+/** A mode switch reopens the Gemini connection, often faster than "Reconnecting…" can be seen. */
+const MODE_SWITCH_SETTLE_MS = 3_000;
 
 const state = {
   agentId: null,
@@ -212,7 +218,7 @@ export const steps = [
     narrate:
       "A real omp agent is told the project codename. Live voice gets its key from the vault.",
     async run(ctx) {
-      for (const clip of ["q1.wav", "q2.wav", "q3.wav"]) {
+      for (const clip of ["q1.wav", "q2.wav", "q3.wav", "q4.wav", "q5.wav"]) {
         ctx.expect(
           fs.existsSync(path.join(CLIPS_DIR, clip)),
           `clip ${clip} exists in ${CLIPS_DIR}`,
@@ -258,8 +264,9 @@ export const steps = [
   },
   {
     id: "start-voice",
-    label: "The composer mic starts Gemini Live voice mode",
-    narrate: "Clicking the composer microphone starts a live voice session on this agent.",
+    label: "The composer's one voice mode button starts Gemini Live",
+    narrate:
+      "The composer shows a single voice mode button, no dictation mic; clicking it starts a live voice session on this agent.",
     async run(ctx) {
       const page = ctx.page;
       const host = ctx.host();
@@ -269,10 +276,14 @@ export const steps = [
         .getByText(/blue heron/i)
         .first()
         .waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
-      const mic = page.getByRole("button", { name: "Talk with Gemini Live" }).first();
-      await mic.waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
+      const voiceButton = page.getByRole("button", { name: VOICE_BUTTON });
+      await voiceButton.first().waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
+      const voiceButtons = await voiceButton.count();
+      const dictationButtons = await page.getByRole("button", { name: /dictation/i }).count();
+      ctx.expect(voiceButtons === 1, `one voice mode button in the composer (got ${voiceButtons})`);
+      ctx.expect(dictationButtons === 0, `no dictation mic (got ${dictationButtons})`);
       await ctx.shot("before");
-      await mic.click();
+      await voiceButton.first().click();
       await page
         .getByText(/Gemini Live/)
         .first()
@@ -282,7 +293,7 @@ export const steps = [
         .first()
         .waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
       await ctx.shot("voice-listening");
-      return "voice mode on; overlay shows Gemini Live · Listening";
+      return "one voice mode button, no mic; voice mode on; overlay shows Gemini Live · Listening";
     },
   },
   {
@@ -354,6 +365,132 @@ export const steps = [
     },
   },
   {
+    id: "tell-the-agent",
+    label: '"Tell the agent" passes a statement on as one, and the reply is spoken back',
+    narrate:
+      "Asked to tell the agent something, the voice model passes it on as a statement, not a question, then speaks the agent's reply.",
+    async run(ctx) {
+      const before = await ctx.page.evaluate(() => window.__liveVoiceTest.playedSeconds());
+      await say(ctx, "q4.wav");
+      const result = await pollUntil(
+        async () => {
+          const items = await timelineItems(ctx);
+          // Either prefix is found here, so a wrongly framed relay fails the expect below.
+          const relayedIndex = items.findLastIndex(
+            (item) =>
+              item.type === "user_message" &&
+              !item.voiceMirrorKind &&
+              /^(Said|Asked) by voice:/.test(item.text) &&
+              /working/i.test(item.text),
+          );
+          if (relayedIndex === -1) return null;
+          const later = items.slice(relayedIndex + 1);
+          const replyIndex = later.findIndex(
+            (item) =>
+              item.type === "assistant_message" && !item.voiceMirrorKind && item.text.trim(),
+          );
+          if (replyIndex === -1) return null;
+          const spoken = voiceRows(later.slice(replyIndex + 1), "assistant_message")[0];
+          return spoken
+            ? { relayed: items[relayedIndex], agentReply: later[replyIndex], spoken }
+            : null;
+        },
+        {
+          timeoutMs: 240_000,
+          intervalMs: 1000,
+          description: "voice message to the agent, agent reply, spoken summary",
+        },
+      );
+      ctx.expect(
+        result.relayed.text.startsWith("Said by voice:"),
+        `the agent got a statement, not a question (got ${JSON.stringify(result.relayed.text)})`,
+      );
+      const after = await ctx.page.evaluate(() => window.__liveVoiceTest.playedSeconds());
+      ctx.expect(after > before, "the app played the voice model's audio after the message");
+      await ctx.shot("agent-told");
+      return `relayed: ${JSON.stringify(result.relayed.text)} | agent: ${JSON.stringify(result.agentReply.text.slice(0, 200))} | spoke: ${JSON.stringify(result.spoken.text)}`;
+    },
+  },
+  {
+    id: "relay-mode",
+    label: "Relay mode passes the user's words on untouched and speaks a summary of the reply",
+    narrate:
+      "Switched to Relay, the voice model only relays: the agent gets the user's own words with no prefix, and the reply is summarized out loud.",
+    async run(ctx) {
+      const page = ctx.page;
+      await page.getByRole("button", { name: "Relay", exact: true }).click();
+      await new Promise((resolve) => setTimeout(resolve, MODE_SWITCH_SETTLE_MS));
+      await page
+        .getByText(/Listening/)
+        .first()
+        .waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
+      await ctx.shot("relay-on");
+      await say(ctx, "q5.wav");
+      const result = await pollUntil(
+        async () => {
+          const items = await timelineItems(ctx);
+          const relayedIndex = items.findLastIndex(
+            (item) =>
+              item.type === "user_message" && !item.voiceMirrorKind && /twelve|12/i.test(item.text),
+          );
+          if (relayedIndex === -1) return null;
+          const later = items.slice(relayedIndex + 1);
+          const agentReply = later.find(
+            (item) =>
+              item.type === "assistant_message" && !item.voiceMirrorKind && /144/.test(item.text),
+          );
+          return agentReply
+            ? {
+                relayed: items[relayedIndex],
+                agentReply,
+                voiceRows: voiceRows(later, "user_message"),
+              }
+            : null;
+        },
+        {
+          timeoutMs: 240_000,
+          intervalMs: 500,
+          description: "the user's words as a prompt and the agent's reply 144",
+        },
+      );
+      // The voice model says "Sent." before the daemon sends the words on, so any audio from
+      // here on is the spoken summary of the agent's reply.
+      const atReply = await page.evaluate(() => window.__liveVoiceTest.playedSeconds());
+      const summarySeconds = await pollUntil(
+        async () => {
+          const played = await page.evaluate(() => window.__liveVoiceTest.playedSeconds());
+          return played - atReply >= 1 ? played - atReply : null;
+        },
+        {
+          timeoutMs: 60_000,
+          intervalMs: 500,
+          description: "a spoken summary of the agent's reply",
+        },
+      );
+      ctx.expect(
+        !/^(Asked|Said) by voice:/.test(result.relayed.text),
+        `relay mode sent the user's words with no prefix (got ${JSON.stringify(result.relayed.text)})`,
+      );
+      ctx.expect(
+        result.voiceRows.length === 0,
+        "relay mode mirrors nothing: the user's words are the prompt itself",
+      );
+      await ctx.shot("relay-reply");
+      await page.getByRole("button", { name: "Mute voice replies", exact: true }).click();
+      const unmute = page.getByRole("button", { name: "Unmute voice replies", exact: true });
+      await unmute.waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
+      await ctx.shot("speaker-muted");
+      await unmute.click();
+      await page.getByRole("button", { name: "Assistant", exact: true }).click();
+      await new Promise((resolve) => setTimeout(resolve, MODE_SWITCH_SETTLE_MS));
+      await page
+        .getByText(/Listening/)
+        .first()
+        .waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
+      return `relayed: ${JSON.stringify(result.relayed.text)} | agent: ${JSON.stringify(result.agentReply.text.slice(0, 200))} | summary spoken: ${summarySeconds.toFixed(1)}s | speaker mute toggles | back to assistant`;
+    },
+  },
+  {
     id: "stop-voice",
     label: "A last voice-only fact, then voice mode stops",
     narrate: "One more thing is said by voice only, then the session ends.",
@@ -373,7 +510,7 @@ export const steps = [
       const page = ctx.page;
       await page.getByRole("button", { name: "End voice conversation" }).click();
       await page
-        .getByRole("button", { name: "Talk with Gemini Live" })
+        .getByRole("button", { name: VOICE_BUTTON })
         .first()
         .waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
       return "voice mode stopped";

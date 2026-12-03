@@ -175,7 +175,6 @@ export const en = {
       muteVoice: "Mute voice",
       dictation: "Dictation",
       interruptBeforeVoice: "Interrupt the agent before starting voice mode",
-      liveTalk: "Talk with Gemini Live",
       liveStop: "Stop voice",
     },
     queue: {
@@ -2488,13 +2487,19 @@ export const en = {
       title: "Gemini Live",
       listening: "Listening",
       speaking: "Speaking",
-      askingAgent: "Asking the agent…",
+      waitingForAgent: "Waiting for the agent…",
       reconnecting: "Reconnecting…",
+      modes: {
+        relay: "Relay",
+        assistant: "Assistant",
+      },
     },
     actions: {
       stopLive: "End voice conversation",
       mute: "Mute realtime voice",
       unmute: "Unmute realtime voice",
+      muteSpeaker: "Mute voice replies",
+      unmuteSpeaker: "Unmute voice replies",
       stop: "Stop realtime voice and interrupt turn",
     },
   },

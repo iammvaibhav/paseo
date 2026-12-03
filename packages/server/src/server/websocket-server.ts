@@ -2465,6 +2465,8 @@ export class VoiceAssistantWebSocketServer {
       features: {
         // COMPAT(liveVoice): added 2026-12-03, remove gate after 2027-06-03.
         ...(liveVoiceEnabled ? { liveVoice: true } : {}),
+        // COMPAT(liveVoiceModes): added 2026-12-03, remove gate after 2027-06-03.
+        ...(liveVoiceEnabled ? { liveVoiceModes: true } : {}),
         connectedHosts: true,
         hostMultiplexing: true,
         // COMPAT(relayProtectedSecurity): added in v0.13.0, remove gate after 2027-04-21.

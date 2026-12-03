@@ -178,7 +178,6 @@ export const ru: TranslationResources = {
       muteVoice: "Отключить голос",
       dictation: "Диктовка",
       interruptBeforeVoice: "Остановите агента перед запуском голосового режима",
-      liveTalk: "Говорить с Gemini Live",
       liveStop: "Остановить голос",
     },
     queue: {
@@ -2492,13 +2491,19 @@ export const ru: TranslationResources = {
       title: "Gemini Live",
       listening: "Слушает",
       speaking: "Говорит",
-      askingAgent: "Спрашивает агента…",
+      waitingForAgent: "Ожидание агента…",
       reconnecting: "Переподключение…",
+      modes: {
+        relay: "Передача",
+        assistant: "Ассистент",
+      },
     },
     actions: {
       stopLive: "Завершить голосовой разговор",
       mute: "Отключить микрофон в голосовом режиме реального времени",
       unmute: "Включить микрофон в голосовом режиме реального времени",
+      muteSpeaker: "Отключить голосовые ответы",
+      unmuteSpeaker: "Включить голосовые ответы",
       stop: "Остановить голосовой режим реального времени и прервать текущий ответ",
     },
   },

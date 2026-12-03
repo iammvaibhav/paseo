@@ -5562,7 +5562,7 @@ export class DaemonClientCore {
   async setVoiceMode(
     enabled: boolean,
     agentId?: string,
-    options?: { sendBehavior?: "interrupt" | "queue" },
+    options?: { sendBehavior?: "interrupt" | "queue"; liveMode?: "assistant" | "relay" },
   ): Promise<SetVoiceModePayload> {
     const requestId = this.createRequestId();
     const message = this.codec.parseInbound({
@@ -5570,6 +5570,7 @@ export class DaemonClientCore {
       enabled,
       ...(agentId ? { agentId } : {}),
       ...(options?.sendBehavior ? { sendBehavior: options.sendBehavior } : {}),
+      ...(options?.liveMode ? { liveMode: options.liveMode } : {}),
       requestId,
     });
     const response = await this.sendRequest({

@@ -177,7 +177,6 @@ export const ar: TranslationResources = {
       muteVoice: "كتم الصوت",
       dictation: "الإملاء",
       interruptBeforeVoice: "قم بمقاطعة الوكيل قبل بدء الوضع الصوتي",
-      liveTalk: "تحدث مع Gemini Live",
       liveStop: "إيقاف الصوت",
     },
     queue: {
@@ -2448,13 +2447,19 @@ export const ar: TranslationResources = {
       title: "Gemini Live",
       listening: "جارٍ الاستماع",
       speaking: "يتحدث",
-      askingAgent: "جارٍ سؤال الوكيل…",
+      waitingForAgent: "في انتظار الوكيل…",
       reconnecting: "جارٍ إعادة الاتصال…",
+      modes: {
+        relay: "تمرير",
+        assistant: "المساعد",
+      },
     },
     actions: {
       stopLive: "إنهاء المحادثة الصوتية",
       mute: "كتم صوت الوقت الحقيقي",
       unmute: "إلغاء كتم صوت الوقت الحقيقي",
+      muteSpeaker: "كتم الردود الصوتية",
+      unmuteSpeaker: "إلغاء كتم الردود الصوتية",
       stop: "إيقاف الصوت في الوقت الحقيقي ومقاطعة الدوران",
     },
   },

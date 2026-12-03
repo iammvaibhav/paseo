@@ -1659,12 +1659,19 @@ export const WorkspaceArchiveUndoRequestSchema = z.object({
   requestId: z.string(),
 });
 
+/** Live voice modes: assistant talks with the user and passes things on; relay only relays. */
+export const LiveVoiceModeSchema = z.enum(["assistant", "relay"]);
+export type LiveVoiceMode = z.infer<typeof LiveVoiceModeSchema>;
+
 export const SetVoiceModeMessageSchema = z.object({
   type: z.literal("set_voice_mode"),
   enabled: z.boolean(),
   agentId: z.string().optional(),
   // COMPAT(voiceSendBehavior): added in v0.2.4, drop the gate when floor >= v0.2.4
   sendBehavior: z.enum(["interrupt", "queue"]).optional(),
+  // COMPAT(liveVoiceModes): added 2026-12-03, remove gate after 2027-06-03. Absent = assistant.
+  // Sending it again for the agent already in voice mode switches the running session.
+  liveMode: LiveVoiceModeSchema.optional(),
   requestId: z.string().optional(),
 });
 
@@ -4795,10 +4802,13 @@ export const VoiceLiveStatusMessageSchema = z.object({
   type: z.literal("voice.live.status"),
   payload: z.object({
     agentId: z.string(),
-    // ready: listening/talking; asking_agent: a question is with the agent; reconnecting: the
-    // Live connection is being resumed; error: the session ended and voice mode is off.
+    // ready: listening/talking; asking_agent: a message is with the agent and its reply is not
+    // in yet; reconnecting: the Live connection is being resumed or switched to another mode;
+    // error: the session ended and voice mode is off.
     state: z.enum(["ready", "asking_agent", "reconnecting", "error"]),
     message: z.string().nullable().optional(),
+    // COMPAT(liveVoiceModes): added 2026-12-03, remove gate after 2027-06-03.
+    mode: LiveVoiceModeSchema.optional(),
   }),
 });
 
@@ -5300,6 +5310,10 @@ export const ServerInfoStatusPayloadSchema = z
         // Voice mode runs on Gemini Live on this host: the composer mic starts voice mode,
         // audio_output chunks stream, and voice.live.status pushes session state.
         liveVoice: z.boolean().optional(),
+        // COMPAT(liveVoiceModes): added 2026-12-03, remove gate after 2027-06-03.
+        // set_voice_mode takes liveMode (assistant | relay) and switches a running session;
+        // voice.live.status reports the mode. Voice messages to the agent never wait for each other.
+        liveVoiceModes: z.boolean().optional(),
       })
       .optional(),
   })

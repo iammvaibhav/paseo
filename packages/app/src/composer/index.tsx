@@ -1180,23 +1180,23 @@ interface ComposerVoiceModeButtonProps {
   t: TFunction;
 }
 
-/** Whether voice mode can take the trailing disc; MessageInput decides when it does. */
+/**
+ * Whether voice mode can take the trailing disc; MessageInput decides when it does. A Gemini Live
+ * host shows voice mode as the toolbar button instead, so it never takes the disc.
+ */
 function offersVoiceMode(input: {
   isVoiceModeForAgent: boolean;
   hasAgent: boolean;
   isDraftComposer: boolean;
   isAgentRunning: boolean;
-  /** The host runs voice on Gemini Live, which may start while the agent works. */
   isLiveVoice: boolean;
   showVoice: boolean;
 }): boolean {
+  if (input.isLiveVoice) return false;
   // A draft composer can start voice too: starting it creates the agent first.
   const canStartVoiceOnTarget = input.hasAgent || input.isDraftComposer;
   return (
-    input.showVoice &&
-    !input.isVoiceModeForAgent &&
-    canStartVoiceOnTarget &&
-    (!input.isAgentRunning || input.isLiveVoice)
+    input.showVoice && !input.isVoiceModeForAgent && canStartVoiceOnTarget && !input.isAgentRunning
   );
 }
 

@@ -179,7 +179,6 @@ export const fr: TranslationResources = {
       muteVoice: "Couper le micro",
       dictation: "Dictée",
       interruptBeforeVoice: "Interrompez l’agent avant de démarrer le mode vocal",
-      liveTalk: "Parler avec Gemini Live",
       liveStop: "Arrêter la voix",
     },
     queue: {
@@ -2505,13 +2504,19 @@ export const fr: TranslationResources = {
       title: "Gemini Live",
       listening: "Écoute",
       speaking: "Parle",
-      askingAgent: "Question à l’agent…",
+      waitingForAgent: "En attente de l’agent…",
       reconnecting: "Reconnexion…",
+      modes: {
+        relay: "Relais",
+        assistant: "Assistant",
+      },
     },
     actions: {
       stopLive: "Terminer la conversation vocale",
       mute: "Couper la voix en temps réel",
       unmute: "Réactiver la voix en temps réel",
+      muteSpeaker: "Couper les réponses vocales",
+      unmuteSpeaker: "Réactiver les réponses vocales",
       stop: "Arrêter la voix en temps réel et interrompre le tour",
     },
   },

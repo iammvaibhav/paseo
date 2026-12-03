@@ -177,7 +177,6 @@ export const ko: TranslationResources = {
       muteVoice: "음성 음소거",
       dictation: "받아쓰기",
       interruptBeforeVoice: "음성 모드를 시작하기 전에 에이전트를 중단하세요",
-      liveTalk: "Gemini Live와 대화",
       liveStop: "음성 중지",
     },
     queue: {
@@ -2458,13 +2457,19 @@ export const ko: TranslationResources = {
       title: "Gemini Live",
       listening: "듣는 중",
       speaking: "말하는 중",
-      askingAgent: "에이전트에게 묻는 중…",
+      waitingForAgent: "에이전트를 기다리는 중…",
       reconnecting: "다시 연결 중…",
+      modes: {
+        relay: "전달",
+        assistant: "어시스턴트",
+      },
     },
     actions: {
       stopLive: "음성 대화 종료",
       mute: "실시간 음성 음소거",
       unmute: "실시간 음성 음소거 해제",
+      muteSpeaker: "음성 응답 음소거",
+      unmuteSpeaker: "음성 응답 음소거 해제",
       stop: "실시간 음성 중지 및 턴 중단",
     },
   },

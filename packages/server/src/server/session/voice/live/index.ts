@@ -11,7 +11,7 @@ import {
 } from "../../../agent/agent-prompt.js";
 import type { AgentStorage } from "../../../agent/agent-storage.js";
 import { resolveVaultSecret, type ResolveSecret } from "../../../secrets/vault-secret.js";
-import { ASK_AGENT_TIMEOUT_MS } from "./ask-agent.js";
+import { RELAY_REPLY_TIMEOUT_MS, type RelayDelivery } from "./agent-relay.js";
 import type { LiveVoiceConfig } from "./config.js";
 import type { LiveVoiceDeps } from "./session.js";
 
@@ -42,34 +42,35 @@ async function waitUntilIdle(
 }
 
 /**
- * Delivers an ask_agent question the way a steer does, without ever cancelling the agent's
- * turn: a busy agent that can steer takes it into its running turn, any other busy agent gets it
- * once that turn ends, and an idle agent runs it. Every path reaches AgentManager's run start or
- * steer admission, which attach the pending voice conversation. (The OMP `/steer` out-of-band
- * path that dispatchLocalPromptMode prefers bypasses both, so it is not used here.)
+ * Delivers a voice relay the way a steer does, without ever cancelling the agent's turn: a busy
+ * agent that can steer takes it into its running turn, any other busy agent gets it once that
+ * turn ends, and an idle agent runs it. Every path reaches AgentManager's run start or steer
+ * admission, which attach the pending voice conversation. (The OMP `/steer` out-of-band path
+ * that dispatchLocalPromptMode prefers bypasses both, so it is not used here.)
  */
-async function dispatchAskAgentPrompt(
+async function dispatchVoicePrompt(
   send: Omit<SendDirectPromptParams, "idleOnly">,
-): Promise<void> {
+): Promise<RelayDelivery> {
   const { agentManager, agentId, prompt, messageId } = send;
   if (agentManager.hasInFlightRun(agentId) && agentManager.canSteer(agentId)) {
     const steered = await agentManager
       .steerAgentRun(agentId, prompt, messageId ? { clientMessageId: messageId } : undefined)
       .catch(() => ({ status: "unavailable" as const }));
-    if (steered.status === "accepted") return;
+    if (steered.status === "accepted") return "steered";
   }
   if (!agentManager.hasInFlightRun(agentId)) {
     try {
       await sendPromptToAgent({ ...send, idleOnly: true });
-      return;
+      return "started";
     } catch (error) {
       if (!(error instanceof AgentTurnBusyError)) throw error;
     }
   }
   sendWhenIdle({
     ...send,
-    waitForIdle: () => waitUntilIdle(agentManager, agentId, ASK_AGENT_TIMEOUT_MS),
+    waitForIdle: () => waitUntilIdle(agentManager, agentId, RELAY_REPLY_TIMEOUT_MS),
   });
+  return "queued";
 }
 
 /** Wires the engine to the real agent manager, storage and message delivery. */
@@ -86,7 +87,7 @@ export function createLiveVoiceHostDeps(input: {
     agentManager,
     loadAgent: (agentId) => ensureAgentLoaded(agentId, { agentManager, agentStorage, logger }),
     dispatchPrompt: ({ agentId, prompt, messageId }) =>
-      dispatchAskAgentPrompt({
+      dispatchVoicePrompt({
         agentManager,
         agentStorage,
         agentMessages,

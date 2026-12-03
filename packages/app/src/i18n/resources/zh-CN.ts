@@ -177,7 +177,6 @@ export const zhCN: TranslationResources = {
       muteVoice: "静音",
       dictation: "听写",
       interruptBeforeVoice: "启动语音模式前请先中断 Agent",
-      liveTalk: "与 Gemini Live 对话",
       liveStop: "停止语音",
     },
     queue: {
@@ -2422,13 +2421,19 @@ export const zhCN: TranslationResources = {
       title: "Gemini Live",
       listening: "正在聆听",
       speaking: "正在说话",
-      askingAgent: "正在询问 Agent…",
+      waitingForAgent: "正在等待 Agent…",
       reconnecting: "正在重新连接…",
+      modes: {
+        relay: "转发",
+        assistant: "助手",
+      },
     },
     actions: {
       stopLive: "结束语音对话",
       mute: "静音 realtime voice",
       unmute: "取消静音 realtime voice",
+      muteSpeaker: "静音语音回复",
+      unmuteSpeaker: "取消静音语音回复",
       stop: "停止 realtime voice 并中断 turn",
     },
   },

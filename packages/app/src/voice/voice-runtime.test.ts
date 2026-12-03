@@ -92,15 +92,17 @@ function createRuntime(options?: {
   const engine = options?.engine ?? createAudioEngineMock();
   const deactivateKeepAwake = vi.fn().mockResolvedValue(undefined);
   const reportLiveVoiceError = vi.fn();
+  const onLiveModeSelected = vi.fn();
   const runtime = createVoiceRuntime({
     engine,
     getServerInfo: options?.getServerInfo ?? (() => createServerInfo()),
     activateKeepAwake: vi.fn().mockResolvedValue(undefined),
     deactivateKeepAwake,
     reportLiveVoiceError,
+    onLiveModeSelected,
   });
 
-  return { runtime, engine, deactivateKeepAwake, reportLiveVoiceError };
+  return { runtime, engine, deactivateKeepAwake, reportLiveVoiceError, onLiveModeSelected };
 }
 
 describe("voice runtime", () => {
@@ -122,6 +124,7 @@ describe("voice runtime", () => {
     expect(engine.initialize).toHaveBeenCalled();
     expect(adapter.setVoiceMode).toHaveBeenCalledWith(true, "agent-1", {
       sendBehavior: "interrupt",
+      liveMode: "assistant",
     });
     expect(engine.startCapture).toHaveBeenCalled();
     expect(runtime.getSnapshot()).toMatchObject({
@@ -355,6 +358,7 @@ describe("voice runtime", () => {
     expect(runtime.getTelemetrySnapshot().isSpeaking).toBe(true);
     expect(adapter.setVoiceMode).toHaveBeenCalledWith(true, "agent-1", {
       sendBehavior: "queue",
+      liveMode: "assistant",
     });
   });
 
@@ -554,6 +558,7 @@ describe("voice runtime", () => {
 
     expect(adapter.setVoiceMode).toHaveBeenNthCalledWith(1, true, "agent-1", {
       sendBehavior: "interrupt",
+      liveMode: "assistant",
     });
     expect(adapter.setVoiceMode).toHaveBeenNthCalledWith(2, false);
     expect(runtime.getSnapshot().phase).toBe("disabled");
@@ -580,6 +585,7 @@ describe("voice runtime", () => {
 
     expect(adapter.setVoiceMode).toHaveBeenCalledWith(true, "agent-1", {
       sendBehavior: "interrupt",
+      liveMode: "assistant",
     });
   });
 
@@ -660,6 +666,67 @@ describe("live voice runtime", () => {
     expect(adapter.setAssistantAudioPlaying).toHaveBeenLastCalledWith(false);
     expect(adapter.audioPlayed).not.toHaveBeenCalled();
     expect(engine.streamPcm).toHaveBeenCalledTimes(2);
+  });
+
+  it("starts in the chosen mode, switches a running session, and keeps the mode after it ends", async () => {
+    const adapter = createSessionAdapter();
+    const { runtime, onLiveModeSelected } = createRuntime({
+      getServerInfo: () => createLiveServerInfo(),
+    });
+    runtime.registerSession(adapter);
+
+    await runtime.setLiveMode("relay");
+    expect(onLiveModeSelected).toHaveBeenCalledWith("relay");
+    expect(adapter.setVoiceMode).not.toHaveBeenCalled();
+
+    await runtime.startVoice("server-1", "agent-1");
+    expect(adapter.setVoiceMode).toHaveBeenLastCalledWith(true, "agent-1", {
+      sendBehavior: "interrupt",
+      liveMode: "relay",
+    });
+
+    await runtime.setLiveMode("assistant");
+    expect(adapter.setVoiceMode).toHaveBeenLastCalledWith(true, "agent-1", {
+      sendBehavior: "interrupt",
+      liveMode: "assistant",
+    });
+    expect(runtime.getSnapshot()).toMatchObject({ liveMode: "assistant", isVoiceSwitching: false });
+
+    await runtime.stopVoice();
+    expect(runtime.getSnapshot()).toMatchObject({ isVoiceMode: false, liveMode: "assistant" });
+  });
+
+  it("keeps the old mode when the host refuses the switch", async () => {
+    const { runtime, adapter, onLiveModeSelected } = await startLive();
+    vi.mocked(adapter.setVoiceMode).mockRejectedValueOnce(new Error("Live voice is reconnecting"));
+
+    await expect(runtime.setLiveMode("relay")).rejects.toThrow("Live voice is reconnecting");
+
+    expect(runtime.getSnapshot()).toMatchObject({ liveMode: "assistant", isVoiceSwitching: false });
+    expect(onLiveModeSelected).toHaveBeenLastCalledWith("assistant");
+  });
+
+  it("mutes the voice model's replies without ending the session", async () => {
+    const { runtime, engine, adapter } = await startLive();
+    runtime.handleAudioOutput("server-1", createStreamPayload("c0"));
+    expect(runtime.getSnapshot().phase).toBe("playing");
+
+    runtime.toggleSpeakerMute();
+    expect(engine.stopStream).toHaveBeenCalled();
+    expect(adapter.setAssistantAudioPlaying).toHaveBeenLastCalledWith(false);
+    expect(runtime.getSnapshot()).toMatchObject({
+      isSpeakerMuted: true,
+      isVoiceMode: true,
+      phase: "listening",
+    });
+
+    vi.mocked(engine.streamPcm).mockClear();
+    runtime.handleAudioOutput("server-1", createStreamPayload("c1"));
+    expect(engine.streamPcm).not.toHaveBeenCalled();
+
+    runtime.toggleSpeakerMute();
+    runtime.handleAudioOutput("server-1", createStreamPayload("c2"));
+    expect(engine.streamPcm).toHaveBeenCalledTimes(1);
   });
 
   it("cuts streamed audio when the user barges in, and ignores the stale drain timer", async () => {

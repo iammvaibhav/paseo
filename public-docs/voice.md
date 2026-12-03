@@ -159,13 +159,16 @@ Defaults when Fish is selected: model `s2.1-pro-free`, Sarah voice id `933563129
 
 ## Live voice (Gemini Live)
 
-With a Gemini API key on the host, voice mode runs on Gemini Live (`gemini-4-live`) instead of the speech providers above. You talk with a fast voice model about the agent you started it from:
+With a Gemini API key on the host, voice mode runs on Gemini Live (`gemini-4-live`) instead of the speech providers above. The composer shows one voice mode button in place of the dictation microphone (dictation keeps its keyboard shortcut). Live voice needs no local speech models, so it works with dictation and the local voice pipeline turned off.
 
-- It knows the agent's recent conversation when the session starts and reads older parts on demand.
-- Ask it to "think deeply" or "ask the agent" and it sends the question to the agent, waits for the agent's reply, and summarizes it out loud. A busy agent takes the question into its running turn, or gets it when that turn ends; voice never cancels the agent's work.
-- What you say and what it answers appear in the agent's chat, marked as voice, and the agent sees that conversation with your next message.
+The voice bar has two modes. Switching keeps the session, and the button starts in the mode you used last.
 
-The composer microphone starts and stops it (dictation keeps its keyboard shortcut). Live voice needs no local speech models, so it works with dictation and the local voice pipeline turned off.
+- **Assistant** talks with you about the agent. It knows the agent's conversation, and it reads the latest part, including a turn still running, when you ask what the agent is doing or decided. Say "think deeply" or "ask the agent" and it sends your question as "Asked by voice: …"; say "tell the agent …" and it passes your words on as "Said by voice: …". What you say and what it answers appear in the agent's chat, marked as voice, and the agent sees that conversation with your next message.
+- **Relay** only relays. Everything you say goes to the agent word for word, with no prefix, as soon as you stop talking, and the voice model speaks a short summary of the agent's reply. The full reply stays in the chat.
+
+In both modes a message reaches the agent at once, even while it is working: it steers into the running turn, or waits for the turn to end when the agent cannot take messages mid-turn. Voice never cancels the agent's work. The agent's reply is spoken when its turn ends.
+
+The speaker button mutes the voice model's replies without ending the session; the microphone button mutes you.
 
 The key stays on the host; the app never receives it. Set either:
 

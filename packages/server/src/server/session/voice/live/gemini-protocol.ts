@@ -40,7 +40,8 @@ export function buildSetupMessage(input: GeminiSetupInput): Record<string, unkno
         speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: input.voice } } },
       },
       systemInstruction: { parts: [{ text: input.systemInstruction }] },
-      tools: [{ functionDeclarations: input.tools }],
+      // Relay mode declares no tools, so its setup carries none.
+      ...(input.tools.length > 0 ? { tools: [{ functionDeclarations: input.tools }] } : {}),
       inputAudioTranscription: {},
       outputAudioTranscription: {},
       sessionResumption: input.resumptionHandle ? { handle: input.resumptionHandle } : {},
@@ -106,7 +107,6 @@ export interface GeminiServerEvent {
   interrupted: boolean;
   turnComplete: boolean;
   toolCalls: GeminiFunctionCall[];
-  cancelledToolCallIds: string[];
   usage: GeminiUsageMetadata | null;
 }
 
@@ -149,7 +149,6 @@ const ServerMessageSchema = z.object({
     })
     .optional(),
   toolCall: z.object({ functionCalls: z.array(z.unknown()).optional() }).optional(),
-  toolCallCancellation: z.object({ ids: z.array(z.string()).optional() }).optional(),
   usageMetadata: z
     .object({
       totalTokenCount: z.number().optional(),
@@ -208,7 +207,6 @@ export function parseServerMessage(raw: string): GeminiServerEvent | null {
     interrupted: content?.interrupted === true,
     turnComplete: content?.turnComplete === true,
     toolCalls: toolCallsOf(message),
-    cancelledToolCallIds: message.toolCallCancellation?.ids ?? [],
     usage: message.usageMetadata ?? null,
   };
 }

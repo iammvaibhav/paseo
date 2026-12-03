@@ -182,6 +182,14 @@ export class VoiceSessions {
       return;
     }
     if (active.live?.isActive && active.live.agentId === agentId) {
+      // COMPAT(liveVoiceModes): a client without modes re-sends without liveMode; the mode stays.
+      const mode = message.liveMode ?? active.live.mode;
+      try {
+        await active.live.setMode(mode);
+      } catch (error) {
+        respond(null, error instanceof Error ? error.message : "Failed to switch live voice mode");
+        return;
+      }
       respond(active.live, null);
       return;
     }
@@ -198,7 +206,7 @@ export class VoiceSessions {
     });
     active.live = session;
     try {
-      await session.start(agentId);
+      await session.start(agentId, message.liveMode ?? "assistant");
     } catch (error) {
       if (active.live === session) active.live = null;
       respond(null, error instanceof Error ? error.message : "Failed to start live voice");

@@ -12,6 +12,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { useToast } from "@/contexts/toast-context";
 import { createAudioEngine } from "@/audio";
 import type { AudioEngine } from "@/audio";
+import { useAppSettings } from "@/hooks/use-settings";
 import {
   createVoiceRuntime,
   type VoiceRuntime,
@@ -24,7 +25,9 @@ interface VoiceContextValue extends VoiceRuntimeSnapshot {
   stopVoice: () => Promise<void>;
   isVoiceModeForAgent: (serverId: string, agentId: string) => boolean;
   toggleMute: () => void;
+  toggleSpeakerMute: () => void;
   setSendBehavior: (sendBehavior: VoiceRuntimeSnapshot["sendBehavior"]) => Promise<void>;
+  setLiveMode: VoiceRuntime["setLiveMode"];
 }
 
 const EMPTY_SNAPSHOT: VoiceRuntimeSnapshot = {
@@ -32,7 +35,9 @@ const EMPTY_SNAPSHOT: VoiceRuntimeSnapshot = {
   isVoiceMode: false,
   isVoiceSwitching: false,
   isMuted: false,
+  isSpeakerMuted: false,
   sendBehavior: "interrupt",
+  liveMode: "assistant",
   activeServerId: null,
   activeAgentId: null,
   liveStatus: null,
@@ -81,7 +86,9 @@ export function useVoiceOptional(): VoiceContextValue | null {
       stopVoice: runtime.stopVoice,
       isVoiceModeForAgent: runtime.isVoiceModeForAgent,
       toggleMute: runtime.toggleMute,
+      toggleSpeakerMute: runtime.toggleSpeakerMute,
       setSendBehavior: runtime.setSendBehavior,
+      setLiveMode: runtime.setLiveMode,
     };
   }, [snapshot, runtime]);
 }
@@ -123,6 +130,9 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
   const toast = useToast();
   const toastRef = useRef(toast);
   toastRef.current = toast;
+  const { settings, isLoading: isSettingsLoading, updateSettings } = useAppSettings();
+  const updateSettingsRef = useRef(updateSettings);
+  updateSettingsRef.current = updateSettings;
 
   if (!engineRef.current) {
     let runtime: VoiceRuntime | null = null;
@@ -153,6 +163,11 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
       reportLiveVoiceError: (message) => {
         toastRef.current.error(message);
       },
+      onLiveModeSelected: (liveVoiceMode) => {
+        void updateSettingsRef.current({ liveVoiceMode }).catch((error: unknown) => {
+          console.error("[VoiceProvider] Failed to save the live voice mode", error);
+        });
+      },
     });
 
     engineRef.current = engine;
@@ -169,6 +184,15 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
       });
     };
   }, [runtime]);
+
+  // The voice button starts in the mode used last, on this device.
+  const storedLiveMode = settings.liveVoiceMode;
+  useEffect(() => {
+    if (isSettingsLoading) return;
+    void runtime.setLiveMode(storedLiveMode).catch((error: unknown) => {
+      console.error("[VoiceProvider] Failed to apply the live voice mode", error);
+    });
+  }, [isSettingsLoading, runtime, storedLiveMode]);
 
   return (
     <VoiceAudioEngineContext.Provider value={engine}>

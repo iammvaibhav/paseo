@@ -1,5 +1,9 @@
 import { Buffer } from "buffer";
-import type { AgentStreamEventPayload, SessionOutboundMessage } from "@getpaseo/protocol/messages";
+import type {
+  AgentStreamEventPayload,
+  LiveVoiceMode,
+  SessionOutboundMessage,
+} from "@getpaseo/protocol/messages";
 import { resolveVoiceUnavailableMessage } from "@/utils/server-info-capabilities";
 import type { DaemonServerInfo } from "@/stores/session-store";
 import type { AudioEngine } from "@/audio";
@@ -45,13 +49,18 @@ export interface VoiceLiveStatusPayload {
   agentId: string;
   state: VoiceLiveStatus | "error";
   message?: string | null;
+  mode?: LiveVoiceMode;
 }
 export interface VoiceRuntimeSnapshot {
   phase: VoiceRuntimePhase;
   isVoiceMode: boolean;
   isVoiceSwitching: boolean;
   isMuted: boolean;
+  /** The voice model's replies are not played; the session goes on as before. */
+  isSpeakerMuted: boolean;
   sendBehavior: VoiceSendBehavior;
+  /** The live voice mode this session runs in, and the one the next session starts in. */
+  liveMode: LiveVoiceMode;
   activeServerId: string | null;
   activeAgentId: string | null;
   liveStatus: VoiceLiveStatus | null;
@@ -68,7 +77,7 @@ export interface VoiceSessionAdapter {
   setVoiceMode(
     enabled: boolean,
     agentId?: string,
-    options?: { sendBehavior?: VoiceSendBehavior },
+    options?: { sendBehavior?: VoiceSendBehavior; liveMode?: LiveVoiceMode },
   ): Promise<void>;
   sendVoiceAudioChunk(audioData: string, mimeType: string): Promise<void>;
   audioPlayed(chunkId: string): Promise<void>;
@@ -83,6 +92,8 @@ export interface VoiceRuntimeDeps {
   deactivateKeepAwake(tag: string): Promise<void>;
   /** Tell the user a live voice session ended with an error. */
   reportLiveVoiceError(message: string): void;
+  /** The user picked a live voice mode; the next session starts in it. */
+  onLiveModeSelected?(mode: LiveVoiceMode): void;
 }
 
 interface RuntimeSessionState {
@@ -147,7 +158,9 @@ const INITIAL_SNAPSHOT: VoiceRuntimeSnapshot = {
   isVoiceMode: false,
   isVoiceSwitching: false,
   isMuted: false,
+  isSpeakerMuted: false,
   sendBehavior: "interrupt",
+  liveMode: "assistant",
   activeServerId: null,
   activeAgentId: null,
   liveStatus: null,
@@ -167,7 +180,9 @@ function snapshotsEqual(left: VoiceRuntimeSnapshot, right: VoiceRuntimeSnapshot)
     left.isVoiceMode === right.isVoiceMode &&
     left.isVoiceSwitching === right.isVoiceSwitching &&
     left.isMuted === right.isMuted &&
+    left.isSpeakerMuted === right.isSpeakerMuted &&
     left.sendBehavior === right.sendBehavior &&
+    left.liveMode === right.liveMode &&
     left.activeServerId === right.activeServerId &&
     left.activeAgentId === right.activeAgentId &&
     left.liveStatus === right.liveStatus
@@ -204,7 +219,11 @@ export interface VoiceRuntime {
   stopVoice(): Promise<void>;
   destroy(): Promise<void>;
   toggleMute(): void;
+  /** Stops playing the voice model's replies, or plays them again. */
+  toggleSpeakerMute(): void;
   setSendBehavior(sendBehavior: VoiceSendBehavior): Promise<void>;
+  /** Picks the live voice mode: a running live session switches to it, the next one starts in it. */
+  setLiveMode(liveMode: LiveVoiceMode): Promise<void>;
   isVoiceModeForAgent(serverId: string, agentId: string): boolean;
   shouldPlayVoiceAudio(serverId: string): boolean;
   onAssistantAudioStarted(serverId: string): void;
@@ -565,7 +584,8 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     state.lastDisplayVolumePublishMs = 0;
     uploader.reset();
     resetCaptureTelemetry();
-    patchSnapshot({ ...INITIAL_SNAPSHOT });
+    // The mode is a preference that outlives the session.
+    patchSnapshot({ ...INITIAL_SNAPSHOT, liveMode: state.snapshot.liveMode });
   }
 
   function publishDisplayVolume(level: number, nowMs: number): void {
@@ -620,6 +640,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     try {
       await activeSession.adapter.setVoiceMode(true, state.snapshot.activeAgentId, {
         sendBehavior: state.snapshot.sendBehavior,
+        liveMode: state.snapshot.liveMode,
       });
       state.transportReady = true;
     } finally {
@@ -804,7 +825,10 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
         });
         return;
       }
-      patchSnapshot({ liveStatus: payload.state });
+      patchSnapshot({
+        liveStatus: payload.state,
+        ...(payload.mode ? { liveMode: payload.mode } : {}),
+      });
     },
 
     async startVoice(serverId, agentId, options) {
@@ -865,7 +889,10 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
         });
 
         await deps.engine.initialize();
-        await session.adapter.setVoiceMode(true, agentId, { sendBehavior });
+        await session.adapter.setVoiceMode(true, agentId, {
+          sendBehavior,
+          liveMode: state.snapshot.liveMode,
+        });
         enabledCurrentVoiceMode = true;
         await deps.engine.startCapture();
         if (state.generation !== generation) {
@@ -951,6 +978,24 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       patchSnapshot((prev) => ({ ...prev, isMuted: false }));
     },
 
+    toggleSpeakerMute() {
+      const isSpeakerMuted = !state.snapshot.isSpeakerMuted;
+      patchSnapshot((prev) => ({ ...prev, isSpeakerMuted }));
+      if (!isSpeakerMuted) {
+        return;
+      }
+      // Cut what is playing now. Queued classic chunks are still acknowledged, just not played.
+      for (const group of playback.groups.values()) {
+        group.shouldPlay = false;
+      }
+      stopStreamedAudio();
+      deps.engine.stop();
+      getActiveSession()?.adapter.setAssistantAudioPlaying(false);
+      if (state.snapshot.phase === "playing") {
+        patchSnapshot((prev) => ({ ...prev, phase: "listening" }));
+      }
+    },
+
     async setSendBehavior(sendBehavior) {
       if (state.snapshot.sendBehavior === sendBehavior) {
         return;
@@ -965,7 +1010,38 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       }
       await activeSession.adapter.setVoiceMode(true, state.snapshot.activeAgentId, {
         sendBehavior,
+        liveMode: state.snapshot.liveMode,
       });
+    },
+
+    async setLiveMode(liveMode) {
+      const previous = state.snapshot.liveMode;
+      if (previous === liveMode) {
+        return;
+      }
+      patchSnapshot((prev) => ({ ...prev, liveMode }));
+      deps.onLiveModeSelected?.(liveMode);
+      const activeSession = getActiveSession();
+      const agentId = state.snapshot.activeAgentId;
+      if (!state.snapshot.isVoiceMode || state.snapshot.liveStatus === null) {
+        return;
+      }
+      if (!activeSession || !agentId) {
+        return;
+      }
+      patchSnapshot((prev) => ({ ...prev, isVoiceSwitching: true }));
+      try {
+        await activeSession.adapter.setVoiceMode(true, agentId, {
+          sendBehavior: state.snapshot.sendBehavior,
+          liveMode,
+        });
+      } catch (error) {
+        patchSnapshot((prev) => ({ ...prev, liveMode: previous }));
+        deps.onLiveModeSelected?.(previous);
+        throw error;
+      } finally {
+        patchSnapshot((prev) => ({ ...prev, isVoiceSwitching: false }));
+      }
     },
 
     isVoiceModeForAgent(serverId, agentId) {
@@ -979,6 +1055,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     shouldPlayVoiceAudio(serverId) {
       return (
         state.snapshot.isVoiceMode &&
+        !state.snapshot.isSpeakerMuted &&
         state.snapshot.activeServerId === serverId &&
         state.snapshot.phase !== "stopping" &&
         state.snapshot.phase !== "disabled"
