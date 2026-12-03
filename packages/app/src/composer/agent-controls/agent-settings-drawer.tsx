@@ -22,6 +22,7 @@ import { SettingsCard, SettingsDetailRow } from "@/components/settings";
 import type { ContextBridge } from "@/components/ui/isolated-bottom-sheet-modal";
 import type { KeyboardInputEvent } from "@/keyboard";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
+import { useVisibleModelProviders } from "@/provider-selection/use-daemon-visible-models";
 import { ICON_SIZE } from "@/styles/theme";
 import { AGENT_SHEET_HOME, resolveAgentSheetEscape, type AgentSheetPage } from "./model-sheet-flow";
 import {
@@ -96,8 +97,15 @@ export function AgentSettingsDrawer({
   // Select pages search with this; the Model page keeps its own.
   const [pageQuery, setPageQuery] = useState("");
   const [pageSearchKey, setPageSearchKey] = useState(0);
-  const modelPage = useMobileModelPage({
+  // Models unchecked in a provider's settings stay out of the Model page on this host.
+  const pickerProviders = useVisibleModelProviders({
     providers,
+    serverId,
+    selectedProvider,
+    selectedModel,
+  });
+  const modelPage = useMobileModelPage({
+    providers: pickerProviders,
     profiles: profiles?.rows ?? null,
     canCreateProfile: Boolean(onEditProfiles),
     // Profiles lives directly on Agent settings Home above Model; unified search still covers it.

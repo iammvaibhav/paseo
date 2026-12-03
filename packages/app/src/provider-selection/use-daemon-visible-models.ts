@@ -5,6 +5,11 @@ import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { buildHiddenModelKey, useHiddenModelKeys, useHiddenModelsStore } from "./hidden-models";
 import { propagateVisibleModels, updateHostVisibleModels } from "./visible-models-sync";
+import {
+  filterHiddenProviderModelRows,
+  getAllProviderModelRows,
+  type ProviderSelectorProvider,
+} from "./provider-selection";
 
 export interface UseDaemonVisibleModelsResult {
   /** Hidden keys derived from the daemon allow-list, or the local store fallback. */
@@ -148,4 +153,33 @@ export function useDaemonVisibleModels(
   );
 
   return { hiddenKeys, setModelHidden, setModelsHidden, isDaemon };
+}
+
+/**
+ * `providers` without the models this host hides, for the lists a model picker offers. The
+ * selected model stays listed (see `filterHiddenProviderModelRows`); a trigger label should keep
+ * reading the unfiltered providers.
+ */
+export function useVisibleModelProviders<T extends readonly ProviderSelectorProvider[]>(input: {
+  providers: T;
+  serverId?: string | null;
+  selectedProvider?: string | null;
+  selectedModel?: string | null;
+}): T | ProviderSelectorProvider[] {
+  const { providers, serverId, selectedProvider, selectedModel } = input;
+  const allModelKeys = useMemo(
+    () => getAllProviderModelRows(providers).map((row) => row.favoriteKey),
+    [providers],
+  );
+  const { hiddenKeys } = useDaemonVisibleModels(serverId, allModelKeys);
+  return useMemo(
+    () =>
+      filterHiddenProviderModelRows({
+        providers,
+        hiddenKeys,
+        selectedProvider: selectedProvider ?? undefined,
+        selectedModel: selectedModel ?? undefined,
+      }),
+    [hiddenKeys, providers, selectedModel, selectedProvider],
+  );
 }

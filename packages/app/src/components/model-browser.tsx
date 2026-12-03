@@ -66,14 +66,13 @@ import { useHardwareKeyboardPresent, type KeyboardInputEvent } from "@/keyboard"
 import {
   buildProviderQualifiedDescription,
   buildSelectedTriggerLabel,
-  filterHiddenProviderModelRows,
   getAllProviderModelRows,
   getProviderModelRows,
   resolveSelectedModelLabel,
   type ProviderSelectionModelRow,
   type ProviderSelectorProvider,
 } from "@/provider-selection/provider-selection";
-import { useDaemonVisibleModels } from "@/provider-selection/use-daemon-visible-models";
+import { useVisibleModelProviders } from "@/provider-selection/use-daemon-visible-models";
 import { useProviderSettingsStore } from "@/stores/provider-settings-store";
 import { useCurrentOverlayLayer } from "@/lib/overlay-root";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
@@ -392,23 +391,14 @@ export function useModelBrowser({
   profiles = null,
   serverId = null,
 }: ModelBrowserInput): ModelBrowserState {
-  const allModelKeys = useMemo(
-    () => getAllProviderModelRows(catalogProviders).map((row) => row.favoriteKey),
-    [catalogProviders],
-  );
-  const { hiddenKeys } = useDaemonVisibleModels(serverId, allModelKeys);
   // Lists show what the user chose to keep; `selectedModelLabel` below reads the
   // unfiltered catalog so a fallback onto a hidden model still names itself.
-  const providers = useMemo(
-    () =>
-      filterHiddenProviderModelRows({
-        providers: catalogProviders,
-        hiddenKeys,
-        selectedProvider,
-        selectedModel,
-      }),
-    [catalogProviders, hiddenKeys, selectedModel, selectedProvider],
-  );
+  const providers = useVisibleModelProviders({
+    providers: catalogProviders,
+    serverId,
+    selectedProvider,
+    selectedModel,
+  });
   const { t } = useTranslation();
   const [view, setView] = useState<ModelBrowserView>({ kind: "all" });
   const [searchQuery, setSearchQuery] = useState("");

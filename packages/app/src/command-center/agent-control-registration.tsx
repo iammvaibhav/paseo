@@ -11,12 +11,8 @@ import {
 import { AgentProfileGlyph, type AgentProfilePicker } from "@/agent-profiles";
 import { useProviderIcons } from "@/components/provider-icons";
 import type { ComposerOptionControls } from "@/agent-controls/option-controls";
-import {
-  filterHiddenProviderModelRows,
-  getAllProviderModelRows,
-  type ProviderSelectorProvider,
-} from "@/provider-selection/provider-selection";
-import { useDaemonVisibleModels } from "@/provider-selection/use-daemon-visible-models";
+import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
+import { useVisibleModelProviders } from "@/provider-selection/use-daemon-visible-models";
 import {
   buildAgentControlContributions,
   buildAgentControlContributionLabels,
@@ -115,22 +111,13 @@ export function useAgentControlCommandCenterActions(input: {
   const { t } = useTranslation();
   const { controls } = input;
   const { optionControls, models, modes, profiles, thinking } = controls;
-  const allModelKeys = useMemo(
-    () => getAllProviderModelRows([...models.providers]).map((row) => row.favoriteKey),
-    [models.providers],
-  );
-  const { hiddenKeys } = useDaemonVisibleModels(controls.serverId, allModelKeys);
   // Command-K offers the same choosable set as the picker.
-  const visibleModelProviders = useMemo(
-    () =>
-      filterHiddenProviderModelRows({
-        providers: models.providers as ProviderSelectorProvider[],
-        hiddenKeys,
-        selectedProvider: models.selectedProvider ?? undefined,
-        selectedModel: models.selectedModelId ?? undefined,
-      }),
-    [hiddenKeys, models.providers, models.selectedModelId, models.selectedProvider],
-  );
+  const visibleModelProviders = useVisibleModelProviders({
+    providers: models.providers,
+    serverId: controls.serverId,
+    selectedProvider: models.selectedProvider,
+    selectedModel: models.selectedModelId,
+  });
   const getProviderIcon = useProviderIcons(controls.serverId);
   const actions = useMemo(
     () =>

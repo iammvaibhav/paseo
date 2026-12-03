@@ -188,12 +188,14 @@ export function buildSelectableProviderSelectorProviders(
  * The active pick always survives the filter — a picker that cannot show what
  * is currently selected reads as broken.
  */
-export function filterHiddenProviderModelRows(input: {
-  providers: ProviderSelectorProvider[];
+export function filterHiddenProviderModelRows<
+  T extends readonly ProviderSelectorProvider[],
+>(input: {
+  providers: T;
   hiddenKeys: ReadonlySet<string>;
   selectedProvider?: string;
   selectedModel?: string;
-}): ProviderSelectorProvider[] {
+}): T | ProviderSelectorProvider[] {
   if (input.hiddenKeys.size === 0) return input.providers;
 
   const keptKey =
@@ -222,7 +224,7 @@ export function getProviderModelRows(
 }
 
 export function getAllProviderModelRows(
-  providers: ProviderSelectorProvider[],
+  providers: readonly ProviderSelectorProvider[],
 ): ProviderSelectionModelRow[] {
   return providers.flatMap(getProviderModelRows);
 }

@@ -21,6 +21,7 @@ import {
 } from "@/components/mobile-model-page";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
+import { useVisibleModelProviders } from "@/provider-selection/use-daemon-visible-models";
 import { ICON_SIZE } from "@/styles/theme";
 import {
   TOOLBAR_GLYPH_SIZES,
@@ -77,18 +78,31 @@ interface CombinedModelSelectorProps {
   };
 }
 
+/** One form factor's selector. The picker lists `pickerProviders`; the trigger labels `providers`. */
+interface CombinedModelSelectorFrameProps extends CombinedModelSelectorProps {
+  pickerProviders: ProviderSelectorProvider[];
+}
+
 export function CombinedModelSelector(props: CombinedModelSelectorProps) {
   const isCompact = useIsCompactFormFactor();
+  // Models unchecked in a provider's settings stay out of the picker on this host.
+  const pickerProviders = useVisibleModelProviders({
+    providers: props.providers,
+    serverId: props.serverId,
+    selectedProvider: props.selectedProvider,
+    selectedModel: props.selectedModel,
+  });
   // One frame per form factor: a sheet that drills into providers, or a two-pane popover.
   return isCompact ? (
-    <CompactCombinedModelSelector {...props} />
+    <CompactCombinedModelSelector {...props} pickerProviders={pickerProviders} />
   ) : (
-    <DesktopCombinedModelSelector {...props} />
+    <DesktopCombinedModelSelector {...props} pickerProviders={pickerProviders} />
   );
 }
 
 function DesktopCombinedModelSelector({
   providers,
+  pickerProviders,
   selectedProvider,
   selectedModel,
   onSelect,
@@ -109,7 +123,7 @@ function DesktopCombinedModelSelector({
   desktopPlacement,
   triggerFill = false,
   toolbar,
-}: CombinedModelSelectorProps) {
+}: CombinedModelSelectorFrameProps) {
   const anchorRef = useRef<View>(null);
   const [isOpen, setIsOpen] = useState(false);
   const labels = useSelectedModelLabels({ providers, selectedProvider, selectedModel, isLoading });
@@ -162,7 +176,7 @@ function DesktopCombinedModelSelector({
         onOpenChange={handleOpenChange}
         anchorRef={anchorRef}
         desktopPlacement={desktopPlacement}
-        providers={providers}
+        providers={pickerProviders}
         selectedProvider={selectedProvider}
         selectedModel={selectedModel}
         profiles={profiles}
@@ -181,6 +195,7 @@ function DesktopCombinedModelSelector({
 
 function CompactCombinedModelSelector({
   providers,
+  pickerProviders,
   selectedProvider,
   selectedModel,
   onSelect,
@@ -200,13 +215,13 @@ function CompactCombinedModelSelector({
   serverId = null,
   triggerFill = false,
   toolbar,
-}: CombinedModelSelectorProps) {
+}: CombinedModelSelectorFrameProps) {
   const { t } = useTranslation();
   const anchorRef = useRef<View>(null);
   const [isOpen, setIsOpen] = useState(false);
   const labels = useSelectedModelLabels({ providers, selectedProvider, selectedModel, isLoading });
   const page = useMobileModelPage({
-    providers,
+    providers: pickerProviders,
     profiles: profiles?.rows ?? null,
     canCreateProfile: Boolean(onEditProfiles),
     selectedProvider,
