@@ -2506,6 +2506,8 @@ export const fr: TranslationResources = {
       speaking: "Parle",
       waitingForAgent: "En attente de l’agent…",
       reconnecting: "Reconnexion…",
+      relayHolding: "Relâchez Espace pour envoyer",
+      relaySticky: "Appuyez sur Espace pour envoyer",
       modes: {
         relay: "Relais",
         assistant: "Assistant",
@@ -2515,8 +2517,6 @@ export const fr: TranslationResources = {
       stopLive: "Terminer la conversation vocale",
       mute: "Couper la voix en temps réel",
       unmute: "Réactiver la voix en temps réel",
-      muteSpeaker: "Couper les réponses vocales",
-      unmuteSpeaker: "Réactiver les réponses vocales",
       stop: "Arrêter la voix en temps réel et interrompre le tour",
     },
   },

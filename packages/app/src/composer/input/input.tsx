@@ -66,7 +66,7 @@ import { hasFinePointer } from "@/hooks/pointer-capabilities";
 import { DictationOverlay } from "@/components/dictation-controls";
 import { RealtimeVoiceOverlay } from "@/components/realtime-voice-overlay";
 import { useHostFeature } from "@/runtime/host-features";
-import type { VoiceLiveStatus, VoiceRuntimePhase } from "@/voice/voice-runtime";
+import type { VoiceLiveStatus, VoiceRelayHold, VoiceRuntimePhase } from "@/voice/voice-runtime";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useSessionStore } from "@/stores/session-store";
 import { useVoiceOptional } from "@/contexts/voice-context";
@@ -643,6 +643,103 @@ function useAutoFocusOnWebEffect(
   }, [autoFocus, autoFocusKey]);
 }
 
+/** Live voice waits this long before following the user to another agent, so tabbing through agents does not move it at every step. */
+const LIVE_VOICE_FOLLOW_DELAY_MS = 600;
+
+/**
+ * Live voice follows the agent the user is on: when the composer taking input belongs to
+ * another agent, the running session moves to it. On the same host the conversation goes on;
+ * on another host a new one starts.
+ */
+function useLiveVoiceFollow(input: {
+  voice: {
+    isVoiceMode: boolean;
+    liveStatus: VoiceLiveStatus | null;
+    activeServerId: string | null;
+    activeAgentId: string | null;
+    startVoice: (serverId: string, agentId: string) => Promise<void>;
+  } | null;
+  serverId: string | undefined;
+  agentId: string | undefined;
+  /** This composer takes input and its host runs live voice. */
+  enabled: boolean;
+  onError: (error: unknown) => void;
+}): void {
+  const { voice, serverId, agentId, enabled, onError } = input;
+  const shouldFollow = Boolean(
+    enabled &&
+    serverId &&
+    agentId &&
+    voice?.isVoiceMode &&
+    voice.liveStatus !== null &&
+    (voice.activeServerId !== serverId || voice.activeAgentId !== agentId),
+  );
+  const startVoice = voice?.startVoice;
+  useEffect(() => {
+    if (!shouldFollow || !startVoice || !serverId || !agentId) return;
+    const timer = setTimeout(() => {
+      startVoice(serverId, agentId).catch(onError);
+    }, LIVE_VOICE_FOLLOW_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [agentId, onError, serverId, shouldFollow, startVoice]);
+}
+
+const MODIFIER_KEYS: Record<string, true> = { Shift: true, Control: true, Alt: true, Meta: true };
+
+/**
+ * Ends relay mode's Space hold when the key comes up, or when the window loses focus mid-hold.
+ * The press arrives as the voice-mute-toggle shortcut; its release is only seen here, on web.
+ */
+function useRelayHoldRelease(release: (() => void) | null): void {
+  useEffect(() => {
+    if (!isWeb || !release) return;
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (!MODIFIER_KEYS[event.key]) release();
+    };
+    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("blur", release);
+    return () => {
+      window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("blur", release);
+    };
+  }, [release]);
+}
+
+/** The composer's part in live voice: following the user to this agent, and relay's Space hold. */
+function useComposerLiveVoice(input: {
+  voice: ReturnType<typeof useVoiceOptional>;
+  serverId: string | undefined;
+  agentId: string | undefined;
+  isActiveComposer: boolean;
+  isLiveVoice: boolean;
+  isRealtimeVoiceForCurrentAgent: boolean;
+  toast: ReturnType<typeof useToast>;
+}): void {
+  const { voice, toast } = input;
+  const handleFollowError = useCallback(
+    (error: unknown) => {
+      console.error("[MessageInput] Failed to move live voice to this agent", error);
+      const message = extractErrorMessage(error);
+      if (message && message.trim().length > 0) {
+        toast.error(message);
+      }
+    },
+    [toast],
+  );
+  useLiveVoiceFollow({
+    voice,
+    serverId: input.serverId,
+    agentId: input.agentId,
+    enabled: input.isActiveComposer && input.isLiveVoice,
+    onError: handleFollowError,
+  });
+  useRelayHoldRelease(
+    input.isRealtimeVoiceForCurrentAgent && voice?.liveStatus != null && voice.liveMode === "relay"
+      ? voice.releaseRelayHoldKey
+      : null,
+  );
+}
+
 function MessageInputAutoFocus({
   enabled,
   autoFocusKey,
@@ -680,14 +777,13 @@ function MessageInputOverlay({
   voice:
     | {
         isMuted: boolean;
-        isSpeakerMuted: boolean;
         isVoiceSwitching: boolean;
         liveStatus: VoiceLiveStatus | null;
         liveMode: LiveVoiceMode;
+        relayHold: VoiceRelayHold;
         phase: VoiceRuntimePhase;
         sendBehavior: "interrupt" | "queue";
         toggleMute: () => void;
-        toggleSpeakerMute: () => void;
         setSendBehavior: (sendBehavior: "interrupt" | "queue") => Promise<void>;
       }
     | null
@@ -730,12 +826,11 @@ function MessageInputOverlay({
         liveStatus={voice.liveStatus}
         isAssistantSpeaking={voice.phase === "playing"}
         isMuted={voice.isMuted}
-        isSpeakerMuted={voice.isSpeakerMuted}
         isSwitching={voice.isVoiceSwitching}
         sendBehavior={voice.sendBehavior}
         liveMode={voice.liveMode}
+        relayHold={voice.relayHold}
         onToggleMute={voice.toggleMute}
-        onToggleSpeakerMute={voice.toggleSpeakerMute}
         onSendBehaviorChange={voice.setSendBehavior}
         onLiveModeChange={onLiveModeChange}
         onStop={onRealtimeVoiceStop}
@@ -1456,7 +1551,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       textReplacement,
       submitLabel,
     } = resolveMessageInputProps(props);
-    const { isPaneFocused } = useComposerKeyboardScope();
+    const { isPaneFocused, isActiveComposer } = useComposerKeyboardScope();
     const mode = resolveComposerInputMode(inputMode);
     const { t } = useTranslation();
     const isCompact = useIsCompactFormFactor();
@@ -1642,6 +1737,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           toggleRealtimeVoice: handleToggleRealtimeVoiceShortcut,
           isRealtimeVoiceActive: isRealtimeVoiceForCurrentAgent,
           toggleRealtimeVoiceMute: () => voice?.toggleMute(),
+          holdRelay: () => voice?.pressRelayHoldKey() ?? false,
           switchLiveVoiceMode:
             isRealtimeVoiceForCurrentAgent && voice?.liveStatus != null && supportsLiveModes
               ? handleLiveModeChange
@@ -1783,6 +1879,15 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       voiceServerId,
       voiceAgentId,
     );
+    useComposerLiveVoice({
+      voice,
+      serverId: voiceServerId,
+      agentId: voiceAgentId,
+      isActiveComposer,
+      isLiveVoice,
+      isRealtimeVoiceForCurrentAgent,
+      toast,
+    });
     const showDictationOverlay = computeShouldShowDictationOverlay(
       isDictating,
       isDictationProcessing,

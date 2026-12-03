@@ -93,6 +93,7 @@ import { renderStreamRow, type RenderStreamItem } from "./stream-row";
 import { type NearBottom, useIsNearBottom, useNearBottom } from "./near-bottom";
 import { ChatOutlineRail } from "@/agent-stream/chat-outline/rail";
 import { useChatOutline } from "@/agent-stream/chat-outline/use-chat-outline";
+import { useVoiceRuntimeOptional } from "@/contexts/voice-context";
 import { CHAT_COLUMN_RAIL_DATASET, useChatOutlineRail } from "@/chat-rail";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { usePanelStore } from "@/stores/panel-store";
@@ -1373,12 +1374,22 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       return itemById;
     }, [streamLayout.liveHead]);
 
+    const voiceRuntime = useVoiceRuntimeOptional();
+    // The reading row is the first one at the top of the screen. Live voice reads what is there
+    // when the user refers to it; scroll metrics update near-bottom first, so it is current.
     const handleReadingPositionChange = useStableEvent((rowId: string | null) => {
       const row =
         rowId === null
           ? undefined
           : (layoutHistoryItemById.get(rowId) ?? layoutLiveHeadItemById.get(rowId));
-      chatOutline.reportReadingPosition(row?.item.timelineCursor?.seq ?? null);
+      const seq = row?.item.timelineCursor?.seq ?? null;
+      chatOutline.reportReadingPosition(seq);
+      if (resolvedServerId) {
+        voiceRuntime?.reportChatView(resolvedServerId, agentId, {
+          seq,
+          atLatest: nearBottom.get(),
+        });
+      }
     });
 
     const renderHistoryRow = useCallback(

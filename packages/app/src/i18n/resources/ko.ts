@@ -2459,6 +2459,8 @@ export const ko: TranslationResources = {
       speaking: "말하는 중",
       waitingForAgent: "에이전트를 기다리는 중…",
       reconnecting: "다시 연결 중…",
+      relayHolding: "Space를 떼면 전송",
+      relaySticky: "Space를 누르면 전송",
       modes: {
         relay: "전달",
         assistant: "어시스턴트",
@@ -2468,8 +2470,6 @@ export const ko: TranslationResources = {
       stopLive: "음성 대화 종료",
       mute: "실시간 음성 음소거",
       unmute: "실시간 음성 음소거 해제",
-      muteSpeaker: "음성 응답 음소거",
-      unmuteSpeaker: "음성 응답 음소거 해제",
       stop: "실시간 음성 중지 및 턴 중단",
     },
   },

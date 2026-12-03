@@ -1389,12 +1389,15 @@ const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
     payload: { type: "message-input", kind: "dictation-confirm" },
   },
 
+  // Space mutes voice mode; in live voice Relay it holds sending while down, or until a second
+  // tap. Outside text fields and in the composer, which voice mode covers; the composer handles
+  // it only while voice mode runs, so Space types normally otherwise.
   {
     id: "message-input-voice-mute-toggle",
     action: "message-input.action",
     combo: "Space",
     repeat: false,
-    when: { commandCenter: false, focusScope: "other" },
+    when: { commandCenter: false, focusScope: ["message-input", "other"] },
     payload: { type: "message-input", kind: "voice-mute-toggle" },
     help: {
       id: "voice-mute-toggle",

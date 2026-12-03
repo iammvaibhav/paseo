@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DaemonServerInfo } from "@/stores/session-store";
 import type { AudioEngine } from "@/audio";
-import { createVoiceRuntime, type VoiceSessionAdapter } from "@/voice/voice-runtime";
+import {
+  CHAT_VIEW_REPORT_INTERVAL_MS,
+  createVoiceRuntime,
+  RELAY_HOLD_TAP_MS,
+  type VoiceSessionAdapter,
+} from "@/voice/voice-runtime";
 import { REALTIME_VOICE_VAD_CONFIG } from "@/voice/realtime-voice-config";
 
 const CUE_MIME_TYPE = "audio/pcm;rate=16000;bits=16";
@@ -33,6 +38,8 @@ function createSessionAdapter(serverId = "server-1"): VoiceSessionAdapter {
     audioPlayed: vi.fn().mockResolvedValue(undefined),
     abortRequest: vi.fn().mockResolvedValue(undefined),
     setAssistantAudioPlaying: vi.fn(),
+    reportLiveView: vi.fn(),
+    setLiveRelayHold: vi.fn(),
   };
 }
 
@@ -55,7 +62,10 @@ function createAudioPayload(args: {
 }
 
 function createLiveServerInfo(): DaemonServerInfo {
-  return { ...createServerInfo(), features: { liveVoice: true } };
+  return {
+    ...createServerInfo(),
+    features: { liveVoice: true, liveVoiceView: true, liveVoiceRelayHold: true },
+  };
 }
 
 function createStreamPayload(id: string, overrides?: { isLastChunk?: boolean }) {
@@ -706,27 +716,91 @@ describe("live voice runtime", () => {
     expect(onLiveModeSelected).toHaveBeenLastCalledWith("assistant");
   });
 
-  it("mutes the voice model's replies without ending the session", async () => {
-    const { runtime, engine, adapter } = await startLive();
-    runtime.handleAudioOutput("server-1", createStreamPayload("c0"));
-    expect(runtime.getSnapshot().phase).toBe("playing");
+  it("moves a running session to another agent on the same host without stopping it", async () => {
+    const { runtime, adapter, engine } = await startLive();
+    vi.mocked(adapter.setVoiceMode).mockClear();
+    vi.mocked(engine.startCapture).mockClear();
 
-    runtime.toggleSpeakerMute();
-    expect(engine.stopStream).toHaveBeenCalled();
-    expect(adapter.setAssistantAudioPlaying).toHaveBeenLastCalledWith(false);
-    expect(runtime.getSnapshot()).toMatchObject({
-      isSpeakerMuted: true,
-      isVoiceMode: true,
-      phase: "listening",
+    await runtime.startVoice("server-1", "agent-2");
+
+    expect(adapter.setVoiceMode).toHaveBeenCalledTimes(1);
+    expect(adapter.setVoiceMode).toHaveBeenCalledWith(true, "agent-2", {
+      sendBehavior: "interrupt",
+      liveMode: "assistant",
     });
+    expect(engine.startCapture).not.toHaveBeenCalled();
+    expect(runtime.getSnapshot()).toMatchObject({
+      isVoiceMode: true,
+      activeAgentId: "agent-2",
+      isVoiceSwitching: false,
+      liveStatus: "ready",
+    });
+    runtime.handleLiveStatus("server-1", { agentId: "agent-2", state: "asking_agent" });
+    expect(runtime.getSnapshot().liveStatus).toBe("asking_agent");
+  });
 
-    vi.mocked(engine.streamPcm).mockClear();
-    runtime.handleAudioOutput("server-1", createStreamPayload("c1"));
-    expect(engine.streamPcm).not.toHaveBeenCalled();
+  it("stays on the previous agent when the host refuses the move", async () => {
+    const { runtime, adapter } = await startLive();
+    vi.mocked(adapter.setVoiceMode).mockRejectedValueOnce(new Error("Live voice is reconnecting"));
 
-    runtime.toggleSpeakerMute();
-    runtime.handleAudioOutput("server-1", createStreamPayload("c2"));
-    expect(engine.streamPcm).toHaveBeenCalledTimes(1);
+    await expect(runtime.startVoice("server-1", "agent-2")).rejects.toThrow("reconnecting");
+
+    expect(runtime.getSnapshot()).toMatchObject({
+      isVoiceMode: true,
+      activeAgentId: "agent-1",
+      isVoiceSwitching: false,
+    });
+  });
+
+  it("sends the chat view of the agent voice is on, at most once an interval, and again after a move", async () => {
+    const adapter = createSessionAdapter();
+    const { runtime } = createRuntime({ getServerInfo: () => createLiveServerInfo() });
+    runtime.registerSession(adapter);
+    runtime.reportChatView("server-1", "agent-1", { seq: 4, atLatest: true });
+    await runtime.startVoice("server-1", "agent-1");
+    expect(adapter.reportLiveView).toHaveBeenLastCalledWith("agent-1", { seq: 4, atLatest: true });
+
+    vi.mocked(adapter.reportLiveView).mockClear();
+    runtime.reportChatView("server-1", "agent-1", { seq: 10, atLatest: false });
+    runtime.reportChatView("server-1", "agent-1", { seq: 12, atLatest: false });
+    runtime.reportChatView("server-1", "agent-2", { seq: 40, atLatest: false });
+    expect(adapter.reportLiveView).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(CHAT_VIEW_REPORT_INTERVAL_MS);
+    expect(adapter.reportLiveView).toHaveBeenCalledTimes(1);
+    expect(adapter.reportLiveView).toHaveBeenCalledWith("agent-1", { seq: 12, atLatest: false });
+
+    await runtime.startVoice("server-1", "agent-2");
+    expect(adapter.reportLiveView).toHaveBeenLastCalledWith("agent-2", {
+      seq: 40,
+      atLatest: false,
+    });
+  });
+
+  it("relay mode: a held Space sends on release, a tap holds until the next tap, and assistant mode leaves Space to mute", async () => {
+    const { runtime, adapter } = await startLive();
+    expect(runtime.pressRelayHoldKey()).toBe(false);
+    await runtime.setLiveMode("relay");
+
+    expect(runtime.pressRelayHoldKey()).toBe(true);
+    expect(runtime.getSnapshot().relayHold).toBe("holding");
+    expect(adapter.setLiveRelayHold).toHaveBeenLastCalledWith("agent-1", true);
+    // Key repeat changes nothing.
+    expect(runtime.pressRelayHoldKey()).toBe(true);
+    await vi.advanceTimersByTimeAsync(RELAY_HOLD_TAP_MS);
+    runtime.releaseRelayHoldKey();
+    expect(runtime.getSnapshot().relayHold).toBe("off");
+    expect(adapter.setLiveRelayHold).toHaveBeenLastCalledWith("agent-1", false);
+    expect(adapter.setLiveRelayHold).toHaveBeenCalledTimes(2);
+
+    runtime.pressRelayHoldKey();
+    runtime.releaseRelayHoldKey();
+    expect(runtime.getSnapshot().relayHold).toBe("sticky");
+    expect(adapter.setLiveRelayHold).toHaveBeenCalledTimes(3);
+    runtime.pressRelayHoldKey();
+    expect(runtime.getSnapshot().relayHold).toBe("off");
+    expect(adapter.setLiveRelayHold).toHaveBeenLastCalledWith("agent-1", false);
+    runtime.releaseRelayHoldKey();
+    expect(adapter.setLiveRelayHold).toHaveBeenCalledTimes(4);
   });
 
   it("cuts streamed audio when the user barges in, and ignores the stale drain timer", async () => {

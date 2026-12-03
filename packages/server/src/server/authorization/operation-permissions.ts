@@ -250,6 +250,8 @@ const INBOUND_PERMISSION = {
   "speech.local_models.download.request": "daemon.manage",
   "speech.local_models.delete.request": "daemon.manage",
   set_voice_mode: "workspace.write",
+  "voice.live.report_view.request": "workspace.write",
+  "voice.live.set_relay_hold.request": "workspace.write",
   shutdown_server_request: "daemon.manage",
   start_workspace_script_request: "workspace.write",
   stash_list_request: "workspace.read",

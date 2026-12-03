@@ -401,6 +401,13 @@ describe("keyboard-shortcuts", () => {
       payload: { kind: "voice-mute-toggle" },
     },
     {
+      name: "routes space to voice mode from the composer voice mode covers",
+      event: { key: " ", code: "Space" },
+      context: { focusScope: "message-input" },
+      action: "message-input.action",
+      payload: { kind: "voice-mute-toggle" },
+    },
+    {
       name: "routes R to live voice Relay outside text fields",
       event: { key: "r", code: "KeyR" },
       context: { focusScope: "other" },
@@ -646,11 +653,6 @@ describe("keyboard-shortcuts", () => {
       name: "keeps Cmd+Shift+ArrowLeft available for generic editable selection",
       event: { key: "ArrowLeft", code: "ArrowLeft", metaKey: true, shiftKey: true },
       context: { isMac: true, focusScope: "editable" },
-    },
-    {
-      name: "keeps space typing available in message input",
-      event: { key: " ", code: "Space" },
-      context: { focusScope: "message-input" },
     },
     {
       name: "keeps Dvorak Cmd+V available for paste in message input",

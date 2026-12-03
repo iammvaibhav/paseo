@@ -2469,6 +2469,8 @@ export const ja: TranslationResources = {
       speaking: "話しています",
       waitingForAgent: "エージェントを待っています…",
       reconnecting: "再接続中…",
+      relayHolding: "Space を離すと送信",
+      relaySticky: "Space を押すと送信",
       modes: {
         relay: "中継",
         assistant: "アシスタント",
@@ -2478,8 +2480,6 @@ export const ja: TranslationResources = {
       stopLive: "音声会話を終了",
       mute: "リアルタイム音声をミュート",
       unmute: "リアルタイム音声のミュートを解除",
-      muteSpeaker: "音声の返答をミュート",
-      unmuteSpeaker: "音声の返答のミュートを解除",
       stop: "リアルタイム音声を停止してターンを中断",
     },
   },

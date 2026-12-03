@@ -2,6 +2,7 @@ import type { RelayDelivery } from "./agent-relay.js";
 import type { FunctionDeclaration } from "./gemini-protocol.js";
 
 export const READ_TRANSCRIPT_TOOL = "read_transcript";
+export const READ_SCREEN_TOOL = "read_screen";
 export const ASK_AGENT_TOOL = "ask_agent";
 export const TELL_AGENT_TOOL = "tell_agent";
 
@@ -39,17 +40,34 @@ export function liveVoiceToolDeclarations(): FunctionDeclaration[] {
     {
       name: READ_TRANSCRIPT_TOOL,
       description:
-        "Read part of the agent's chat transcript, including its turn in progress, its thoughts and the text of pages it showed. Page 0 is the newest part, up to this moment; 1, 2, and so on are progressively older. Returns agentStatus (running, idle or needs permission) and hasOlder to say whether older pages exist.",
+        "Read pages of the agent's chat transcript, including its turn in progress, its thoughts and the text of pages it showed. Counted from the latest (the default), page 0 is the newest part, up to this moment, and higher pages are older; counted from the start, page 0 is how the conversation began and higher pages are later. Returns the transcript in time order, hasMore to say whether a page beyond the furthest one asked for exists, agentStatus (running, idle or needs permission), and screen: the pages, counted from the latest, that the user has on screen.",
       behavior: "BLOCKING",
       parameters: {
         type: "OBJECT",
         properties: {
           page: {
             type: "INTEGER",
-            description: "Which page to read; 0 (default) is the newest, higher numbers are older.",
+            description: "One page to read; 0 (default) is the first page counted from `from`.",
+          },
+          pages: {
+            type: "ARRAY",
+            items: { type: "INTEGER" },
+            description: "Several pages to read at once, up to three; replaces page.",
+          },
+          from: {
+            type: "STRING",
+            description:
+              'Where page 0 is: "latest" (default) for the newest part, or "start" for the beginning of the conversation.',
           },
         },
       },
+    },
+    {
+      name: READ_SCREEN_TOOL,
+      description:
+        "Read what the user has on screen in the agent's chat right now: from the top of their screen down, and the pages, counted from the latest, that hold it. atLatest is true when they are looking at the latest messages. Use it whenever the user refers to something they are looking at.",
+      behavior: "BLOCKING",
+      parameters: { type: "OBJECT", properties: {} },
     },
     {
       name: ASK_AGENT_TOOL,

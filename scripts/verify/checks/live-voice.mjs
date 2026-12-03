@@ -18,6 +18,27 @@ import path from "node:path";
 //   q4.wav "Please tell the agent that voice mode is working fine."
 //   q5.wav "What is twelve times twelve? Reply with just the number." (said in relay mode)
 //   q6.wav "Which fruit is on the page the agent showed me?"
+//   q7.wav "Reply with just the word okay. Remember the number seven." (relay, Space held)
+//   q8.wav "And also the number nine." (relay, Space still held)
+//   q9.wav "Reply with just the word okay. The color is green." (relay, after a Space tap)
+//   q10.wav "And the shape is a circle." (relay, before the second tap)
+//   q11.wav "What codename did this agent tell me?" (on the second agent)
+//   q12.wav "What does the message at the very top of my screen say?"
+
+const CLIPS = [
+  "q1.wav",
+  "q2.wav",
+  "q3.wav",
+  "q4.wav",
+  "q5.wav",
+  "q6.wav",
+  "q7.wav",
+  "q8.wav",
+  "q9.wav",
+  "q10.wav",
+  "q11.wav",
+  "q12.wav",
+];
 
 export const meta = {
   name: "live-voice",
@@ -26,7 +47,7 @@ export const meta = {
   video: true,
   browserArgs: ["--autoplay-policy=no-user-gesture-required"],
   description:
-    "The composer's one voice mode button starts Gemini Live on an existing omp agent: the voice model answers from the agent's transcript and from the text of a page the agent showed, 'ask the bigger model' reaches the real agent and its reply is spoken back, 'tell the agent' passes a statement on as one, relay mode passes the user's own words on and speaks a summary, the voice turns land in the agent chat, and the agent's next typed turn knows what was said by voice.",
+    "The composer's one voice mode button starts Gemini Live on an existing omp agent: the voice model answers from the agent's transcript and from the text of a page the agent showed, 'ask the bigger model' reaches the real agent and its reply is spoken back, 'tell the agent' passes a statement on as one, relay mode silently passes the user's own words on and Space held or tapped keeps them collecting across pauses, the voice model reads what is at the top of the user's screen, switching tabs moves the same session to another agent, the voice turns land in the agent chat, and the agent's next typed turn knows what was said by voice.",
 };
 
 const GEMINI_KEY_REF =
@@ -42,8 +63,11 @@ const MODE_SWITCH_SETTLE_MS = 3_000;
 
 const state = {
   agentId: null,
+  secondAgentId: null,
   workspaceId: null,
   videoT0: null,
+  /** voice.live.report_view.request messages the app sent. */
+  viewReports: [],
 };
 
 function readWavPcm16(file) {
@@ -65,10 +89,47 @@ async function pollUntil(fn, { timeoutMs, intervalMs = 500, description }) {
   throw new Error(`Timed out after ${timeoutMs} ms waiting for ${description}`);
 }
 
-async function timelineItems(ctx) {
-  const page = await ctx.host().client.fetchAgentTimeline(state.agentId, { limit: 200 });
+async function timelineItems(ctx, agentId = state.agentId) {
+  const page = await ctx.host().client.fetchAgentTimeline(agentId, { limit: 200 });
   const rows = page?.rows ?? page?.entries ?? page?.items ?? [];
   return rows.map((row) => row.item ?? row);
+}
+
+function daemonLogRecords(text) {
+  const records = [];
+  for (const line of text.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("{")) continue;
+    try {
+      records.push(JSON.parse(trimmed));
+    } catch {
+      // Non-JSON log line; ignore.
+    }
+  }
+  return records;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** The user's own words relayed as a prompt, found by a pattern; the last one wins. */
+function relayedPrompt(items, pattern) {
+  return items.findLast(
+    (item) => item.type === "user_message" && !item.voiceMirrorKind && pattern.test(item.text),
+  );
+}
+
+/** Scrolls the visible agent chat; returns whether it is long enough to scroll. */
+async function scrollChat(page, to) {
+  return page.evaluate((where) => {
+    const chat = [...document.querySelectorAll('[data-testid="agent-chat-scroll"]')].find(
+      (element) => element.clientHeight > 0,
+    );
+    if (!chat) return false;
+    chat.scrollTop = where === "top" ? 0 : chat.scrollHeight;
+    return chat.scrollHeight > chat.clientHeight;
+  }, to);
 }
 
 function voiceRows(items, type) {
@@ -220,7 +281,7 @@ export const steps = [
     narrate:
       "A real omp agent is told the project codename and shows a page it never read. Live voice gets its key from the vault.",
     async run(ctx) {
-      for (const clip of ["q1.wav", "q2.wav", "q3.wav", "q4.wav", "q5.wav", "q6.wav"]) {
+      for (const clip of CLIPS) {
         ctx.expect(
           fs.existsSync(path.join(CLIPS_DIR, clip)),
           `clip ${clip} exists in ${CLIPS_DIR}`,
@@ -228,6 +289,16 @@ export const steps = [
       }
       state.videoT0 = await ctx.page.evaluate(() => performance.timeOrigin);
       await ctx.page.addInitScript(installSyntheticMic);
+      ctx.page.on("websocket", (socket) => {
+        socket.on("framesent", ({ payload }) => {
+          if (typeof payload !== "string" || !payload.includes("voice.live.report_view")) return;
+          try {
+            state.viewReports.push(JSON.parse(payload).message);
+          } catch {
+            // Not a session frame.
+          }
+        });
+      });
 
       const client = ctx.host().client;
       const patched = await client.missionControlConfigPatch({
@@ -246,21 +317,45 @@ export const steps = [
       ctx.expect(Boolean(state.workspaceId), "workspace created");
       const model = (ctx.stack.commanderModel ?? "").replace(/^omp\//, "");
       ctx.expect(Boolean(model), "stack resolved an omp model");
-      const agent = await client.createAgent({
-        provider: "omp",
-        model,
-        cwd: dir,
-        workspaceId: state.workspaceId,
-        title: "Live voice check",
-      });
+      const [agent, secondAgent] = await Promise.all([
+        client.createAgent({
+          provider: "omp",
+          model,
+          cwd: dir,
+          workspaceId: state.workspaceId,
+          title: "Live voice check",
+        }),
+        client.createAgent({
+          provider: "omp",
+          model,
+          cwd: dir,
+          workspaceId: state.workspaceId,
+          title: "Second agent",
+        }),
+      ]);
       state.agentId = agent.id;
-      await client.sendAgentMessage(
-        state.agentId,
-        "For this test, remember: our project codename is BLUE HERON and the launch date is March 14. " +
-          "Do not use any tools. Reply with one short sentence confirming.",
-      );
-      const finished = await client.waitForFinish(state.agentId, 240_000);
+      state.secondAgentId = secondAgent.id;
+      await Promise.all([
+        client.sendAgentMessage(
+          state.agentId,
+          "For this test, remember: our project codename is BLUE HERON and the launch date is March 14. " +
+            "Do not use any tools. Reply with one short sentence confirming.",
+        ),
+        client.sendAgentMessage(
+          state.secondAgentId,
+          "For this test, remember: this agent's codename is RED FALCON. " +
+            "Do not use any tools. Reply with one short sentence confirming.",
+        ),
+      ]);
+      const [finished, secondFinished] = await Promise.all([
+        client.waitForFinish(state.agentId, 240_000),
+        client.waitForFinish(state.secondAgentId, 240_000),
+      ]);
       ctx.expect(finished.status === "idle", `context turn ended idle (got ${finished.status})`);
+      ctx.expect(
+        secondFinished.status === "idle",
+        `second agent's turn ended idle (got ${secondFinished.status})`,
+      );
 
       // The page's text exists only in the file: the agent never reads it, so the voice model
       // can know it only from the shown page.
@@ -296,10 +391,27 @@ export const steps = [
     async run(ctx) {
       const page = ctx.page;
       const host = ctx.host();
-      const url = `${host.httpUrl}/h/${encodeURIComponent(host.serverId)}/workspace/${encodeURIComponent(state.workspaceId)}?open=agent:${encodeURIComponent(state.agentId)}`;
-      await page.goto(url, { waitUntil: "domcontentloaded", timeout: UI_TIMEOUT_MS });
+      const agentUrl = (agentId) =>
+        `${host.httpUrl}/h/${encodeURIComponent(host.serverId)}/workspace/${encodeURIComponent(state.workspaceId)}?open=agent:${encodeURIComponent(agentId)}`;
+      // Open the second agent first, so both are tabs of the workspace.
+      await page.goto(agentUrl(state.secondAgentId), {
+        waitUntil: "domcontentloaded",
+        timeout: UI_TIMEOUT_MS,
+      });
+      await page
+        .getByText(/red falcon/i)
+        .first()
+        .waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
+      await page.goto(agentUrl(state.agentId), {
+        waitUntil: "domcontentloaded",
+        timeout: UI_TIMEOUT_MS,
+      });
       await page
         .getByText(/blue heron/i)
+        .first()
+        .waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
+      await page
+        .locator(`[data-testid="workspace-tab-agent_${state.secondAgentId}"]`)
         .first()
         .waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
       const voiceButton = page.getByRole("button", { name: VOICE_BUTTON });
@@ -462,73 +574,49 @@ export const steps = [
   {
     id: "relay-mode",
     label:
-      "R switches to Relay: the user's words go on untouched, the voice model stays silent, and only the reply summary is spoken",
+      "R switches to Relay: silent, the user's words go on untouched, and Space held or tapped keeps them collecting across a pause",
     narrate:
-      "The R key switches to Relay. The voice model says nothing while the user's own words go to the agent with no prefix; then it speaks a summary of the reply. A switches back.",
+      "The R key switches to Relay. Nothing is spoken: the user's own words go to the agent with no prefix, and the reply stays in the chat. Holding Space keeps two sentences said with a pause in one message, sent on release; a tap of Space does the same until the second tap. A switches back.",
     async run(ctx) {
       const page = ctx.page;
+      const played = () => page.evaluate(() => window.__liveVoiceTest.playedSeconds());
       // The keys act outside text fields and in the composer that the voice bar covers.
       await page.evaluate(() => document.activeElement?.blur());
       await page.keyboard.press("r");
-      await new Promise((resolve) => setTimeout(resolve, MODE_SWITCH_SETTLE_MS));
+      await sleep(MODE_SWITCH_SETTLE_MS);
       await page
         .getByText(/Listening/)
         .first()
         .waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
       await ctx.shot("relay-on");
-      const beforeWords = await page.evaluate(() => window.__liveVoiceTest.playedSeconds());
+      const beforeWords = await played();
       await say(ctx, "q5.wav");
-      const isRelayed = (item) =>
-        item.type === "user_message" && !item.voiceMirrorKind && /twelve|12/i.test(item.text);
-      await pollUntil(async () => (await timelineItems(ctx)).some(isRelayed), {
-        timeoutMs: 60_000,
-        intervalMs: 250,
-        description: "the user's words as a prompt",
-      });
-      // The voice model's answer to the user's words ends its turn before the words go on, and
-      // the agent's reply cannot be spoken before the agent has them: anything played by now
-      // would be that answer.
-      const ackSeconds =
-        (await page.evaluate(() => window.__liveVoiceTest.playedSeconds())) - beforeWords;
       const result = await pollUntil(
         async () => {
           const items = await timelineItems(ctx);
-          const relayedIndex = items.findLastIndex(isRelayed);
-          if (relayedIndex === -1) return null;
-          const later = items.slice(relayedIndex + 1);
+          const relayed = relayedPrompt(items, /twelve|12/i);
+          if (!relayed) return null;
+          const later = items.slice(items.indexOf(relayed) + 1);
           const agentReply = later.find(
             (item) =>
               item.type === "assistant_message" && !item.voiceMirrorKind && /144/.test(item.text),
           );
           return agentReply
-            ? {
-                relayed: items[relayedIndex],
-                agentReply,
-                voiceRows: voiceRows(later, "user_message"),
-              }
+            ? { relayed, agentReply, voiceRows: voiceRows(later, "user_message") }
             : null;
         },
         {
           timeoutMs: 240_000,
           intervalMs: 500,
-          description: "the agent's reply 144",
+          description: "the user's words, then the reply 144",
         },
       );
-      const summarySeconds = await pollUntil(
-        async () => {
-          const played =
-            (await page.evaluate(() => window.__liveVoiceTest.playedSeconds())) - beforeWords;
-          return played >= 1 ? played : null;
-        },
-        {
-          timeoutMs: 60_000,
-          intervalMs: 500,
-          description: "a spoken summary of the agent's reply",
-        },
-      );
+      // A spoken summary would start within seconds of the reply.
+      await sleep(8_000);
+      const afterReply = (await played()) - beforeWords;
       ctx.expect(
-        ackSeconds < 0.05,
-        `the voice model said nothing while the words went to the agent (played ${ackSeconds.toFixed(2)} s)`,
+        afterReply < 0.05,
+        `relay mode played nothing, before or after the reply (played ${afterReply.toFixed(2)} s)`,
       );
       ctx.expect(
         !/^(Asked|Said) by voice:/.test(result.relayed.text),
@@ -539,19 +627,167 @@ export const steps = [
         "relay mode mirrors nothing: the user's words are the prompt itself",
       );
       await ctx.shot("relay-reply");
-      await page.getByRole("button", { name: "Mute voice replies", exact: true }).click();
-      const unmute = page.getByRole("button", { name: "Unmute voice replies", exact: true });
-      await unmute.waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
-      await ctx.shot("speaker-muted");
-      await unmute.click();
+
+      // Space held: the pause between the two sentences sends nothing; letting go sends both.
+      await page.evaluate(() => document.activeElement?.blur());
+      await page.keyboard.down("Space");
+      await page
+        .getByText("Release Space to send")
+        .first()
+        .waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
+      await ctx.shot("relay-holding");
+      await say(ctx, "q7.wav");
+      await sleep(3_000);
+      const heldEarly = relayedPrompt(await timelineItems(ctx), /seven|\b7\b/i);
+      await say(ctx, "q8.wav");
+      await page.keyboard.up("Space");
+      const held = await pollUntil(
+        async () => relayedPrompt(await timelineItems(ctx), /seven|\b7\b/i) ?? null,
+        { timeoutMs: 60_000, intervalMs: 250, description: "the held words as one prompt" },
+      );
+      ctx.expect(!heldEarly, "nothing was sent during the pause while Space was held");
+      ctx.expect(
+        /nine|\b9\b/i.test(held.text),
+        `both sentences went as one message (got ${JSON.stringify(held.text)})`,
+      );
+
+      // A tap holds until the next tap.
+      await page.keyboard.press("Space");
+      await page
+        .getByText("Press Space to send")
+        .first()
+        .waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
+      await ctx.shot("relay-tapped");
+      await say(ctx, "q9.wav");
+      await sleep(3_000);
+      const tappedEarly = relayedPrompt(await timelineItems(ctx), /green/i);
+      await say(ctx, "q10.wav");
+      await page.keyboard.press("Space");
+      const tapped = await pollUntil(
+        async () => relayedPrompt(await timelineItems(ctx), /green/i) ?? null,
+        { timeoutMs: 60_000, intervalMs: 250, description: "the words said between two taps" },
+      );
+      ctx.expect(!tappedEarly, "nothing was sent during the pause after a tap");
+      ctx.expect(
+        /circle/i.test(tapped.text),
+        `both sentences went as one message (got ${JSON.stringify(tapped.text)})`,
+      );
+      const inRelay = (await played()) - beforeWords;
+      ctx.expect(inRelay < 0.05, `relay mode stayed silent (played ${inRelay.toFixed(2)} s)`);
+
       await page.evaluate(() => document.activeElement?.blur());
       await page.keyboard.press("a");
-      await new Promise((resolve) => setTimeout(resolve, MODE_SWITCH_SETTLE_MS));
+      await sleep(MODE_SWITCH_SETTLE_MS);
       await page
         .getByText(/Listening/)
         .first()
         .waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
-      return `relayed: ${JSON.stringify(result.relayed.text)} | agent: ${JSON.stringify(result.agentReply.text.slice(0, 200))} | acknowledgement played: ${ackSeconds.toFixed(2)}s | summary spoken: ${summarySeconds.toFixed(1)}s | speaker mute toggles | A: back to assistant`;
+      return `relayed: ${JSON.stringify(result.relayed.text)} | agent: ${JSON.stringify(result.agentReply.text.slice(0, 200))} | played in relay: ${inRelay.toFixed(2)}s | held: ${JSON.stringify(held.text)} | tapped: ${JSON.stringify(tapped.text)} | A: back to assistant`;
+    },
+  },
+  {
+    id: "screen",
+    label: "The voice model reads what is at the top of the user's screen",
+    narrate:
+      "The user scrolls the chat back to its first message and asks what is at the top of the screen; Gemini Live reads the screen and answers with the codename message.",
+    async run(ctx) {
+      const page = ctx.page;
+      const reportsBefore = state.viewReports.length;
+      ctx.expect(await scrollChat(page, "top"), "the chat is long enough to scroll");
+      await pollUntil(
+        async () =>
+          state.viewReports
+            .slice(reportsBefore)
+            .find((report) => report.agentId === state.agentId && report.atLatest === false) ??
+          null,
+        { timeoutMs: 10_000, intervalMs: 200, description: "the app reporting the scrolled view" },
+      );
+      await ctx.shot("screen-scrolled");
+      await say(ctx, "q12.wav");
+      const answered = await pollUntil(
+        async () => {
+          const items = await timelineItems(ctx);
+          const question = voiceRows(items, "user_message").findLast((item) =>
+            /screen/i.test(item.text),
+          );
+          if (!question) return null;
+          const later = items.slice(items.indexOf(question) + 1);
+          const reply = voiceRows(later, "assistant_message")
+            .map((item) => item.text)
+            .join(" ");
+          return /heron|codename|march/i.test(reply) ? { question, reply } : null;
+        },
+        { timeoutMs: 60_000, description: "an answer naming the codename message" },
+      );
+      await ctx.shot("screen-answer");
+      await scrollChat(page, "bottom");
+      const report = state.viewReports.findLast((item) => item.agentId === state.agentId);
+      return `view reported: ${JSON.stringify(report)} | heard: ${JSON.stringify(answered.question.text)} | spoke: ${JSON.stringify(answered.reply)}`;
+    },
+  },
+  {
+    id: "agent-switch",
+    label: "Switching tabs moves the same voice session to the other agent and back",
+    narrate:
+      "With voice on, the user opens the second agent's tab. The conversation goes on without a restart: Gemini Live names the new agent and answers from its chat, then follows the user back.",
+    async run(ctx) {
+      const page = ctx.page;
+      const tab = (agentId) =>
+        page.locator(`[data-testid="workspace-tab-agent_${agentId}"]`).first();
+      // The other tab stays mounted, hidden: only what is visible counts.
+      const visible = (locator) =>
+        locator.filter({ visible: true }).first().waitFor({ timeout: UI_TIMEOUT_MS });
+      const liveLabel = page.locator('[data-testid="realtime-voice-live-label"]');
+      await tab(state.secondAgentId).click();
+      await visible(page.getByText(/red falcon/i));
+      const named = await pollUntil(
+        async () =>
+          voiceRows(await timelineItems(ctx, state.secondAgentId), "assistant_message")[0],
+        {
+          timeoutMs: 60_000,
+          description: "the voice model naming the agent, in that agent's chat",
+        },
+      );
+      await visible(liveLabel);
+      await ctx.shot("switched");
+      await say(ctx, "q11.wav");
+      const answered = await pollUntil(
+        async () => {
+          const items = await timelineItems(ctx, state.secondAgentId);
+          const question = voiceRows(items, "user_message").findLast((item) =>
+            /code ?name/i.test(item.text),
+          );
+          if (!question) return null;
+          const later = items.slice(items.indexOf(question) + 1);
+          return voiceRows(later, "assistant_message").find((item) => /falcon/i.test(item.text));
+        },
+        { timeoutMs: 60_000, description: "an answer from the second agent's chat: Red Falcon" },
+      );
+      await ctx.shot("second-agent-answer");
+
+      await tab(state.agentId).click();
+      await visible(page.getByText(/blue heron/i));
+      const records = await pollUntil(
+        async () => {
+          const all = daemonLogRecords(await ctx.readDaemonLog());
+          const switches = all.filter((record) => record.msg === "live_voice.agent_switch");
+          return switches.some((record) => record.agentId === state.agentId) ? all : null;
+        },
+        { timeoutMs: 30_000, description: "the session moving back to the first agent" },
+      );
+      const switches = records.filter((record) => record.msg === "live_voice.agent_switch");
+      ctx.expect(
+        switches.some(
+          (record) => record.from === state.agentId && record.agentId === state.secondAgentId,
+        ),
+        "the daemon moved the session to the second agent",
+      );
+      ctx.expect(
+        !records.some((record) => record.msg === "live_voice.stopped"),
+        "the voice session never restarted",
+      );
+      await visible(liveLabel.filter({ hasText: /Listening/ }));
+      return `named: ${JSON.stringify(named.text)} | answered: ${JSON.stringify(answered.text)} | moves: ${switches.map((record) => `${record.from.slice(0, 8)}→${record.agentId.slice(0, 8)}`).join(", ")}`;
     },
   },
   {

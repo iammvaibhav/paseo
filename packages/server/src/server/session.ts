@@ -4304,6 +4304,12 @@ export class Session {
       case "dictation_stream_finish":
       case "dictation_stream_cancel":
         return this.voiceSessions.handleMessage(msg);
+      case "voice.live.report_view.request":
+        this.voiceSessions.handleLiveView(msg);
+        return undefined;
+      case "voice.live.set_relay_hold.request":
+        this.voiceSessions.handleRelayHold(msg);
+        return undefined;
       case "restart_server_request":
         return this.handleRestartServerRequest(msg.requestId, msg.reason, {
           keepTerminals: msg.killTerminals !== true,

@@ -138,6 +138,8 @@ interface MessageInputKeyboardActions {
   toggleRealtimeVoice: () => void;
   isRealtimeVoiceActive: boolean;
   toggleRealtimeVoiceMute: () => void;
+  /** Relay mode: Space holds sending instead of muting. False when no relay session can hold. */
+  holdRelay: () => boolean;
   /** Set while this composer's live voice session can switch modes. */
   switchLiveVoiceMode: ((mode: LiveVoiceMode) => void) | null;
 }
@@ -247,9 +249,9 @@ export function runMessageInputKeyboardAction(
     return true;
   }
   if (action === "voice-mute-toggle") {
-    if (actions.isRealtimeVoiceActive) {
-      actions.toggleRealtimeVoiceMute();
-    }
+    // Unhandled outside a voice session, so Space types in the composer.
+    if (!actions.isRealtimeVoiceActive) return false;
+    if (!actions.holdRelay()) actions.toggleRealtimeVoiceMute();
     return true;
   }
   if (action === "voice-relay-mode" || action === "voice-assistant-mode") {

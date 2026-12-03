@@ -71,6 +71,26 @@ export class VoiceSessions {
     return pending;
   }
 
+  /** What the user has on screen, for this socket's live session; dropped when there is none. */
+  handleLiveView(
+    message: Extract<SessionInboundMessage, { type: "voice.live.report_view.request" }>,
+  ): void {
+    this.currentLive()?.setView(message.agentId, { seq: message.seq, atLatest: message.atLatest });
+  }
+
+  /** Holds or lets go of relay mode's sending, for this socket's live session. */
+  handleRelayHold(
+    message: Extract<SessionInboundMessage, { type: "voice.live.set_relay_hold.request" }>,
+  ): void {
+    this.currentLive()?.setRelayHold(message.agentId, message.held);
+  }
+
+  private currentLive(): LiveVoiceSession | null {
+    const source = this.delivery.currentSource;
+    const live = source ? this.sources.get(source)?.live : null;
+    return live?.isActive ? live : null;
+  }
+
   private startSource(source: object): ActiveVoiceSource {
     const owner = this.delivery.operation(isVoiceOutput, async () => {
       active.closing = true;
@@ -181,16 +201,19 @@ export class VoiceSessions {
       respond(null, "set_voice_mode: agentId is required");
       return;
     }
-    if (active.live?.isActive && active.live.agentId === agentId) {
+    if (active.live?.isActive) {
+      // A running session moves to another agent on this host without ending the conversation.
       // COMPAT(liveVoiceModes): a client without modes re-sends without liveMode; the mode stays.
-      const mode = message.liveMode ?? active.live.mode;
+      const live = active.live;
+      const mode = message.liveMode ?? live.mode;
       try {
-        await active.live.setMode(mode);
+        await live.switchAgent(agentId);
+        await live.setMode(mode);
       } catch (error) {
-        respond(null, error instanceof Error ? error.message : "Failed to switch live voice mode");
+        respond(null, error instanceof Error ? error.message : "Failed to switch live voice");
         return;
       }
-      respond(active.live, null);
+      respond(live, null);
       return;
     }
     const previous = active.live;

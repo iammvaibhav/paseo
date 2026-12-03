@@ -5596,6 +5596,27 @@ export class DaemonClientCore {
     return response;
   }
 
+  /**
+   * Tells the daemon what the user has on screen in the chat of the agent in live voice mode.
+   * Fire and forget; gate on `features.liveVoiceView`.
+   */
+  reportLiveVoiceView(agentId: string, view: { seq: number | null; atLatest: boolean }): void {
+    this.sendSessionMessage({
+      type: "voice.live.report_view.request",
+      agentId,
+      seq: view.seq,
+      atLatest: view.atLatest,
+    });
+  }
+
+  /**
+   * Relay mode: while held, the user's words collect instead of going to the agent at each pause;
+   * letting go sends them. Fire and forget; gate on `features.liveVoiceRelayHold`.
+   */
+  setLiveVoiceRelayHold(agentId: string, held: boolean): void {
+    this.sendSessionMessage({ type: "voice.live.set_relay_hold.request", agentId, held });
+  }
+
   async sendVoiceAudioChunk(audio: string, format: string, isLast = false): Promise<void> {
     return this.sendSessionMessageStrict({ type: "voice_audio_chunk", audio, format, isLast });
   }

@@ -2423,6 +2423,8 @@ export const zhCN: TranslationResources = {
       speaking: "正在说话",
       waitingForAgent: "正在等待 Agent…",
       reconnecting: "正在重新连接…",
+      relayHolding: "松开空格键发送",
+      relaySticky: "按空格键发送",
       modes: {
         relay: "转发",
         assistant: "助手",
@@ -2432,8 +2434,6 @@ export const zhCN: TranslationResources = {
       stopLive: "结束语音对话",
       mute: "静音 realtime voice",
       unmute: "取消静音 realtime voice",
-      muteSpeaker: "静音语音回复",
-      unmuteSpeaker: "取消静音语音回复",
       stop: "停止 realtime voice 并中断 turn",
     },
   },

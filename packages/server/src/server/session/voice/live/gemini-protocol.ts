@@ -11,13 +11,17 @@ export const OUTPUT_SAMPLE_RATE = 24_000;
 
 export type ToolBehavior = "BLOCKING" | "NON_BLOCKING";
 
+type FunctionParameter =
+  | { type: "STRING" | "INTEGER"; description: string }
+  | { type: "ARRAY"; items: { type: "STRING" | "INTEGER" }; description: string };
+
 export interface FunctionDeclaration {
   name: string;
   description: string;
   behavior: ToolBehavior;
   parameters: {
     type: "OBJECT";
-    properties: Record<string, { type: "STRING" | "INTEGER"; description: string }>;
+    properties: Record<string, FunctionParameter>;
     required?: string[];
   };
 }

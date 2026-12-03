@@ -1675,6 +1675,31 @@ export const SetVoiceModeMessageSchema = z.object({
   requestId: z.string().optional(),
 });
 
+/**
+ * What the user has on screen in the chat of the agent in live voice mode. No response: the
+ * latest report wins, and the daemon drops a report for an agent that is not in live voice mode.
+ */
+// COMPAT(liveVoiceView): added 2026-12-04, gated on features.liveVoiceView; remove gate after 2027-06-04.
+export const VoiceLiveReportViewRequestSchema = z.object({
+  type: z.literal("voice.live.report_view.request"),
+  agentId: z.string(),
+  /** Seq of the timeline row at the top of the chat viewport; null when it is not known. */
+  seq: z.number().int().nullable(),
+  /** The chat shows its latest messages. */
+  atLatest: z.boolean(),
+});
+
+/**
+ * Relay mode: while held, the user's words collect across their pauses instead of going to the
+ * agent at each one; letting go sends everything said. No response.
+ */
+// COMPAT(liveVoiceRelayHold): added 2026-12-04, gated on features.liveVoiceRelayHold; remove gate after 2027-06-04.
+export const VoiceLiveSetRelayHoldRequestSchema = z.object({
+  type: z.literal("voice.live.set_relay_hold.request"),
+  agentId: z.string(),
+  held: z.boolean(),
+});
+
 // COMPAT(githubAttachmentKinds): legacy wire attachment retained when
 // forge-neutral attachments shipped in v0.2.0-beta.1. Stop emitting it after
 // 2027-01-17 once supported client and daemon floors are >= v0.2.0.
@@ -4494,6 +4519,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceRecoveryRestoreRequestSchema,
   WorkspaceArchiveUndoRequestSchema,
   SetVoiceModeMessageSchema,
+  VoiceLiveReportViewRequestSchema,
+  VoiceLiveSetRelayHoldRequestSchema,
   SendAgentMessageRequestSchema,
   AgentProviderSwitchRequestSchema,
   WaitForFinishRequestSchema,
@@ -5314,6 +5341,14 @@ export const ServerInfoStatusPayloadSchema = z
         // set_voice_mode takes liveMode (assistant | relay) and switches a running session;
         // voice.live.status reports the mode. Voice messages to the agent never wait for each other.
         liveVoiceModes: z.boolean().optional(),
+        // COMPAT(liveVoiceView): added 2026-12-04, remove gate after 2027-06-04.
+        // The daemon takes voice.live.report_view.request: the voice model can read what the
+        // user has on screen in the chat.
+        liveVoiceView: z.boolean().optional(),
+        // COMPAT(liveVoiceRelayHold): added 2026-12-04, remove gate after 2027-06-04.
+        // The daemon takes voice.live.set_relay_hold.request: relay mode holds the user's words
+        // until they let go.
+        liveVoiceRelayHold: z.boolean().optional(),
       })
       .optional(),
   })

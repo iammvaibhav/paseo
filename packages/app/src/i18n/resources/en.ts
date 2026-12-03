@@ -2489,6 +2489,8 @@ export const en = {
       speaking: "Speaking",
       waitingForAgent: "Waiting for the agent…",
       reconnecting: "Reconnecting…",
+      relayHolding: "Release Space to send",
+      relaySticky: "Press Space to send",
       modes: {
         relay: "Relay",
         assistant: "Assistant",
@@ -2498,8 +2500,6 @@ export const en = {
       stopLive: "End voice conversation",
       mute: "Mute realtime voice",
       unmute: "Unmute realtime voice",
-      muteSpeaker: "Mute voice replies",
-      unmuteSpeaker: "Unmute voice replies",
       stop: "Stop realtime voice and interrupt turn",
     },
   },

@@ -11,6 +11,7 @@ import { LiveVoiceSession, type LiveAgentManager, type LiveVoiceDeps } from "./s
 
 const API_KEY = "AIzaSyFakeFakeFakeFakeFakeFakeFake12345";
 const AGENT_ID = "11111111-1111-4111-8111-111111111111";
+const AGENT_B = "22222222-2222-4222-8222-222222222222";
 
 class FakeSocket extends EventEmitter implements LiveSocket {
   readyState = 1;
@@ -58,7 +59,11 @@ class FakeSocket extends EventEmitter implements LiveSocket {
 
 class FakeAgentManager {
   timeline: AgentTimelineItem[] = [];
+  /** Timelines of other agents; an agent not here reads `timeline`. */
+  readonly timelines = new Map<string, AgentTimelineItem[]>();
   appended: AgentTimelineItem[] = [];
+  /** The agent each appended row went to, in step with `appended`. */
+  appendedTo: string[] = [];
   inFlight = false;
   lastReply: string | null = "The agent's final answer.";
   agent: ManagedAgent | null = null;
@@ -66,12 +71,17 @@ class FakeAgentManager {
 
   readonly api = {
     getAgent: () => this.agent,
-    fetchTimeline: async () => ({
-      rows: this.timeline.map((item) => ({ item })),
+    fetchTimeline: async (agentId: string) => ({
+      rows: (this.timelines.get(agentId) ?? this.timeline).map((item, index) => ({
+        item,
+        seq: index + 1,
+      })),
       hasOlder: false,
+      hasNewer: false,
     }),
-    appendTimelineItem: async (_agentId: string, item: AgentTimelineItem) => {
+    appendTimelineItem: async (agentId: string, item: AgentTimelineItem) => {
       this.appended.push(item);
+      this.appendedTo.push(agentId);
       return { seq: this.appended.length, epoch: "e", retirementCount: 0 };
     },
     subscribe: (callback: (event: AgentManagerEvent) => void) => {
@@ -106,14 +116,14 @@ function createHarness(
   const ended = vi.fn();
   const deps: LiveVoiceDeps = {
     agentManager: manager.api,
-    loadAgent: async () =>
+    loadAgent: async (agentId) =>
       ({
-        id: AGENT_ID,
+        id: agentId,
         provider: "claude",
         cwd: "/work/project",
         lifecycle: "idle",
         pendingPermissions: new Map(),
-        config: { title: "Fix the build", model: "opus" },
+        config: { title: agentId === AGENT_B ? "Write the docs" : "Fix the build", model: "opus" },
       }) as unknown as ManagedAgent,
     dispatchPrompt: async (input) => {
       dispatched.push(input);
@@ -185,6 +195,7 @@ describe("LiveVoiceSession", () => {
     ];
     expect(functionDeclarations.map((tool) => [tool.name, tool.behavior])).toEqual([
       ["read_transcript", "BLOCKING"],
+      ["read_screen", "BLOCKING"],
       ["ask_agent", "NON_BLOCKING"],
       ["tell_agent", "NON_BLOCKING"],
     ]);
@@ -356,11 +367,52 @@ describe("LiveVoiceSession", () => {
     expect(response.id).toBe("c1");
     expect(response.response).not.toHaveProperty("scheduling");
     const { output } = response.response;
-    expect(output.page).toBe(0);
-    expect(output.hasOlder).toBe(false);
-    expect(output.agentStatus).toBe("running");
+    expect(output).toMatchObject({
+      from: "latest",
+      pages: [0],
+      hasMore: false,
+      agentStatus: "running",
+      // The app has not said what is on screen.
+      screen: null,
+    });
     expect(output.transcript).toContain("[User] Please fix the build");
     expect(output.transcript).toContain("[Assistant] Fixed it by pinning the toolchain.");
+  });
+
+  test("read_screen reads from the top of the user's screen, and every read names the pages on it", async () => {
+    const { session, socket, manager } = await startedTracked();
+    manager.timeline = [
+      { type: "user_message", text: "Please fix the build", messageId: "m1" },
+      { type: "assistant_message", text: "Pinned the toolchain." },
+      { type: "assistant_message", text: "CI is green now." },
+    ];
+    session.setView(AGENT_ID, { seq: 2, atLatest: false });
+    // A report about another agent is not about this conversation.
+    session.setView(AGENT_B, { seq: 1, atLatest: false });
+    socket.serverSend({
+      toolCall: { functionCalls: [{ id: "s1", name: "read_screen", args: {} }] },
+    });
+    await vi.waitFor(() => expect(socket.messagesOf("toolResponse")).toHaveLength(1));
+    const screen = toolResponse(socket, 0).response.output;
+    expect(screen).toMatchObject({ atLatest: false, pages: [0] });
+    expect(screen.transcript).toBe(
+      "[Assistant] Pinned the toolchain.\n[Assistant] CI is green now.",
+    );
+
+    socket.serverSend({
+      toolCall: {
+        functionCalls: [
+          { id: "r1", name: "read_transcript", args: { from: "start", pages: [0, 1] } },
+        ],
+      },
+    });
+    await vi.waitFor(() => expect(socket.messagesOf("toolResponse")).toHaveLength(2));
+    expect(toolResponse(socket, 1).response.output).toMatchObject({
+      from: "start",
+      pages: [0],
+      hasMore: false,
+      screen: { atLatest: false, pages: [0] },
+    });
   });
 
   interface ToolResponses {
@@ -555,7 +607,13 @@ describe("LiveVoiceSession", () => {
     expect(socket.messagesOf("realtimeInput")).toHaveLength(0);
   });
 
-  test("relay mode: no tools or transcript, the user's words go to the agent untouched once the model's turn completes, nothing is mirrored, and the reply is spoken", async () => {
+  function speech(data: string): Record<string, unknown> {
+    return serverContent({
+      modelTurn: { parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data } }] },
+    });
+  }
+
+  test("relay mode is silent: no tools or transcript, the user's words go to the agent untouched once the model's turn completes, and nothing is played, mirrored or injected", async () => {
     const { socket, manager, dispatched, ofType } = await startedTracked({ mode: "relay" });
     const setup = (socket.sent[0] as { setup: Record<string, unknown> }).setup;
     expect(setup).not.toHaveProperty("tools");
@@ -569,50 +627,74 @@ describe("LiveVoiceSession", () => {
     });
 
     socket.serverSend(serverContent({ inputTranscription: { text: "Run the tests " } }));
+    socket.serverSend(speech("AAAA"));
     socket.serverSend(serverContent({ outputTranscription: { text: "Sent." } }));
     // The user talks over the acknowledgement: their words keep collecting into one message.
     socket.serverSend(serverContent({ interrupted: true }));
     socket.serverSend(serverContent({ inputTranscription: { text: "and fix what fails." } }));
+    socket.serverSend(speech("BBBB"));
     socket.serverSend(serverContent({ outputTranscription: { text: "Sent." } }));
     socket.serverSend(serverContent({ turnComplete: true }));
     await vi.waitFor(() => expect(dispatched).toHaveLength(1));
     expect(dispatched[0]!.prompt).toBe("Run the tests and fix what fails.");
 
+    // The agent's reply is in the chat; nothing about it is spoken.
     deliver(manager, dispatched[0]!.messageId);
     finishTurn(manager);
-    await vi.waitFor(() => expect(socket.messagesOf("realtimeInput")).toHaveLength(1));
-    expect(injected(socket, 0)).toContain("[Agent reply] The agent's final answer.");
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(socket.messagesOf("realtimeInput")).toHaveLength(0);
+    expect(ofType("audio_output")).toHaveLength(0);
     expect(manager.appended).toHaveLength(0);
+    expect(statesOf(ofType("voice.live.status"))).toEqual(["ready"]);
   });
 
-  test("relay mode plays only the answer to an injected reply, never the acknowledgement of the user's words", async () => {
-    const { socket, manager, dispatched, ofType } = await startedTracked({ mode: "relay" });
-    const speech = (data: string) =>
-      serverContent({
-        modelTurn: { parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data } }] },
-      });
+  test("relay hold: the user's words collect across pauses while held, and letting go sends them once the last words arrive", async () => {
+    const { session, socket, dispatched } = await startedTracked({ mode: "relay" });
+    session.setRelayHold(AGENT_ID, true);
+    socket.serverSend(serverContent({ inputTranscription: { text: "First part. " } }));
+    socket.serverSend(serverContent({ turnComplete: true }));
+    socket.serverSend(serverContent({ inputTranscription: { text: "Second part " } }));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(dispatched).toHaveLength(0);
 
-    socket.serverSend(serverContent({ inputTranscription: { text: "Run the tests." } }));
-    socket.serverSend(speech("AAAA"));
-    socket.serverSend(serverContent({ outputTranscription: { text: "Sent." } }));
+    // Letting go mid-sentence ends the user's turn and waits for the words being said.
+    session.setRelayHold(AGENT_ID, false);
+    expect(socket.messagesOf("realtimeInput").at(-1)).toEqual({
+      realtimeInput: { audioStreamEnd: true },
+    });
+    expect(dispatched).toHaveLength(0);
+    socket.serverSend(serverContent({ inputTranscription: { text: "and the end." } }));
     socket.serverSend(serverContent({ turnComplete: true }));
     await vi.waitFor(() => expect(dispatched).toHaveLength(1));
-    expect(ofType("audio_output")).toHaveLength(0);
+    expect(dispatched[0]!.prompt).toBe("First part. Second part and the end.");
 
-    deliver(manager, dispatched[0]!.messageId);
-    finishTurn(manager);
-    await vi.waitFor(() => expect(socket.messagesOf("realtimeInput")).toHaveLength(1));
-    socket.serverSend(speech("BBBB"));
+    // Turns collected by a hold join with a space; letting go after the last words are in sends
+    // at once.
+    session.setRelayHold(AGENT_ID, true);
+    socket.serverSend(serverContent({ inputTranscription: { text: "Quick note." } }));
     socket.serverSend(serverContent({ turnComplete: true }));
-    await vi.waitFor(() => expect(ofType("audio_output").length).toBeGreaterThan(0));
-    expect(ofType("audio_output")[0]!.payload.audio).toBe("BBBB");
-    const played = ofType("audio_output").length;
+    socket.serverSend(serverContent({ inputTranscription: { text: "Second note." } }));
+    socket.serverSend(serverContent({ turnComplete: true }));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(dispatched).toHaveLength(1);
+    session.setRelayHold(AGENT_ID, false);
+    expect(dispatched).toHaveLength(2);
+    expect(dispatched[1]!.prompt).toBe("Quick note. Second note.");
+  });
 
-    socket.serverSend(serverContent({ inputTranscription: { text: "Thanks." } }));
-    socket.serverSend(speech("CCCC"));
-    socket.serverSend(serverContent({ turnComplete: true }));
-    await vi.waitFor(() => expect(dispatched).toHaveLength(2));
-    expect(ofType("audio_output")).toHaveLength(played);
+  test("relay mode plays nothing even when the user switches to it while the voice model is talking", async () => {
+    const { session, socket, sockets, dispatched, ofType } = await startedTracked();
+    socket.serverSend(speech("AAAA"));
+    await vi.waitFor(() => expect(ofType("audio_output")).toHaveLength(1));
+
+    await session.setMode("relay");
+    const relay = sockets[1]!;
+    relay.serverSend(serverContent({ inputTranscription: { text: "Run the tests." } }));
+    relay.serverSend(speech("BBBB"));
+    relay.serverSend(serverContent({ outputTranscription: { text: "Sent." } }));
+    relay.serverSend(serverContent({ turnComplete: true }));
+    await vi.waitFor(() => expect(dispatched).toHaveLength(1));
+    expect(ofType("audio_output").map((message) => message.payload.audio)).not.toContain("BBBB");
   });
 
   test("switching modes reconnects with the other setup, keeps a pending reply, and the switch is not an error", async () => {
@@ -634,10 +716,52 @@ describe("LiveVoiceSession", () => {
 
     deliver(manager, dispatched[0]!.messageId);
     finishTurn(manager);
-    await vi.waitFor(() => expect(sockets[1]!.messagesOf("realtimeInput")).toHaveLength(1));
-    expect(injected(sockets[1]!, 0)).toContain("[Agent reply]");
+    await vi.waitFor(() => expect(statesOf(ofType("voice.live.status")).at(-1)).toBe("ready"));
+    // Relay mode is silent: the reply is in the chat and is not spoken.
+    expect(sockets[1]!.messagesOf("realtimeInput")).toHaveLength(0);
     expect(ended).not.toHaveBeenCalled();
     expect(session.isActive).toBe(true);
+  });
+
+  test("switching agents keeps the connection, saves what was said to the previous agent, briefs the model on the new one, and still speaks the previous agent's reply", async () => {
+    const { session, socket, sockets, manager, dispatched, ofType } = await startedTracked();
+    manager.timelines.set(AGENT_B, [
+      { type: "assistant_message", text: "The docs are half written." },
+    ]);
+    socket.serverSend(askCall("a1", "Check the tests"));
+    await vi.waitFor(() => expect(dispatched).toHaveLength(1));
+    deliver(manager, dispatched[0]!.messageId);
+    socket.serverSend(serverContent({ inputTranscription: { text: "Switching now." } }));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    await session.switchAgent(AGENT_B);
+    expect(session.agentId).toBe(AGENT_B);
+    expect(sockets).toHaveLength(1);
+    expect(ofType("voice.live.status").at(-1)!.payload).toMatchObject({
+      agentId: AGENT_B,
+      state: "asking_agent",
+    });
+    const note = injected(socket, 0);
+    expect(note).toMatch(/^\[Switched agent\]/);
+    expect(note).toContain("Agent: Write the docs");
+    expect(note).toContain("The docs are half written.");
+
+    // The previous agent finishes: the words said about it go into its chat, and its reply is
+    // spoken, naming it.
+    finishTurn(manager);
+    await vi.waitFor(() => expect(socket.messagesOf("realtimeInput")).toHaveLength(2));
+    expect(injected(socket, 1)).toBe(
+      `[Agent reply] (From Fix the build, the agent the user was on before.) The agent's final answer.\n\n${SUMMARIZE}`,
+    );
+    await vi.waitFor(() => expect(manager.appended).toHaveLength(1));
+    expect(manager.appended[0]).toMatchObject({ text: "Switching now." });
+    expect(manager.appendedTo).toEqual([AGENT_ID]);
+    await vi.waitFor(() => expect(statesOf(ofType("voice.live.status")).at(-1)).toBe("ready"));
+
+    // From now on the tools work on the new agent.
+    socket.serverSend(askCall("a2", "How far are the docs?"));
+    await vi.waitFor(() => expect(dispatched).toHaveLength(2));
+    expect(dispatched[1]!.agentId).toBe(AGENT_B);
   });
 
   test("reconnects with the stored resumption handle on goAway", async () => {

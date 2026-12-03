@@ -4,11 +4,11 @@ import { type ReactNode, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { Pressable, Text, View } from "react-native";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
-import { Mic, MicOff, Square, Volume2, VolumeX } from "lucide-react-native";
+import { Mic, MicOff, Square } from "lucide-react-native";
 import type { LiveVoiceMode } from "@getpaseo/protocol/messages";
 import { FOOTER_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
 import { useVoiceTelemetry } from "@/contexts/voice-context";
-import type { VoiceLiveStatus } from "@/voice/voice-runtime";
+import type { VoiceLiveStatus, VoiceRelayHold } from "@/voice/voice-runtime";
 import { VolumeMeter } from "./volume-meter";
 
 type VoiceSendBehavior = "interrupt" | "queue";
@@ -19,16 +19,37 @@ interface RealtimeVoiceOverlayProps {
   /** The voice model is audibly talking. */
   isAssistantSpeaking: boolean;
   isMuted: boolean;
-  isSpeakerMuted: boolean;
   isSwitching: boolean;
   sendBehavior: VoiceSendBehavior;
   liveMode: LiveVoiceMode;
+  /** Relay mode's Space hold on sending. */
+  relayHold: VoiceRelayHold;
   onToggleMute: () => void;
-  onToggleSpeakerMute: () => void;
   onSendBehaviorChange: (sendBehavior: VoiceSendBehavior) => void | Promise<void>;
   /** Set when the host can switch a live session between relay and assistant. */
   onLiveModeChange?: (mode: LiveVoiceMode) => void;
   onStop: () => void;
+}
+
+type LiveStateKey =
+  | "realtimeVoice.live.waitingForAgent"
+  | "realtimeVoice.live.reconnecting"
+  | "realtimeVoice.live.relayHolding"
+  | "realtimeVoice.live.relaySticky"
+  | "realtimeVoice.live.speaking"
+  | "realtimeVoice.live.listening";
+
+function liveStateKey(
+  liveStatus: VoiceLiveStatus | null,
+  relayHold: VoiceRelayHold,
+  isAssistantSpeaking: boolean,
+): LiveStateKey | null {
+  if (liveStatus === "asking_agent") return "realtimeVoice.live.waitingForAgent";
+  if (liveStatus === "reconnecting") return "realtimeVoice.live.reconnecting";
+  if (liveStatus !== "ready") return null;
+  if (relayHold === "holding") return "realtimeVoice.live.relayHolding";
+  if (relayHold === "sticky") return "realtimeVoice.live.relaySticky";
+  return isAssistantSpeaking ? "realtimeVoice.live.speaking" : "realtimeVoice.live.listening";
 }
 
 const OVERLAY_BUTTON_SIZE = 44;
@@ -38,12 +59,11 @@ export function RealtimeVoiceOverlay({
   liveStatus,
   isAssistantSpeaking,
   isMuted,
-  isSpeakerMuted,
   isSwitching,
   sendBehavior,
   liveMode,
+  relayHold,
   onToggleMute,
-  onToggleSpeakerMute,
   onSendBehaviorChange,
   onLiveModeChange,
   onStop,
@@ -59,14 +79,6 @@ export function RealtimeVoiceOverlay({
       isSwitching ? styles.buttonDisabled : undefined,
     ],
     [isMuted, isSwitching],
-  );
-  const speakerButtonStyle = useMemo(
-    () => [
-      styles.actionButton,
-      isSpeakerMuted ? styles.muteButtonMuted : styles.muteButton,
-      isSwitching ? styles.buttonDisabled : undefined,
-    ],
-    [isSpeakerMuted, isSwitching],
   );
   const stopButtonStyle = useMemo(
     () => [styles.actionButton, styles.stopButton, isSwitching ? styles.buttonDisabled : undefined],
@@ -93,16 +105,10 @@ export function RealtimeVoiceOverlay({
     [t],
   );
 
-  let liveStateLabel: string | null = null;
-  if (liveStatus === "asking_agent") liveStateLabel = t("realtimeVoice.live.waitingForAgent");
-  else if (liveStatus === "reconnecting") liveStateLabel = t("realtimeVoice.live.reconnecting");
-  else if (liveStatus === "ready") {
-    liveStateLabel = isAssistantSpeaking
-      ? t("realtimeVoice.live.speaking")
-      : t("realtimeVoice.live.listening");
-  }
-  // A phone cannot fit the label, the meter, the mode switch and three buttons on one row,
-  // so a live session there stacks the status and switch above the meter and buttons.
+  const stateKey = liveStateKey(liveStatus, relayHold, isAssistantSpeaking);
+  const liveStateLabel = stateKey ? t(stateKey) : null;
+  // A phone cannot fit the label, the meter, the mode switch and the buttons on one row, so a
+  // live session there stacks the status and switch above the meter and buttons.
   const modeSwitch = liveStatus !== null && onLiveModeChange ? onLiveModeChange : null;
   const isStacked = isCompact && modeSwitch !== null;
 
@@ -158,24 +164,6 @@ export function RealtimeVoiceOverlay({
 
   const actions = (
     <View style={styles.actionsContainer}>
-      <Pressable
-        onPress={onToggleSpeakerMute}
-        disabled={isSwitching}
-        accessibilityRole="button"
-        accessibilityLabel={
-          isSpeakerMuted
-            ? t("realtimeVoice.actions.unmuteSpeaker")
-            : t("realtimeVoice.actions.muteSpeaker")
-        }
-        style={speakerButtonStyle}
-      >
-        {isSpeakerMuted ? (
-          <VolumeX size={theme.iconSize.lg} color={theme.colors.palette.white} strokeWidth={2.5} />
-        ) : (
-          <Volume2 size={theme.iconSize.lg} color={theme.colors.foreground} strokeWidth={2.5} />
-        )}
-      </Pressable>
-
       <Pressable
         onPress={onToggleMute}
         disabled={isSwitching}

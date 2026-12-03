@@ -44,6 +44,7 @@ function createDictationKeyboard({ startsRecording }: { startsRecording: boolean
         toggleRealtimeVoice: () => undefined,
         isRealtimeVoiceActive: false,
         toggleRealtimeVoiceMute: () => undefined,
+        holdRelay: () => false,
         switchLiveVoiceMode: null,
       }),
   };
@@ -52,6 +53,7 @@ function createDictationKeyboard({ startsRecording }: { startsRecording: boolean
 describe("live voice mode keys", () => {
   const keyboardActions = (
     switchLiveVoiceMode: ((mode: "relay" | "assistant") => void) | null,
+    overrides: { holdRelay?: () => boolean; toggleRealtimeVoiceMute?: () => void } = {},
   ) => ({
     focusInput: () => undefined,
     isDictationRecording: () => false,
@@ -61,7 +63,8 @@ describe("live voice mode keys", () => {
     cancelDictation: () => undefined,
     toggleRealtimeVoice: () => undefined,
     isRealtimeVoiceActive: switchLiveVoiceMode !== null,
-    toggleRealtimeVoiceMute: () => undefined,
+    toggleRealtimeVoiceMute: overrides.toggleRealtimeVoiceMute ?? (() => undefined),
+    holdRelay: overrides.holdRelay ?? (() => false),
     switchLiveVoiceMode,
   });
 
@@ -77,6 +80,21 @@ describe("live voice mode keys", () => {
     const actions = keyboardActions(null);
     expect(runMessageInputKeyboardAction("voice-relay-mode", actions)).toBe(false);
     expect(runMessageInputKeyboardAction("voice-assistant-mode", actions)).toBe(false);
+    expect(runMessageInputKeyboardAction("voice-mute-toggle", actions)).toBe(false);
+  });
+
+  it("Space holds relay sending, and mutes the microphone when relay cannot hold", () => {
+    const pressed: string[] = [];
+    const relay = keyboardActions(() => undefined, {
+      holdRelay: () => pressed.push("hold") > 0,
+      toggleRealtimeVoiceMute: () => pressed.push("mute"),
+    });
+    expect(runMessageInputKeyboardAction("voice-mute-toggle", relay)).toBe(true);
+    const assistant = keyboardActions(() => undefined, {
+      toggleRealtimeVoiceMute: () => pressed.push("mute"),
+    });
+    expect(runMessageInputKeyboardAction("voice-mute-toggle", assistant)).toBe(true);
+    expect(pressed).toEqual(["hold", "mute"]);
   });
 });
 

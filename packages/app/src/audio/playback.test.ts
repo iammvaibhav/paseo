@@ -121,6 +121,8 @@ test("ending the voice waiting cue leaves a plugin's active audio playing", asyn
     audioPlayed: async () => {},
     abortRequest: async () => {},
     setAssistantAudioPlaying: () => {},
+    reportLiveView: () => {},
+    setLiveRelayHold: () => {},
   });
   try {
     await runtime.startVoice("host", "agent");

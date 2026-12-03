@@ -13,26 +13,21 @@ const DELIVERY_LOOKBACK_ROWS = 40;
 /** Rows read back to find the agent's reply after the relayed prompts. */
 const REPLY_LOOKBACK_ROWS = 400;
 
-/**
- * What goes to the agent by voice: a question (ask_agent), something the user wants it to know
- * (tell_agent), or in relay mode the user's own words.
- */
+/** What the voice model passes to the agent: a question (ask_agent) or news for it (tell_agent). */
 export interface VoiceRelay {
-  kind: "ask" | "tell" | "relay";
+  kind: "ask" | "tell";
   text: string;
 }
 
 /**
  * A relay goes to the agent as a plain prompt, so the chat shows it as the user's and the pending
  * voice conversation rides it as hidden context (AgentManager attaches it at run start and steer
- * admission; labelled envelope prompts cannot carry it). Assistant-mode prefixes say whether the
- * user asked or told; relay mode sends the user's words untouched.
+ * admission; labelled envelope prompts cannot carry it). The prefix says whether the user asked
+ * or told.
  */
 export function formatVoiceRelayPrompt(relay: VoiceRelay): string {
   const text = relay.text.trim();
   switch (relay.kind) {
-    case "relay":
-      return text;
     case "tell":
       return `Said by voice: ${text}\n\n(Your reply is read aloud by Paseo's voice assistant, so keep it short.)`;
     case "ask":
@@ -100,6 +95,11 @@ export class AgentRelayBatch {
       agentId: input.agentId,
       replayState: false,
     });
+  }
+
+  /** The agent this batch talks to. */
+  get agentId(): string {
+    return this.input.agentId;
   }
 
   /** The batch still takes messages: the agent's reply is not being read yet. */

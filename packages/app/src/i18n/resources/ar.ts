@@ -2449,6 +2449,8 @@ export const ar: TranslationResources = {
       speaking: "يتحدث",
       waitingForAgent: "في انتظار الوكيل…",
       reconnecting: "جارٍ إعادة الاتصال…",
+      relayHolding: "حرّر المسافة للإرسال",
+      relaySticky: "اضغط المسافة للإرسال",
       modes: {
         relay: "تمرير",
         assistant: "المساعد",
@@ -2458,8 +2460,6 @@ export const ar: TranslationResources = {
       stopLive: "إنهاء المحادثة الصوتية",
       mute: "كتم صوت الوقت الحقيقي",
       unmute: "إلغاء كتم صوت الوقت الحقيقي",
-      muteSpeaker: "كتم الردود الصوتية",
-      unmuteSpeaker: "إلغاء كتم الردود الصوتية",
       stop: "إيقاف الصوت في الوقت الحقيقي ومقاطعة الدوران",
     },
   },

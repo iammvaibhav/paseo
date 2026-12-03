@@ -163,12 +163,14 @@ With a Gemini API key on the host, voice mode runs on Gemini Live (`gemini-4-liv
 
 The voice bar has two modes. Switching keeps the session, and the button starts in the mode you used last. On a keyboard, press R for Relay and A for Assistant while voice runs (not while you type in a text field).
 
-- **Assistant** talks with you about the agent. It knows the agent's conversation, including the agent's thinking and the text of pages it showed, and it reads the latest part, including a turn still running, when you ask what the agent is doing or decided. Say "think deeply" or "ask the agent" and it sends your question as "Asked by voice: …"; say "tell the agent …" and it passes your words on as "Said by voice: …". What you say and what it answers appear in the agent's chat, marked as voice, and the agent sees that conversation with your next message.
-- **Relay** only relays. Everything you say goes to the agent word for word, with no prefix, as soon as you stop talking. The voice model stays silent until the agent replies, then speaks a short summary of the reply. The full reply stays in the chat.
+- **Assistant** talks with you about the agent. It knows how the conversation began and its latest part, including the agent's thinking and the text of pages it showed, and it reads the latest part, including a turn still running, when you ask what the agent is doing or decided. It can read back to the start of the conversation, and in the web and desktop apps it knows what you have on screen in the chat, so "what does this say" works after you scroll up. Say "think deeply" or "ask the agent" and it sends your question as "Asked by voice: …"; say "tell the agent …" and it passes your words on as "Said by voice: …". What you say and what it answers appear in the agent's chat, marked as voice, and the agent sees that conversation with your next message.
+- **Relay** is silent. Everything you say goes to the agent word for word, with no prefix, as soon as you stop talking. The agent's reply stays in the chat. To pause without sending, hold Space while you talk and let go to send, or tap Space once and tap it again to send.
 
-In both modes a message reaches the agent at once, even while it is working: it steers into the running turn, or waits for the turn to end when the agent cannot take messages mid-turn. Voice never cancels the agent's work. The agent's reply is spoken when its turn ends.
+In both modes a message reaches the agent at once, even while it is working: it steers into the running turn, or waits for the turn to end when the agent cannot take messages mid-turn. Voice never cancels the agent's work. In Assistant, the agent's reply is spoken when its turn ends.
 
-The speaker button mutes the voice model's replies without ending the session; the microphone button mutes you.
+Switching to another agent, by tab or in the side panel, keeps the conversation going: voice moves to that agent, and Assistant tells you which agent you are on. A reply the previous agent still owes is still spoken. On an agent on another host, a new conversation starts.
+
+The microphone button, or Space in Assistant, mutes you.
 
 The key stays on the host; the app never receives it. Set either:
 

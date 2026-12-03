@@ -246,6 +246,21 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       setAssistantAudioPlaying: (isPlaying) => {
         setIsPlayingAudio(serverId, isPlaying);
       },
+      // Fire and forget: a report lost to a dropped connection is sent again on reconnect.
+      reportLiveView: (agentId, view) => {
+        try {
+          client?.reportLiveVoiceView(agentId, view);
+        } catch (error) {
+          console.warn("[Session] Failed to report the chat view to live voice:", error);
+        }
+      },
+      setLiveRelayHold: (agentId, held) => {
+        try {
+          client?.setLiveVoiceRelayHold(agentId, held);
+        } catch (error) {
+          console.warn("[Session] Failed to set the relay hold:", error);
+        }
+      },
     });
     return () => unregister?.();
   }, [client, serverId, setIsPlayingAudio, t, voiceRuntime]);

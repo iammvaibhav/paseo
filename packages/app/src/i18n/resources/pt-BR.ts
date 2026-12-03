@@ -2492,6 +2492,8 @@ export const ptBR: TranslationResources = {
       speaking: "Falando",
       waitingForAgent: "Aguardando o agente…",
       reconnecting: "Reconectando…",
+      relayHolding: "Solte Espaço para enviar",
+      relaySticky: "Pressione Espaço para enviar",
       modes: {
         relay: "Repasse",
         assistant: "Assistente",
@@ -2501,8 +2503,6 @@ export const ptBR: TranslationResources = {
       stopLive: "Encerrar a conversa por voz",
       mute: "Silenciar voz em tempo real",
       unmute: "Ativar voz em tempo real",
-      muteSpeaker: "Silenciar respostas de voz",
-      unmuteSpeaker: "Ativar respostas de voz",
       stop: "Parar voz em tempo real e interromper a resposta",
     },
   },

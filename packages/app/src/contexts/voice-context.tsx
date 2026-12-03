@@ -25,9 +25,10 @@ interface VoiceContextValue extends VoiceRuntimeSnapshot {
   stopVoice: () => Promise<void>;
   isVoiceModeForAgent: (serverId: string, agentId: string) => boolean;
   toggleMute: () => void;
-  toggleSpeakerMute: () => void;
   setSendBehavior: (sendBehavior: VoiceRuntimeSnapshot["sendBehavior"]) => Promise<void>;
   setLiveMode: VoiceRuntime["setLiveMode"];
+  pressRelayHoldKey: VoiceRuntime["pressRelayHoldKey"];
+  releaseRelayHoldKey: VoiceRuntime["releaseRelayHoldKey"];
 }
 
 const EMPTY_SNAPSHOT: VoiceRuntimeSnapshot = {
@@ -35,9 +36,9 @@ const EMPTY_SNAPSHOT: VoiceRuntimeSnapshot = {
   isVoiceMode: false,
   isVoiceSwitching: false,
   isMuted: false,
-  isSpeakerMuted: false,
   sendBehavior: "interrupt",
   liveMode: "assistant",
+  relayHold: "off",
   activeServerId: null,
   activeAgentId: null,
   liveStatus: null,
@@ -86,9 +87,10 @@ export function useVoiceOptional(): VoiceContextValue | null {
       stopVoice: runtime.stopVoice,
       isVoiceModeForAgent: runtime.isVoiceModeForAgent,
       toggleMute: runtime.toggleMute,
-      toggleSpeakerMute: runtime.toggleSpeakerMute,
       setSendBehavior: runtime.setSendBehavior,
       setLiveMode: runtime.setLiveMode,
+      pressRelayHoldKey: runtime.pressRelayHoldKey,
+      releaseRelayHoldKey: runtime.releaseRelayHoldKey,
     };
   }, [snapshot, runtime]);
 }
