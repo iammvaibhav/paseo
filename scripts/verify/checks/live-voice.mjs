@@ -826,9 +826,12 @@ export const steps = [
       const client = ctx.host().client;
       const input = page.getByRole("textbox").last();
       await input.click();
-      await input.fill(
-        "Without using any tools: when is the demo, and in what language do I want the release notes? Answer in one short sentence.",
-      );
+      // Typed key by key: Space is voice mode's key outside text fields, and must type here.
+      const question =
+        "Without using any tools: when is the demo, and in what language do I want the release notes? Answer in one short sentence.";
+      await page.keyboard.type(question);
+      const typed = await input.inputValue();
+      ctx.expect(typed === question, `Space types in the composer (got ${JSON.stringify(typed)})`);
       await page.keyboard.press("Enter");
       await new Promise((resolve) => setTimeout(resolve, 2000));
       const finished = await client.waitForFinish(state.agentId, 240_000);

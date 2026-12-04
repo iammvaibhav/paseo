@@ -99,6 +99,10 @@ import {
   type ComposerKeyPressEvent,
   type MessageInputRef,
 } from "./input/input";
+import {
+  dispatchComposerKeyboardAction,
+  type DispatchComposerKeyboardActionArgs,
+} from "./keyboard-dispatch";
 import type {
   ImageAttachment,
   MessageDispatchMode,
@@ -155,7 +159,6 @@ import { useIsInputLive } from "./input/use-input-live";
 import { resolveActiveSendBehavior } from "./input/state";
 import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
 import type { KeyboardActionDefinition } from "@/keyboard/keyboard-action-dispatcher";
-import type { MessageInputKeyboardActionKind } from "@/keyboard/actions";
 import { submitAgentInput } from "@/composer/submit";
 import { ComposerRecall } from "@/composer/recall";
 import { createMessageSubmissionWriter } from "@/composer/submission/writer";
@@ -619,56 +622,6 @@ function focusMessageInputWithPlatformStrategy(messageInputRef: {
   });
 }
 
-interface DispatchComposerKeyboardActionArgs {
-  action: KeyboardActionDefinition;
-  isPaneFocused: boolean;
-  messageInputRef: { current: MessageInputRef | null };
-  isAgentRunning: boolean;
-  isCancellingAgent: boolean;
-  isConnected: boolean;
-  handleCancelAgent: () => void;
-  focusMessageInputForKeyboardAction: () => void;
-}
-
-function dispatchComposerKeyboardAction(args: DispatchComposerKeyboardActionArgs): boolean {
-  const {
-    action,
-    isPaneFocused,
-    messageInputRef,
-    isAgentRunning,
-    isCancellingAgent,
-    isConnected,
-    handleCancelAgent,
-    focusMessageInputForKeyboardAction,
-  } = args;
-  if (!isPaneFocused) return false;
-
-  if (action.id === "agent.interrupt") {
-    if (messageInputRef.current?.runKeyboardAction("dictation-cancel")) return true;
-    if (!isAgentRunning || isCancellingAgent || !isConnected) return false;
-    handleCancelAgent();
-    return true;
-  }
-
-  if (action.id === "message-input.focus") {
-    focusMessageInputForKeyboardAction();
-    return true;
-  }
-
-  const passthroughAction = resolveMessageInputPassthroughAction(action.id);
-  if (!passthroughAction) return false;
-  const result = messageInputRef.current?.runKeyboardAction(passthroughAction);
-  if (
-    passthroughAction === "send" ||
-    passthroughAction === "dictation-confirm" ||
-    passthroughAction === "voice-relay-mode" ||
-    passthroughAction === "voice-assistant-mode"
-  ) {
-    return result ?? false;
-  }
-  return true;
-}
-
 function ComposerKeyboardRegistration({
   messageInputRef,
   isAgentRunning,
@@ -731,31 +684,6 @@ function ComposerKeyboardRegistration({
 function ComposerAutocomplete(props: React.ComponentProps<typeof AutocompletePopover>) {
   const { isActiveComposer } = useComposerKeyboardScope();
   return <AutocompletePopover {...props} visible={isActiveComposer && props.visible} />;
-}
-
-function resolveMessageInputPassthroughAction(
-  actionId: string,
-): MessageInputKeyboardActionKind | null {
-  switch (actionId) {
-    case "message-input.send":
-      return "send";
-    case "message-input.dictation-confirm":
-      return "dictation-confirm";
-    case "message-input.dictation-toggle":
-      return "dictation-toggle";
-    case "message-input.dictation-cancel":
-      return "dictation-cancel";
-    case "message-input.voice-toggle":
-      return "voice-toggle";
-    case "message-input.voice-mute-toggle":
-      return "voice-mute-toggle";
-    case "message-input.voice-relay-mode":
-      return "voice-relay-mode";
-    case "message-input.voice-assistant-mode":
-      return "voice-assistant-mode";
-    default:
-      return null;
-  }
 }
 
 interface ImageAttachmentPillProps {

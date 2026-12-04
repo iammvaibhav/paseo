@@ -140,6 +140,8 @@ interface MessageInputKeyboardActions {
   toggleRealtimeVoiceMute: () => void;
   /** Relay mode: Space holds sending instead of muting. False when no relay session can hold. */
   holdRelay: () => boolean;
+  /** The composer's text field has focus. */
+  isTextFocused: boolean;
   /** Set while this composer's live voice session can switch modes. */
   switchLiveVoiceMode: ((mode: LiveVoiceMode) => void) | null;
 }
@@ -249,10 +251,12 @@ export function runMessageInputKeyboardAction(
     return true;
   }
   if (action === "voice-mute-toggle") {
-    // Unhandled outside a voice session, so Space types in the composer.
-    if (!actions.isRealtimeVoiceActive) return false;
-    if (!actions.holdRelay()) actions.toggleRealtimeVoiceMute();
-    return true;
+    if (actions.isRealtimeVoiceActive) {
+      if (!actions.holdRelay()) actions.toggleRealtimeVoiceMute();
+      return true;
+    }
+    // Outside voice mode, Space types in the composer; elsewhere it stays claimed.
+    return !actions.isTextFocused;
   }
   if (action === "voice-relay-mode" || action === "voice-assistant-mode") {
     // Unhandled outside a live session, so the key reaches the text field.

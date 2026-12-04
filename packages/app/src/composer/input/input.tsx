@@ -1738,6 +1738,10 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           isRealtimeVoiceActive: isRealtimeVoiceForCurrentAgent,
           toggleRealtimeVoiceMute: () => voice?.toggleMute(),
           holdRelay: () => voice?.pressRelayHoldKey() ?? false,
+          // Web keys take their focus scope from the DOM, so ask the DOM too.
+          isTextFocused: isWeb
+            ? document.activeElement === getTextInputNativeElement(textInputRef.current)
+            : isInputFocused,
           switchLiveVoiceMode:
             isRealtimeVoiceForCurrentAgent && voice?.liveStatus != null && supportsLiveModes
               ? handleLiveModeChange
