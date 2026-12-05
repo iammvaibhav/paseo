@@ -18,6 +18,10 @@ const { version } = JSON.parse(
 const addon = readFileSync(path.join(nativesPackage(`@oh-my-pi/pi-natives-${PLATFORM}`), FILENAME));
 
 // pi-natives extracts the frame to embedded-<hash>/ and checks only its size.
+// The manifest shape follows pi-natives' native/embedded-addon.js; since omp
+// 19.4 it carries one `file`, not a `files` list. A loader that finds no
+// `file` silently skips the embedded addon and fails at startup with
+// "Failed to load pi_natives native addon".
 const buildDir = path.join(root, "dist", "natives");
 mkdirSync(buildDir, { recursive: true });
 const zstdPath = path.join(buildDir, `${FILENAME}.zst`);
@@ -25,14 +29,11 @@ writeFileSync(zstdPath, Bun.zstdCompressSync(addon));
 const manifest = {
 	platformTag: PLATFORM,
 	version,
-	files: [
-		{
-			variant: "default",
-			filename: FILENAME,
-			size: addon.length,
-			hash: Bun.hash.xxHash64(addon).toString(16),
-		},
-	],
+	file: {
+		filename: FILENAME,
+		size: addon.length,
+		hash: Bun.hash.xxHash64(addon).toString(16),
+	},
 };
 
 const embedNative: Bun.BunPlugin = {
@@ -43,7 +44,7 @@ const embedNative: Bun.BunPlugin = {
 			contents: [
 				`import zstdPath from ${JSON.stringify(zstdPath)} with { type: "file" };`,
 				`const manifest = ${JSON.stringify(manifest)};`,
-				"export const embeddedAddon = { ...manifest, files: manifest.files.map(file => ({ ...file, zstdPath })) };",
+				"export const embeddedAddon = { ...manifest, file: { ...manifest.file, zstdPath } };",
 			].join("\n"),
 		}));
 	},
