@@ -223,14 +223,30 @@ try {
   printf '%s' "$pid"
 }
 
+descends_from() {
+  # Whether pid $1 is $2 or one of its descendants.
+  local pid="$1" ancestor="$2"
+  while [[ -n "$pid" && "$pid" != "0" && "$pid" != "1" ]]; do
+    [[ "$pid" == "$ancestor" ]] && return 0
+    pid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ' || true)"
+  done
+  return 1
+}
+
 legacy_daemon_pid() {
-  # A daemon holding the home's pid lock that the unit does not own.
+  # A daemon holding the home's pid lock that restarting the unit would not
+  # stop: one outside the unit's cgroup, or a leftover inside it that the
+  # unit's main process did not start. KillMode=process signals only the main
+  # process, so such a leftover survives the restart, keeps the port, and
+  # answers /api/health as if the new runtime were up.
   local pid
   pid="$(pid_file_pid)"
   [[ -n "$pid" ]] || return 0
-  local unit_cgroup
+  local unit_cgroup main
   unit_cgroup="$(systemctl --user show "$UNIT" -p ControlGroup --value 2>/dev/null || true)"
-  if [[ -n "$unit_cgroup" ]] && grep -qF "$unit_cgroup" "/proc/$pid/cgroup" 2>/dev/null; then
+  main="$(main_pid)"
+  if [[ -n "$unit_cgroup" ]] && grep -qF "$unit_cgroup" "/proc/$pid/cgroup" 2>/dev/null \
+    && [[ "$main" != "0" ]] && descends_from "$pid" "$main"; then
     return 0
   fi
   printf '%s' "$pid"
@@ -249,9 +265,10 @@ nudge() {
 
 restart_daemon() {
   local nudge_file="$PASEO_HOME/deploy-nudge-activate.json"
-  local legacy old_main
+  local legacy old_main old_daemon
   legacy="$(legacy_daemon_pid)"
   old_main="$(main_pid)"
+  old_daemon="$(pid_file_pid)"
   if [[ -n "$legacy" || "$old_main" != "0" ]]; then
     log "Snapshotting running agents before restart"
     nudge --snapshot "$nudge_file"
@@ -260,7 +277,7 @@ restart_daemon() {
   fi
 
   if [[ -n "$legacy" ]]; then
-    log "Stopping daemon running outside $UNIT (pid $legacy) — cutting over to the unit"
+    log "Stopping daemon the unit's restart would not stop (pid $legacy) — cutting over to the unit"
     "$ROOT/current/bin/paseo" daemon stop --home "$PASEO_HOME" || die "could not stop legacy daemon pid $legacy"
   fi
 
@@ -272,11 +289,15 @@ restart_daemon() {
     systemctl --user start "$UNIT"
   fi
 
-  local i new_main
+  # A new main pid alone proves nothing: the daemon holding the pid lock must
+  # be a new process too, or the old runtime is still the one answering.
+  local i new_main new_daemon
   for ((i = 1; i <= 120; i++)); do
     new_main="$(main_pid)"
-    if [[ "$new_main" != "0" && "$new_main" != "$old_main" ]] && health_ok; then
-      log "Daemon healthy after ${i}s (main pid $old_main -> $new_main)"
+    new_daemon="$(pid_file_pid)"
+    if [[ "$new_main" != "0" && "$new_main" != "$old_main" && -n "$new_daemon" \
+      && "$new_daemon" != "$old_daemon" ]] && health_ok; then
+      log "Daemon healthy after ${i}s (main pid $old_main -> $new_main, daemon pid ${old_daemon:-none} -> $new_daemon)"
       nudge_snapshot "$nudge_file"
       return 0
     fi
