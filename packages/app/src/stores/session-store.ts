@@ -75,6 +75,8 @@ export interface AgentRuntimeInfo {
   model?: string | null;
   modeId?: string | null;
   thinkingOptionId?: string | null;
+  /** The level the agent runs while `thinkingOptionId` is "auto" (OMP's auto effort). */
+  resolvedThinkingOptionId?: string | null;
   extra?: Record<string, unknown>;
 }
 

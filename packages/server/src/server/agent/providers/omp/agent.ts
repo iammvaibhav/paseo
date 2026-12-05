@@ -1310,14 +1310,16 @@ export class OmpAgentSession implements AgentSession {
   }
 
   private runtimeInfoFromState(): AgentRuntimeInfo {
+    const thinkingOptionId = resolveThinkingOptionId(
+      this.lastKnownThinkingOptionId,
+      this.state.thinkingLevel,
+    );
     return {
       provider: this.provider,
       sessionId: this.state.sessionId,
       model: modelToId(this.state.model),
-      thinkingOptionId: resolveThinkingOptionId(
-        this.lastKnownThinkingOptionId,
-        this.state.thinkingLevel,
-      ),
+      thinkingOptionId,
+      resolvedThinkingOptionId: thinkingOptionId === "auto" ? this.resolvedThinkingLevel : null,
       modeId: this.currentModeId,
     };
   }
@@ -2160,27 +2162,37 @@ export class OmpAgentSession implements AgentSession {
     });
   }
 
-  // OMP changes the level on its own, e.g. `/switch @role` or a model switch that carries a level.
+  // OMP changes the level on its own, e.g. `/switch @role` or a model switch that carries a level,
+  // and on auto it reports the effort it picked for each prompt (`resolved`).
   private handleThinkingLevelChanged(event: OmpRuntimeEvent): boolean {
     if (event.type !== "thinking_level_changed") {
       return false;
     }
+    const previousResolved = this.resolvedThinkingLevel;
     const ranLevel = normalizeOmpThinkingOption(event.resolved ?? event.thinkingLevel);
     if (ranLevel && ranLevel !== "auto") {
       this.resolvedThinkingLevel = ranLevel;
       if (event.resolved) this.showAutoEffortLine(ranLevel);
     }
     const thinkingLevel = normalizeOmpThinkingOption(event.configured ?? event.thinkingLevel);
-    if (!thinkingLevel || thinkingLevel === this.lastKnownThinkingOptionId) {
+    const selectorChanged =
+      Boolean(thinkingLevel) && thinkingLevel !== this.lastKnownThinkingOptionId;
+    if (thinkingLevel && selectorChanged) {
+      this.lastKnownThinkingOptionId = thinkingLevel;
+      this.config.thinkingOptionId = thinkingLevel;
+      this.state = { ...this.state, thinkingLevel };
+    }
+    const selector = this.lastKnownThinkingOptionId;
+    const autoResolvedChanged =
+      selector === "auto" && this.resolvedThinkingLevel !== previousResolved;
+    if (!selectorChanged && !autoResolvedChanged) {
       return true;
     }
-    this.lastKnownThinkingOptionId = thinkingLevel;
-    this.config.thinkingOptionId = thinkingLevel;
-    this.state = { ...this.state, thinkingLevel };
     this.emit({
       type: "thinking_option_changed",
       provider: this.provider,
-      thinkingOptionId: thinkingLevel,
+      thinkingOptionId: selector,
+      resolvedThinkingOptionId: selector === "auto" ? this.resolvedThinkingLevel : null,
     });
     return true;
   }

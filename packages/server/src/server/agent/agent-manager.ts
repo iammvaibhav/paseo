@@ -4882,6 +4882,7 @@ export class AgentManager implements DaemonPermissionHost {
             agent.runtimeInfo = {
               ...agent.runtimeInfo,
               thinkingOptionId: effectiveThinkingOptionId,
+              resolvedThinkingOptionId: runtimeInfo.resolvedThinkingOptionId ?? null,
             };
           }
           // Same persistence-handle refresh as setAgentModel: machinery dispatches
@@ -8587,6 +8588,8 @@ export class AgentManager implements DaemonPermissionHost {
       const changed =
         newInfo.model !== agent.runtimeInfo?.model ||
         newInfo.thinkingOptionId !== agent.runtimeInfo?.thinkingOptionId ||
+        (newInfo.resolvedThinkingOptionId ?? null) !==
+          (agent.runtimeInfo?.resolvedThinkingOptionId ?? null) ||
         newInfo.sessionId !== agent.runtimeInfo?.sessionId ||
         newInfo.modeId !== agent.runtimeInfo?.modeId;
       agent.runtimeInfo = newInfo;
@@ -8859,6 +8862,7 @@ export class AgentManager implements DaemonPermissionHost {
       agent.runtimeInfo = {
         ...agent.runtimeInfo,
         thinkingOptionId: event.thinkingOptionId,
+        resolvedThinkingOptionId: event.resolvedThinkingOptionId ?? null,
       };
     }
     flags.shouldDispatchEvent = false;

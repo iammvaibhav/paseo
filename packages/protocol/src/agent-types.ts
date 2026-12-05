@@ -533,6 +533,8 @@ export type AgentStreamEvent =
       type: "thinking_option_changed";
       provider: AgentProvider;
       thinkingOptionId: string | null;
+      /** The level the provider runs while `thinkingOptionId` is "auto"; see AgentRuntimeInfo. */
+      resolvedThinkingOptionId?: string | null;
     }
   | {
       type: "turn_failed";
@@ -676,6 +678,11 @@ export interface AgentRuntimeInfo {
   sessionId: string | null;
   model?: string | null;
   thinkingOptionId?: string | null;
+  /**
+   * The level the provider picked for the current turn while `thinkingOptionId` is "auto"
+   * (OMP's auto effort). Null or absent when the selector names a level or nothing ran yet.
+   */
+  resolvedThinkingOptionId?: string | null;
   modeId?: string | null;
   extra?: AgentMetadata;
 }

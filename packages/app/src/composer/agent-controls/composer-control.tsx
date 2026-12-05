@@ -61,6 +61,8 @@ export type ComposerControlItem =
       choices: readonly ComposerControlChoice[];
       /** Names a value the choices do not list, such as a pick that a search no longer returns. */
       valueLabel?: string;
+      /** Trigger text that says more than the chosen choice's label, such as "Auto (High)". */
+      displayValue?: string;
       onChange: (value: string) => void | Promise<void>;
       /** The toolbar trigger shows only the icon. */
       iconOnly?: boolean;
@@ -156,6 +158,7 @@ function describeControl(
     };
   }
   const choiceLabel =
+    item.displayValue ??
     item.choices.find((choice) => choice.value === item.value)?.label ??
     item.valueLabel ??
     item.title;

@@ -174,6 +174,7 @@ function toThinkingItem({
       ? (thinking.selectedId ?? null)
       : (thinking.options[0]?.id ?? null),
     choices: thinking.options.map((option) => ({ value: option.id, label: option.label })),
+    displayValue: thinking.displayLabel,
     onChange: thinking.onSelect,
     iconOnly: !presentation.showThinkingLabel,
     showCaret: presentation.showCarets,

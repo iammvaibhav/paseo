@@ -757,6 +757,9 @@ function sanitizeRuntimeInfo(
   if (runtimeInfo.thinkingOptionId !== undefined) {
     sanitized.thinkingOptionId = runtimeInfo.thinkingOptionId;
   }
+  if (runtimeInfo.resolvedThinkingOptionId) {
+    sanitized.resolvedThinkingOptionId = runtimeInfo.resolvedThinkingOptionId;
+  }
   if (runtimeInfo.modeId !== undefined) {
     sanitized.modeId = runtimeInfo.modeId;
   }

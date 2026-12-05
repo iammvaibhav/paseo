@@ -1264,6 +1264,51 @@ describe("OMP agent client and session", () => {
     expect((await omp.requireSession().getRuntimeInfo()).thinkingOptionId).toBe("auto");
   });
 
+  test("reports the auto effort's pick as the resolved level until the selector names one", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ thinkingOptionId: "auto" });
+    const session = omp.requireSession();
+    const runtime = omp.runtime();
+    const pick = (resolved: string) =>
+      runtime.emit(
+        OmpRuntimeEventSchema.parse({
+          type: "thinking_level_changed",
+          thinkingLevel: resolved,
+          configured: "auto",
+          resolved,
+        }),
+      );
+    const resolvedEvents = () =>
+      omp
+        .streamEvents()
+        .flatMap((event) =>
+          event.type === "thinking_option_changed"
+            ? [[event.thinkingOptionId, event.resolvedThinkingOptionId]]
+            : [],
+        );
+
+    pick("high");
+    await waitForImmediate();
+    expect(await session.getRuntimeInfo()).toMatchObject({
+      thinkingOptionId: "auto",
+      resolvedThinkingOptionId: "high",
+    });
+    // The same pick again is not news; a different one for the next prompt is.
+    pick("high");
+    pick("low");
+    await waitForImmediate();
+    expect(resolvedEvents()).toEqual([
+      ["auto", "high"],
+      ["auto", "low"],
+    ]);
+
+    await session.setThinkingOption?.("medium");
+    expect(await session.getRuntimeInfo()).toMatchObject({
+      thinkingOptionId: "medium",
+      resolvedThinkingOptionId: null,
+    });
+  });
+
   test("shows OMP's fallback model without persisting it as the selected model", async () => {
     const omp = new OmpHarness();
     await omp.start({ model: "openrouter/google/gemini-3.8-flash" });

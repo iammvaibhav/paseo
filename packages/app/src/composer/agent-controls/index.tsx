@@ -127,6 +127,7 @@ import {
   type MaterializedAgentProfile,
 } from "@/agent-profiles";
 import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
+import { formatThinkingLabel } from "./thinking-label";
 
 interface AgentControlOption {
   id: string;
@@ -166,6 +167,8 @@ interface ControlledAgentControlsProps {
   onSelectProviderAndModel?: (provider: string, modelId: string) => void;
   thinkingOptions?: AgentControlOption[];
   selectedThinkingOptionId?: string;
+  /** The level the agent actually runs while the selected option is "auto", shown beside it. */
+  resolvedThinkingOptionId?: string | null;
   onSelectThinkingOption?: (thinkingOptionId: string) => void;
   disabled?: boolean;
   isModelLoading?: boolean;
@@ -247,18 +250,6 @@ function AgentControlCommandCenterRegistration({
     controls,
   });
   return null;
-}
-
-function findOptionLabel(
-  options: AgentControlOption[] | undefined,
-  selectedId: string | undefined,
-  fallback: string,
-) {
-  if (!options || options.length === 0) {
-    return fallback;
-  }
-  const selected = options.find((option) => option.id === selectedId);
-  return selected?.label ?? fallback;
 }
 
 function toCommandCenterModes(modeControl: AgentModeControlValue | null) {
@@ -411,6 +402,7 @@ type AgentControlsSlice = {
   options: ProviderOptions | undefined;
   controls: AgentOptionControl[] | undefined;
   runtimeThinkingOptionId: string | null;
+  resolvedThinkingOptionId: string | null;
   thinkingOptionId: string | null | undefined;
   lastUsage: unknown;
   metadata: Record<string, JsonValue> | undefined;
@@ -461,6 +453,7 @@ function selectAgentControlsSlice(
     options: currentAgent.options,
     controls: currentAgent.controls,
     runtimeThinkingOptionId: currentAgent.runtimeInfo?.thinkingOptionId ?? null,
+    resolvedThinkingOptionId: currentAgent.runtimeInfo?.resolvedThinkingOptionId ?? null,
     thinkingOptionId: currentAgent.thinkingOptionId,
     lastUsage: currentAgent.lastUsage,
     metadata: currentAgent.metadata,
@@ -509,6 +502,7 @@ function ControlledAgentControls({
   onSelectProviderAndModel,
   thinkingOptions,
   selectedThinkingOptionId,
+  resolvedThinkingOptionId,
   onSelectThinkingOption,
   disabled = false,
   isModelLoading = false,
@@ -557,11 +551,12 @@ function ControlledAgentControls({
     () => toThinkingControlOptions(thinkingOptions),
     [thinkingOptions],
   );
-  const displayThinking = findOptionLabel(
-    formattedThinkingOptions,
-    selectedThinkingOptionId,
-    formattedThinkingOptions[0]?.label ?? t("agentControls.thinking.unknown"),
-  );
+  const displayThinking = formatThinkingLabel({
+    options: formattedThinkingOptions,
+    selectedId: selectedThinkingOptionId,
+    resolvedId: resolvedThinkingOptionId,
+    fallback: formattedThinkingOptions[0]?.label ?? t("agentControls.thinking.unknown"),
+  });
 
   const hasAnyControl = resolveHasAnyControl({
     canSelectModel,
@@ -1204,11 +1199,14 @@ function resolveControlledAgentControlsProps(input: {
   handleSelectProviderAndModel: (provider: string, modelId: string) => void;
   snapshotIsLoading: boolean;
   selectedProviderIsLoading: boolean;
+  /** The agent's auto-resolved level; null while a switch is staged or a new pick is pending. */
+  resolvedThinkingId: string | null;
 }) {
   return {
     provider: input.effectiveProvider ?? input.liveProvider,
     selectedModelId: input.selectedModelId ?? undefined,
     selectedThinkingOptionId: input.selectedThinkingId ?? undefined,
+    resolvedThinkingOptionId: input.resolvedThinkingId,
     thinkingOptions: input.thinkingOptions.length > 0 ? input.thinkingOptions : undefined,
     onSelectProviderAndModel: input.supportsProviderSwitching
       ? input.handleSelectProviderAndModel
@@ -1737,6 +1735,11 @@ export const AgentControls = memo(function AgentControls({
     handleSelectProviderAndModel,
     snapshotIsLoading,
     selectedProviderIsLoading,
+    // The pick the agent reported is the one shown: a pending pick has no resolved level yet.
+    resolvedThinkingId:
+      !activeStagedSwitch && modelSelection.selectedThinkingId === agent.runtimeThinkingOptionId
+        ? agent.resolvedThinkingOptionId
+        : null,
   });
 
   return (
