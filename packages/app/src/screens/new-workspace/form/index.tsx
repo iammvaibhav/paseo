@@ -77,6 +77,8 @@ export interface NewWorkspaceFormProps {
     selectedProject: HostProjectListItem | null;
     selectedOptionId: string;
     triggerLabel: string;
+    /** The host the workspace is created on, shown after the project name. */
+    triggerHost: string | null;
     onSelect: (id: string) => void;
     onAddProject: () => void;
   };
@@ -400,6 +402,7 @@ export function useNewWorkspaceForm(props: NewWorkspaceFormProps): ReactElement 
       shortcutAction="new-workspace"
       icon={projectIcon}
       value={project.triggerLabel}
+      detail={project.triggerHost ? `· ${project.triggerHost}` : undefined}
       onPress={project.open}
       disabled={isPending}
       testID="new-workspace-project-picker-trigger"

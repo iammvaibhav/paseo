@@ -1131,6 +1131,7 @@ export function NewWorkspaceScreen({
     placementByOptionId,
     selectedProjectOptionId,
     projectTriggerLabel,
+    projectTriggerHost,
     handleSelectProjectOption: selectProjectOption,
   } = useNewWorkspaceProjectPicker({
     selectedServerId,
@@ -1698,6 +1699,7 @@ export function NewWorkspaceScreen({
       selectedProject,
       selectedOptionId: selectedProjectOptionId,
       triggerLabel: projectTriggerLabel,
+      triggerHost: projectTriggerHost,
       onSelect: handleSelectProjectOption,
       onAddProject: handleAddProject,
     },

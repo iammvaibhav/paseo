@@ -50,6 +50,8 @@ interface NewWorkspaceProjectPickerState {
   placementByOptionId: Map<string, ProjectPlacementOption>;
   selectedProjectOptionId: string;
   projectTriggerLabel: string;
+  /** The selected row's host, shown after the project name; null until a project is picked. */
+  projectTriggerHost: string | null;
   handleSelectProjectOption: (id: string) => void;
 }
 
@@ -85,24 +87,6 @@ function computeProjectOptionData(input: {
     return { id, label: row.project.projectName, description: row.hostLabel };
   });
   return { options, placementByOptionId };
-}
-
-/**
- * The project's name; with the host after it when another row shares the name, since the trigger
- * has no second line to show the host on.
- */
-function resolveProjectTriggerLabel(input: {
-  selectedProject: HostProjectListItem | null;
-  selectedServerId: string;
-  hostLabelByServerId: ReadonlyMap<string, string>;
-  options: readonly ComboboxOptionType[];
-}): string {
-  const { selectedProject } = input;
-  if (!selectedProject) return "Choose project";
-  const name = selectedProject.projectName;
-  const sameName = input.options.filter((option) => option.label === name).length;
-  const hostLabel = input.hostLabelByServerId.get(input.selectedServerId);
-  return sameName > 1 && hostLabel ? `${name} · ${hostLabel}` : name;
 }
 
 function resolveWorkspaceIdFromProjectWorkspaceKey(input: {
@@ -242,12 +226,10 @@ export function useNewWorkspaceProjectPicker({
     selectedProjectOptionId: selectedProject
       ? projectOptionId(selectedServerId, selectedProject.viewKey)
       : "",
-    projectTriggerLabel: resolveProjectTriggerLabel({
-      selectedProject,
-      selectedServerId,
-      hostLabelByServerId,
-      options: projectPickerOptions,
-    }),
+    projectTriggerLabel: selectedProject?.projectName ?? "Choose project",
+    projectTriggerHost: selectedProject
+      ? (hostLabelByServerId.get(selectedServerId) ?? null)
+      : null,
     handleSelectProjectOption,
   };
 }

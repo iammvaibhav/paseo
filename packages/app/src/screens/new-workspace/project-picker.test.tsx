@@ -91,7 +91,7 @@ describe("useNewWorkspaceProjectPicker", () => {
     expect(result.current.selectedProject).toEqual(manualProject);
   });
 
-  it("lists a project once per host and names the host when another row shares the name", () => {
+  it("lists a project once per host and names the picked row's host", () => {
     const shared = project({
       viewKey: "remote:github.com/acme/paseo",
       projectKey: "remote:github.com/acme/paseo",
@@ -111,10 +111,12 @@ describe("useNewWorkspaceProjectPicker", () => {
       projectName: "stackmod",
     });
     workOnly.hosts[0]!.serverId = "work";
+    // Stable across renders, as the screen's project list is.
+    const projects = [shared, workOnly];
     const { result } = renderHook(() =>
       useNewWorkspaceProjectPicker({
         selectedServerId: "work",
-        projects: [shared, workOnly],
+        projects,
         routeProject: null,
         routeProjectContextViewKey: null,
         lastActiveProject: null,
@@ -137,6 +139,7 @@ describe("useNewWorkspaceProjectPicker", () => {
     act(() => result.current.handleSelectProjectOption(workRow!.id));
     expect(result.current.selectedProject).toBe(shared);
     expect(result.current.selectedProjectOptionId).toBe(workRow!.id);
-    expect(result.current.projectTriggerLabel).toBe("paseo · Work");
+    expect(result.current.projectTriggerLabel).toBe("paseo");
+    expect(result.current.projectTriggerHost).toBe("Work");
   });
 });
