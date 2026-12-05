@@ -2,7 +2,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import { splitAgentModeBlock } from "@getpaseo/protocol/agent-modes";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { ensureAgentLoaded, loadAgentHistory } from "../agent-loading.js";
@@ -116,10 +115,9 @@ async function createConversationHarness(options: { registry?: AgentStorage } = 
   }
   async function activeTexts(): Promise<string[]> {
     const page = await harness.manager.fetchTimeline(harness.agentId, { limit: 0 });
-    // The fork's agent-mode block rides the first prompt; the conversation is what follows it.
     return page.rows.map((row) =>
       row.item.type === "user_message" || row.item.type === "assistant_message"
-        ? splitAgentModeBlock(row.item.text).body
+        ? row.item.text
         : row.item.type,
     );
   }
@@ -376,11 +374,12 @@ describe("AgentManager conversation rewind", () => {
 
     expect(session.recordedRewinds).toHaveLength(1);
     const page = await restarted.fetchTimeline(agentId, { limit: 0 });
-    expect(
-      page.rows.map((row) =>
-        "text" in row.item ? splitAgentModeBlock(row.item.text).body : row.item.type,
-      ),
-    ).toEqual(["A", "reply to A", "C", "reply to C"]);
+    expect(page.rows.map((row) => ("text" in row.item ? row.item.text : row.item.type))).toEqual([
+      "A",
+      "reply to A",
+      "C",
+      "reply to C",
+    ]);
     expect(page.retirementCount).toBe(1);
     await restarted.closeAgent(agentId);
     await restarted.flush();

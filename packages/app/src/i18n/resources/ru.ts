@@ -251,13 +251,6 @@ export const ru: TranslationResources = {
       title_mr: "Прикрепить задачу или MR",
     },
   },
-  agentMode: {
-    label: "Подход",
-    tooltip: "Как работает агент",
-    messageChip: "Подход: {{mode}}",
-    searchPlaceholder: "Поиск подходов...",
-    selectWithValue: "Выбрать подход ({{value}})",
-  },
   agentControls: {
     provider: {
       fallback: "Провайдер",
@@ -3076,12 +3069,6 @@ export const ru: TranslationResources = {
       projectRootHint: "Родительский каталог для новых проектов на этом хосте.",
       scratchRoot: "Корень временной работы",
       scratchRootHint: "Временный проект этого хоста для разовых задач.",
-      modelDefault: "Любой другой режим",
-      modelHint: "Модель для агентов в этом режиме.",
-      modelNone: "Не установлено",
-      workModel: "{{mode}} на рабочих хостах",
-      workModelHint: "Переопределяет модель на рабочих хостах.",
-      modelSameAsPersonal: "То же, что и персональное",
       nameModelUrl: "URL модели именования",
       nameModelUrlHint: "Базовый URL, совместимый с OpenAI, который именует новые проекты.",
       nameModelId: "Модель именования",

@@ -9,7 +9,6 @@ import {
 } from "@getpaseo/protocol/messages";
 
 import { writeJsonFileAtomic } from "../atomic-file.js";
-import { AGENT_MODE_IDS } from "@getpaseo/protocol/agent-modes";
 import {
   AgentFeatureSchema,
   AgentMetricSchema,
@@ -76,10 +75,6 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
   // the last assistant message (deterministic, no LLM). Additive; absent on
   // agent-written descriptions.
   shortDescriptionAutoDerived: z.boolean().optional(),
-  // Agent mode (Do it yourself, Orchestrator, …) and the mode the provider
-  // already received in a `<paseo-mode>` block. Absent on older records.
-  agentMode: z.enum(AGENT_MODE_IDS).optional(),
-  appliedAgentMode: z.enum(AGENT_MODE_IDS).nullable().optional(),
   labels: z.record(z.string(), z.string()).default({}),
   metadata: z.record(z.string(), z.custom<JsonValue>()).default({}),
   lastStatus: AgentStatusSchema.default("closed"),

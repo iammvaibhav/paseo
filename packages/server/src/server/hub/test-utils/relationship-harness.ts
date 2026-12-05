@@ -9,7 +9,6 @@ import { promisify } from "node:util";
 import { Writable } from "node:stream";
 import pino from "pino";
 import { WebSocket } from "ws";
-import { splitAgentModeBlock } from "@getpaseo/protocol/agent-modes";
 import { Client as McpSdkClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type {
@@ -514,13 +513,11 @@ export class HubRelationshipHarness {
           throw new Error("Requested provider mode change failure");
         },
         onStartTurn: (input) => {
-          // An agent's first prompt carries its Approach block; Hub tests match the user's text.
-          const prompt = typeof input === "string" ? splitAgentModeBlock(input).body : input;
-          const promptText = typeof prompt === "string" ? prompt : JSON.stringify(prompt);
+          const promptText = typeof input === "string" ? input : JSON.stringify(input);
           if (this.promptsToFail.delete(promptText)) {
             throw new Error("Requested provider prompt startup failure");
           }
-          this.providerPrompts.push(prompt);
+          this.providerPrompts.push(input);
         },
       }).codex,
       createTestAgentClients({ supportsMcpServers: mcpEnabled }).codex,

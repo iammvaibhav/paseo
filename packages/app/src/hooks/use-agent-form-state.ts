@@ -15,28 +15,22 @@ import {
 import { filterSelectableModels } from "@/provider-selection/model-catalog";
 import { useHostFeature } from "@/runtime/host-features";
 import { AI_REVIEW_AGENT_MODE } from "@/composer/agent-controls/mode-control";
-import { OptimisticFormPreferences } from "@/create-agent-preferences/optimistic-preferences";
-import { applyAgentProfilePreferences } from "@/create-agent-preferences/preferences";
+import { applyComposerDefaults } from "@/create-agent-preferences/preferences";
+import { useDaemonConfig } from "./use-daemon-config";
 import { useProvidersSnapshot } from "./use-providers-snapshot";
 import {
   useFormPreferences,
   mergeProviderPreferencesWithScope,
   resolveEffectiveFormPreferences,
   type FormPreferenceScope,
-  type FormPreferences,
 } from "./use-form-preferences";
 import {
-  resolveAgentForm,
   resolveEffectiveModel,
-  normalizeSelectedModelId,
-  resolveDefaultModelId,
-  mergeSelectedComposerPreferences,
   buildProviderDefinitionMap,
   buildProviderDefinitionMapForStatuses,
   RESOLVABLE_PROVIDER_STATUSES,
   SELECTABLE_PROVIDER_STATUSES,
   type FormInitialValues,
-  type FormState,
   type ProviderModelsByProvider,
 } from "@/provider-selection/resolve-agent-form";
 import { openAgentForm, type AgentFormCatalog } from "@/provider-selection/agent-form-store";
@@ -89,7 +83,6 @@ export interface UseAgentFormStateResult {
   applyProfileFromUser: (profile: MaterializedAgentProfile) => void;
   clearProviderSelectionFromUser: () => void;
   workingDirIsEmpty: boolean;
-  persistFormPreferences: () => Promise<void>;
 }
 
 const EMPTY_CATALOG: AgentFormCatalog = {
@@ -136,34 +129,6 @@ function buildProviderModelsByProvider(
   return map;
 }
 
-async function persistProviderPreferences(input: {
-  provider: AgentProvider;
-  formState: FormState;
-  availableModels: AgentModelDefinition[] | null;
-  preferenceScope?: FormPreferenceScope | null;
-  updatePreferences: (
-    updates: Partial<FormPreferences> | ((current: FormPreferences) => FormPreferences),
-  ) => Promise<FormPreferences>;
-}): Promise<void> {
-  const { provider, formState, availableModels, preferenceScope, updatePreferences } = input;
-  const resolvedModel = resolveEffectiveModel(availableModels, formState.model);
-  const modelId = resolvedModel?.id ?? formState.model;
-  await updatePreferences((current) =>
-    mergeProviderPreferencesWithScope({
-      preferences: current,
-      provider,
-      updates: {
-        model: modelId || undefined,
-        mode: formState.modeId || undefined,
-        ...(modelId && formState.thinkingOptionId
-          ? { thinkingByModel: { [modelId]: formState.thinkingOptionId } }
-          : {}),
-      },
-      scope: preferenceScope,
-    }),
-  );
-}
-
 function buildPreferenceScopeKey(scope: FormPreferenceScope | null | undefined): string {
   const workspaceId = scope?.workspaceId?.trim() || "";
   const projectKey = scope?.projectKey?.trim() || "";
@@ -180,14 +145,17 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
     preferenceScope = null,
   } = options;
 
-  // Host-aware: the composer targets a specific daemon, so its last pick syncs
-  // with that daemon's composerPreferences (config.json) via get/patchDaemonConfig.
+  // Every new composer starts from the host's composer defaults (Flotilla); picks are never
+  // remembered. The stored blob still holds option values and, on a host without defaults, the
+  // starting selection.
   const {
     preferences,
-    isLoading: isPreferencesLoading,
+    isLoading: isStoredPreferencesLoading,
     updatePreferences,
   } = useFormPreferences(serverId);
-  const preferenceOverlayRef = useRef(new OptimisticFormPreferences(preferences));
+  const { config: daemonConfig, isLoading: isDaemonConfigLoading } = useDaemonConfig(serverId);
+  const composerDefaults = daemonConfig?.composerDefaults;
+  const isPreferencesLoading = isStoredPreferencesLoading || isDaemonConfigLoading;
   const preferenceScopeKey = useMemo(
     () => buildPreferenceScopeKey(preferenceScope),
     [preferenceScope],
@@ -196,26 +164,13 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
   useEffect(() => {
     preferenceScopeRef.current = preferenceScope;
   }, [preferenceScope]);
-
-  useEffect(() => {
-    preferenceOverlayRef.current.reconcile(preferences);
-  }, [preferences]);
-
-  const updateCurrentPreferences = useCallback(
-    async (
-      updates: Partial<FormPreferences> | ((current: FormPreferences) => FormPreferences),
-    ): Promise<FormPreferences> => {
-      const pendingId = preferenceOverlayRef.current.begin(updates);
-      try {
-        const persisted = await updatePreferences(updates);
-        preferenceOverlayRef.current.commit(pendingId, persisted);
-        return persisted;
-      } catch (error) {
-        preferenceOverlayRef.current.reject(pendingId);
-        throw error;
-      }
-    },
-    [updatePreferences],
+  const effectivePreferences = useMemo(
+    () =>
+      applyComposerDefaults(
+        resolveEffectiveFormPreferences(preferences, preferenceScope),
+        composerDefaults,
+      ),
+    [composerDefaults, preferences, preferenceScope],
   );
 
   // The store reads what the host offers when a command runs; each render publishes the latest.
@@ -303,8 +258,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
   catalogRef.current = {
     selectableProviders: selectableProviderDefinitionMap,
     models: allProviderModels,
-    providerPreferences: (provider) =>
-      preferenceOverlayRef.current.current().providerPreferences?.[provider],
+    providerPreferences: (provider) => effectivePreferences.providerPreferences?.[provider],
   };
   const modelSelectorProviders = snapshotModelSelectorProviders;
   const availableModels = snapshotSelectedProviderModels;
@@ -328,15 +282,9 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
     (resolution.status === "pending" || snapshotIsLoading || selectedProviderIsLoading);
   const isAllModelsLoading = isModelSelectionLoading;
 
-  const effectivePreferences = useMemo(
-    () => resolveEffectiveFormPreferences(preferences, preferenceScope),
-    [preferences, preferenceScope],
-  );
-
   // The reducer re-opens resolution when serverId, visibility or initialValues
-  // change. Scoped preferences (workspace -> project -> global) are an input it
-  // does not track, so re-open it here: switching workspace or project must
-  // restore the model remembered for that scope.
+  // change. The preference scope is an input it does not track, so re-open it
+  // here: switching workspace or project starts again from the host defaults.
   useEffect(() => {
     dispatch({ type: "REQUEST_RESOLUTION" });
   }, [dispatch, preferenceScopeKey]);
@@ -368,24 +316,9 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
   ]);
 
   const setProviderAndModelFromUser = useCallback(
-    (provider: AgentProvider, modelId: string): boolean => {
-      if (!formStore.setProviderAndModel(provider, modelId)) return false;
-      const providerModels = allProviderModels.get(provider) ?? null;
-      const nextModelId =
-        normalizeSelectedModelId(modelId) || resolveDefaultModelId(providerModels);
-      void updateCurrentPreferences((current) =>
-        mergeSelectedComposerPreferences({
-          preferences: current,
-          provider,
-          updates: {
-            model: nextModelId || undefined,
-          },
-          scope: preferenceScopeRef.current,
-        }),
-      );
-      return true;
-    },
-    [allProviderModels, formStore, updateCurrentPreferences],
+    (provider: AgentProvider, modelId: string): boolean =>
+      formStore.setProviderAndModel(provider, modelId),
+    [formStore],
   );
 
   const clearProviderSelectionFromUser = useCallback(() => {
@@ -398,120 +331,52 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
       if (!selectableProviderDefinitionMap.has(provider)) {
         return;
       }
-
-      const formBefore = formStore.getState();
-      const previousProvider = formBefore.form.provider;
-      const providerDef = selectableProviderDefinitionMap.get(provider);
-      const providerModels = allProviderModels.get(provider) ?? null;
-      const providerPrefs = preferenceOverlayRef.current.current().providerPreferences?.[provider];
-      const action = {
-        type: "APPLY_PROFILE_FROM_USER" as const,
+      dispatch({
+        type: "APPLY_PROFILE_FROM_USER",
         provider,
         modelId: profile.modelId,
         modeId: profile.modeId,
         thinkingOptionId: profile.thinkingOptionId,
         systemPrompt: profile.systemPrompt,
-        providerDef,
-        providerModels,
-        providerPrefs,
-      };
-      const nextState = resolveAgentForm(formBefore, action);
-      const previousProviderModeIds = previousProvider
-        ? (providerDefinitionMap.get(previousProvider)?.modes.map((mode) => mode.id) ?? [])
-        : [];
-
-      dispatch(action);
-      void updateCurrentPreferences((current) => {
-        const { model, modeId, thinkingOptionId } = nextState.form;
-        return applyAgentProfilePreferences({
-          preferences: current,
-          previousProvider,
-          previousProviderModeIds,
-          provider,
-          modelId: model,
-          modeId,
-          thinkingOptionId,
-          options: profile.options,
-        });
-      }).catch((error) => {
-        console.warn("[useAgentFormState] persist profile preference failed", error);
+        providerDef: selectableProviderDefinitionMap.get(provider),
+        providerModels: allProviderModels.get(provider) ?? null,
+        providerPrefs: effectivePreferences.providerPreferences?.[provider],
       });
     },
-    [
-      allProviderModels,
-      dispatch,
-      formStore,
-      providerDefinitionMap,
-      selectableProviderDefinitionMap,
-      updateCurrentPreferences,
-    ],
+    [allProviderModels, dispatch, effectivePreferences, selectableProviderDefinitionMap],
   );
 
   const setModeFromUser = useCallback(
     (modeId: string) => {
       dispatch({ type: "SET_MODE_FROM_USER", modeId });
-      const { provider } = formStore.getState().form;
-      if (provider) {
-        void updateCurrentPreferences((current) =>
-          mergeSelectedComposerPreferences({
-            preferences: current,
-            provider,
-            updates: {
-              mode: modeId || undefined,
-            },
-            scope: preferenceScopeRef.current,
-          }),
-        );
-      }
     },
-    [dispatch, formStore, updateCurrentPreferences],
+    [dispatch],
   );
 
   const setModelFromUser = useCallback(
     (modelId: string) => {
       formStore.setModel(modelId);
-      const { provider } = formStore.getState().form;
-      if (provider) {
-        const listed = allProviderModels.get(provider);
-        const nextModelId =
-          normalizeSelectedModelId(modelId) ||
-          resolveDefaultModelId(listed?.length ? listed : null);
-        void updateCurrentPreferences((current) =>
-          mergeSelectedComposerPreferences({
-            preferences: current,
-            provider,
-            updates: {
-              model: nextModelId || undefined,
-            },
-            scope: preferenceScopeRef.current,
-          }),
-        );
-      }
     },
-    [allProviderModels, formStore, updateCurrentPreferences],
+    [formStore],
   );
 
   const setThinkingOptionFromUser = useCallback(
     (thinkingOptionId: string, retainedOptions?: ProviderOptions) => {
       dispatch({ type: "SET_THINKING_OPTION_FROM_USER", thinkingOptionId });
-      const { provider, model: modelId } = formStore.getState().form;
-      if (provider && modelId) {
-        void updateCurrentPreferences((current) =>
-          mergeSelectedComposerPreferences({
+      const { provider } = formStore.getState().form;
+      // The thinking level is not remembered; option values the change kept are.
+      if (provider && retainedOptions) {
+        void updatePreferences((current) =>
+          mergeProviderPreferencesWithScope({
             preferences: current,
             provider,
-            updates: {
-              thinkingByModel: {
-                [modelId]: thinkingOptionId,
-              },
-              options: retainedOptions,
-            },
+            updates: { options: retainedOptions },
             scope: preferenceScopeRef.current,
           }),
         );
       }
     },
-    [dispatch, formStore, updateCurrentPreferences],
+    [dispatch, formStore, updatePreferences],
   );
 
   const getSelectedProvider = useCallback(() => formStore.getState().form.provider, [formStore]);
@@ -526,19 +391,6 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
   const refetchProviderModelsIfStale = useCallback(() => {
     refetchSnapshotIfStale(formState.provider);
   }, [formState.provider, refetchSnapshotIfStale]);
-
-  const persistFormPreferences = useCallback(async () => {
-    if (!formState.provider) {
-      return;
-    }
-    await persistProviderPreferences({
-      provider: formState.provider,
-      formState,
-      availableModels,
-      preferenceScope: preferenceScopeRef.current,
-      updatePreferences: updateCurrentPreferences,
-    });
-  }, [availableModels, formState, updateCurrentPreferences]);
 
   const agentDefinition = formState.provider
     ? providerDefinitionMap.get(formState.provider)
@@ -586,7 +438,6 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
       applyProfileFromUser,
       clearProviderSelectionFromUser,
       workingDirIsEmpty,
-      persistFormPreferences,
     }),
     [
       serverId,
@@ -619,7 +470,6 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
       applyProfileFromUser,
       clearProviderSelectionFromUser,
       workingDirIsEmpty,
-      persistFormPreferences,
     ],
   );
 }

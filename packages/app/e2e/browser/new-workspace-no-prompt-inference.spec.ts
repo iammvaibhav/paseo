@@ -66,7 +66,6 @@ test.describe("New workspace composer: no prompt inference while typing", () => 
     expect(sentWhileTyping.filter((type) => type.startsWith("routing."))).toEqual([]);
     // Nothing moved the project the user picked.
     await expectNewWorkspaceProjectSelected(page, workspace.projectDisplayName);
-    await expect(page.getByTestId("agent-mode-picker-trigger")).toContainText("Build");
 
     await page.getByTestId("message-input-root").getByRole("button", { name: "Create" }).click();
     const agentTab = page.locator('[data-testid^="workspace-tab-agent_"]').filter({

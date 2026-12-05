@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { CreateAgentPreferencesService } from "./service";
 import {
-  applyAgentProfilePreferences,
-  mergeCreateAgentSelectionPreferences,
+  applyComposerDefaults,
   mergeProviderPreferences,
   mergeProviderPreferencesWithScope,
   parseFormPreferences,
@@ -72,38 +71,6 @@ describe("create agent preferences", () => {
     expect(storage.savedPreferences()).toEqual({ isolation: "worktree" });
   });
 
-  it("flushes the full create-agent selection into provider preferences", async () => {
-    const storage = new FakeCreateAgentPreferenceStorage();
-    const preferences = new CreateAgentPreferencesService(storage);
-
-    const saveSelection = preferences.update((current) =>
-      mergeCreateAgentSelectionPreferences({
-        preferences: current,
-        provider: "codex",
-        modelId: "gpt-5.5",
-        modeId: "full-access",
-        thinkingOptionId: "high",
-        options: { service_tier: "fast" },
-      }),
-    );
-
-    await storage.nextWrite();
-    storage.finishOldestWrite();
-    await saveSelection;
-
-    expect(storage.savedPreferences()).toEqual({
-      provider: "codex",
-      providerPreferences: {
-        codex: {
-          model: "gpt-5.5",
-          mode: "full-access",
-          thinkingByModel: { "gpt-5.5": "high" },
-          options: { service_tier: "fast" },
-        },
-      },
-    });
-  });
-
   it("does not erase a saved mode when a later partial update has no mode", () => {
     expect(
       mergeProviderPreferences({
@@ -137,48 +104,42 @@ describe("create agent preferences", () => {
     });
   });
 
-  it("erases a saved mode when a complete selection explicitly has no mode", () => {
+  it("starts from the host's composer defaults and drops remembered picks, keeping options", () => {
     expect(
-      mergeCreateAgentSelectionPreferences({
-        preferences: {
-          provider: "pi",
-          providerPreferences: { pi: { model: "anthropic/sonnet", mode: "full-access" } },
+      applyComposerDefaults(
+        {
+          provider: "claude",
+          isolation: "worktree",
+          providerPreferences: {
+            claude: { model: "claude-sonnet-5", mode: "bypassPermissions" },
+            codex: { model: "gpt-5.5", options: { service_tier: "fast" } },
+            omp: { model: "anthropic/claude-sonnet-5", thinkingByModel: { x: "low" } },
+          },
         },
-        provider: "pi",
-        modelId: "anthropic/sonnet",
-        modeId: null,
-      }),
+        {
+          provider: "omp",
+          model: "anthropic/claude-opus-5-5",
+          thinkingOptionId: "high",
+          modeId: "full",
+        },
+      ),
     ).toEqual({
-      provider: "pi",
-      providerPreferences: { pi: { model: "anthropic/sonnet" } },
+      provider: "omp",
+      isolation: "worktree",
+      providerPreferences: {
+        codex: { options: { service_tier: "fast" } },
+        omp: {
+          model: "anthropic/claude-opus-5-5",
+          mode: "full",
+          thinkingByModel: { "anthropic/claude-opus-5-5": "high" },
+        },
+      },
     });
   });
 
-  it("repairs the previous provider while applying a profile", () => {
-    expect(
-      applyAgentProfilePreferences({
-        preferences: {
-          provider: "pi",
-          providerPreferences: {
-            pi: { model: "anthropic/sonnet", mode: "full-access" },
-            mock: { model: "ten-second-stream", mode: "load-test" },
-          },
-        },
-        previousProvider: "pi",
-        previousProviderModeIds: [],
-        provider: "mock",
-        modelId: "one-minute-stream",
-        modeId: "approval-test",
-        thinkingOptionId: "",
-        options: {},
-      }),
-    ).toEqual({
-      provider: "mock",
-      providerPreferences: {
-        pi: { model: "anthropic/sonnet" },
-        mock: { model: "one-minute-stream", mode: "approval-test", options: {} },
-      },
-    });
+  it("keeps the stored selection on a host without composer defaults", () => {
+    const stored = { provider: "mock", providerPreferences: { mock: { model: "fast" } } };
+    expect(applyComposerDefaults(stored, undefined)).toBe(stored);
   });
 
   it("loads invalid stored preferences as empty preferences", () => {

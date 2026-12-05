@@ -1,13 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  DEFAULT_AGENT_MODE_ID,
-  isAgentModeId,
-  type AgentModeId,
-} from "@getpaseo/protocol/agent-modes";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { UserComposerAttachment } from "@/attachments/types";
 import type { TextReplacement } from "@/composer/types";
-import type { DraftAgentControlsProps, DraftAgentModeControl } from "@/composer/agent-controls";
+import type { DraftAgentControlsProps } from "@/composer/agent-controls";
 import type { DraftCommandTarget } from "@/agent-commands";
 import {
   useAgentFormState,
@@ -65,8 +60,6 @@ type DraftComposerState = UseAgentFormStateResult & {
   providerOptions: Record<string, unknown> | undefined;
   /** What plugins set on the agent this draft creates. */
   metadata: Record<string, JsonValue>;
-  /** Approach the created agent starts with; the composer's Approach picker sets it. */
-  agentMode: AgentModeId;
   agentControls: DraftAgentControlsProps;
   commandDraft: DraftCommandTarget;
 };
@@ -380,17 +373,6 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     [effectiveModelId, effectiveThinkingOptionId, draftOptions, providerSelection, workingDir],
   );
 
-  const [agentMode, setAgentMode] = useState<AgentModeId>(DEFAULT_AGENT_MODE_ID);
-  const agentModeControl = useMemo<DraftAgentModeControl>(
-    () => ({
-      value: agentMode,
-      onSelect: (id) => {
-        if (isAgentModeId(id)) setAgentMode(id);
-      },
-    }),
-    [agentMode],
-  );
-
   const composerState = useMemo<DraftComposerState | null>(() => {
     if (!composerOptions) {
       return null;
@@ -414,7 +396,6 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
       effectiveThinkingOptionId,
       providerOptions: draftOptions,
       metadata,
-      agentMode,
       agentControls: buildDraftAgentControls({
         formState: draftForm,
         effectiveModelId,
@@ -422,7 +403,6 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
         options: draftShownOptions,
         onSetOption: setDraftOption,
         onApplyAgentProfile: applyDraftAgentProfile,
-        agentMode: agentModeControl,
         context: composerOptions.context ?? "draft",
         metadata,
         onSetMetadata: setMetadata,
@@ -430,8 +410,6 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
       commandDraft,
     };
   }, [
-    agentMode,
-    agentModeControl,
     commandDraft,
     composerOptions,
     effectiveModeId,

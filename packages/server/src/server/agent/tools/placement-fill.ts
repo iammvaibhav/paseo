@@ -9,7 +9,7 @@ export interface PlacementFields {
   cwd?: string;
   isolation?: "local" | "worktree";
   provider?: string;
-  settings?: { agentMode?: string } & Record<string, unknown>;
+  settings?: Record<string, unknown>;
   initialPrompt: string;
 }
 
@@ -18,7 +18,6 @@ export interface PlacementPlan {
   cwd: string | null;
   isolation: "local" | "worktree" | null;
   provider: string | null;
-  agentMode: string | null;
   project: string | null;
   /** What the placement router picked, and the options it weighed. */
   suggestion: RoutingSuggestion | null;
@@ -68,7 +67,6 @@ function describePlan(
     cwd: filled.cwd ?? null,
     isolation: filled.isolation ?? null,
     provider: filled.provider ?? null,
-    agentMode: filled.settings?.agentMode ?? null,
     project: chosen?.projectTitle ?? null,
     suggestion,
     ...(note ? { note } : {}),
@@ -105,7 +103,6 @@ export async function fillPlacement<T extends PlacementFields>(
     ...args,
     ...(needsPlace && chosen ? placementFields(args, chosen, suggestion.isolation) : {}),
     provider: args.provider ?? model,
-    settings: { ...args.settings, agentMode: args.settings?.agentMode ?? suggestion.agentMode },
   };
   return { args: filled, plan: describePlan(filled, chosen, suggestion) };
 }

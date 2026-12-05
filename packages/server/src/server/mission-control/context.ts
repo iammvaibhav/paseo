@@ -15,7 +15,10 @@ import type {
   MissionControlPeerStatus,
 } from "@getpaseo/protocol/mission-control/types";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
-import type { ComposerPreferences } from "@getpaseo/protocol/composer-preferences";
+import type {
+  ComposerDefaults,
+  ComposerPreferences,
+} from "@getpaseo/protocol/composer-preferences";
 import { isSystemOwnedAgentLabels } from "@getpaseo/protocol/mission-control/system-owned";
 import type { Logger } from "pino";
 import YAML from "yaml";
@@ -54,8 +57,8 @@ export interface MissionControlContextPayload {
   bucketCounts?: Record<string, number>;
   /** This host's own missionControl.hostAlias declaration, if set. */
   hostAlias?: string;
-  /** This host's composer last-pick (daemon.composerPreferences), if set. */
-  composerPreferences?: ComposerPreferences;
+  /** This host's composer defaults (daemon.composerDefaults, Flotilla), if set. */
+  composerDefaults?: ComposerDefaults;
 }
 
 export interface LocalInventoryInput {
@@ -432,14 +435,14 @@ export async function buildLocalContextPayload(
   // this host's missionControl.hostAlias. Never a hardcoded machine list.
   const daemonConfig = input.daemonConfigStore.get();
   const hostAlias = daemonConfig.missionControl?.hostAlias?.trim() || undefined;
-  const composerPreferences = daemonConfig.composerPreferences;
+  const composerDefaults = daemonConfig.composerDefaults;
   return {
     inventory,
     models,
     recentAgents: roster.agents,
     ...(roster.bucketCounts ? { bucketCounts: roster.bucketCounts } : {}),
     ...(hostAlias ? { hostAlias } : {}),
-    ...(composerPreferences ? { composerPreferences } : {}),
+    ...(composerDefaults ? { composerDefaults } : {}),
   };
 }
 
@@ -455,6 +458,8 @@ export interface FleetHostContext {
   recentAgents: MissionControlContextAgentSummary[];
   /** Full-fleet bucket counts on this host; absent for old/unreachable peers. */
   bucketCounts?: Record<string, number>;
+  /** This host's composer defaults (daemon.composerDefaults); absent for old/unreachable peers. */
+  composerDefaults?: ComposerDefaults;
   /**
    * This host's daemon-config agent profiles (name + notes, the Commander's
    * model menu). Populated locally from daemonConfigStore — never fetched
@@ -595,6 +600,7 @@ async function buildPeerHostContext(
     models: payload?.models ?? {},
     recentAgents: payload?.recentAgents ?? [],
     ...(payload?.bucketCounts ? { bucketCounts: payload.bucketCounts } : {}),
+    ...(payload?.composerDefaults ? { composerDefaults: payload.composerDefaults } : {}),
   };
 }
 
@@ -657,25 +663,25 @@ export interface DefaultWorkerModelResolution {
 }
 
 /**
- * The Commander's spawn default for a host: the composer's remembered last
- * provider/model pick (daemon.composerPreferences, global-only like the app's
- * resolveEffectiveFormPreferences) in invocable form, falling back to the omp
- * `task` role model. When the task role's model is missing from the host's
- * snapshot (live case: role default referencing a model the host does not
- * have), fall back to the first
- * invocable model — a default the Commander can actually spawn with beats an
- * unavailable one. Structured so the world snapshot renderer and the
- * fleet_list_models catalog tool share ONE derivation (exported for
- * paseo-tools and tests).
+ * The Commander's spawn default for a host: the host's composer default
+ * (daemon.composerDefaults, set by Flotilla) in invocable form, falling back to
+ * the omp `task` role model. When the task role's model is missing from the
+ * host's snapshot (live case: role default referencing a model the host does
+ * not have), fall back to the first invocable model — a default the Commander
+ * can actually spawn with beats an unavailable one. Structured so the world
+ * snapshot renderer and the fleet_list_models catalog tool share ONE
+ * derivation (exported for paseo-tools and tests).
  */
 export function resolveDefaultWorkerModel(
   models: MissionControlModels,
-  composerPreferences?: ComposerPreferences | null,
-  scope?: { workspaceId?: string | null; projectKey?: string | null } | null,
+  composerDefaults?: ComposerDefaults | null,
 ): DefaultWorkerModelResolution {
-  const composerPick = resolveComposerDefaultModel(composerPreferences, scope);
-  if (composerPick) {
-    return { invocable: composerPick, note: "composer last pick" };
+  const composerModel = composerDefaults?.model?.trim();
+  if (composerDefaults && composerModel) {
+    return {
+      invocable: `${composerDefaults.provider}/${composerModel}`,
+      note: "host composer default",
+    };
   }
   const firstAvailable = firstInvocableModel(models);
   const taskRole = (models[OMP_MODEL_ROLES_KEY] ?? [])
@@ -698,11 +704,7 @@ export function resolveDefaultWorkerModel(
   return { invocable: null, note: `omp task role "${model}" is not available on this host` };
 }
 
-/**
- * The composer's remembered pick as an invocable `${provider}/${model}` string,
- * or null when there is none. Global-only: scoped copies are legacy dead
- * weight and never override the host's last pick.
- */
+/** The composer preference blob's workspace and project scopes for `scope`. */
 function composerScopeSelection(
   preferences: ComposerPreferences,
   scope: { workspaceId?: string | null; projectKey?: string | null } | null | undefined,
@@ -736,26 +738,6 @@ export function resolveRememberedBaseBranch(
   const projectIdScope = scope?.projectId ? preferences.byProject?.[scope.projectId] : undefined;
   const rawBranch = workspace?.baseBranch ?? project?.baseBranch ?? projectIdScope?.baseBranch;
   return typeof rawBranch === "string" && rawBranch.trim().length > 0 ? rawBranch.trim() : null;
-}
-
-function resolveComposerDefaultModel(
-  preferences: ComposerPreferences | null | undefined,
-  _scope: { workspaceId?: string | null; projectKey?: string | null } | null | undefined,
-): string | null {
-  if (!preferences) {
-    return null;
-  }
-  // Model selection is global-only: scoped copies are legacy dead weight and
-  // never override the host's last pick.
-  const provider = preferences.provider;
-  if (!provider) {
-    return null;
-  }
-  const model = preferences.providerPreferences?.[provider]?.model;
-  if (!model) {
-    return null;
-  }
-  return `${provider}/${model}`;
 }
 
 /** First invocable provider/model string in the snapshot, if any. */

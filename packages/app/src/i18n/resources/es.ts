@@ -251,13 +251,6 @@ export const es: TranslationResources = {
       title_mr: "Adjuntar problema o MR",
     },
   },
-  agentMode: {
-    label: "Enfoque",
-    tooltip: "Cómo funciona el agente",
-    messageChip: "Enfoque: {{mode}}",
-    searchPlaceholder: "Buscar enfoques...",
-    selectWithValue: "Seleccionar enfoque ({{value}})",
-  },
   agentControls: {
     provider: {
       fallback: "Proveedor",
@@ -3091,12 +3084,6 @@ export const es: TranslationResources = {
       projectRootHint: "Directorio principal para nuevos proyectos en este host.",
       scratchRoot: "Raíz de prueba",
       scratchRootHint: "Proyecto de prueba de este host para trabajo puntual.",
-      modelDefault: "Cualquier otro modo",
-      modelHint: "Modelo para agentes en este modo.",
-      modelNone: "No establecido",
-      workModel: "{{mode}} en hosts de trabajo",
-      workModelHint: "Anula el modelo en hosts de trabajo.",
-      modelSameAsPersonal: "Igual que el personal",
       nameModelUrl: "URL del modelo de nombre",
       nameModelUrlHint: "URL base compatible con OpenAI que nombra nuevos proyectos.",
       nameModelId: "Modelo de nombre",

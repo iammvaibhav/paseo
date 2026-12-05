@@ -38,7 +38,6 @@ const directAgentMessages: SendDirectPromptParams["agentMessages"] = {
       uploadedImages: direct.uploadedImages ?? [],
       messageId: direct.messageId,
       sessionMode: direct.sessionMode,
-      agentMode: direct.agentMode,
       replaceOrigin: direct.replaceOrigin,
       unarchive: direct.unarchive !== false,
     }),

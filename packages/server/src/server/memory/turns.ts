@@ -1,4 +1,4 @@
-import { splitAgentModeBlock } from "@getpaseo/protocol/agent-modes";
+import { stripLegacyAgentModeBlock } from "@getpaseo/protocol/legacy-agent-mode-block";
 import type { ExtractedChunk } from "../search/extract.js";
 import type { MemoryItem } from "./types.js";
 
@@ -34,7 +34,7 @@ export function buildTurnItems(
 
   const flush = () => {
     if (!prompt && replies.length === 0) return;
-    const ask = splitAgentModeBlock(prompt).body.trim();
+    const ask = stripLegacyAgentModeBlock(prompt).trim();
     const body = replies.join("\n").trim();
     const head = `User: ${ask}\nAgent: `;
     let pieces: string[];

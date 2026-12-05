@@ -2,13 +2,7 @@ import type { ComponentType } from "react";
 import {
   Bot,
   Brain,
-  Bug,
-  Eye,
-  Hammer,
-  ListChecks,
   ListTodo,
-  Network,
-  Search,
   Settings2,
   Shield,
   ShieldAlert,
@@ -19,7 +13,6 @@ import {
   ShieldQuestionMark,
   Zap,
 } from "lucide-react-native";
-import { DEFAULT_AGENT_MODE_ID, type AgentModeId } from "@getpaseo/protocol/agent-modes";
 import { isLucideIconName, pluginIconComponent } from "@/plugins/icons";
 import { getModeVisuals, type AgentProviderDefinition } from "@getpaseo/protocol/provider-manifest";
 
@@ -76,18 +69,4 @@ export function getAgentFeatureIcon(icon?: string): AgentControlIcon {
   if (!icon) return Settings2;
   if (FEATURE_ICONS[icon]) return FEATURE_ICONS[icon];
   return isLucideIconName(icon) ? pluginIconComponent(icon) : Settings2;
-}
-
-const APPROACH_ICONS: Record<AgentModeId, AgentControlIcon> = {
-  solo: Hammer,
-  orchestrator: Network,
-  plan: ListChecks,
-  research: Search,
-  review: Eye,
-  debug: Bug,
-};
-
-/** Icon for an approach (agent mode); an unknown id from a newer host gets the default's icon. */
-export function getApproachIcon(id: string): AgentControlIcon {
-  return APPROACH_ICONS[id as AgentModeId] ?? APPROACH_ICONS[DEFAULT_AGENT_MODE_ID];
 }

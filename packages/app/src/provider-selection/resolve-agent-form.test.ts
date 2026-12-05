@@ -4,7 +4,6 @@ import {
   resolveFormState,
   resolveEffectiveModel,
   resolveThinkingOptionId,
-  mergeSelectedComposerPreferences,
   buildProviderDefinitionMap,
   buildProviderDefinitionMapForStatuses,
   resolveDefaultModel,
@@ -287,97 +286,6 @@ describe("resolveThinkingOptionId", () => {
         requestedThinkingOptionId: "",
       }),
     ).toBe("low");
-  });
-});
-
-describe("mergeSelectedComposerPreferences", () => {
-  it("stores the selected model for the selected provider", () => {
-    expect(
-      mergeSelectedComposerPreferences({
-        preferences: {},
-        provider: "codex",
-        updates: { model: "gpt-5.4" },
-      }),
-    ).toEqual({
-      provider: "codex",
-      providerPreferences: { codex: { model: "gpt-5.4" } },
-    });
-  });
-
-  it("preserves existing provider preferences when the selected model changes", () => {
-    expect(
-      mergeSelectedComposerPreferences({
-        preferences: {
-          provider: "claude",
-          providerPreferences: {
-            codex: {
-              mode: "full-access",
-              thinkingByModel: { "gpt-5.4-mini": "medium" },
-              options: { fast_mode: true },
-            },
-            claude: { model: "claude-sonnet-4-6" },
-          },
-        },
-        provider: "codex",
-        updates: { model: "gpt-5.4" },
-      }),
-    ).toEqual({
-      provider: "codex",
-      providerPreferences: {
-        codex: {
-          model: "gpt-5.4",
-          mode: "full-access",
-          thinkingByModel: { "gpt-5.4-mini": "medium" },
-          options: { fast_mode: true },
-        },
-        claude: { model: "claude-sonnet-4-6" },
-      },
-    });
-  });
-
-  it("stores mode and thinking preferences without dropping the selected model", () => {
-    expect(
-      mergeSelectedComposerPreferences({
-        preferences: {
-          provider: "codex",
-          providerPreferences: {
-            codex: {
-              model: "gpt-5.4",
-              mode: "auto",
-              thinkingByModel: { "gpt-5.4-mini": "low" },
-            },
-          },
-        },
-        provider: "codex",
-        updates: {
-          mode: "full-access",
-          thinkingByModel: { "gpt-5.4": "xhigh" },
-        },
-      }),
-    ).toEqual({
-      provider: "codex",
-      providerPreferences: {
-        codex: {
-          model: "gpt-5.4",
-          mode: "full-access",
-          thinkingByModel: { "gpt-5.4-mini": "low", "gpt-5.4": "xhigh" },
-        },
-      },
-    });
-  });
-
-  it("writes globally and ignores scope for model preferences", () => {
-    expect(
-      mergeSelectedComposerPreferences({
-        preferences: {},
-        provider: "codex",
-        updates: { model: "gpt-5.4" },
-        scope: { workspaceId: "ws-1", projectKey: "proj-a" },
-      }),
-    ).toEqual({
-      provider: "codex",
-      providerPreferences: { codex: { model: "gpt-5.4" } },
-    });
   });
 });
 

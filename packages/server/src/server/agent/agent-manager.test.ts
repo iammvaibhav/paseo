@@ -1357,8 +1357,7 @@ test("steers a send that arrives while the previous turn is still starting", asy
     startHeld.resolve();
     await expect(second).resolves.toEqual({ disposition: "steered" });
 
-    // The run start prepends this fork's default agent-mode block; a steer does not.
-    const firstPrompt = expect.stringMatching(/^<paseo-mode name="solo">\n[\s\S]+\n\nFIRST$/);
+    const firstPrompt = "FIRST";
     expect(session.startPrompts).toEqual([firstPrompt]);
     expect(session.interruptCount).toBe(0);
     expect(
@@ -1421,8 +1420,7 @@ test("starts its own turn when the previous turn fails to start under a steer se
   const startHeld = deferred<void>();
   class FailingFirstStartSession extends SteeringTestSession {
     override async startTurn(prompt: AgentPromptInput): Promise<{ turnId: string }> {
-      // The run start prepends this fork's default agent-mode block to the first prompt.
-      if (typeof prompt === "string" && prompt.endsWith("\n\nFIRST")) {
+      if (prompt === "FIRST") {
         this.startPrompts.push(prompt);
         await startHeld.promise;
         throw new Error("first start failed");
@@ -1467,12 +1465,7 @@ test("starts its own turn when the previous turn fails to start under a steer se
 
     startHeld.resolve();
     await expect(second).resolves.toMatchObject({ disposition: "turn_started" });
-    await vi.waitFor(() =>
-      expect(session.startPrompts).toEqual([
-        expect.stringMatching(/\n\nFIRST$/),
-        expect.stringMatching(/(^|\n\n)SECOND$/),
-      ]),
-    );
+    await vi.waitFor(() => expect(session.startPrompts).toEqual(["FIRST", "SECOND"]));
     expect(session.interruptCount).toBe(0);
   } finally {
     startHeld.resolve();
@@ -2028,10 +2021,7 @@ test("an interrupting send replaces a turn whose start never finishes", async ()
     });
     await manager.waitForAgentRunStart(agent.id);
     // Neither prompt was accepted before the replacement, so both carry the Approach block.
-    expect(session.startPrompts).toEqual([
-      expect.stringMatching(/^<paseo-mode name="solo">\n[\s\S]+\n\nstalled start$/),
-      expect.stringMatching(/^<paseo-mode name="solo">\n[\s\S]+\n\nrecovery$/),
-    ]);
+    expect(session.startPrompts).toEqual(["stalled start", "recovery"]);
   } finally {
     await manager.closeAgent(agent.id);
     rmSync(workdir, { recursive: true, force: true });
@@ -2070,8 +2060,7 @@ test("steers a tracked autonomous turn without creating a replacement run", asyn
     expect(await manager.getTimeline(agent.id)).toContainEqual(
       expect.objectContaining({
         type: "user_message",
-        // The agent's first user message carries its mode block, steer or not.
-        text: expect.stringMatching(/^<paseo-mode name="solo">\n[\s\S]+\n\nautonomous follow-up$/),
+        text: "autonomous follow-up",
         clientMessageId: "autonomous-follow-up-client",
       }),
     );
@@ -2118,9 +2107,7 @@ test("steers a run Pi started by itself instead of aborting it", async () => {
     // The agent's first prompt carries this fork's Approach block.
     expect(fakeSession.steerCalls).toEqual([
       {
-        message: expect.stringMatching(
-          /^<paseo-mode name="solo">\n[\s\S]+\n\nmessage from another agent$/,
-        ),
+        message: "message from another agent",
         imageCount: 0,
       },
     ]);
@@ -2164,7 +2151,7 @@ test.each([
         expect(fakeSession.prompts).toEqual([
           {
             // The agent's first prompt carries this fork's Approach block.
-            message: expect.stringMatching(/^<paseo-mode name="solo">\n[\s\S]+\n\nlong task$/),
+            message: "long task",
             imageCount: 0,
           },
         ]),
@@ -2182,7 +2169,7 @@ test.each([
       await vi.waitFor(() =>
         expect(fakeSession.prompts).toEqual([
           {
-            message: expect.stringMatching(/^<paseo-mode name="solo">\n[\s\S]+\n\nlong task$/),
+            message: "long task",
             imageCount: 0,
           },
           { message: "/keepwarm on", imageCount: 0 },
@@ -6593,9 +6580,8 @@ test("a prompt after provider replacement reopens the stale session", async () =
     expect(replacement.resumeOverrides).toHaveLength(1);
     const timeline = await manager.getTimeline(created.id);
     expect(timeline.filter((item) => item.type === "user_message")).toMatchObject([
-      // The row keeps the default mode block; the app renders it as a mode chip.
       {
-        text: expect.stringMatching(/\n\ncontinue after reload$/),
+        text: "continue after reload",
         clientMessageId: "stale-session-retry",
       },
     ]);
@@ -12510,7 +12496,7 @@ test("streamAgent clears pending run when startTurn fails before a turn id exist
   expect(await manager.getTimeline(agent.id)).toEqual([
     {
       type: "user_message",
-      text: expect.stringMatching(/^<paseo-mode name="solo">[\s\S]+\n\nfail before turn id$/),
+      text: "fail before turn id",
       clientMessageId: "rejected-prompt",
       messageId: "rejected-prompt",
     },
@@ -12575,7 +12561,7 @@ test("canceling a pending Codex start settles as canceled without accepting its 
     expect(await manager.getTimeline(agent.id)).toEqual([
       {
         type: "user_message",
-        text: expect.stringMatching(/^<paseo-mode name="solo">\n[\s\S]+\n\nCanceled prompt$/),
+        text: "Canceled prompt",
         clientMessageId: "canceled-prompt",
         messageId: "canceled-prompt",
       },
@@ -12725,7 +12711,7 @@ test("a stalled Codex start canceled by its replacement rejects its sender's sta
         params: expect.objectContaining({
           input: [
             expect.objectContaining({
-              text: expect.stringMatching(/^<paseo-mode name="solo">\n[\s\S]+\n\nSecond prompt$/),
+              text: "Second prompt",
             }),
           ],
         }),
@@ -12782,7 +12768,7 @@ test("a sender's start wait follows its prompt across a stale-session retry", as
       (await manager.getTimeline(agent.id)).filter((item) => item.type === "user_message"),
     ).toEqual([
       expect.objectContaining({
-        text: expect.stringMatching(/^<paseo-mode name="solo">\n[\s\S]+\n\nRetry this prompt$/),
+        text: "Retry this prompt",
         clientMessageId: "stale-start-wait",
       }),
     ]);
@@ -12840,7 +12826,7 @@ test("a sender's start wait follows its prompt when the session is stale before 
       (await manager.getTimeline(agent.id)).filter((item) => item.type === "user_message"),
     ).toEqual([
       expect.objectContaining({
-        text: expect.stringMatching(/^<paseo-mode name="solo">\n[\s\S]+\n\nRetry this prompt$/),
+        text: "Retry this prompt",
         clientMessageId: "immediate-stale-start",
       }),
     ]);
@@ -16359,8 +16345,7 @@ test("a prompt with images or attachments is one user row carrying them, and the
     );
     expect(rows).toEqual([
       expect.objectContaining({
-        // The agent's first user message also carries its mode block.
-        text: expect.stringMatching(/\n\nReview the attached doc$/),
+        text: "Review the attached doc",
         images: [image],
         attachments: [doc],
       }),
@@ -16555,8 +16540,6 @@ test("canonical submitted prompt keeps wire identity while rewind resolves provi
     const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
       workspaceId: undefined,
     });
-    // The provider already has the mode, so the submitted text stays exact.
-    await manager.markAgentModeApplied(snapshot.id);
 
     const run = manager.runAgent(snapshot.id, "hello from composer", {
       clientMessageId: "msg-client-1",
@@ -17647,94 +17630,6 @@ test("concurrent native restores run once before resuming the same agent", async
   }
 });
 
-test("agent mode block rides one user message per mode change, never machinery", async () => {
-  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-agent-mode-"));
-  const manager = new AgentManager({ clients: { codex: new TestAgentClient() }, logger });
-  let agentId: string | null = null;
-  try {
-    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
-      workspaceId: undefined,
-    });
-    agentId = agent.id;
-    expect(manager.getAgent(agentId)?.agentMode).toBe("solo");
-
-    const machinery = manager.withAgentModePrefix(agentId, "<paseo-system>\nping\n</paseo-system>");
-    expect(machinery.carriesMode).toBe(false);
-    expect(manager.withAgentModePrefix(agentId, "/goal pause").carriesMode).toBe(false);
-
-    const first = manager.withAgentModePrefix(agentId, "fix the bug");
-    expect(first.carriesMode).toBe(true);
-    expect(first.prompt).toMatch(
-      /^<paseo-mode name="solo">\n[\s\S]+\n<\/paseo-mode>\n\nfix the bug$/,
-    );
-    await manager.markAgentModeApplied(agentId);
-    expect(manager.withAgentModePrefix(agentId, "and the test").carriesMode).toBe(false);
-
-    await manager.selectAgentMode(agentId, "orchestrator");
-    const switched = manager.withAgentModePrefix(agentId, [{ type: "text", text: "next" }]);
-    expect(switched.carriesMode).toBe(true);
-    expect(JSON.stringify(switched.prompt)).toContain('<paseo-mode name=\\"orchestrator\\">');
-    await manager.markAgentModeApplied(agentId);
-    expect(manager.withAgentModePrefix(agentId, "more").carriesMode).toBe(false);
-  } finally {
-    if (agentId) await manager.closeAgent(agentId).catch(() => undefined);
-    rmSync(workdir, { recursive: true, force: true });
-  }
-});
-
-test("a selected agent mode rides the prompt that starts or steers a turn on every dispatch path", async () => {
-  const session = new SteeringTestSession({ provider: "codex", cwd: process.cwd() });
-  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-agent-mode-dispatch-"));
-  const client = new (class extends TestAgentClient {
-    override async createSession() {
-      return session;
-    }
-  })();
-  const manager = new AgentManager({ clients: { codex: client }, logger });
-  let agentId: string | null = null;
-  try {
-    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
-      workspaceId: undefined,
-    });
-    agentId = agent.id;
-    await manager.selectAgentMode(agentId, "research");
-
-    // Queue-style dispatch (no replace, no steer) used to skip the block.
-    await startAgentRun(manager, agentId, "first", logger, { replaceRunning: false });
-    await manager.waitForAgentRunStart(agentId);
-    expect(session.startPrompts[0]).toMatch(/^<paseo-mode name="research">\n[\s\S]+\n\nfirst$/);
-    expect(manager.getAgent(agentId)?.appliedAgentMode).toBe("research");
-
-    // A mode chosen with a steer applies to the turn the steer joins.
-    await manager.selectAgentMode(agentId, "debug");
-    const steer = await startAgentRun(manager, agentId, "look at the trace", logger, {
-      replaceRunning: true,
-      activeTurnBehavior: "steer",
-      runOptions: { clientMessageId: "steer-client" },
-    });
-    expect(steer.disposition).toBe("steered");
-    expect(session.startCount).toBe(1);
-    expect(
-      (await manager.getTimeline(agentId)).some(
-        (item) =>
-          item.type === "user_message" &&
-          /^<paseo-mode name="debug">\n[\s\S]+\n\nlook at the trace$/.test(item.text),
-      ),
-    ).toBe(true);
-    expect(manager.getAgent(agentId)?.appliedAgentMode).toBe("debug");
-
-    // The provider already has the mode: the next run carries no block.
-    session.pushEvent({ type: "turn_completed", provider: "codex", turnId: "active-turn-1" });
-    await manager.waitForRunSettled(agentId);
-    await startAgentRun(manager, agentId, "second", logger);
-    await manager.waitForAgentRunStart(agentId);
-    expect(session.startPrompts[1]).toBe("second");
-  } finally {
-    if (agentId) await manager.closeAgent(agentId).catch(() => undefined);
-    rmSync(workdir, { recursive: true, force: true });
-  }
-});
-
 test("commits startup notices once on create and after restored history", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-startup-notice-"));
   const notice: AgentTimelineItem = { type: "notification", level: "info", message: "Runtime v2" };
@@ -18556,8 +18451,7 @@ test("a prompt racing idle cleanup waits for close and resumes exactly once", as
   const result = await run;
   expect(result.sessionId).toBe(agent.persistence?.sessionId);
   expect(h.closes).toBe(1);
-  // The first prompt also carries the default agent mode block.
-  expect(h.prompts).toEqual([expect.stringMatching(/\n\narrived while closing$/)]);
+  expect(h.prompts).toEqual(["arrived while closing"]);
 });
 
 test("an out-of-band command racing idle cleanup waits for the resumed runtime", async () => {
@@ -19867,10 +19761,7 @@ test("an idle-only prompt waits for idle and checks admission before handoff", a
       logger,
     });
     await expect(dispatchStarted(withdrawn)).rejects.toThrow("canceled before its turn started");
-    // The run start prepends this fork's default agent-mode block.
-    expect(session.startPrompts).toEqual([
-      expect.stringMatching(/^<paseo-mode name="solo">\n[\s\S]+\n\nother turn$/),
-    ]);
+    expect(session.startPrompts).toEqual(["other turn"]);
     expect(manager.hasInFlightRun(agent.id)).toBe(false);
 
     await sendPreparedPromptToAgent({

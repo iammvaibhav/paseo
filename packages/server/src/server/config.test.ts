@@ -40,6 +40,15 @@ describe("server config", () => {
     expect(blockingMs).toBeLessThan(50);
   });
 
+  test("reload resolves the host's composer defaults from config.json", () => {
+    const composerDefaults = { provider: "omp", model: "anthropic/claude-opus-5-5" };
+    const reloaded = resolveReloadableConfig(
+      { version: 1, daemon: { composerDefaults } },
+      { env: {} },
+    );
+    expect(reloaded.composerDefaults).toEqual(composerDefaults);
+  });
+
   test.each([undefined, false, true])(
     "restart recovery requires explicit opt-in (%s)",
     async (enabled) => {

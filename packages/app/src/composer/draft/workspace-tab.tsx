@@ -336,8 +336,7 @@ export function WorkspaceDraftComposer({
           isConnected,
         });
       },
-      onBeforeSubmit: async () => {
-        await composerState.persistFormPreferences();
+      onBeforeSubmit: () => {
         if (isWeb) {
           (document.activeElement as HTMLElement | null)?.blur?.();
         }
@@ -486,12 +485,10 @@ export function WorkspaceDraftComposer({
   const composerAgentControls = useMemo(
     () => ({
       ...composerState.agentControls,
-      // A fork keeps its source agent's approach; the chat's picker changes it after.
-      ...(forkSource ? { agentMode: undefined } : {}),
       onDropdownClose: handleDropdownCloseFocus,
       disabled: isSubmitting,
     }),
-    [composerState.agentControls, forkSource, handleDropdownCloseFocus, isSubmitting],
+    [composerState.agentControls, handleDropdownCloseFocus, isSubmitting],
   );
   return (
     <View style={animatedStaticStyles.inputAreaWrapper} onLayout={onInputAreaLayout}>

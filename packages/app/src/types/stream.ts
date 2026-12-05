@@ -11,7 +11,7 @@ import type {
 } from "@getpaseo/protocol/agent-types";
 import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
 import type { AgentAttachment, AgentStreamEventPayload } from "@getpaseo/protocol/messages";
-import { splitAgentModeBlock, type AgentModeId } from "@getpaseo/protocol/agent-modes";
+import { stripLegacyAgentModeBlock } from "@getpaseo/protocol/legacy-agent-mode-block";
 import type { AttachmentMetadata } from "@/attachments/types";
 import type { OverviewSummary } from "@/tool-calls/detail-level/overview/model";
 import { stampCompletedTurnMetrics } from "@/timeline/turn-metrics";
@@ -208,9 +208,6 @@ export interface UserMessageItem {
   classification?: UserMessageClassification;
   voiceMirrorKind?: VoiceMirrorKind;
   text: string;
-  // Agent mode whose `<paseo-mode>` block rode this message (stripped from
-  // `text`); the message renders a mode chip instead of the raw block.
-  agentMode?: AgentModeId;
   timestamp: Date;
   images?: UserMessageImage[];
   attachments?: AgentAttachment[];
@@ -225,7 +222,6 @@ export interface UserMessageInput {
   classification?: UserMessageClassification;
   voiceMirrorKind?: VoiceMirrorKind;
   text: string;
-  agentMode?: AgentModeId;
   timestamp: Date;
   images?: UserMessageImage[];
   attachments?: AgentAttachment[];
@@ -236,7 +232,6 @@ export function createUserMessage(input: UserMessageInput): UserMessageItem {
   if (!id) {
     throw new Error("User message identity is required");
   }
-  const { modeId, body } = splitAgentModeBlock(input.text);
   return {
     kind: "user_message",
     id,
@@ -246,8 +241,7 @@ export function createUserMessage(input: UserMessageInput): UserMessageItem {
     ...(input.timelineCursor ? { timelineCursor: input.timelineCursor } : {}),
     ...(input.classification ? { classification: input.classification } : {}),
     ...(input.voiceMirrorKind ? { voiceMirrorKind: input.voiceMirrorKind } : {}),
-    text: body,
-    ...((modeId ?? input.agentMode) ? { agentMode: modeId ?? input.agentMode } : {}),
+    text: stripLegacyAgentModeBlock(input.text),
     timestamp: input.timestamp,
     ...(input.images && input.images.length > 0 ? { images: input.images } : {}),
     ...(input.attachments && input.attachments.length > 0
@@ -395,7 +389,6 @@ function produceUserMessage(
     ...presentation,
     images: presentation.images ?? fallback.images,
     clientMessageId: incoming.clientMessageId ?? existing.clientMessageId,
-    agentMode: incoming.agentMode ?? existing.agentMode,
     messageId: incoming.messageId ?? existing.messageId,
     ...advanceTimelinePosition(existing.timelineCursor, incoming.timelineCursor),
     attachments: presentation.attachments ?? fallback.attachments,
@@ -417,7 +410,6 @@ function isSameUserMessage(a: UserMessageItem, b: UserMessageItem): boolean {
     a.timelineCursor === b.timelineCursor &&
     a.classification === b.classification &&
     a.text === b.text &&
-    a.agentMode === b.agentMode &&
     a.timestamp === b.timestamp &&
     a.images === b.images &&
     a.attachments === b.attachments

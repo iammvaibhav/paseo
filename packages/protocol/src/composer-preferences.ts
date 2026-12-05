@@ -66,3 +66,18 @@ export const ComposerPreferencesSchema = z
   .passthrough();
 
 export type ComposerPreferences = z.infer<typeof ComposerPreferencesSchema>;
+
+// The host's starting selection for every new composer (New workspace and new
+// agent drafts), `daemon.composerDefaults` in config.json. Flotilla owns the
+// key and `paseo daemon reload` applies a change live. Picks made in a
+// composer are never written back: every new composer starts from here.
+export const ComposerDefaultsSchema = z
+  .object({
+    provider: z.string(),
+    model: z.string().optional(),
+    thinkingOptionId: z.string().optional(),
+    modeId: z.string().optional(),
+  })
+  .passthrough();
+
+export type ComposerDefaults = z.infer<typeof ComposerDefaultsSchema>;

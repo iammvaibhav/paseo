@@ -34,6 +34,7 @@ function host(serverId: string, alias: string, projects: MissionControlInventory
     inventory: { projects },
     models: {},
     recentAgents: [],
+    composerDefaults: { provider: "omp", model: `${alias.toLowerCase()}-default` },
   };
   return entry;
 }
@@ -66,8 +67,6 @@ const ROUTING: RoutingConfig = {
   projectRootByHost: { [PERSONAL]: "/p", [WORK]: "/w" },
   scratchRootByHost: { [PERSONAL]: "/p/experiments" },
   workHosts: [WORK],
-  modelByMode: { default: "omp:personal-default", research: "omp:personal-research" },
-  workModelByMode: { default: "omp:work-default" },
 };
 
 interface JudgeCall {
@@ -91,7 +90,6 @@ function createService(pick: {
   placement: (criteria: Record<string, string>) => string;
   host?: string;
   model?: string;
-  mode?: string;
   fleet?: FleetContextData;
 }) {
   const calls: JudgeCall[] = [];
@@ -108,7 +106,6 @@ function createService(pick: {
       placement: () => pick.placement(criteria.placement!),
       host: () => pick.host ?? "not_specified",
       model: () => pick.model ?? "not_specified",
-      mode: () => pick.mode ?? "solo",
     };
     for (const id of Object.keys(criteria)) {
       const choice = choices[id]!();
@@ -179,7 +176,7 @@ describe("RoutingService.suggest", () => {
     expect(result.placement.projectId).not.toBe("prj_app");
   });
 
-  test("uses a model the prompt names, else the mode mapping", async () => {
+  test("uses a model the prompt names, else the target host's composer default", async () => {
     const fleet: FleetContextData = {
       ...FLEET,
       hosts: FLEET.hosts.map((entry) => ({
@@ -245,28 +242,27 @@ describe("RoutingService.suggest", () => {
     });
   });
 
-  test("picks the model from the work mapping on work hosts and per mode elsewhere", async () => {
-    const work = await createService({
-      placement: labelFor("stack"),
-      mode: "research",
-    }).service.suggest("why do alerts lag");
+  test("takes the default model from the target host's composer defaults", async () => {
+    const work = await createService({ placement: labelFor("stack") }).service.suggest(
+      "why do alerts lag",
+    );
     expect(work.profile).toBe("work");
-    expect(work.agentMode).toBe("research");
     expect(work.model).toBe("omp:work-default");
 
-    const personal = await createService({
-      placement: labelFor("app"),
-      mode: "research",
-    }).service.suggest("how does the app boot");
+    const personal = await createService({ placement: labelFor("app") }).service.suggest(
+      "how does the app boot",
+    );
     expect(personal.profile).toBe("personal");
-    expect(personal.model).toBe("omp:personal-research");
+    expect(personal.model).toBe("omp:personal-default");
 
-    const fallback = await createService({
-      placement: labelFor("app"),
-      mode: "not-a-mode",
-    }).service.suggest("do it");
-    expect(fallback.agentMode).toBe("solo");
-    expect(fallback.model).toBe("omp:personal-default");
+    const fleet: FleetContextData = {
+      ...FLEET,
+      hosts: FLEET.hosts.map(({ composerDefaults: _unused, ...entry }) => entry),
+    };
+    const none = await createService({ placement: labelFor("app"), fleet }).service.suggest(
+      "do it",
+    );
+    expect(none.model).toBeNull();
   });
 });
 

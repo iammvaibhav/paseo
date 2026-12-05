@@ -35,7 +35,6 @@ import {
 import { toStoredAgentRecord } from "./agent-projections.js";
 import { AgentManager } from "./agent-manager.js";
 import { buildProviderRegistry } from "./provider-registry.js";
-import { splitAgentModeBlock } from "@getpaseo/protocol/agent-modes";
 import { ProviderOverrideSchema } from "@getpaseo/protocol/provider-config";
 import { PluginAgentClientRegistry } from "./plugin-provider.js";
 import { ToolPolicyUnsupportedError } from "./provider-options.js";
@@ -391,12 +390,9 @@ function createRewindProviderHarness(
       }
       if (input.type === "session.prompt") {
         if (input.prompt.input.type !== "message") throw new Error("Expected a message");
-        // The fork's agent-mode block rides the first prompt; the fake answers what follows it.
-        const text = splitAgentModeBlock(
-          input.prompt.input.content
-            .flatMap((part) => (part.type === "text" ? [part.text] : []))
-            .join(""),
-        ).body;
+        const text = input.prompt.input.content
+          .flatMap((part) => (part.type === "text" ? [part.text] : []))
+          .join("");
         nativeMessages.push(text);
         const turnId = `turn-${text}`;
         emit({
@@ -474,9 +470,7 @@ async function withRewindAgent(
   );
   const messages = async () =>
     (await manager.getTimeline(agent.id)).flatMap((item) =>
-      item.type === "user_message" || item.type === "assistant_message"
-        ? [splitAgentModeBlock(item.text).body]
-        : [],
+      item.type === "user_message" || item.type === "assistant_message" ? [item.text] : [],
     );
   try {
     await manager.runAgent(agent.id, "A", { clientMessageId: "client-A" });
@@ -4117,7 +4111,7 @@ describe("plugin ACP hung-cancel retirement through AgentManager (#3256)", () =>
         `    return;`,
         `  }`,
         `  if (msg.method === "session/prompt") {`,
-        `    const text = (msg.params?.prompt?.[0]?.text ?? "").replace(/^<paseo-mode name="[a-z-]+">\\n[\\s\\S]*?\\n<\\/paseo-mode>\\n\\n?/, "");`,
+        `    const text = msg.params?.prompt?.[0]?.text ?? "";`,
         `    if (text.startsWith("hang")) return;`,
         `    write({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "reply:" + text } } } });`,
         `    write({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });`,
@@ -4408,8 +4402,7 @@ test("plugin provider receives only { type, data, mimeType } for uploaded images
     );
     expect(firstUser).toMatchObject({
       type: "user_message",
-      // The agent's first user message also carries its mode block.
-      text: expect.stringMatching(/\n\nInspect this screenshot$/),
+      text: "Inspect this screenshot",
       images: [
         {
           id: "upload_img_1",

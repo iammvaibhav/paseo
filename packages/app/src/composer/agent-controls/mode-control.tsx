@@ -20,11 +20,6 @@ import { AgentControlTrigger } from "@/composer/agent-controls/control";
 import { useSessionStore } from "@/stores/session-store";
 import { useHostFeature } from "@/runtime/host-features";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
-import {
-  mergeProviderPreferencesWithScope,
-  useFormPreferences,
-  type FormPreferenceScope,
-} from "@/hooks/use-form-preferences";
 import { resolveProviderDefinition } from "@/utils/provider-definitions";
 import { useToast } from "@/contexts/toast-context";
 import { toErrorMessage } from "@/utils/error-messages";
@@ -305,18 +300,8 @@ export function useLiveAgentModeControl(
     return modes;
   }, [rawAvailableModes, supportsAiReviewer]);
   const client = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
-  const { updatePreferences } = useFormPreferences(serverId);
   const toast = useToast();
   const { entries: snapshotEntries } = useProvidersSnapshot(serverId, { cwd: slice?.cwd });
-
-  const preferenceScope = useMemo<FormPreferenceScope | null>(() => {
-    const workspaceId = slice?.workspaceId?.trim() || null;
-    const projectKey = slice?.projectKey?.trim() || null;
-    if (!workspaceId && !projectKey) {
-      return null;
-    }
-    return { workspaceId, projectKey };
-  }, [slice?.projectKey, slice?.workspaceId]);
 
   const providerDefinitions = useMemo<AgentProviderDefinition[]>(() => {
     if (!slice?.provider) return [];
@@ -327,16 +312,6 @@ export function useLiveAgentModeControl(
   const handleSelectMode = useCallback(
     (modeId: string) => {
       if (!client || !slice?.provider) return;
-      void updatePreferences((current) =>
-        mergeProviderPreferencesWithScope({
-          preferences: current,
-          provider: slice.provider,
-          updates: { mode: modeId || undefined },
-          scope: preferenceScope,
-        }),
-      ).catch((error) => {
-        console.warn("[AgentModeControl] persist mode preference failed", error);
-      });
       void client
         .setAgentMode(agentId, modeId, { expectedProvider: slice.provider })
         .then((notice) => showProviderNoticeToast(toast, notice))
@@ -345,7 +320,7 @@ export function useLiveAgentModeControl(
           toast.error(toErrorMessage(error));
         });
     },
-    [agentId, client, preferenceScope, slice?.provider, toast, updatePreferences],
+    [agentId, client, slice?.provider, toast],
   );
 
   return useMemo(() => {

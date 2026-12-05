@@ -328,8 +328,6 @@ export interface PaseoAgentCreateOptions {
   background?: CreateAgentRequestMessage["background"];
   requestId?: string;
   labels?: Record<string, string>;
-  // Agent mode id (see @getpaseo/protocol/agent-modes). Absent = Do it yourself.
-  agentMode?: string;
   /** Data plugins store on the agent: JSON values under keys such as `"linear.issue"`. */
   metadata?: CreateAgentRequestMessage["metadata"];
 }

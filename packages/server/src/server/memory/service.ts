@@ -4,7 +4,7 @@ import type { ExtractedChunk } from "../search/extract.js";
 import { MemoryOutbox, type OutboxTransport } from "./outbox.js";
 import { buildTurnItems, type TurnSource } from "./turns.js";
 import type { MemoryItem, MemoryNoteInput, MemorySearchInput } from "./types.js";
-import { splitAgentModeBlock } from "@getpaseo/protocol/agent-modes";
+import { stripLegacyAgentModeBlock } from "@getpaseo/protocol/legacy-agent-mode-block";
 
 const REQUEST_TIMEOUT_MS = 15_000;
 
@@ -124,7 +124,7 @@ export class MemoryService {
   pushRunRecord(record: MissionControlRunRecord): void {
     if (!this.outbox || !this.deps.getMemoryUrl()) return;
     const parts = [
-      splitAgentModeBlock(record.brief ?? "").body.trim(),
+      stripLegacyAgentModeBlock(record.brief ?? "").trim(),
       ...record.reports.map(
         (r) => `${r.reportKind ?? r.kind}: ${r.headline}${r.detail ? ` ${r.detail}` : ""}`,
       ),

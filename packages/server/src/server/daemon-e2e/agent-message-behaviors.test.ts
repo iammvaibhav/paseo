@@ -1,7 +1,6 @@
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import { createPaseoApi } from "@getpaseo/client";
-import { splitAgentModeBlock } from "@getpaseo/protocol/agent-modes";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { expect, test } from "vitest";
 
@@ -187,10 +186,7 @@ test("a non-agent queued prompt waits behind a running turn without interrupting
     expect(receipt.guidance).toContain("Queued, not delivered yet.");
     expect(runtime.active).toBe(true);
     expect(aborts).toBe(0);
-    // The fork's <paseo-mode> block rides an agent's first prompt.
-    expect(runtime.prompts.map((prompt) => splitAgentModeBlock(prompt).body)).toEqual([
-      "Long work",
-    ]);
+    expect(runtime.prompts).toEqual(["Long work"]);
 
     runtime.finishExecution();
     await expect.poll(() => runtime.prompts.length, { timeout: 10_000 }).toBe(2);
@@ -215,10 +211,7 @@ test("paseo.agents.ref().send with activeTurnBehavior queue works while running 
       activeTurnBehavior: "queue",
     });
     expect(runtime.active).toBe(true);
-    // The fork's <paseo-mode> block rides an agent's first prompt.
-    expect(runtime.prompts.map((prompt) => splitAgentModeBlock(prompt).body)).toEqual([
-      "Long work",
-    ]);
+    expect(runtime.prompts).toEqual(["Long work"]);
 
     runtime.finishExecution();
     await expect.poll(() => runtime.prompts.length, { timeout: 10_000 }).toBe(2);

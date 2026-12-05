@@ -83,7 +83,7 @@ export {
   type NotificationPreferencesInput,
 } from "./notification-preferences.js";
 import { z } from "zod";
-import { ComposerPreferencesSchema } from "./composer-preferences.js";
+import { ComposerDefaultsSchema, ComposerPreferencesSchema } from "./composer-preferences.js";
 import { defineSyncCollectionSchemas } from "./sync/schemas.js";
 import { TerminalActivitySchema } from "./terminal-activity.js";
 import { CLIENT_CAPS } from "./client-capabilities.js";
@@ -582,6 +582,8 @@ export const MutableDaemonConfigSchema = z
     agentProfiles: z.array(AgentProfileSchema).optional(),
     visibleModels: z.array(z.string()).optional(),
     composerPreferences: ComposerPreferencesSchema.optional(),
+    // Flotilla-owned (config.json), read-only for clients: not in the patch schema.
+    composerDefaults: ComposerDefaultsSchema.optional(),
     skills: z.object({ selection: AgentSkillSelectionSchema.optional() }).optional(),
     pluginsEnabled: z.boolean().optional(),
     plugins: z.record(PluginIdSchema, PluginSourceSchema).optional(),
@@ -1354,9 +1356,8 @@ export const AgentSnapshotPayloadSchema = z.object({
   name: z.string().optional(),
   shortDescription: z.string().optional(),
   labels: z.record(z.string(), z.string()).default({}),
-  // Agent mode id (see agent-modes.ts). Plain string so an older client
-  // parses a mode added after it shipped. Absent = Do it yourself.
-  // COMPAT(agentModes): added 2026-10-08, remove optional after 2027-04-08.
+  // COMPAT(agentModes): the removed Approach feature. New daemons omit it and
+  // ignore it on input; kept so old peers and clients parse. Remove after 2027-06-05.
   agentMode: z.string().optional(),
   metadata: EntityMetadataSchema.optional(),
   requiresAttention: z.boolean().optional(),
@@ -2502,8 +2503,8 @@ export const CreateAgentRequestMessageSchema = z.object({
   // Omitted on agent-scoped creation, the caller agent's own value applies.
   background: z.boolean().optional(),
   labels: z.record(z.string(), z.string()).default({}),
-  // Agent mode id (see agent-modes.ts). Absent = Do it yourself.
-  // COMPAT(agentModes): added 2026-10-08, remove optional after 2027-04-08.
+  // COMPAT(agentModes): the removed Approach feature; ignored by new daemons.
+  // Remove after 2027-06-05.
   agentMode: z.string().optional(),
   metadata: EntityMetadataSchema.optional(),
   requestId: z.string(),
@@ -5300,8 +5301,8 @@ export const ServerInfoStatusPayloadSchema = z
         // project-anchored base workspaces (ADR 0001), gating app UI that
         // opens a base workspace from the project row.
         baseWorkspace: z.boolean().optional(),
-        // COMPAT(agentModes): added 2026-10-08, remove gate after 2027-04-08.
-        // agentMode on create + agent.agent_mode.set.* + <paseo-mode> injection.
+        // COMPAT(agentModes): new daemons no longer advertise it, so old clients
+        // hide the removed Approach picker. Remove after 2027-06-05.
         agentModes: z.boolean().optional(),
         // COMPAT(routingSuggest): added 2026-10-08, remove gate after 2027-04-08.
         // routing.suggest.* (jev placement) + routing.project.create.*.

@@ -19,7 +19,10 @@ import {
 import { AgentProfileSchema, AgentSkillSelectionSchema } from "@getpaseo/protocol/agent-profile";
 import { DirectoryPluginSourceSchema, PluginIdSchema } from "@getpaseo/protocol/plugin-config";
 import { TerminalProfileSchema } from "@getpaseo/protocol/terminal-profile";
-import { ComposerPreferencesSchema } from "@getpaseo/protocol/composer-preferences";
+import {
+  ComposerDefaultsSchema,
+  ComposerPreferencesSchema,
+} from "@getpaseo/protocol/composer-preferences";
 import { PaseoServicePortAllocationSchema } from "@getpaseo/protocol/paseo-config-schema";
 import { PeerConfigSchema } from "./peers/types.js";
 
@@ -507,6 +510,7 @@ export const PersistedConfigSchema = z
         agentProfiles: z.array(AgentProfileSchema).optional(),
         visibleModels: z.array(z.string()).optional(),
         composerPreferences: ComposerPreferencesSchema.optional(),
+        composerDefaults: ComposerDefaultsSchema.optional(),
         cors: z
           .object({
             allowedOrigins: z.array(z.string()).optional(),

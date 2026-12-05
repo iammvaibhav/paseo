@@ -245,7 +245,7 @@ describe("createFleetMcpServer", () => {
       cwd: "/home/vaibhav/stackmod",
       isolation: "worktree",
       initialPrompt: "Review https://github.com/AmbientAI/portal/pull/10719. Report only.",
-      settings: { agentMode: "review", thinkingOptionId: "high" },
+      settings: { thinkingOptionId: "high" },
       labels: { "pr-review.url": "https://github.com/AmbientAI/portal/pull/10719" },
       notifyTargets: ["n8n-reviews"],
       notifyContext: '{"src":"n8n-pr-review"}',

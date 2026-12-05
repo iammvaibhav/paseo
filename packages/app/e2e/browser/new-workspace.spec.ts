@@ -54,9 +54,7 @@ import {
 } from "../support/helpers/github-fixtures";
 import { getServerId } from "../support/helpers/server-id";
 import { selectSidebarStatusGrouping } from "../support/helpers/sidebar";
-import { getE2EDaemonPort } from "../support/helpers/daemon-port";
 import { expectAddProjectTab } from "../support/helpers/add-project-flow";
-import { seedSavedSettingsHosts } from "../support/helpers/settings";
 import {
   expectSidebarWorkspaceSelected,
   expectWorkspaceHeader,
@@ -250,26 +248,12 @@ test.describe("New workspace flow", () => {
     localGithubFixtures.clear();
   });
 
-  test("adds a project from the selected empty host", async ({ page }) => {
+  test("Add project in the project picker opens Add project", async ({ page }) => {
     const repo = await createTempGitRepo("new-workspace-project-picker-");
-    const primaryServerId = getServerId();
-    const emptyServerId = "empty-new-workspace-host";
 
     try {
       const openedProject = await openProjectViaDaemon(client, repo.path);
       localWorkspaceIds.add(openedProject.workspaceId);
-      await seedSavedSettingsHosts(page, [
-        {
-          serverId: primaryServerId,
-          label: "Primary host",
-          endpoint: `127.0.0.1:${getE2EDaemonPort()}`,
-        },
-        {
-          serverId: emptyServerId,
-          label: "Empty host",
-          endpoint: "127.0.0.1:9",
-        },
-      ]);
 
       await gotoAppShell(page);
       await waitForSidebarHydration(page);
@@ -278,14 +262,6 @@ test.describe("New workspace flow", () => {
       const projectTrigger = page.getByTestId("new-workspace-project-picker-trigger");
       await projectTrigger.click();
       await page.getByPlaceholder("Search projects").fill("no matching project");
-      await expect(page.getByTestId("new-workspace-project-picker-add-project")).toBeVisible();
-      await page.keyboard.press("Escape");
-
-      await page.getByTestId("host-picker-trigger").click();
-      await page.getByTestId(`new-workspace-host-picker-option-${emptyServerId}`).click();
-      await expect(projectTrigger).toContainText("Choose project");
-      await projectTrigger.click();
-
       const addProject = page.getByTestId("new-workspace-project-picker-add-project");
       await expect(addProject).toContainText("Add project");
       await expect(addProject).toContainText(/(?:⌘|Ctrl\+)O/);

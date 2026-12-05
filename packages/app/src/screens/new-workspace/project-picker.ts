@@ -2,11 +2,13 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ComboboxOption as ComboboxOptionType } from "@/components/ui/combobox";
 import { isWorkspaceArchivePending } from "@/contexts/session-workspace-upserts";
 import {
+  canCreateWorkspaceForHostProject,
   filterWorkspaceProjectsForHost,
   getHostProjectSourceDirectory,
   resolveInitialWorkspaceProject,
   type HostProjectListItem,
 } from "@/projects/host-projects";
+import { compareNames } from "@/utils/collation";
 import {
   createManualProjectSelectionContextKey,
   createProjectSelectionContextKey,
@@ -27,30 +29,80 @@ interface NewWorkspaceProjectPickerInput {
   routeProjectContextViewKey: string | null;
   lastActiveProject: HostProjectListItem | null;
   allowAllProjects: boolean;
+  /** Every host the picker lists projects from, by serverId. */
+  hostLabelByServerId: ReadonlyMap<string, string>;
+  /** COMPAT(workspaceMultiplicity): per host, whether non-worktree projects are selectable. */
+  allowAllProjectsByServerId: ReadonlyMap<string, boolean>;
+}
+
+/** One row of the project picker: a project on one host. */
+export interface ProjectPlacementOption {
+  project: HostProjectListItem;
+  serverId: string;
+  hostLabel: string;
 }
 
 interface NewWorkspaceProjectPickerState {
   selectedProject: HostProjectListItem | null;
   selectedSourceDirectory: string | null;
   projectPickerOptions: ComboboxOptionType[];
-  projectByOptionId: Map<string, HostProjectListItem>;
+  /** Picking a row selects its project and its host. */
+  placementByOptionId: Map<string, ProjectPlacementOption>;
   selectedProjectOptionId: string;
   projectTriggerLabel: string;
   handleSelectProjectOption: (id: string) => void;
 }
 
-function projectOptionId(projectId: string): string {
-  return `${PROJECT_OPTION_PREFIX}${projectId}`;
+function projectOptionId(serverId: string, viewKey: string): string {
+  return `${PROJECT_OPTION_PREFIX}${JSON.stringify([serverId, viewKey])}`;
 }
 
-function computeProjectOptionData(projects: readonly HostProjectListItem[]) {
-  const projectByOptionId = new Map<string, HostProjectListItem>();
-  const options = projects.map((project) => {
-    const id = projectOptionId(project.viewKey);
-    projectByOptionId.set(id, project);
-    return { id, label: project.projectName };
+/** Rows for every project on every host, sorted by project name, then host. */
+function computeProjectOptionData(input: {
+  projects: readonly HostProjectListItem[];
+  hostLabelByServerId: ReadonlyMap<string, string>;
+  allowAllProjectsByServerId: ReadonlyMap<string, boolean>;
+}) {
+  const rows: ProjectPlacementOption[] = [];
+  for (const project of input.projects) {
+    for (const { serverId } of project.hosts) {
+      const hostLabel = input.hostLabelByServerId.get(serverId);
+      if (hostLabel === undefined) continue;
+      const allowAllProjects = input.allowAllProjectsByServerId.get(serverId) ?? false;
+      if (!canCreateWorkspaceForHostProject({ project, serverId, allowAllProjects })) continue;
+      rows.push({ project, serverId, hostLabel });
+    }
+  }
+  rows.sort(
+    (left, right) =>
+      compareNames(left.project.projectName, right.project.projectName) ||
+      compareNames(left.hostLabel, right.hostLabel),
+  );
+  const placementByOptionId = new Map<string, ProjectPlacementOption>();
+  const options = rows.map((row) => {
+    const id = projectOptionId(row.serverId, row.project.viewKey);
+    placementByOptionId.set(id, row);
+    return { id, label: row.project.projectName, description: row.hostLabel };
   });
-  return { options, projectByOptionId };
+  return { options, placementByOptionId };
+}
+
+/**
+ * The project's name; with the host after it when another row shares the name, since the trigger
+ * has no second line to show the host on.
+ */
+function resolveProjectTriggerLabel(input: {
+  selectedProject: HostProjectListItem | null;
+  selectedServerId: string;
+  hostLabelByServerId: ReadonlyMap<string, string>;
+  options: readonly ComboboxOptionType[];
+}): string {
+  const { selectedProject } = input;
+  if (!selectedProject) return "Choose project";
+  const name = selectedProject.projectName;
+  const sameName = input.options.filter((option) => option.label === name).length;
+  const hostLabel = input.hostLabelByServerId.get(input.selectedServerId);
+  return sameName > 1 && hostLabel ? `${name} · ${hostLabel}` : name;
 }
 
 function resolveWorkspaceIdFromProjectWorkspaceKey(input: {
@@ -88,6 +140,8 @@ export function useNewWorkspaceProjectPicker({
   routeProjectContextViewKey,
   lastActiveProject,
   allowAllProjects,
+  hostLabelByServerId,
+  allowAllProjectsByServerId,
 }: NewWorkspaceProjectPickerInput): NewWorkspaceProjectPickerState {
   const selectableProjects = useMemo(
     () =>
@@ -159,27 +213,23 @@ export function useNewWorkspaceProjectPicker({
 
   const activeSelection = reconcileProjectSelection(projectSelection, selectionContext);
   const selectedProject = resolveProjectSelection(activeSelection, selectionContext);
-  const { options: projectPickerOptions, projectByOptionId } = useMemo(
-    () => computeProjectOptionData(selectableProjects),
-    [selectableProjects],
+  const { options: projectPickerOptions, placementByOptionId } = useMemo(
+    () => computeProjectOptionData({ projects, hostLabelByServerId, allowAllProjectsByServerId }),
+    [allowAllProjectsByServerId, hostLabelByServerId, projects],
   );
+  // The screen moves to the row's host; the manual selection outlives that move.
   const handleSelectProjectOption = useCallback(
     (id: string) => {
-      const project = projectByOptionId.get(id);
-      if (!project) return;
-      if (
-        !allowAllProjects &&
-        !project.hosts.some((host) => host.worktreeSupport !== "unsupported")
-      )
-        return;
+      const placement = placementByOptionId.get(id);
+      if (!placement) return;
       setProjectSelection({
         contextKey: manualSelectionContextKey,
-        project,
-        originProject: project,
+        project: placement.project,
+        originProject: placement.project,
         source: "manual",
       });
     },
-    [allowAllProjects, manualSelectionContextKey, projectByOptionId],
+    [manualSelectionContextKey, placementByOptionId],
   );
 
   return {
@@ -188,9 +238,16 @@ export function useNewWorkspaceProjectPicker({
       ? getHostProjectSourceDirectory(selectedProject, selectedServerId)
       : null,
     projectPickerOptions,
-    projectByOptionId,
-    selectedProjectOptionId: selectedProject ? projectOptionId(selectedProject.viewKey) : "",
-    projectTriggerLabel: selectedProject?.projectName ?? "Choose project",
+    placementByOptionId,
+    selectedProjectOptionId: selectedProject
+      ? projectOptionId(selectedServerId, selectedProject.viewKey)
+      : "",
+    projectTriggerLabel: resolveProjectTriggerLabel({
+      selectedProject,
+      selectedServerId,
+      hostLabelByServerId,
+      options: projectPickerOptions,
+    }),
     handleSelectProjectOption,
   };
 }

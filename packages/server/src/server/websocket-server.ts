@@ -971,7 +971,6 @@ export class VoiceAssistantWebSocketServer {
           activeTurnBehavior: batch.activeTurnBehavior,
           idleOnly: batch.idleOnly,
           admit: batch.admit,
-          ...(batch.agentMode ? { agentMode: batch.agentMode } : {}),
           ...(batch.replaceOrigin ? { replaceOrigin: batch.replaceOrigin } : {}),
           clearPendingPermissions: batch.clearPendingPermissions,
           unarchive: batch.unarchive,
@@ -2755,8 +2754,6 @@ export class VoiceAssistantWebSocketServer {
         // after 2027-02-25. Project-anchored base workspaces (ADR 0001):
         // ensure-on-create/backfill + archive refusal are live.
         baseWorkspace: true,
-        // COMPAT(agentModes): added 2026-10-08, remove gate after 2027-04-08.
-        agentModes: true,
         // COMPAT(routingSuggest): added 2026-10-08, remove gate after 2027-04-08.
         routingSuggest: true,
         // COMPAT(pagePortProxy): added 2026-10-07, remove gate after 2027-04-07.

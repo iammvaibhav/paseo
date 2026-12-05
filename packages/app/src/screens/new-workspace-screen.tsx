@@ -1,4 +1,3 @@
-import { useAddHost } from "@/hosts/add-host";
 import type { CreateWorkspaceRequestOptions } from "@getpaseo/client/internal/daemon-client";
 import type { AgentSnapshotPayload, CreationSnapshot } from "@getpaseo/protocol/messages";
 import { prepareImageAttachmentsForSend } from "@/attachments/service";
@@ -36,7 +35,6 @@ import { resolveTerminalProfiles } from "@getpaseo/protocol/terminal-profiles";
 import type { TerminalProfile } from "@getpaseo/protocol/messages";
 import { resolveLaunchTarget, type LaunchTarget } from "@/new-workspace-launch/target";
 import { useTerminalComposerState } from "@/new-workspace-launch/composer-state";
-import { useNewWorkspaceRouting, type RoutingTarget } from "@/new-workspace-launch/routing";
 import { getActiveTerminalDefaultColors } from "@/utils/terminal-default-colors";
 import { runCreateTerminalWorkspace } from "./new-workspace-terminal";
 import {
@@ -484,55 +482,6 @@ async function createMultiplicityWorkspace(input: {
   return { workspace: normalizedWorkspace, agent: payload.agent };
 }
 
-/**
- * New project / Scratch target: the host names and creates the project (git
- * init + first commit for a new project; the scratch root for Scratch), then
- * the workspace opens on it as a plain directory — nothing to branch from yet.
- */
-async function createRoutedProjectWorkspace(input: {
-  kind: "new_project" | "scratch";
-  idempotencyKey: string;
-  client: NonNullable<ReturnType<typeof useHostRuntimeClient>>;
-  prompt: string;
-  attachments: AgentAttachment[];
-  agent?: CreateWorkspaceRequestOptions["agent"];
-  onEvent?: (snapshot: CreationSnapshot) => void;
-  mergeWorkspaces: (
-    serverId: string,
-    workspaces: ReturnType<typeof normalizeWorkspaceDescriptor>[],
-  ) => void;
-  serverId: string;
-  createFailedMessage: string;
-}): Promise<WorkspaceCreationResult> {
-  const project = await input.client.createProjectForPrompt({
-    prompt: input.prompt,
-    ...(input.kind === "scratch" ? { scratch: true } : {}),
-  });
-  const firstAgentContext = buildFirstAgentContext({
-    prompt: input.prompt,
-    attachments: input.attachments,
-  });
-  const payload = await input.client.createWorkspace({
-    idempotencyKey: input.idempotencyKey,
-    agent: input.agent?.config
-      ? { ...input.agent, config: { ...input.agent.config, cwd: project.rootPath } }
-      : input.agent,
-    onEvent: input.onEvent,
-    source: { kind: "directory", path: project.rootPath, projectId: project.projectId },
-    ...(firstAgentContext ? { firstAgentContext } : {}),
-  });
-  if (payload.error || !payload.workspace) {
-    throw new Error(payload.error ?? input.createFailedMessage);
-  }
-  const normalizedWorkspace = normalizeWorkspaceDescriptor(payload.workspace);
-  input.mergeWorkspaces(input.serverId, [
-    input.agent
-      ? { ...normalizedWorkspace, status: "running" as const, statusEnteredAt: new Date() }
-      : normalizedWorkspace,
-  ]);
-  return { workspace: normalizedWorkspace, agent: payload.agent };
-}
-
 interface CreateChatAgentInput {
   payload: MessagePayload;
   composerState: ReturnType<typeof useAgentInputDraft>["composerState"];
@@ -557,8 +506,6 @@ interface CreateChatAgentInput {
     composerStateRequired: string;
     selectModel: string;
   };
-  /** Agent mode for the first agent (Do it yourself, Orchestrator, …). */
-  agentMode: string;
 }
 
 function buildWorkspaceDraftSetupFromComposer(input: {
@@ -676,7 +623,6 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
     clientMessageId: `${input.draftId}:initial-message`,
     ...(imagePayload.images ? { images: imagePayload.images } : {}),
     attachments: mergedAttachments.length > 0 ? mergedAttachments : undefined,
-    agentMode: input.agentMode,
   };
   const execute = async (): Promise<AgentSnapshotPayload> => {
     const { agent } = await ensureWorkspace({
@@ -915,7 +861,6 @@ function useNewWorkspaceHostSelector(input: {
     routeServerId: string;
     serverId: string;
   } | null>(null);
-  const [hostPickerOpen, setHostPickerOpen] = useState(false);
 
   useEffect(() => {
     setAutomaticSelection((current) => {
@@ -964,39 +909,22 @@ function useNewWorkspaceHostSelector(input: {
   const handleSelectHost = useCallback(
     (id: string) => {
       setManualSelection({ routeServerId, serverId: id });
-      setHostPickerOpen(false);
     },
     [routeServerId],
   );
 
-  const handleHostPickerOpenChange = useCallback((open: boolean) => {
-    setHostPickerOpen(open);
-  }, []);
-
-  const openHostPicker = useCallback(() => {
-    setHostPickerOpen(true);
-  }, []);
-
-  return {
-    selectedServerId,
-    hostPickerOpen,
-    handleSelectHost,
-    handleHostPickerOpenChange,
-    openHostPicker,
-  };
+  return { selectedServerId, handleSelectHost };
 }
 
 interface NewWorkspaceInitialContextState {
   allHosts: HostProfile[];
   selectedServerId: string;
-  hostPickerOpen: boolean;
   handleSelectHost: (id: string) => void;
-  handleHostPickerOpenChange: (open: boolean) => void;
-  openHostPicker: () => void;
   projects: HostProjectListItem[];
   routeProject: HostProjectListItem | null;
   routeProjectContextViewKey: string | null;
   lastActiveProject: HostProjectListItem | null;
+  workspaceMultiplicityByServerId: ReadonlyMap<string, boolean>;
 }
 
 function useNewWorkspaceInitialContext({
@@ -1048,13 +976,7 @@ function useNewWorkspaceInitialContext({
   );
   const hostConnectionStatusByServerId = useHostRuntimeConnectionStatuses(allServerIds);
   const workspaceMultiplicityByServerId = useHostFeatureMap(allServerIds, "workspaceMultiplicity");
-  const {
-    selectedServerId,
-    hostPickerOpen,
-    handleSelectHost,
-    handleHostPickerOpenChange,
-    openHostPicker,
-  } = useNewWorkspaceHostSelector({
+  const { selectedServerId, handleSelectHost } = useNewWorkspaceHostSelector({
     initialServerId: serverId,
     allServerIds,
     projects,
@@ -1066,27 +988,20 @@ function useNewWorkspaceInitialContext({
   return {
     allHosts,
     selectedServerId,
-    hostPickerOpen,
     handleSelectHost,
-    handleHostPickerOpenChange,
-    openHostPicker,
     projects,
     routeProject,
     routeProjectContextViewKey: routePlacement?.viewKey ?? null,
     lastActiveProject,
+    workspaceMultiplicityByServerId,
   };
 }
 
-/**
- * Worktrees need an existing git project: a New project / Scratch target has
- * nothing to branch from yet.
- */
-function resolveTargetWorktreeSupport(input: {
+function resolveProjectWorktreeSupport(input: {
   project: HostProjectListItem | null;
-  targetKind: RoutingTarget["kind"];
   serverId: string;
 }): "supported" | "unsupported" | "unknown" {
-  if (!input.project || input.targetKind !== "project") return "unsupported";
+  if (!input.project) return "unsupported";
   return getWorktreeSupportForHostProject({ project: input.project, serverId: input.serverId });
 }
 export function NewWorkspaceScreen({
@@ -1111,14 +1026,12 @@ export function NewWorkspaceScreen({
   const {
     allHosts,
     selectedServerId,
-    hostPickerOpen,
     handleSelectHost,
-    handleHostPickerOpenChange,
-    openHostPicker,
     projects,
     routeProject,
     routeProjectContextViewKey,
     lastActiveProject,
+    workspaceMultiplicityByServerId,
   } = useNewWorkspaceInitialContext({
     serverId,
     sourceDirectory: sourceDirectoryProp,
@@ -1146,7 +1059,6 @@ export function NewWorkspaceScreen({
   const pickerAnchorRef = useRef<View>(null);
   const projectPickerAnchorRef = useRef<View>(null);
   const isolationPickerAnchorRef = useRef<View>(null);
-  const hostPickerAnchorRef = useRef<View | null>(null);
   const isDraftHandoffActive = useIsNewWorkspaceDraftHandoffActive({ draftId, selectedServerId });
   const isStillOnCreateScreen = useNewWorkspaceScreenPresence();
   const isScreenFocused = useIsFocused();
@@ -1208,11 +1120,15 @@ export function NewWorkspaceScreen({
   const { workspace } = creationResult;
   const client = useHostRuntimeClient(selectedServerId);
   const isConnected = useHostRuntimeIsConnected(selectedServerId);
+  const hostLabelByServerId = useMemo(
+    () => new Map(allHosts.map((host) => [host.serverId, host.label])),
+    [allHosts],
+  );
   const {
     selectedProject,
     selectedSourceDirectory,
     projectPickerOptions,
-    projectByOptionId,
+    placementByOptionId,
     selectedProjectOptionId,
     projectTriggerLabel,
     handleSelectProjectOption: selectProjectOption,
@@ -1223,6 +1139,8 @@ export function NewWorkspaceScreen({
     routeProjectContextViewKey,
     lastActiveProject,
     allowAllProjects: supportsWorkspaceMultiplicity,
+    hostLabelByServerId,
+    allowAllProjectsByServerId: workspaceMultiplicityByServerId,
   });
   const projectIconTargets = useMemo(
     () => buildNewWorkspaceProjectIconTargets(projects, selectedServerId),
@@ -1250,25 +1168,8 @@ export function NewWorkspaceScreen({
     }),
   });
   const composerState = chatDraft.composerState;
-  const supportsRouting = useHostFeature(selectedServerId, "routingSuggest");
-  const projectPicker = useMemo(
-    () => ({
-      options: projectPickerOptions,
-      selectedOptionId: selectedProjectOptionId,
-      triggerLabel: projectTriggerLabel,
-      selectedProject,
-    }),
-    [projectPickerOptions, projectTriggerLabel, selectedProject, selectedProjectOptionId],
-  );
-  const routing = useNewWorkspaceRouting({
-    supported: supportsRouting,
-    forked: Boolean(forkDraftSetup),
-    selectedServerId,
-    projectPicker,
-  });
-  const worktreeSupport = resolveTargetWorktreeSupport({
+  const worktreeSupport = resolveProjectWorktreeSupport({
     project: selectedProject,
-    targetKind: routing.target.kind,
     serverId: selectedServerId,
   });
   const supportsWorktreeList = useHostFeature(selectedServerId, "checkoutWorktreeList");
@@ -1438,26 +1339,6 @@ export function NewWorkspaceScreen({
     [chatDraft, dispatchPickerSelection],
   );
 
-  const { selectSpecialProjectOption, selectAgentMode } = routing;
-  const handleSelectProjectOption = useCallback(
-    (id: string) => {
-      setProjectPickerOpen(false);
-      // New project / Scratch are routing targets, not listed projects.
-      if (selectSpecialProjectOption(id)) return;
-      // selectProjectOption enforces selectability (worktree-only when
-      // multiplicity is off, any project when it's on); don't re-gate here on
-      // canCreateWorktree or non-git projects become unselectable.
-      selectProjectOption(id);
-      clearPickerSelectionForTargetChange(selectedProjectOptionId, id);
-    },
-    [
-      clearPickerSelectionForTargetChange,
-      selectProjectOption,
-      selectSpecialProjectOption,
-      selectedProjectOptionId,
-    ],
-  );
-
   const handleSelectWorkspaceHost = useCallback(
     (id: string) => {
       handleSelectHost(id);
@@ -1466,12 +1347,31 @@ export function NewWorkspaceScreen({
     [clearPickerSelectionForTargetChange, handleSelectHost, selectedServerId],
   );
 
+  const handleSelectProjectOption = useCallback(
+    (id: string) => {
+      setProjectPickerOpen(false);
+      // Each row is a project on one host: picking it moves the screen to that host.
+      const placement = placementByOptionId.get(id);
+      if (placement && placement.serverId !== selectedServerId) {
+        handleSelectWorkspaceHost(placement.serverId);
+      }
+      selectProjectOption(id);
+      clearPickerSelectionForTargetChange(selectedProjectOptionId, id);
+    },
+    [
+      clearPickerSelectionForTargetChange,
+      handleSelectWorkspaceHost,
+      placementByOptionId,
+      selectProjectOption,
+      selectedProjectOptionId,
+      selectedServerId,
+    ],
+  );
+
   const handleAddProject = useCallback(() => {
     setProjectPickerOpen(false);
     openAddProjectPicker(selectedServerId);
   }, [openAddProjectPicker, selectedServerId]);
-
-  const handleAddHost = useAddHost();
 
   const openPicker = useCallback(() => {
     setPickerOpen(true);
@@ -1531,22 +1431,6 @@ export function NewWorkspaceScreen({
       if (creationResult.workspace) {
         return creationResult;
       }
-      if (routing.target.kind !== "project") {
-        const created = await createRoutedProjectWorkspace({
-          kind: routing.target.kind,
-          idempotencyKey: creationIdentity.draftId,
-          client: withConnectedClient(),
-          prompt: input.prompt,
-          attachments: input.attachments,
-          agent: input.agent,
-          onEvent: input.onEvent,
-          mergeWorkspaces,
-          serverId: selectedServerId,
-          createFailedMessage: t("newWorkspace.errors.createWorktreeFailed"),
-        });
-        setCreationResult(created);
-        return created;
-      }
       if (!selectedProject) {
         throw new Error("Choose a project");
       }
@@ -1604,7 +1488,6 @@ export function NewWorkspaceScreen({
       creationIdentity,
       creationResult,
       effectiveIsolation,
-      routing.target.kind,
       launchTarget,
       mergeWorkspaces,
       queryClient,
@@ -1625,7 +1508,6 @@ export function NewWorkspaceScreen({
     async (payload: MessagePayload) => {
       try {
         setErrorMessage(null);
-        await composerState?.persistFormPreferences();
         await updateFormPreferences({ launchTarget });
         if (isEmptyWorkspaceSubmission(payload)) {
           setPendingAction("empty");
@@ -1669,7 +1551,6 @@ export function NewWorkspaceScreen({
             composerStateRequired: t("newWorkspace.errors.composerStateRequired"),
             selectModel: t("newWorkspace.errors.selectModel"),
           },
-          agentMode: routing.agentMode,
         });
         if (outcome === "background") {
           setPendingAction(null);
@@ -1694,7 +1575,6 @@ export function NewWorkspaceScreen({
       isStillOnCreateScreen,
       launchTarget,
       leaveFullscreen,
-      routing.agentMode,
       selectedServerId,
       supportsForgeSearch,
       t,
@@ -1788,29 +1668,10 @@ export function NewWorkspaceScreen({
   ]);
 
   const agentControlsWithDisabled = useMemo(
-    () =>
-      composerState
-        ? {
-            ...composerState.agentControls,
-            // The form row above the composer shows this screen's Approach picker.
-            agentMode: undefined,
-            disabled: isPending,
-          }
-        : undefined,
+    () => (composerState ? { ...composerState.agentControls, disabled: isPending } : undefined),
     [composerState, isPending],
   );
 
-  const routedPicker = routing.picker;
-  const [agentModePickerOpen, setAgentModePickerOpen] = useState(false);
-  const agentModePickerAnchorRef = useRef<View>(null);
-  const handleSelectAgentMode = useCallback(
-    (id: string) => {
-      selectAgentMode(id);
-      setAgentModePickerOpen(false);
-    },
-    [selectAgentMode],
-  );
-  const openAgentModePicker = useCallback(() => setAgentModePickerOpen(true), []);
   // The prompt is where the user types; when a field's picker closes, focus returns there rather
   // than to whatever had focus when the picker opened. A terminal profile that takes no prompt
   // shows a read-only command preview, so its pickers keep returning focus to their field.
@@ -1831,36 +1692,14 @@ export function NewWorkspaceScreen({
       open: openProjectPicker,
       openState: projectPickerOpen,
       onOpenChange: handleProjectPickerOpenChange,
-      // Routing folds New project / Scratch into the listed projects.
-      options: routedPicker.options,
-      projectByOptionId,
+      options: projectPickerOptions,
+      placementByOptionId,
       iconDataByProjectViewKey: projectIconDataByProjectViewKey,
-      selectedProject: routedPicker.selectedProject,
-      selectedOptionId: routedPicker.selectedOptionId,
-      triggerLabel: routedPicker.triggerLabel,
-      selectedServerId,
-      supportsWorkspaceMultiplicity,
+      selectedProject,
+      selectedOptionId: selectedProjectOptionId,
+      triggerLabel: projectTriggerLabel,
       onSelect: handleSelectProjectOption,
       onAddProject: handleAddProject,
-    },
-    agentMode: {
-      anchorRef: agentModePickerAnchorRef,
-      open: openAgentModePicker,
-      options: routing.agentModeOptions,
-      value: routing.agentMode,
-      onSelect: handleSelectAgentMode,
-      openState: agentModePickerOpen,
-      onOpenChange: setAgentModePickerOpen,
-    },
-    host: {
-      anchorRef: hostPickerAnchorRef,
-      open: openHostPicker,
-      openState: hostPickerOpen,
-      onOpenChange: handleHostPickerOpenChange,
-      allHosts,
-      selectedServerId,
-      onSelect: handleSelectWorkspaceHost,
-      onAddHost: handleAddHost,
     },
     isolation: {
       anchorRef: isolationPickerAnchorRef,
@@ -1998,7 +1837,7 @@ function usePluginSetup(input: {
   project: Parameters<typeof getHostProjectId>[0] | null;
   /** Remembers the isolation pick for this project; null writes the global fallback. */
   projectKey: string | null;
-  /** The routing target's worktree support (a new project cannot create a worktree yet). */
+  /** The selected project's worktree support on the selected host. */
   worktreeSupport: "supported" | "unsupported" | "unknown";
   worktrees: SetupInputs["worktrees"];
   supportsMultiplicity: boolean;

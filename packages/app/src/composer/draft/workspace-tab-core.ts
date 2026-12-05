@@ -104,7 +104,6 @@ interface WorkspaceDraftComposerState {
   selectedSystemPrompt: string;
   providerOptions: Record<string, unknown> | undefined;
   metadata: Record<string, JsonValue>;
-  agentMode: string;
 }
 
 export async function submitDraftCreateRequest(input: {
@@ -151,7 +150,6 @@ export async function submitDraftCreateRequest(input: {
     ...(Object.keys(composerState.metadata).length > 0 ? { metadata: composerState.metadata } : {}),
     ...(imagePayload.images ? { images: imagePayload.images } : {}),
     ...(mergedAttachments.length > 0 ? { attachments: mergedAttachments } : {}),
-    agentMode: input.composerState.agentMode,
   };
   // The key names this draft's exact request: a retry after a lost response resumes the
   // creation the daemon already started, while an edited draft is a new request.

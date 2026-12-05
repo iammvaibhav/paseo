@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
+import type { ComposerDefaults } from "@getpaseo/protocol/composer-preferences";
 
 export interface FavoriteModelPreference {
   provider: string;
@@ -17,9 +18,9 @@ export interface FavoriteModelRow {
 
 /**
  * Where non-model composer state (isolation, base branch) is remembered:
- * project seeds new workspaces; global is the last-resort fallback.
- * Model selection itself is global-only (per host): the last pick wins
- * everywhere.
+ * project seeds new workspaces; global is the last-resort fallback. Model,
+ * mode and thinking are never remembered: a new composer starts from the
+ * host's composer defaults (`applyComposerDefaults`).
  */
 export interface FormPreferenceScope {
   workspaceId?: string | null;
@@ -320,6 +321,36 @@ export function resolveEffectiveFormPreferences(
 }
 
 /**
+ * The selection a new composer starts from. A host with `composerDefaults`
+ * (set by Flotilla) decides provider, model, thinking and permission mode for
+ * every new composer; picks are never remembered, so remembered model, mode and
+ * thinking values are dropped and only option values survive. A host without
+ * the key keeps whatever the stored blob holds.
+ */
+export function applyComposerDefaults(
+  preferences: FormPreferences,
+  defaults: ComposerDefaults | null | undefined,
+): FormPreferences {
+  if (!defaults) {
+    return preferences;
+  }
+  const providerPreferences: Record<string, ProviderPreferences> = {};
+  for (const [provider, stored] of Object.entries(preferences.providerPreferences ?? {})) {
+    if (stored.options) {
+      providerPreferences[provider] = { options: stored.options };
+    }
+  }
+  const { provider, model, modeId, thinkingOptionId } = defaults;
+  providerPreferences[provider] = {
+    ...providerPreferences[provider],
+    ...(model ? { model } : {}),
+    ...(modeId ? { mode: modeId } : {}),
+    ...(model && thinkingOptionId ? { thinkingByModel: { [model]: thinkingOptionId } } : {}),
+  };
+  return { ...preferences, provider, providerPreferences };
+}
+
+/**
  * Persist isolation into the project scope (when known) and the global fallback.
  * Workspace-level isolation is not stored — New workspace creates the workspace.
  */
@@ -446,37 +477,6 @@ export function mergeProviderPreferencesWithScope(args: {
   return pruneScopedModelSelections(mergeProviderPreferences({ preferences, provider, updates }));
 }
 
-export function mergeCreateAgentSelectionPreferences(args: {
-  preferences: FormPreferences;
-  provider: AgentProvider | null;
-  modelId?: string | null;
-  modeId?: string | null;
-  thinkingOptionId?: string | null;
-  options?: Record<string, unknown>;
-  scope?: FormPreferenceScope | null;
-}): FormPreferences {
-  if (!args.provider) {
-    return args.preferences;
-  }
-
-  const modelId = args.modelId?.trim() ?? "";
-  const modeId = args.modeId?.trim() ?? "";
-  const thinkingOptionId = args.thinkingOptionId?.trim() ?? "";
-  const options = optionsSchema.safeParse(args.options);
-
-  return mergeProviderPreferencesWithScope({
-    preferences: args.preferences,
-    provider: args.provider,
-    updates: {
-      model: modelId || undefined,
-      mode: args.modeId === undefined ? undefined : modeId || null,
-      ...(modelId && thinkingOptionId ? { thinkingByModel: { [modelId]: thinkingOptionId } } : {}),
-      ...(options.success ? { options: options.data } : {}),
-    },
-    scope: args.scope,
-  });
-}
-
 export function buildFavoriteModelKey(input: FavoriteModelPreference): string {
   return `${input.provider}:${input.modelId}`;
 }
@@ -542,40 +542,4 @@ export function toggleFavoriteModel(args: {
       [hostId]: nextFavorites,
     },
   };
-}
-
-export function applyAgentProfilePreferences(args: {
-  preferences: FormPreferences;
-  previousProvider: AgentProvider | null;
-  previousProviderModeIds: readonly string[];
-  provider: AgentProvider;
-  modelId: string;
-  modeId: string;
-  thinkingOptionId: string;
-  options: Record<string, unknown>;
-}): FormPreferences {
-  let next = args.preferences;
-  if (args.previousProvider) {
-    const previousMode = next.providerPreferences?.[args.previousProvider]?.mode;
-    if (previousMode && !args.previousProviderModeIds.includes(previousMode)) {
-      next = mergeProviderPreferences({
-        preferences: next,
-        provider: args.previousProvider,
-        updates: { mode: null },
-      });
-    }
-  }
-
-  return mergeProviderPreferences({
-    preferences: next,
-    provider: args.provider,
-    updates: {
-      model: args.modelId || undefined,
-      mode: args.modeId || null,
-      ...(args.modelId && args.thinkingOptionId
-        ? { thinkingByModel: { [args.modelId]: args.thinkingOptionId } }
-        : {}),
-      options: args.options,
-    },
-  });
 }

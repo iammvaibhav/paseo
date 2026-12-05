@@ -61,7 +61,9 @@ export interface UseFormPreferencesReturn {
 }
 
 /**
- * The create-agent form's remembered provider/model preferences.
+ * The composer's remembered non-model state: isolation per project, launch
+ * target, provider option values, favourites. Model, mode and thinking are not
+ * remembered; new composers start from the host's `composerDefaults`.
  *
  * Pass the host the composer targets (`serverId`) to sync the blob with that
  * daemon's `composerPreferences` (config.json): on connect / daemon change the

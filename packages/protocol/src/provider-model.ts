@@ -1,6 +1,6 @@
 /**
  * Paseo spells a provider+model pair two ways. Config and the app key models
- * as "provider:model" (daemon.visibleModels, routing.modelByMode); every spawn
+ * as "provider:model" (daemon.visibleModels); every spawn
  * surface (MCP tools, CLI) takes "provider/model", split on the
  * first "/". This returns the spawn form.
  *

@@ -14,7 +14,6 @@ import { ForegroundPromptStart } from "./agent-run-state.js";
 import type { AgentStorage } from "./agent-storage.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
 import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
-import type { AgentModeId } from "@getpaseo/protocol/agent-modes";
 
 export type AgentUnarchiveController = Pick<AgentManager, "notifyAgentState" | "unarchiveSnapshot">;
 
@@ -393,11 +392,6 @@ export interface SendPromptToAgentParams {
   /** Optional provider session mode to set on the agent before the run starts. */
   sessionMode?: string;
   /**
-   * Optional agent mode for this prompt. Selected before the run starts, so
-   * its block rides this prompt (the run start adds it; see streamAgent).
-   */
-  agentMode?: AgentModeId;
-  /**
    * Default true. When false, archived agents are skipped instead of being
    * unarchived. Use false for system-injected prompts (chat mentions,
    * notify-on-finish).
@@ -563,7 +557,6 @@ export async function sendPromptToAgent(
       source: await resolvePromptSource(source, params.agentManager, params.agentStorage),
       messageId,
       sessionMode: params.sessionMode,
-      agentMode: params.agentMode,
       replaceOrigin: params.replaceOrigin,
       activeTurnBehavior: params.activeTurnBehavior === "steer" ? "steer" : "interrupt",
       clearPendingPermissions: params.clearPendingPermissions,
@@ -578,7 +571,6 @@ export async function sendPromptToAgent(
         prompt: joined.prompt,
         uploadedImages: joined.uploadedImages,
         sessionMode: joined.sessionMode,
-        agentMode: joined.agentMode,
         replaceOrigin: joined.replaceOrigin,
         unarchive: joined.unarchive,
         runOptions: joined.messageId
@@ -667,9 +659,6 @@ export async function sendPreparedPromptToAgent(
     const setModeStartedAt = Date.now();
     await params.agentManager.setAgentMode(params.agentId, params.sessionMode);
     setModeMs = Date.now() - setModeStartedAt;
-  }
-  if (params.agentMode) {
-    await params.agentManager.selectAgentMode(params.agentId, params.agentMode);
   }
 
   const runOptions: AgentRunOptions = {

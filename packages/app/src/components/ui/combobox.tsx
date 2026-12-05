@@ -249,6 +249,8 @@ export interface ComboboxItemProps {
   /** Muted text before the label, such as a pull request number. */
   labelPrefix?: string;
   description?: string;
+  /** A second muted line under the label, such as the host a project is on. */
+  subtitle?: string;
   kind?: "directory" | "file";
   leadingSlot?: ReactNode;
   trailingSlot?: ReactNode;
@@ -271,6 +273,7 @@ export function ComboboxItem({
   label,
   labelPrefix,
   description,
+  subtitle,
   kind,
   leadingSlot,
   trailingSlot,
@@ -344,24 +347,37 @@ export function ComboboxItem({
     [active, disabled, elevated, hovered],
   );
 
+  const labelLine = (
+    <View style={itemContentStyle}>
+      {labelPrefix ? (
+        <Text numberOfLines={1} style={styles.comboboxItemLabelPrefix}>
+          {labelPrefix}
+        </Text>
+      ) : null}
+      <Text numberOfLines={1} style={labelStyle}>
+        {label}
+      </Text>
+      {description ? (
+        <Text numberOfLines={1} style={styles.comboboxItemDescription}>
+          {description}
+        </Text>
+      ) : null}
+    </View>
+  );
+
   const content = (
     <>
       {leadingContent}
-      <View style={itemContentStyle}>
-        {labelPrefix ? (
-          <Text numberOfLines={1} style={styles.comboboxItemLabelPrefix}>
-            {labelPrefix}
+      {subtitle ? (
+        <View style={styles.comboboxItemContent}>
+          {labelLine}
+          <Text numberOfLines={1} style={styles.comboboxItemSubtitle}>
+            {subtitle}
           </Text>
-        ) : null}
-        <Text numberOfLines={1} style={labelStyle}>
-          {label}
-        </Text>
-        {description ? (
-          <Text numberOfLines={1} style={styles.comboboxItemDescription}>
-            {description}
-          </Text>
-        ) : null}
-      </View>
+        </View>
+      ) : (
+        labelLine
+      )}
       {selected || trailingSlot ? (
         <View style={styles.comboboxItemTrailingContainer}>
           <View style={styles.comboboxItemTrailingSlot}>
@@ -1993,6 +2009,10 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
     flexShrink: 1,
+  },
+  comboboxItemSubtitle: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
   },
   emptyText: {
     paddingHorizontal: theme.spacing[3],

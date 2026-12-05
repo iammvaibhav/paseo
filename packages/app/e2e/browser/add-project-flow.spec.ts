@@ -174,7 +174,6 @@ test.describe("Add project sheet", () => {
           projectName: directoryName,
           projectPath: directoryPath,
         });
-        await expect(page.getByTestId("host-picker-trigger")).toContainText(SECONDARY_HOST_LABEL);
         await expectProjectDirectory(directoryPath);
       } finally {
         await rm(parentDirectory, { recursive: true, force: true });

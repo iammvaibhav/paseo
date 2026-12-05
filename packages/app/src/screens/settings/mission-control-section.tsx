@@ -21,11 +21,9 @@ import { SettingsSection } from "@/components/settings/headings/settings-section
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
 import { useMissionControlCentralConfig } from "@/mission-control/central-config";
-import { AGENT_MODES } from "@getpaseo/protocol/agent-modes";
 import type { RoutingConfig, RoutingSecretKey } from "@getpaseo/protocol/routing";
-import { useFetchQuery } from "@/data/query";
 import type { ResolvedMissionControlCentralConfig } from "@/mission-control/central-config-resolver";
-import { getHostRuntimeStore, useHosts } from "@/runtime/host-runtime";
+import { useHosts } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { settingsStyles } from "@/styles/settings";
 import type { Theme } from "@/styles/theme";
@@ -837,40 +835,7 @@ function RoutingWorkHostRow({
   );
 }
 
-/**
- * Models every connected host has ticked (daemon visibleModels): the agent
- * model for a mode must exist on whichever host routing picks.
- */
-function useCommonVisibleModels(serverIds: readonly string[]): string[] {
-  const query = useFetchQuery({
-    queryKey: ["routing-common-visible-models", ...serverIds],
-    dataShape: "list",
-    staleTimeMs: 60_000,
-    queryFn: async () => {
-      const lists = await Promise.all(
-        serverIds.map(async (serverId) => {
-          const client = getHostRuntimeStore().getClient(serverId);
-          if (!client?.isConnected) return null;
-          return (await client.getDaemonConfig()).config.visibleModels ?? null;
-        }),
-      );
-      let common: string[] | null = null;
-      for (const visible of lists) {
-        if (!visible || visible.length === 0) continue;
-        common = common ? common.filter((model) => visible.includes(model)) : [...visible];
-      }
-      return (common ?? []).sort();
-    },
-  });
-  return query.data ?? [];
-}
-
-const ROUTING_RECORD_FIELDS = [
-  "projectRootByHost",
-  "scratchRootByHost",
-  "modelByMode",
-  "workModelByMode",
-] as const;
+const ROUTING_RECORD_FIELDS = ["projectRootByHost", "scratchRootByHost"] as const;
 type RoutingRecordField = (typeof ROUTING_RECORD_FIELDS)[number];
 
 function applyRoutingField(
@@ -902,7 +867,8 @@ function applyRoutingField(
 /**
  * Placement routing settings (central config `routing` + `routingSecrets`):
  * where new projects and scratch work land per host, which hosts are work,
- * the agent model per mode, and the naming models. API keys are write-only.
+ * and the naming models. API keys are write-only. The default agent model is
+ * per host (`daemon.composerDefaults`, set by Flotilla).
  */
 function RoutingSettings({
   config,
@@ -917,29 +883,9 @@ function RoutingSettings({
 }): ReactElement {
   const { t } = useTranslation();
   const routing = config.routing;
-  const serverIds = useMemo(() => hosts.map((host) => host.serverId), [hosts]);
-  const commonModels = useCommonVisibleModels(serverIds);
   const hostOptions = useMemo(
     () => hosts.map((host) => ({ value: host.serverId, label: host.label })),
     [hosts],
-  );
-  const modelOptions = useMemo<DropdownRowOption<string>[]>(
-    () => [
-      { value: "", label: t("settings.routing.modelNone") },
-      ...commonModels.map((model) => ({ value: model, label: model })),
-    ],
-    [commonModels, t],
-  );
-  const workModelOptions = useMemo<DropdownRowOption<string>[]>(
-    () => [
-      { value: "", label: t("settings.routing.modelSameAsPersonal") },
-      ...commonModels.map((model) => ({ value: model, label: model })),
-    ],
-    [commonModels, t],
-  );
-  const modeRows = useMemo(
-    () => [{ id: "default", label: t("settings.routing.modelDefault") }, ...AGENT_MODES],
-    [t],
   );
   const handleApply = useCallback<RoutingFieldApply>(
     (fieldKey, value) => {
@@ -1012,33 +958,6 @@ function RoutingSettings({
           </View>
         </View>
       ))}
-      <View style={styles.routingCard}>
-        <View style={settingsStyles.card}>
-          {modeRows.map((mode, index) => (
-            <View key={mode.id}>
-              <RoutingDropdownField
-                fieldKey={`modelByMode:${mode.id}`}
-                onApply={handleApply}
-                title={mode.label}
-                hint={t("settings.routing.modelHint")}
-                value={routing.modelByMode?.[mode.id] ?? ""}
-                options={modelOptions}
-                testID={`routing-settings-model-${mode.id}`}
-                first={index === 0}
-              />
-              <RoutingDropdownField
-                fieldKey={`workModelByMode:${mode.id}`}
-                onApply={handleApply}
-                title={t("settings.routing.workModel", { mode: mode.label })}
-                hint={t("settings.routing.workModelHint")}
-                value={routing.workModelByMode?.[mode.id] ?? ""}
-                options={workModelOptions}
-                testID={`routing-settings-work-model-${mode.id}`}
-              />
-            </View>
-          ))}
-        </View>
-      </View>
       <View style={styles.routingCard}>
         <View style={settingsStyles.card}>
           <RoutingTextField

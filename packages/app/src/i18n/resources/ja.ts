@@ -251,13 +251,6 @@ export const ja: TranslationResources = {
       title_mr: "イシューまたはMRを添付",
     },
   },
-  agentMode: {
-    label: "アプローチ",
-    tooltip: "エージェントの動作方法",
-    messageChip: "アプローチ: {{mode}}",
-    searchPlaceholder: "アプローチを検索...",
-    selectWithValue: "アプローチを選択 ({{value}})",
-  },
   agentControls: {
     provider: {
       fallback: "プロバイダー",
@@ -3051,12 +3044,6 @@ export const ja: TranslationResources = {
       projectRootHint: "このホストの新しいプロジェクトの親ディレクトリ。",
       scratchRoot: "スクラッチルート",
       scratchRootHint: "このホストの一時的な作業用スクラッチプロジェクト。",
-      modelDefault: "他のモード",
-      modelHint: "このモードのエージェント用のモデル。",
-      modelNone: "設定なし",
-      workModel: "{{mode}} on work hosts",
-      workModelHint: "ワークホストのモデルをオーバーライドします。",
-      modelSameAsPersonal: "個人用と同じ",
       nameModelUrl: "Name model URL",
       nameModelUrlHint: "新しいプロジェクトの名前付けに使用されるOpenAI互換のベースURL。",
       nameModelId: "Name model",

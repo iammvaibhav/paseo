@@ -252,13 +252,6 @@ export const fr: TranslationResources = {
       title_mr: "Joindre un ticket ou une MR",
     },
   },
-  agentMode: {
-    label: "Approche",
-    tooltip: "Comment l'agent fonctionne",
-    messageChip: "Approche : {{mode}}",
-    searchPlaceholder: "Rechercher des approches...",
-    selectWithValue: "Choisir l'approche ({{value}})",
-  },
   agentControls: {
     provider: {
       fallback: "Fournisseur",
@@ -3092,12 +3085,6 @@ export const fr: TranslationResources = {
       projectRootHint: "Répertoire parent pour les nouveaux projets sur cet hôte.",
       scratchRoot: "Racine de travail temporaire",
       scratchRootHint: "Projet de travail temporaire de cet hôte pour les travaux ponctuels.",
-      modelDefault: "Tout autre mode",
-      modelHint: "Modèle pour les agents dans ce mode.",
-      modelNone: "Non défini",
-      workModel: "{{mode}} sur les hôtes de travail",
-      workModelHint: "Remplace le modèle sur les hôtes de travail.",
-      modelSameAsPersonal: "Identique au personnel",
       nameModelUrl: "URL du modèle de nom",
       nameModelUrlHint: "URL de base compatible OpenAI qui nomme les nouveaux projets.",
       nameModelId: "Modèle de nom",

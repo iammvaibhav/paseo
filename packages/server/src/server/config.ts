@@ -561,6 +561,7 @@ function resolveProfileLists(persisted: ReturnType<typeof loadPersistedConfig>) 
     terminalProfiles: persisted.daemon?.terminalProfiles,
     agentProfiles: persisted.daemon?.agentProfiles,
     visibleModels: persisted.daemon?.visibleModels,
+    composerDefaults: persisted.daemon?.composerDefaults,
     ompIdleCloseAfterSeconds: persisted.daemon?.ompIdleCloseAfterSeconds ?? 1800,
     keepAwakeWhileAgentsRun: persisted.daemon?.keepAwakeWhileAgentsRun ?? "idle",
     keepAwakeReleaseGraceMinutes: persisted.daemon?.keepAwakeReleaseGraceMinutes ?? 5,
@@ -634,6 +635,7 @@ export type ResolvedDaemonSettings = Pick<
   | "metadataGeneration"
   | "providerOverrides"
   | "visibleModels"
+  | "composerDefaults"
   | "ompIdleCloseAfterSeconds"
   | "keepAwakeWhileAgentsRun"
   | "keepAwakeReleaseGraceMinutes"

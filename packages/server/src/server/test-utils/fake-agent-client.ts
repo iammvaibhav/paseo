@@ -1,4 +1,3 @@
-import { splitAgentModeBlock } from "@getpaseo/protocol/agent-modes";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync, rmSync, readdirSync } from "node:fs";
@@ -241,10 +240,7 @@ function buildOpenCodeToolCall(text: string) {
   return null;
 }
 
-function buildToolCallForPrompt(provider: string, promptWithMode: string) {
-  // The fork's <paseo-mode> block rides an agent's first prompt; its wording ("Read, edit, run…")
-  // must not trigger the keyword matching below.
-  const prompt = splitAgentModeBlock(promptWithMode).body;
+function buildToolCallForPrompt(provider: string, prompt: string) {
   const text = prompt.toLowerCase();
   const createFileMatch =
     /create a file named\s+"([^"]+)"\s+with the content\s+"([^"]*)"/i.exec(prompt) ??

@@ -2,12 +2,6 @@ import { mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import type { Logger } from "pino";
-import {
-  AGENT_MODES,
-  DEFAULT_AGENT_MODE_ID,
-  isAgentModeId,
-  type AgentModeId,
-} from "@getpaseo/protocol/agent-modes";
 import type {
   ChatEndpoint,
   RoutingConfig,
@@ -102,8 +96,7 @@ export class RoutingNotConfiguredError extends Error {}
 
 /**
  * Placement routing for a prompt: which project (or a new one, or the host's
- * scratch area), which host, local or worktree, and which agent mode. Two jev
- * calls in parallel (~0.4 s each).
+ * scratch area), which host, and local or worktree. One jev call (~0.4 s).
  * Also names and creates new projects (nameModel, metadataModel fallback) and
  * serves every other generated text through metadataModel.
  */
@@ -138,18 +131,8 @@ export class RoutingService {
     const rules = routing.rules?.trim() || undefined;
     const judge = { apiKey, signal, fetchImpl: this.deps.fetchImpl };
 
-    // The mode needs only the prompt, so it is asked while the catalog loads. The
-    // catalog is fetched fresh every time: in parallel it costs no latency, and a
-    // cache would hide projects added outside routing (Add project,
-    // fleet_create_project, another host).
-    const behaviour = judgeChoices({
-      ...judge,
-      state: { prompt, ...(rules ? { rules } : {}) },
-      questions: BEHAVIOUR_QUESTIONS,
-    });
-    // Awaited below; this only keeps a rejection from going unhandled when
-    // the catalog load throws first.
-    behaviour.catch(() => {});
+    // The catalog is fetched fresh every time: a cache would hide projects added
+    // outside routing (Add project, fleet_create_project, another host).
     const fleet = await this.deps.loadFleet();
     const catalog = buildCatalog(fleet, routing);
     const placementAnswers = await judgeChoices({
@@ -157,7 +140,6 @@ export class RoutingService {
       state: { prompt, ...(rules ? { rules } : {}) },
       questions: buildPlacementQuestions(catalog, routing),
     });
-    const behaviourAnswers = await behaviour;
 
     const namedHost =
       catalog.hosts.find((host) => host.serverId === placementAnswers.host!.choice) ?? null;
@@ -180,20 +162,16 @@ export class RoutingService {
       .map(([label, probability]) => placementOf(label, probability))
       .filter((entry): entry is RoutingPlacement => entry !== null);
 
-    const agentMode: AgentModeId = isAgentModeId(behaviourAnswers.mode!.choice)
-      ? behaviourAnswers.mode!.choice
-      : DEFAULT_AGENT_MODE_ID;
     const profile = routing.workHosts?.includes(placement.serverId) ? "work" : "personal";
     const namedModel = placementAnswers.model?.choice;
     return {
       placement,
       alternatives,
       isolation: resolveIsolation(catalog, placement),
-      agentMode,
       model:
         namedModel && namedModel !== HOST_NOT_SPECIFIED
           ? namedModel.replace("/", ":")
-          : resolveModel(routing, agentMode, profile),
+          : resolveHostDefaultModel(fleet, placement.serverId),
       profile,
       latencyMs: Date.now() - startedAt,
     };
@@ -409,15 +387,6 @@ export class RoutingService {
   }
 }
 
-const BEHAVIOUR_QUESTIONS: Record<string, JudgeChoiceQuestion> = {
-  mode: {
-    type: "choice",
-    instructions:
-      "How should the agent work? If the prompt explicitly asks for a way of working (orchestrate, plan first, research only, review, debug), follow it.",
-    criteria: Object.fromEntries(AGENT_MODES.map((mode) => [mode.id, mode.description])),
-  },
-};
-
 function buildPlacementQuestions(
   catalog: RoutingCatalog,
   routing: RoutingConfig,
@@ -503,20 +472,10 @@ function bindToHost(
   return Object.fromEntries(kept.map(([label, p]) => [label, p / total]));
 }
 
-/** Work overrides first, then the personal mapping; "default" covers unlisted modes. */
-function resolveModel(
-  routing: RoutingConfig,
-  agentMode: AgentModeId,
-  profile: "personal" | "work",
-): string | null {
-  const work = profile === "work" ? routing.workModelByMode : undefined;
-  return (
-    work?.[agentMode] ??
-    work?.default ??
-    routing.modelByMode?.[agentMode] ??
-    routing.modelByMode?.default ??
-    null
-  );
+/** The target host's composer defaults (Flotilla) as "provider:model", or null. */
+function resolveHostDefaultModel(fleet: FleetContextData, serverId: string): string | null {
+  const defaults = fleet.hosts.find((host) => host.serverId === serverId)?.composerDefaults;
+  return defaults?.model ? `${defaults.provider}:${defaults.model}` : null;
 }
 
 export function slugify(value: string): string {

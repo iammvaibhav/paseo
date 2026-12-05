@@ -249,13 +249,6 @@ export const ko: TranslationResources = {
       title_mr: "이슈 또는 MR 첨부",
     },
   },
-  agentMode: {
-    label: "접근 방식",
-    tooltip: "에이전트가 작동하는 방식",
-    messageChip: "접근 방식: {{mode}}",
-    searchPlaceholder: "접근 방식 검색...",
-    selectWithValue: "접근 방식 선택 ({{value}})",
-  },
   agentControls: {
     provider: {
       fallback: "프로바이더",
@@ -3036,12 +3029,6 @@ export const ko: TranslationResources = {
       projectRootHint: "이 호스트의 새 프로젝트에 대한 상위 디렉토리입니다.",
       scratchRoot: "스크래치 루트",
       scratchRootHint: "일회성 작업에 대한 이 호스트의 스크래치 프로젝트입니다.",
-      modelDefault: "다른 모든 모드",
-      modelHint: "이 모드의 에이전트에 대한 모델입니다.",
-      modelNone: "설정되지 않음",
-      workModel: "{{mode}} 작업 호스트에서",
-      workModelHint: "작업 호스트의 모델을 오버라이드합니다.",
-      modelSameAsPersonal: "개인 모델과 동일",
       nameModelUrl: "이름 모델 URL",
       nameModelUrlHint: "새 프로젝트를 위한 OpenAI 호환 기본 URL입니다.",
       nameModelId: "이름 모델",

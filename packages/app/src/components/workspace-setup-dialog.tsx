@@ -138,7 +138,6 @@ function buildCreateAgentOptions({
     effectiveModeId: string;
     effectiveModelId: string | null;
     effectiveThinkingOptionId: string | null;
-    agentMode: string;
     selectedSystemPrompt: string;
   };
   text: string;
@@ -163,7 +162,6 @@ function buildCreateAgentOptions({
     ...(text.trim() ? { initialPrompt: text.trim() } : {}),
     ...(images && images.length > 0 ? { images } : {}),
     ...(attachments.length > 0 ? { attachments } : {}),
-    agentMode: composerState.agentMode,
   };
 }
 

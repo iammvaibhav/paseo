@@ -249,13 +249,6 @@ export const ar: TranslationResources = {
       title_mr: "إرفاق المشكلة أو MR",
     },
   },
-  agentMode: {
-    label: "النهج",
-    tooltip: "كيفية عمل الوكيل",
-    messageChip: "النهج: {{mode}}",
-    searchPlaceholder: "البحث في الأساليب...",
-    selectWithValue: "اختر النهج ({{value}})",
-  },
   agentControls: {
     provider: {
       fallback: "مزود",
@@ -3061,12 +3054,6 @@ export const ar: TranslationResources = {
       projectRootHint: "الدليل الأب للمشاريع الجديدة على هذا المضيف.",
       scratchRoot: "جذر العمل المؤقت",
       scratchRootHint: "مشروع العمل المؤقت لهذا المضيف للأعمال الفردية.",
-      modelDefault: "أي وضع آخر",
-      modelHint: "نموذج الوكلاء في هذا الوضع.",
-      modelNone: "غير مضبوط",
-      workModel: "{{mode}} على مضيفو العمل",
-      workModelHint: "يتجاوز النموذج على مضيفو العمل.",
-      modelSameAsPersonal: "نفس الشخصية",
       nameModelUrl: "اسم نموذج URL",
       nameModelUrlHint: "عنوان URL متوافق مع OpenAI الذي يسمي المشاريع الجديدة.",
       nameModelId: "اسم النموذج",

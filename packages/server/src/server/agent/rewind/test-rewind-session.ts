@@ -1,4 +1,3 @@
-import { splitAgentModeBlock } from "@getpaseo/protocol/agent-modes";
 import {
   RewindNotAppliedError,
   type AgentCapabilityFlags,
@@ -87,8 +86,7 @@ export class FakeRewindSession implements AgentSession {
     this.promptCount += 1;
     const turnId = `turn-${this.promptCount}`;
     const text = typeof prompt === "string" ? prompt : "prompt";
-    // The fork's agent-mode block rides the first prompt; replies answer what follows it.
-    const asked = splitAgentModeBlock(text).body;
+    const asked = text;
     const items: AgentTimelineItem[] = [
       {
         type: "user_message",

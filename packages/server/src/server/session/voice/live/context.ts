@@ -5,7 +5,7 @@ import {
   getPaseoToolLeafName,
   normalizeToolName,
 } from "@getpaseo/protocol/tool-name-normalization";
-import { getAgentModeDefinition, splitAgentModeBlock } from "@getpaseo/protocol/agent-modes";
+import { stripLegacyAgentModeBlock } from "@getpaseo/protocol/legacy-agent-mode-block";
 import { pageText } from "./page-text.js";
 
 export const TRANSCRIPT_PAGE_CHARS = 12_000;
@@ -159,17 +159,11 @@ function shortenOlderThoughts(items: readonly AgentTimelineItem[]): AgentTimelin
   return result;
 }
 
-/**
- * A user message as the chat shows it. The daemon prepends an approach's instructions to the
- * user's next message as a `<paseo-mode>` block; the chat shows only an "Approach" chip for it,
- * so the voice model gets the label instead of instructions the user never sees.
- */
+/** A user message as the chat shows it: without a legacy Approach block. */
 function asShownInChat(item: AgentTimelineItem): AgentTimelineItem {
   if (item.type !== "user_message") return item;
-  const { modeId, body } = splitAgentModeBlock(item.text);
-  if (body === item.text) return item;
-  const label = getAgentModeDefinition(modeId)?.label;
-  return { ...item, text: label ? `(Approach: ${label}) ${body}` : body };
+  const text = stripLegacyAgentModeBlock(item.text);
+  return text === item.text ? item : { ...item, text };
 }
 
 /**

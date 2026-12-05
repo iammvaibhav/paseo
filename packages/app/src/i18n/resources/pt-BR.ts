@@ -250,13 +250,6 @@ export const ptBR: TranslationResources = {
       title_mr: "Anexar issue ou MR",
     },
   },
-  agentMode: {
-    label: "Abordagem",
-    tooltip: "Como o agente funciona",
-    messageChip: "Abordagem: {{mode}}",
-    searchPlaceholder: "Buscar abordagens...",
-    selectWithValue: "Selecionar abordagem ({{value}})",
-  },
   agentControls: {
     provider: {
       fallback: "Provedor",
@@ -3074,12 +3067,6 @@ export const ptBR: TranslationResources = {
       projectRootHint: "Diretório pai para novos projetos neste host.",
       scratchRoot: "Raiz de rascunho",
       scratchRootHint: "Projeto de rascunho deste host para trabalho pontual.",
-      modelDefault: "Qualquer outro modo",
-      modelHint: "Modelo para agentes neste modo.",
-      modelNone: "Não definido",
-      workModel: "{{mode}} em hosts de trabalho",
-      workModelHint: "Substitui o modelo em hosts de trabalho.",
-      modelSameAsPersonal: "Mesmo que o pessoal",
       nameModelUrl: "URL do modelo de nome",
       nameModelUrlHint: "URL base compatível com OpenAI que nomeia novos projetos.",
       nameModelId: "Modelo de nome",

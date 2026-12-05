@@ -1,3 +1,4 @@
+import type { ComposerDefaults } from "@getpaseo/protocol/composer-preferences";
 import { createRealpathAwarePathMatcher } from "../utils/path.js";
 import { unarchiveWorkspaceAgents } from "./workspace-archive-service.js";
 import { createRestartRecovery } from "./agent/restart-recovery/index.js";
@@ -528,6 +529,7 @@ export interface PaseoDaemonConfig {
   terminalProfiles?: TerminalProfile[];
   agentProfiles?: AgentProfile[];
   visibleModels?: string[];
+  composerDefaults?: ComposerDefaults;
   skillSelection?: AgentSkillSelection;
   pluginsEnabled?: boolean;
   plugins?: Record<string, PluginSource>;
@@ -753,6 +755,10 @@ function createInitialMutableDaemonConfig(config: ResolvedDaemonSettings): Mutab
 
   if (config.visibleModels !== undefined) {
     initialConfig.visibleModels = config.visibleModels;
+  }
+
+  if (config.composerDefaults !== undefined) {
+    initialConfig.composerDefaults = config.composerDefaults;
   }
 
   return initialConfig;

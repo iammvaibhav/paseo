@@ -6385,7 +6385,7 @@ describe("ACPAgentSession interrupt settlement and hung-cancel retirement (#3256
         `    return;`,
         `  }`,
         `  if (msg.method === "session/prompt") {`,
-        `    const text = (msg.params?.prompt?.[0]?.text ?? "").replace(/^<paseo-mode name="[a-z-]+">\\n[\\s\\S]*?\\n<\\/paseo-mode>\\n\\n?/, "");`,
+        `    const text = msg.params?.prompt?.[0]?.text ?? "";`,
         `    if (text.startsWith("hang")) {`,
         `      pendingPromptId = msg.id;`,
         `      write({`,

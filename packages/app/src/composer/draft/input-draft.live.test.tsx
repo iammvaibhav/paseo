@@ -109,7 +109,6 @@ vi.mock("@/hooks/use-agent-form-state", () => ({
     refreshProviderModels: () => undefined,
     setProviderAndModelFromUser: () => undefined,
     workingDirIsEmpty: false,
-    persistFormPreferences: async () => undefined,
   }),
 }));
 

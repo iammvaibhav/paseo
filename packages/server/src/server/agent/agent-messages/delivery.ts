@@ -1,4 +1,3 @@
-import type { AgentModeId } from "@getpaseo/protocol/agent-modes";
 import {
   AgentTurnBusyError,
   AgentTurnChangedError,
@@ -43,8 +42,6 @@ interface Message {
   /** Uploaded images are references, read when the message is dispatched. */
   attachments?: readonly AgentAttachment[];
   sessionMode?: string;
-  /** Agent mode selected before the run starts; the first message in a batch that names one wins. */
-  agentMode?: AgentModeId;
   /** Who supersedes an in-flight run when this delivery replaces it. */
   replaceOrigin?: "user" | "machinery";
   /** The recipient moves to this provider before the message runs there, alone. */
@@ -131,7 +128,6 @@ interface DispatchRequest {
    */
   admit(): boolean;
   sessionMode?: string;
-  agentMode?: AgentModeId;
   replaceOrigin?: "user" | "machinery";
   /** Set when the batch is the one message that carries it. */
   providerSwitch?: QueuedProviderSwitch;
@@ -152,7 +148,6 @@ interface DirectPrompt {
   source?: AgentPromptSource;
   messageId?: string;
   sessionMode?: string;
-  agentMode?: AgentModeId;
   replaceOrigin?: "user" | "machinery";
   providerSwitch?: QueuedProviderSwitch;
   activeTurnBehavior?: QueuedMessageUrgency;
@@ -169,7 +164,6 @@ interface JoinedPrompt {
   uploadedImages: readonly UploadedImage[];
   messageId?: string;
   sessionMode?: string;
-  agentMode?: AgentModeId;
   replaceOrigin?: "user" | "machinery";
   unarchive: boolean;
 }
@@ -577,7 +571,6 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         (messages.some((message) => message.urgency === "interrupt") ? "interrupt" : "steer"),
       // Every message in a batch belongs to one compatible mode group.
       sessionMode: messages.findLast((message) => message.sessionMode)?.sessionMode,
-      agentMode: messages.find((message) => message.agentMode)?.agentMode,
       replaceOrigin: messages.find((message) => message.replaceOrigin)?.replaceOrigin,
       providerSwitch: messages[0]?.providerSwitch,
       clearPendingPermissions: messages.some((message) => message.clearPendingPermissions),
@@ -1072,7 +1065,6 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         uploadedImages: direct.uploadedImages ?? [],
         messageId: own.messageId,
         sessionMode: direct.sessionMode,
-        agentMode: direct.agentMode,
         replaceOrigin: direct.replaceOrigin,
         unarchive: direct.unarchive !== false,
       };
@@ -1087,7 +1079,6 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       messageId: own.messageId,
       sessionMode:
         direct.sessionMode ?? queued.findLast((message) => message.sessionMode)?.sessionMode,
-      agentMode: direct.agentMode ?? queued.find((message) => message.agentMode)?.agentMode,
       replaceOrigin:
         direct.replaceOrigin ?? queued.find((message) => message.replaceOrigin)?.replaceOrigin,
       unarchive: direct.unarchive !== false || queued.some((message) => message.unarchive),
@@ -1257,7 +1248,6 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         attachments,
         source,
         sessionMode: message.sessionMode,
-        ...(message.agentMode ? { agentMode: message.agentMode } : {}),
         ...(message.replaceOrigin ? { replaceOrigin: message.replaceOrigin } : {}),
         providerSwitch: message.providerSwitch,
         unarchive: message.unarchive !== false,
@@ -1292,7 +1282,6 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         text,
         attachments,
         sessionMode: direct.sessionMode,
-        agentMode: direct.agentMode,
         replaceOrigin: direct.replaceOrigin,
         providerSwitch: direct.providerSwitch,
         unarchive: direct.unarchive,

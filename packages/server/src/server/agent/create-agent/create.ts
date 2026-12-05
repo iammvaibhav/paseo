@@ -1,7 +1,6 @@
 import type { FinishSubscriptions } from "../finish-subscriptions/index.js";
 import type { AgentPromptSource } from "../agent-messages/index.js";
 import type { Logger } from "pino";
-import { isAgentModeId, type AgentModeId } from "@getpaseo/protocol/agent-modes";
 
 import type { TerminalManager } from "../../../terminal/terminal-manager.js";
 import type { CreatePaseoWorktreeInput } from "../../paseo-worktree-service.js";
@@ -98,9 +97,6 @@ export interface CreateAgentFromSessionInput {
   attachments?: AgentAttachment[];
   resolvedPrompt?: ResolvedAgentPrompt;
   labels: Record<string, string>;
-  // Agent mode (Do it yourself, Orchestrator, …). Stamped onto the agent at
-  // registration; its block rides the first user message.
-  agentMode?: AgentModeId;
   metadata?: CreateAgentOptions["metadata"];
   env?: Record<string, string>;
   provisionalTitle: string | null;
@@ -122,12 +118,6 @@ export interface CreateAgentFromMcpInput {
   images?: Array<{ data: string; mimeType: string }>;
   attachments?: AgentAttachment[];
   mode?: string;
-  /**
-   * Agent mode id (Do it yourself, Orchestrator, …). Absent = Do it yourself.
-   * A string because spawn plans carry it off the wire; an id
-   * this daemon does not know (a newer host's mode) falls back to the default.
-   */
-  agentMode?: string;
   unattended?: boolean;
   promptFailure?: CreateAgentPromptFailureMode;
   notifyOnFinish: boolean;
@@ -323,7 +313,6 @@ async function resolveSessionCreateAgent(
       initialPrompt: trimmedPrompt,
       env: input.env,
       initialTitle: input.provisionalTitle,
-      ...(input.agentMode ? { agentMode: input.agentMode } : {}),
       // Paseo never persists an internal agent, so nothing could resume its
       // provider session either. Same as the daemon's own ephemeral helpers.
       ...(sessionConfig.internal ? { persistSession: false } : {}),
@@ -433,7 +422,6 @@ async function resolveMcpCreateAgent(
       owner: input.owner,
       background: inheritAgentBackground(input.background, parentAgent),
       env: input.env,
-      ...(isAgentModeId(input.agentMode) ? { agentMode: input.agentMode } : {}),
     },
     prompt: hasPromptContent ? prompt : undefined,
     source:

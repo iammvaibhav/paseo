@@ -642,8 +642,6 @@ export interface CreateAgentRequestOptions extends AgentConfigOverrides {
   worktreeName?: string;
   requestId?: string;
   labels?: Record<string, string>;
-  // Agent mode id (see @getpaseo/protocol/agent-modes). Absent = Do it yourself.
-  agentMode?: string;
   /** Plugin-owned data stored on the agent. Needs a host with `entityMetadata`. */
   metadata?: CreateAgentRequestMessage["metadata"];
 }
@@ -3849,7 +3847,6 @@ export class DaemonClientCore {
       ...(options.labels && Object.keys(options.labels).length > 0
         ? { labels: options.labels }
         : {}),
-      ...(options.agentMode ? { agentMode: options.agentMode } : {}),
     });
 
     const status = await this.sendRequest({
@@ -4203,17 +4200,6 @@ export class DaemonClientCore {
       throw new Error(payload.error ?? "Failed to create project");
     }
     return payload.project;
-  }
-
-  /** Change an agent's agent mode; it applies from the user's next message. */
-  async setAgentAgentMode(agentId: string, agentMode: string): Promise<void> {
-    const payload = await this.sendCorrelatedSessionRequest({
-      message: { type: "agent.agent_mode.set.request", agentId, agentMode },
-      responseType: "agent.agent_mode.set.response",
-    });
-    if (!payload.accepted) {
-      throw new Error(payload.error ?? "Failed to set agent mode");
-    }
   }
 
   async setProjectIcon(

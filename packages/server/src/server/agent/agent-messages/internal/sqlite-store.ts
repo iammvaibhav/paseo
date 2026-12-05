@@ -1,4 +1,3 @@
-import type { AgentModeId } from "@getpaseo/protocol/agent-modes";
 import type { AgentAttachment, QueuedProviderSwitch } from "@getpaseo/protocol/messages";
 import type { DaemonDatabase, SchemaModule, WriteSql } from "../../../database/index.js";
 import type { AgentPromptSource } from "../envelope.js";
@@ -60,6 +59,8 @@ CREATE TABLE agent_message_queue_items (
  * dispatch. A host running this fork records it as version 2, so it stays second: append
  * upstream's later migrations after it, never before it.
  */
+// `agent_mode` belonged to the removed Approach feature; the column stays for the schema's
+// history and is no longer read or written.
 const SCHEMA_V2 = `
 ALTER TABLE agent_message_queue_items ADD COLUMN agent_mode TEXT;
 ALTER TABLE agent_message_queue_items ADD COLUMN replace_origin TEXT
@@ -82,7 +83,6 @@ interface QueueItemRow {
   source_json: string | null;
   session_mode_json: string | null;
   provider_switch_json: string | null;
-  agent_mode: AgentModeId | null;
   replace_origin: "user" | "machinery" | null;
   unarchive: number;
   clear_pending_permissions: number;
@@ -95,7 +95,7 @@ interface QueueItemRow {
 
 const ITEM_COLUMNS =
   "recipient_id, id_json, seq, enqueued_at, text_json, attachments_json, source_json, " +
-  "session_mode_json, provider_switch_json, agent_mode, replace_origin, unarchive, clear_pending_permissions, urgency, held, " +
+  "session_mode_json, provider_switch_json, replace_origin, unarchive, clear_pending_permissions, urgency, held, " +
   "state, dispatch_attempted_at, fingerprint_json";
 
 function encodeText(value: string): string {
@@ -123,9 +123,6 @@ function deserializeRow(row: QueueItemRow): PersistedQueuedMessage {
   };
   if (row.session_mode_json !== null) {
     record.sessionMode = decodeText(row.session_mode_json);
-  }
-  if (row.agent_mode !== null) {
-    record.agentMode = row.agent_mode;
   }
   if (row.replace_origin !== null) {
     record.replaceOrigin = row.replace_origin;
@@ -218,9 +215,6 @@ function buildInsertedRecord(input: {
   if (message.sessionMode !== undefined) {
     record.sessionMode = message.sessionMode;
   }
-  if (message.agentMode !== undefined) {
-    record.agentMode = message.agentMode;
-  }
   if (message.replaceOrigin !== undefined) {
     record.replaceOrigin = message.replaceOrigin;
   }
@@ -237,7 +231,7 @@ function insertQueueRow(input: { sql: WriteSql; record: PersistedQueuedMessage }
   const { sql, record } = input;
   sql.run(
     `INSERT INTO agent_message_queue_items (${ITEM_COLUMNS}) ` +
-      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     record.recipientId,
     encodeText(record.id),
     record.seq,
@@ -247,7 +241,6 @@ function insertQueueRow(input: { sql: WriteSql; record: PersistedQueuedMessage }
     record.source === null ? null : JSON.stringify(record.source),
     record.sessionMode === undefined ? null : encodeText(record.sessionMode),
     record.providerSwitch === undefined ? null : JSON.stringify(record.providerSwitch),
-    record.agentMode ?? null,
     record.replaceOrigin ?? null,
     record.unarchive ? 1 : 0,
     record.clearPendingPermissions ? 1 : 0,

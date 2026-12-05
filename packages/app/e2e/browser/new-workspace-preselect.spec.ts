@@ -123,7 +123,9 @@ async function openNewWorkspaceWithStaleOfflineSelection(
   );
 
   await page.goto(buildNewWorkspaceRoute());
-  await expect(page.getByTestId("host-picker-trigger")).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByTestId("new-workspace-project-picker-trigger")).toBeVisible({
+    timeout: 60_000,
+  });
 }
 
 async function seedOfflineHostsWithStaleSelection(
@@ -221,9 +223,6 @@ test.describe("New workspace preselects the open workspace's project", () => {
 
     await pressNewWorkspaceShortcut(page);
 
-    await expect(page.getByTestId("host-picker-trigger")).toContainText("Connected host", {
-      timeout: 8_000,
-    });
     await expectProjectPreselectedWithin(page, projectB.projectDisplayName, 8_000);
   });
 
@@ -234,9 +233,6 @@ test.describe("New workspace preselects the open workspace's project", () => {
 
     await openGlobalNewWorkspaceComposer(page);
 
-    await expect(page.getByTestId("host-picker-trigger")).toContainText("Connected host", {
-      timeout: 8_000,
-    });
     await expectProjectPreselectedWithin(page, projectB.projectDisplayName, 8_000);
   });
 
@@ -245,9 +241,6 @@ test.describe("New workspace preselects the open workspace's project", () => {
   }) => {
     await openNewWorkspaceWithStaleOfflineSelection(page);
 
-    await expect(page.getByTestId("host-picker-trigger")).toContainText("Connected host", {
-      timeout: 8_000,
-    });
     await expectAnyProjectPreselectedWithin(page, 8_000);
   });
 
@@ -265,9 +258,6 @@ test.describe("New workspace preselects the open workspace's project", () => {
 
     await openGlobalNewWorkspaceComposer(page);
 
-    await expect(page.getByTestId("host-picker-trigger")).toContainText("Connected host", {
-      timeout: 8_000,
-    });
     await expectProjectPreselectedWithin(page, projectB.projectDisplayName, 8_000);
   });
 });

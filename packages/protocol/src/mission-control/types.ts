@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ComposerPreferencesSchema } from "../composer-preferences.js";
+import { ComposerDefaultsSchema, ComposerPreferencesSchema } from "../composer-preferences.js";
 import { ROUTING_SECRET_KEYS, RoutingConfigSchema, RoutingSecretsSchema } from "../routing.js";
 
 // Mission Control fleet events: deterministic transition cards from the daemon
@@ -130,8 +130,7 @@ export const MissionControlProposalSpawnPlanSchema = z.object({
   features: z.record(z.string(), z.unknown()).optional(),
   labels: z.record(z.string(), z.string()).optional(),
   mode: z.string().optional(),
-  // Agent mode id (agent-modes.ts). A string so an older daemon still parses a
-  // mode added after it shipped; absent = Do it yourself.
+  // COMPAT(agentModes): the removed Approach feature; ignored. Remove after 2027-06-05.
   agentMode: z.string().optional(),
   background: z.boolean().optional(),
   detached: z.boolean().optional(),
@@ -201,9 +200,7 @@ export const MissionControlProposalSchema = z.object({
   targetAgentId: z.string(),
   message: z.string(),
   deliveryMode: MissionControlDeliveryModeSchema,
-  // Agent mode applied to the target agent with this message (agent-modes.ts
-  // id; a string so older daemons parse later modes). Additive — absent =
-  // keep the agent's current mode.
+  // COMPAT(agentModes): the removed Approach feature; ignored. Remove after 2027-06-05.
   agentMode: z.string().optional(),
   reason: z.string(),
   classification: z.enum(["normal", "destructive"]),
@@ -1070,10 +1067,12 @@ export const MissionControlContextFetchResponseSchema = z.object({
     // the Commander's snapshot states true totals even when the roster rows
     // are windowed. Old daemons omit it.
     bucketCounts: z.record(z.string(), z.number()).optional(),
-    // This host's own composer last-pick (daemon.composerPreferences), so the
-    // Commander/Voice derive a per-host fleet_list_models default from the
-    // host's own pick. Old daemons omit it → task-role fallback.
+    // COMPAT(composerDefaults): added in v0.19.0; old daemons read the default
+    // worker model from this last-pick blob. New daemons send composerDefaults.
     composerPreferences: ComposerPreferencesSchema.optional(),
+    // This host's daemon.composerDefaults (Flotilla), the fleet_list_models
+    // default worker model. Old daemons omit it → task-role fallback.
+    composerDefaults: ComposerDefaultsSchema.optional(),
   }),
 });
 export type MissionControlContextFetchResponse = z.infer<

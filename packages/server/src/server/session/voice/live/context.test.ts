@@ -1,5 +1,4 @@
 import { describe, expect, test } from "vitest";
-import { formatAgentModeBlock } from "@getpaseo/protocol/agent-modes";
 import type { AgentTimelineItem } from "../../../agent/agent-sdk-types.js";
 import type { AgentTimelineFetchOptions } from "../../../agent/agent-timeline-store-types.js";
 import {
@@ -79,12 +78,12 @@ describe("live voice transcript", () => {
     expect(olderLine!.length).toBeLessThanOrEqual("[Thought] ".length + OLDER_THOUGHT_CHARS);
   });
 
-  test("reads a user message as the chat shows it: the approach label, not the mode's instructions", async () => {
+  test("reads a user message without a legacy Approach block", async () => {
     const { transcript } = await readTranscript(
       timeline([
         {
           type: "user_message",
-          text: `${formatAgentModeBlock("solo", "Do the task yourself; never delegate.")}Fix the build`,
+          text: '<paseo-mode name="solo">\nDo the task yourself.\n</paseo-mode>\n\nFix the build',
           messageId: "m1",
         },
       ]),
@@ -93,7 +92,7 @@ describe("live voice transcript", () => {
       LATEST_PAGE,
     );
 
-    expect(transcript).toBe("[User] (Approach: Build) Fix the build");
+    expect(transcript).toBe("[User] Fix the build");
   });
 
   test("reads a shown page as its text, from its markup, the page store, or only its address", async () => {

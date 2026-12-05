@@ -27,7 +27,6 @@ export function buildDraftAgentControls(input: {
   onSetOption: DraftAgentControlsProps["onSetOption"];
   onApplyAgentProfile: DraftAgentControlsProps["onApplyAgentProfile"];
   onDropdownClose?: DraftAgentControlsProps["onDropdownClose"];
-  agentMode: DraftAgentControlsProps["agentMode"];
   context: NonNullable<DraftAgentControlsProps["context"]>;
   metadata: Record<string, JsonValue>;
   onSetMetadata: (patch: Record<string, JsonValue>) => void;
@@ -42,7 +41,6 @@ export function buildDraftAgentControls(input: {
     context,
     metadata,
     onSetMetadata,
-    agentMode,
   } = input;
   return {
     providerDefinitions: formState.providerDefinitions,
@@ -70,7 +68,6 @@ export function buildDraftAgentControls(input: {
     onRetryModelProvider: formState.refreshProviderModels,
     isRetryingModelProvider: formState.isProviderModelsRefreshing,
     modelSelectorServerId: formState.selectedServerId,
-    agentMode,
     context,
     metadata,
     onSetMetadata,

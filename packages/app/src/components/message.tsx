@@ -135,8 +135,6 @@ interface UserMessageProps {
   isLastInGroup?: boolean;
   isPending?: boolean;
   disableOuterSpacing?: boolean;
-  /** Agent mode whose block rode this message; renders a small label above it. */
-  agentModeLabel?: string;
   /** A spoken utterance from a live voice session, marked "Voice". Pass no `capabilities`: it is never rewindable. */
   isVoice?: boolean;
 }
@@ -377,12 +375,6 @@ const userMessageStylesheet = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: STREAM_METADATA_FONT_SIZE,
   },
-  modeChip: {
-    alignSelf: "flex-end",
-    color: theme.colors.foregroundMuted,
-    fontSize: STREAM_METADATA_FONT_SIZE,
-    marginBottom: theme.spacing[1],
-  },
   voiceMarker: {
     alignSelf: "flex-end",
     flexDirection: "row",
@@ -590,7 +582,6 @@ export const UserMessage = memo(function UserMessage({
   isLastInGroup = true,
   isPending = false,
   disableOuterSpacing,
-  agentModeLabel,
   isVoice,
 }: UserMessageProps) {
   const isCompact = useIsCompactFormFactor();
@@ -675,11 +666,6 @@ export const UserMessage = memo(function UserMessage({
       >
         {sender ? <MessageSender sender={sender} serverId={serverId} /> : null}
         <UserMessageVoiceMarker visible={isVoice} />
-        {agentModeLabel ? (
-          <Text style={userMessageStylesheet.modeChip} testID="user-message-agent-mode">
-            {t("agentMode.messageChip", { mode: agentModeLabel })}
-          </Text>
-        ) : null}
         <View style={userMessageStylesheet.bubble}>
           <MessagePreview itemId={itemId}>
             {hasImages ? (

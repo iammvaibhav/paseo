@@ -314,10 +314,9 @@ test("DaemonClient uploads a >24 MiB multi-photo batch sequentially with support
 
     expect(receivedPrompts).toHaveLength(1);
     const promptBlocks = receivedPrompts[0] as Array<Record<string, unknown>>;
-    // The agent's first user message also carries its mode block.
     expect(promptBlocks[0]).toMatchObject({
       type: "text",
-      text: expect.stringMatching(/\n\nDescribe all 13 photos$/),
+      text: "Describe all 13 photos",
     });
     const imageBlocks = promptBlocks.filter((block) => block.type === "image");
     expect(imageBlocks).toHaveLength(photoCount);

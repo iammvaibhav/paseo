@@ -115,8 +115,6 @@ function storedIdentityFields(agent: ManagedAgent, titleAutoDerived: boolean | u
     ...(titleAutoDerived !== undefined ? { titleAutoDerived } : {}),
     ...(agent.name !== undefined ? { name: agent.name } : {}),
     ...(agent.shortDescription !== undefined ? { shortDescription: agent.shortDescription } : {}),
-    ...(agent.agentMode ? { agentMode: agent.agentMode } : {}),
-    ...(agent.appliedAgentMode ? { appliedAgentMode: agent.appliedAgentMode } : {}),
   };
 }
 
@@ -215,7 +213,6 @@ export function toAgentPayload(
     title: options?.title ?? null,
     ...(agent.name !== undefined ? { name: agent.name } : {}),
     ...(agent.shortDescription !== undefined ? { shortDescription: agent.shortDescription } : {}),
-    ...(agent.agentMode ? { agentMode: agent.agentMode } : {}),
     labels: agent.labels,
     metadata: agent.metadata,
     archivedAt: options?.archivedAt ?? null,
@@ -299,7 +296,6 @@ function buildStoredAgentOptionalFields(
     ...(runtimeInfo ? { runtimeInfo } : {}),
     ...(record.name !== undefined ? { name: record.name } : {}),
     ...(record.shortDescription !== undefined ? { shortDescription: record.shortDescription } : {}),
-    ...(record.agentMode ? { agentMode: record.agentMode } : {}),
     ...(bucket ? { bucket } : {}),
     ...(typeof record.lastError === "string" ? { lastError: record.lastError } : {}),
     ...(providerAvailable ? {} : { providerUnavailable: true }),

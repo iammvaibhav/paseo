@@ -74,10 +74,6 @@ test("session create forwards clientMessageId to the initial prompt run options"
       reloadStalePluginSession: async () => {},
       streamAgent,
       waitForAgentRunStart: vi.fn(async () => undefined),
-      withAgentModePrefix: vi.fn((_agentId: string, prompt: unknown) => ({
-        prompt,
-        carriesMode: false,
-      })),
     } as unknown as Parameters<typeof createAgentCommand>[0]["agentManager"],
     agentStorage: {} as Parameters<typeof createAgentCommand>[0]["agentStorage"],
     logger: createTestLogger(),
@@ -120,10 +116,6 @@ test("mcp create attaches native images to the initial prompt", async () => {
       streamAgent,
       waitForAgentRunStart: vi.fn(async () => undefined),
       reloadStalePluginSession: vi.fn(async () => undefined),
-      withAgentModePrefix: vi.fn((_agentId: string, prompt: unknown) => ({
-        prompt,
-        carriesMode: false,
-      })),
     } as unknown as Parameters<typeof createAgentCommand>[0]["agentManager"],
     agentStorage: {} as Parameters<typeof createAgentCommand>[0]["agentStorage"],
     logger: createTestLogger(),

@@ -70,15 +70,10 @@ describe("fleet_list_models tool", () => {
     expect(content.defaultWorkerModel).toBe("omp/opencode-zen/deepseek-v4-flash-free");
   });
 
-  test("local defaultWorkerModel prefers the daemon's composerPreferences last pick", async () => {
+  test("local defaultWorkerModel is the daemon's composer default", async () => {
     const daemonConfigStore = {
       get: () => ({
-        composerPreferences: {
-          provider: "claude",
-          providerPreferences: {
-            claude: { model: "claude-opus-5", mode: "plan" },
-          },
-        },
+        composerDefaults: { provider: "claude", model: "claude-opus-5", modeId: "plan" },
       }),
     } as unknown as Pick<DaemonConfigStore, "get">;
     const catalog = createCatalog(undefined, {}, daemonConfigStore);
@@ -88,7 +83,7 @@ describe("fleet_list_models tool", () => {
     expect(content.defaultWorkerModel).toBe("claude/claude-opus-5");
   });
 
-  test("local defaultWorkerModel falls back to the omp task role without composerPreferences", async () => {
+  test("local defaultWorkerModel falls back to the omp task role without composer defaults", async () => {
     const daemonConfigStore = { get: () => ({}) } as unknown as Pick<DaemonConfigStore, "get">;
     const catalog = createCatalog(undefined, {}, daemonConfigStore);
 
@@ -97,7 +92,7 @@ describe("fleet_list_models tool", () => {
     expect(content.defaultWorkerModel).toBe("omp/opencode-zen/deepseek-v4-flash-free");
   });
 
-  test("peer defaultWorkerModel prefers the peer's own composerPreferences last pick", async () => {
+  test("peer defaultWorkerModel is the peer's own composer default", async () => {
     const client = {
       missionControlContextFetch: vi.fn(async () => ({
         inventory: { projects: [] },
@@ -106,12 +101,7 @@ describe("fleet_list_models tool", () => {
           "omp.modelRoles": ["task: cursor/gpt-5.6-sol-high:high"],
         },
         recentAgents: [],
-        composerPreferences: {
-          provider: "cursor",
-          providerPreferences: {
-            cursor: { model: "composer-2.5", mode: "build" },
-          },
-        },
+        composerDefaults: { provider: "cursor", model: "composer-2.5", modeId: "build" },
       })),
     } as unknown as DaemonClient;
     const peerManager = {

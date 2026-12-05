@@ -42,6 +42,7 @@ function reloadableConfig(
     terminalProfiles: daemon.terminalProfiles,
     agentProfiles: daemon.agentProfiles,
     visibleModels: daemon.visibleModels,
+    composerDefaults: daemon.composerDefaults,
     cors: { allowedOrigins: [] },
     trustedProxies: ["loopback"],
     git: {
@@ -1733,6 +1734,23 @@ describe("DaemonConfigStore reload", () => {
   function writeConfig(paseoHome: string, config: unknown): void {
     writeFileSync(path.join(paseoHome, "config.json"), `${JSON.stringify(config, null, 2)}\n`);
   }
+
+  test("reload applies Flotilla's composer defaults live", async () => {
+    const { paseoHome, store } = createReloadableStore({ initialPersisted: { version: 1 } });
+    const composerDefaults = {
+      provider: "omp",
+      model: "anthropic/claude-opus-5-5",
+      thinkingOptionId: "high",
+      modeId: "full",
+    };
+    writeConfig(paseoHome, { version: 1, daemon: { composerDefaults } });
+
+    const result = await store.reload();
+
+    expect(result.appliedPaths).toContain("daemon.composerDefaults");
+    expect(result.restartRequiredPaths).toEqual([]);
+    expect(store.get().composerDefaults).toEqual(composerDefaults);
+  });
 
   test("applies overlapping plugin mutations to the latest committed sources", async () => {
     const { store } = createReloadableStore({

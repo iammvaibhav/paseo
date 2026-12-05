@@ -117,7 +117,7 @@ test("customizes a host badge and preserves its appearance after reload", async 
     expect(widths.content).toBeLessThanOrEqual(widths.client);
   });
 
-  await test.step("preview a color and icon and apply them to the sidebar badge, host selectors, and host popover", async () => {
+  await test.step("preview a color and icon and apply them to the sidebar badge, Settings host selector, and host popover", async () => {
     await openHostAppearanceSettings(page, badge.serverId);
     await chooseHostColor(page, "Teal");
     await chooseHostIcon(page, "Laptop");
@@ -131,14 +131,6 @@ test("customizes a host badge and preserves its appearance after reload", async 
 
     await leaveHostAppearanceSettings(page);
     await expectHostBadgeTinted(page, { ...badge, hostName, color: "teal" });
-
-    // The New Workspace host selector also shows the host icon with its status dot.
-    await page.getByTestId("sidebar-global-new-workspace").click();
-    const newWorkspaceHostTrigger = page.getByTestId("host-picker-trigger");
-    await expect(newWorkspaceHostTrigger).toBeVisible();
-    await newWorkspaceHostTrigger.click();
-    await page.getByTestId(`new-workspace-host-picker-option-${badge.serverId}`).click();
-    await expectHostSelectorStatusIcon(newWorkspaceHostTrigger, { color: "teal" });
 
     await page.getByTestId("sidebar-hosts-trigger").click();
     const hostRow = page.getByTestId(`sidebar-host-row-${badge.serverId}`);

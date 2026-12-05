@@ -40,8 +40,6 @@ export interface AgentSheetControls {
   thinkingItems: readonly ComposerControlItem[];
   featureItems: readonly ComposerControlItem[];
   modeControl: AgentModeControlValue | null;
-  /** The Approach picker (agent mode), drawn after the other controls. */
-  agentModePicker?: ReactNode;
 }
 
 /** The select page id of the agent's mode, beside the ids of the composer controls. */
@@ -69,7 +67,7 @@ export function AgentSheetHome({
   footer?: ReactNode;
   onOpenSelect: (controlId: string) => void;
 }) {
-  const { thinkingItems, featureItems, modeControl, agentModePicker } = controls;
+  const { thinkingItems, featureItems, modeControl } = controls;
   const blocks = useMemo(
     () =>
       layoutSheetHome({
@@ -100,11 +98,6 @@ export function AgentSheetHome({
               onOpenSelect={onOpenSelect}
             />
           ))}
-          {agentModePicker ? (
-            <View style={styles.block}>
-              <SettingsCard>{agentModePicker}</SettingsCard>
-            </View>
-          ) : null}
           {footer}
         </ListSettingsRows>
       </View>

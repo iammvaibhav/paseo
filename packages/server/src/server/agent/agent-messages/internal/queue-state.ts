@@ -49,9 +49,6 @@ export function cloneQueuedMessage(record: PersistedQueuedMessage): PersistedQue
   if (record.sessionMode !== undefined) {
     cloned.sessionMode = record.sessionMode;
   }
-  if (record.agentMode !== undefined) {
-    cloned.agentMode = record.agentMode;
-  }
   if (record.replaceOrigin !== undefined) {
     cloned.replaceOrigin = record.replaceOrigin;
   }
@@ -163,7 +160,6 @@ export function enqueueIntoQueue(
     held: input.held,
     state: "queued",
     ...(input.sessionMode !== undefined ? { sessionMode: input.sessionMode } : {}),
-    ...(input.agentMode !== undefined ? { agentMode: input.agentMode } : {}),
     ...(input.replaceOrigin !== undefined ? { replaceOrigin: input.replaceOrigin } : {}),
     ...(input.providerSwitch !== undefined
       ? { providerSwitch: structuredClone(input.providerSwitch) }

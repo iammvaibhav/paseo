@@ -81,7 +81,7 @@ import {
 } from "../agent-projections.js";
 import { summarizeAgentActivity } from "../activity-curator.js";
 import type { AgentStorage, StoredAgentRecord } from "../agent-storage.js";
-import { AgentNotFoundError, ensureAgentLoaded, loadAgentHistory } from "../agent-loading.js";
+import { AgentNotFoundError, loadAgentHistory } from "../agent-loading.js";
 import { peekAgentHistory, registerFleetTranscriptTool } from "./fleet-transcript.js";
 import {
   assertFleetPromptText,
@@ -202,7 +202,7 @@ import type { MissionControlProposalSpawnPlan } from "@getpaseo/protocol/mission
 import type { MissionControlMetaPlan } from "@getpaseo/protocol/mission-control/types";
 import { MissionControlModelsSchema } from "@getpaseo/protocol/mission-control/types";
 import type { MissionControlModels } from "@getpaseo/protocol/mission-control/types";
-import type { ComposerPreferences } from "@getpaseo/protocol/composer-preferences";
+import type { ComposerDefaults } from "@getpaseo/protocol/composer-preferences";
 import { buildSplitMetaPlan, type SplitMetaToolArgs } from "../../mission-control/fleet-meta.js";
 import { scheduleAgentSelfMove } from "./self-move.js";
 import type { MissionControlService } from "../../mission-control/service.js";
@@ -231,7 +231,6 @@ import { registerSecureInputTools } from "../../secure-input/secure-input-tools.
 import type { SecureInputService } from "../../secure-input/secure-input-service.js";
 import { getItsaplanIssueIdFromLabels } from "../../itsaplan/bridge.js";
 import { fillPlacement } from "./placement-fill.js";
-import { AGENT_MODE_IDS, type AgentModeId } from "@getpaseo/protocol/agent-modes";
 import { isPaseoToolEnabled } from "../paseo-tool-policy.js";
 
 export interface PaseoToolHostDependencies {
@@ -806,7 +805,6 @@ interface SpawnPlanInput {
   workspaceId?: string;
   settings?: {
     modeId?: string;
-    agentMode?: AgentModeId;
     thinkingOptionId?: string;
     features?: Record<string, unknown>;
   };
@@ -871,7 +869,6 @@ function resolveSpawnPlanSettings(settings?: SpawnPlanInput["settings"]) {
   if (!settings) return {};
   return {
     ...(settings.modeId ? { mode: settings.modeId } : {}),
-    ...(settings.agentMode ? { agentMode: settings.agentMode } : {}),
     ...(settings.thinkingOptionId ? { thinking: settings.thinkingOptionId } : {}),
     ...(settings.features ? { features: settings.features } : {}),
   };
@@ -924,7 +921,6 @@ interface McpSpawnInput {
   settings?: {
     model?: string | null;
     modeId?: string;
-    agentMode?: AgentModeId;
     thinkingOptionId?: string;
     features?: Record<string, unknown>;
   };
@@ -985,7 +981,6 @@ export function buildMcpSpawnPlan(input: McpSpawnInput): MissionControlProposalS
 
 interface PeerCreateAgentSettings {
   modeId?: string;
-  agentMode?: AgentModeId;
   thinkingOptionId?: string;
   features?: Record<string, unknown>;
 }
@@ -1048,11 +1043,10 @@ function buildPeerWorktreeFields(
 /** The create-request fields a peer derives from fleet_create_agent `settings`. */
 function buildPeerCreateSettings(
   settings: PeerCreateAgentSettings | undefined,
-): Pick<CreateAgentRequestOptions, "modeId" | "agentMode" | "thinkingOptionId" | "featureValues"> {
+): Pick<CreateAgentRequestOptions, "modeId" | "thinkingOptionId" | "featureValues"> {
   if (!settings) return {};
   return {
     ...(settings.modeId ? { modeId: settings.modeId } : {}),
-    ...(settings.agentMode ? { agentMode: settings.agentMode } : {}),
     ...(settings.thinkingOptionId ? { thinkingOptionId: settings.thinkingOptionId } : {}),
     ...(settings.features ? { featureValues: settings.features } : {}),
   };
@@ -1066,18 +1060,14 @@ function buildMcpCreateAgentInputExtras(input: {
   workspaceId: string | undefined;
   settings?: {
     modeId?: string;
-    agentMode?: AgentModeId;
     thinkingOptionId?: string;
     features?: Record<string, unknown>;
   };
   labels?: Record<string, string>;
-}): Pick<
-  CreateAgentFromMcpInput,
-  "workspaceId" | "thinking" | "providerOptions" | "labels" | "agentMode"
-> {
+}): Pick<CreateAgentFromMcpInput, "workspaceId" | "thinking" | "providerOptions" | "labels"> {
   const extras: Pick<
     CreateAgentFromMcpInput,
-    "workspaceId" | "thinking" | "providerOptions" | "labels" | "agentMode"
+    "workspaceId" | "thinking" | "providerOptions" | "labels"
   > = {};
   if (input.workspaceId) {
     extras.workspaceId = input.workspaceId;
@@ -1087,9 +1077,6 @@ function buildMcpCreateAgentInputExtras(input: {
   }
   if (input.settings?.features) {
     extras.providerOptions = input.settings.features;
-  }
-  if (input.settings?.agentMode) {
-    extras.agentMode = input.settings.agentMode;
   }
   if (input.labels) {
     extras.labels = input.labels;
@@ -1961,21 +1948,9 @@ function createToolCatalog(
       },
       { message: "provider must be provider or provider/model, for example codex/gpt-5.4" },
     );
-  const PromptAgentModeInputSchema = z
-    .enum(AGENT_MODE_IDS)
-    .optional()
-    .describe(
-      "Agent mode for this prompt: solo (do it yourself), orchestrator, plan, research, review, debug. Applies from this prompt on; omit to keep the agent's current mode.",
-    );
   const CreateAgentSettingsInputSchema = z
     .object({
       modeId: z.string().optional().describe("Session mode to configure before the first run."),
-      agentMode: z
-        .enum(AGENT_MODE_IDS)
-        .optional()
-        .describe(
-          "How the agent works: solo (do it yourself, default), orchestrator, plan, research, review, debug. fleet_create_agent with dryRun shows the one placement recommends.",
-        ),
       thinkingOptionId: z.string().optional().describe("Thinking option ID."),
       features: z
         .record(z.string(), z.unknown())
@@ -2179,7 +2154,6 @@ function createToolCatalog(
           "asked to cancel the running turn.",
       ),
     sessionMode: z.string().optional().describe("Optional mode to set before running the prompt."),
-    agentMode: PromptAgentModeInputSchema,
   };
   const agentToAgentSendAgentPromptInputSchema = {
     ...commonSendAgentPromptInputSchema,
@@ -2936,7 +2910,6 @@ function createToolCatalog(
       prompt,
       mode,
       sessionMode,
-      agentMode,
       notifyOnFinish = Boolean(callerAgentId),
       activeTurnBehavior,
     }) => {
@@ -3005,7 +2978,6 @@ function createToolCatalog(
               title: resolveCallerAgent()?.config.title ?? undefined,
             },
             sessionMode,
-            ...(agentMode ? { agentMode } : {}),
             replaceOrigin: "machinery",
             activeTurnBehavior: turnBehavior,
             onDispatch: confirmDispatch,
@@ -3026,7 +2998,6 @@ function createToolCatalog(
         replaceOrigin: "machinery",
         source: undefined,
         sessionMode,
-        ...(agentMode ? { agentMode } : {}),
         activeTurnBehavior: turnBehavior,
         onDispatch: confirmDispatch,
         logger: childLogger,
@@ -4834,7 +4805,7 @@ function createToolCatalog(
       title: "List models on a host",
       description:
         "List the invocable provider/model strings available on a host (fleet_list_hosts names them), plus that host's " +
-        "default worker model — the composer's last provider/model pick (daemon.composerPreferences) when set, else " +
+        "default worker model — the host's composer default (daemon.composerDefaults) when set, else " +
         "the omp task role resolved to an invocable provider/model, falling back to the first available model when " +
         "the role's model is missing from the snapshot. host is optional and defaults to this daemon. Read-only; never gated.",
       inputSchema: {
@@ -4855,11 +4826,11 @@ function createToolCatalog(
       const target = host?.trim() || "local";
       const local = isFleetLocalTarget(target);
       let models: MissionControlModels;
-      let composerPreferences: ComposerPreferences | undefined;
+      let composerDefaults: ComposerDefaults | undefined;
       if (local) {
         // Same models + default-worker derivation the world snapshot uses —
-        // one implementation shared by the Commander and Voice. The composer's
-        // last pick (daemon.composerPreferences) outranks the omp task role.
+        // one implementation shared by the Commander and Voice. The host's
+        // composer default (daemon.composerDefaults) outranks the omp task role.
         models = await buildLocalModels({ providerSnapshotManager, daemonConfigStore });
         const visibleModels = daemonConfigStore?.get().visibleModels;
         if (visibleModels && visibleModels.length > 0) {
@@ -4877,7 +4848,7 @@ function createToolCatalog(
           }
           models = filtered;
         }
-        composerPreferences = daemonConfigStore?.get().composerPreferences;
+        composerDefaults = daemonConfigStore?.get().composerDefaults;
       } else {
         const client = resolveFleetHost(target);
         if (!client) {
@@ -4885,9 +4856,9 @@ function createToolCatalog(
         }
         const payload = await client.missionControlContextFetch();
         models = payload.models;
-        composerPreferences = payload.composerPreferences;
+        composerDefaults = payload.composerDefaults;
       }
-      const { invocable } = resolveDefaultWorkerModel(models, composerPreferences);
+      const { invocable } = resolveDefaultWorkerModel(models, composerDefaults);
       return {
         content: [],
         structuredContent: ensureValidJson({
@@ -5291,7 +5262,6 @@ function createToolCatalog(
           ...(plan.features ? { features: plan.features } : {}),
           ...(plan.labels ? { labels: plan.labels } : {}),
           ...(plan.mode ? { mode: plan.mode } : {}),
-          agentMode: plan.agentMode,
           ...(plan.worktree ? { worktree: plan.worktree } : {}),
           ...(plan.isolation ? { isolation: plan.isolation } : {}),
           ...(sender ? { source: promptSourceFromSender(sender) } : {}),
@@ -5376,9 +5346,6 @@ function createToolCatalog(
         }
         if (!cwd && !workspaceId) {
           throw new Error(`cwd or workspaceId is required to place the agent on host "${host}"`);
-        }
-        if (settings?.agentMode) {
-          assertPeerSupportsAgentModes(client, host);
         }
         const payload = {
           ...buildPeerCreateAgentPayload(args),
@@ -5529,7 +5496,6 @@ function createToolCatalog(
             'Omit (default "steer"): wakes closed/archived agents and joins a live turn without ' +
               'cancelling. "interrupt": only when the user explicitly asked to cancel the running turn.',
           ),
-        agentMode: PromptAgentModeInputSchema,
         turnOrigin: z
           .enum(["prompt", "reminder"])
           .optional()
@@ -5579,7 +5545,6 @@ function createToolCatalog(
         mode,
         images: imageInputs,
         attachments: attachmentInputs,
-        agentMode,
         turnOrigin,
       },
       context,
@@ -5654,7 +5619,6 @@ function createToolCatalog(
             replaceOrigin: "machinery",
             recordStopOrigin: (stopAgentId, origin) =>
               missionControlService?.recordStopOrigin(stopAgentId, origin),
-            ...(agentMode ? { agentMode } : {}),
             ...(sender ? { source: promptSourceFromSender(sender) } : {}),
             turnOrigin: turnOrigin as TurnOrigin | undefined,
             logger: childLogger,
@@ -5702,9 +5666,6 @@ function createToolCatalog(
         .catch(() => null);
       const beforeTurn = await readCurrentTurn({ client, agentId }).catch(() => null);
       const peerAttachments = await forwardUploadedFilesToPeer(attachments, client);
-      if (agentMode) {
-        await selectAgentModeOnPeer(client, targetHost, agentId, agentMode);
-      }
       const receipt = await client.sendAgentMessage(agentId, prompt, {
         dispatchMode: effectiveMode,
         ...(images ? { images } : {}),
@@ -6613,26 +6574,6 @@ async function dispatchInterrupt(params: {
   return "interrupt";
 }
 
-function assertPeerSupportsAgentModes(client: DaemonClient, host: string): void {
-  if (client.getLastServerInfoMessage()?.features?.agentModes !== true) {
-    throw new Error(`Host "${host}" does not support agent modes; update Paseo on that host.`);
-  }
-}
-
-/**
- * Select an agent mode on a peer-hosted agent before a prompt is sent to it, so
- * the peer's run start carries the mode block on that prompt.
- */
-export async function selectAgentModeOnPeer(
-  client: DaemonClient,
-  host: string,
-  agentId: string,
-  agentMode: AgentModeId,
-): Promise<void> {
-  assertPeerSupportsAgentModes(client, host);
-  await client.setAgentAgentMode(agentId, agentMode);
-}
-
 async function tryOmpLiveSteer(params: {
   agentManager: AgentManager;
   agentId: string;
@@ -6656,11 +6597,9 @@ async function tryOmpLiveSteer(params: {
           .filter(Boolean)
           .join("\n\n")
       : prompt;
-  // A pending agent mode rides the steer, so it applies to the turn it joins.
-  const moded = agentManager.withAgentModePrefix(agentId, steerBody);
   // OMP trims the `/steer` argument, so its echo carries the trimmed text; the
   // recorded row must match it for the echo to reconcile.
-  const steerText = (typeof moded.prompt === "string" ? moded.prompt : steerBody).trim();
+  const steerText = steerBody.trim();
   // Native images ride OMP `/steer` as a structured prompt.
   const steerPrompt: AgentPromptInput =
     images && images.length > 0
@@ -6689,9 +6628,6 @@ async function tryOmpLiveSteer(params: {
     clientMessageId: messageId ?? randomUUID(),
     ...(images && images.length > 0 ? { images } : {}),
   });
-  if (moded.carriesMode) {
-    await agentManager.markAgentModeApplied(agentId);
-  }
   params.onOutOfBandSteer?.();
   return "steer";
 }
@@ -6744,11 +6680,6 @@ export async function dispatchLocalPromptMode(params: {
    * omp loop can swallow the prompt while Paseo records "sent".
    */
   onOutOfBandSteer?: () => void;
-  /**
-   * Agent mode for this prompt. Selected before delivery so its block rides
-   * this prompt in every mode (live steer, steer, interrupt, queue).
-   */
-  agentMode?: AgentModeId;
   /** Who sent the prompt when no person typed it; the agent's chat labels it. */
   source?: AgentPromptSource;
   /** What the turn this prompt starts counts as; default a fleet prompt. */
@@ -6773,10 +6704,6 @@ export async function dispatchLocalPromptMode(params: {
   const replaceOrigin = params.replaceOrigin;
   const recordStopOrigin = params.recordStopOrigin;
   const promptWithAttachments = buildAgentPrompt(prompt, images, attachments);
-  if (params.agentMode) {
-    await ensureAgentLoaded(agentId, { agentManager, agentStorage, logger });
-    await agentManager.selectAgentMode(agentId, params.agentMode);
-  }
   if (mode === "interrupt") {
     return dispatchInterrupt({
       agentManager,

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { router } from "expo-router";
 import {
@@ -14,7 +14,6 @@ import { Settings2 } from "lucide-react-native";
 import { readSelectOption, type ComposerOptionControls } from "@/agent-controls/option-controls";
 import { formatThinkingOptionLabel } from "@/agent-controls/labels";
 import { CombinedModelSelector } from "@/components/combined-model-selector";
-import { isSystemOwnedAgentLabels } from "@getpaseo/protocol/mission-control/system-owned";
 import {
   resolveUnattendedModeId,
   type UnattendedModeCandidate,
@@ -43,13 +42,14 @@ import {
   useFormPreferences,
   type FormPreferenceScope,
 } from "@/hooks/use-form-preferences";
+import { useDaemonConfig } from "@/hooks/use-daemon-config";
+import { applyComposerDefaults } from "@/create-agent-preferences/preferences";
 import {
   AgentModeControl,
   useAgentModeCycleShortcut,
   useLiveAgentModeControl,
   type AgentModeControlValue,
 } from "@/composer/agent-controls/mode-control";
-import { AgentModePicker, LiveAgentModePicker } from "@/composer/agent-controls/agent-mode-picker";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import type {
   AgentOptionControl,
@@ -133,9 +133,6 @@ interface AgentControlOption {
   label: string;
 }
 
-/** Renders the agent mode (Approach) picker for the toolbar row or the compact sheet. */
-type AgentModePickerSlot = (surface: "toolbar" | "sheet") => ReactNode;
-
 const EMPTY_AGENT_PROVIDER_DEFINITIONS: AgentProviderDefinition[] = [];
 const EMPTY_OPTIONS: ProviderOptions = {};
 
@@ -184,16 +181,8 @@ interface ControlledAgentControlsProps {
   onRetryModelProvider?: (provider: AgentProvider) => void;
   isRetryingModelProvider?: boolean;
   modeControl?: AgentModeControlValue | null;
-  /** Approach picker (Build, Orchestrate, …), rendered after the access mode control. */
-  agentModePicker?: AgentModePickerSlot;
   modelSelectorServerId?: string | null;
   isCompactLayout?: boolean;
-}
-
-/** Approach (agent mode) the draft will create its agent with. */
-export interface DraftAgentModeControl {
-  value: string;
-  onSelect: (id: string) => void;
 }
 
 export interface DraftAgentControlsProps {
@@ -227,8 +216,6 @@ export interface DraftAgentControlsProps {
   disabled?: boolean;
   modelSelectorServerId?: string | null;
   isCompactLayout?: boolean;
-  /** Absent hides the Approach picker (fork drafts, screens that show it elsewhere). */
-  agentMode?: DraftAgentModeControl;
   /** Which composer a plugin's `useComposer()` reports. */
   context?: "draft" | "new-workspace";
   /** What plugins set on the agent this draft creates. */
@@ -537,7 +524,6 @@ function ControlledAgentControls({
   onRetryModelProvider,
   isRetryingModelProvider = false,
   modeControl,
-  agentModePicker,
   modelSelectorServerId = null,
   isCompactLayout,
 }: ControlledAgentControlsProps) {
@@ -763,7 +749,6 @@ function ControlledAgentControls({
             handleToolbarOpenChange={handleToolbarOpenChange}
             handleSheetOpenChange={setOpenSelector}
             modeControl={modeControl}
-            agentModePicker={agentModePicker}
             presentation={presentation}
             hasPluginItems={pluginItemsWidth > 0}
             glyphs={layoutContextValue.glyphs}
@@ -797,7 +782,6 @@ function ControlledAgentControls({
             handleSheetModelSelect={handleSheetModelSelect}
             handleSheetOpenChange={setOpenSelector}
             modeControl={modeControl}
-            agentModePicker={agentModePicker}
             glyphs={layoutContextValue.glyphs}
             showLabels={presentation.showModelLabel}
             modelSelectorServerId={modelSelectorServerId}
@@ -839,7 +823,6 @@ interface AgentControlsContentProps {
   openSelector: string | null;
   handleSheetOpenChange: (id: string | null) => void;
   modeControl?: AgentModeControlValue | null;
-  agentModePicker?: AgentModePickerSlot;
   glyphs: ToolbarGlyphs;
   modelSelectorServerId: string | null;
 }
@@ -882,7 +865,6 @@ function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
     handleToolbarOpenChange,
     handleSheetOpenChange,
     modeControl,
-    agentModePicker,
     presentation,
     hasPluginItems,
     glyphs,
@@ -945,7 +927,6 @@ function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
       />
 
       {modeControl ? <AgentModeControl {...modeControl} onClose={onDropdownClose} /> : null}
-      {agentModePicker?.("toolbar")}
 
       {presentation.aggregateFeatures && hasFeatures ? (
         <>
@@ -1029,7 +1010,6 @@ function SheetAgentControlsContent(props: SheetAgentControlsContentProps) {
     handleSheetModelSelect,
     handleSheetOpenChange,
     modeControl,
-    agentModePicker,
     glyphs,
     showLabels,
     modelSelectorServerId,
@@ -1041,9 +1021,8 @@ function SheetAgentControlsContent(props: SheetAgentControlsContentProps) {
       thinkingItems,
       featureItems,
       modeControl: modeControl ?? null,
-      agentModePicker: agentModePicker?.("sheet") ?? null,
     }),
-    [agentModePicker, featureItems, modeControl, thinkingItems],
+    [featureItems, modeControl, thinkingItems],
   );
   const pluginItems = useMemo(
     () => <PluginComposerItems serverId={modelSelectorServerId} surface="sheet" />,
@@ -1247,15 +1226,12 @@ export const AgentControls = memo(function AgentControls({
   isCompactLayout,
 }: AgentControlsProps) {
   const { preferences, updatePreferences } = useFormPreferences(serverId);
+  const { config: daemonConfig } = useDaemonConfig(serverId);
+  const composerDefaults = daemonConfig?.composerDefaults;
   const agent = useSessionStore(
     useShallow((state) => selectAgentControlsSlice(state, serverId, agentId)),
   );
   const client = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
-  const agentLabels = useSessionStore(
-    (state) => state.sessions[serverId]?.agents.get(agentId)?.labels ?? null,
-  );
-  // Machinery agents (mission-control labels) run in a fixed mode.
-  const isSystemOwned = isSystemOwnedAgentLabels(agentLabels ?? undefined);
   const preferenceScope = useMemo(
     () =>
       resolveAgentPreferenceScope({
@@ -1264,9 +1240,14 @@ export const AgentControls = memo(function AgentControls({
       }),
     [agent?.projectKey, agent?.workspaceId],
   );
+  // Model, mode and thinking come from the host's composer defaults, never from earlier picks.
   const providerPreferences = useMemo(
-    () => resolveEffectiveFormPreferences(preferences, preferenceScope).providerPreferences,
-    [preferenceScope, preferences],
+    () =>
+      applyComposerDefaults(
+        resolveEffectiveFormPreferences(preferences, preferenceScope),
+        composerDefaults,
+      ).providerPreferences,
+    [composerDefaults, preferenceScope, preferences],
   );
   const supportsProviderSwitching = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.providerSwitching === true,
@@ -1426,28 +1407,12 @@ export const AgentControls = memo(function AgentControls({
           });
           showProviderNoticeToast(toast, notice);
         }
-        await updatePreferences((current) =>
-          mergeProviderPreferencesWithScope({
-            preferences: current,
-            provider: agentProvider,
-            updates: { model: modelId },
-            scope: preferenceScope,
-          }),
-        );
       } catch (error) {
-        console.warn("[AgentControls] setAgentModel or persist preference failed", error);
+        console.warn("[AgentControls] setAgentModel failed", error);
         toast.error(toErrorMessage(error));
       }
     },
-    [
-      agentId,
-      agentProvider,
-      client,
-      preferenceScope,
-      providerPreferences,
-      toast,
-      updatePreferences,
-    ],
+    [agentId, agentProvider, client, providerPreferences, toast],
   );
 
   const handleSelectModel = useCallback(
@@ -1612,23 +1577,6 @@ export const AgentControls = memo(function AgentControls({
       if (!client || !agentProvider) {
         return;
       }
-      if (activeModelId) {
-        void updatePreferences((current) =>
-          mergeProviderPreferencesWithScope({
-            preferences: current,
-            provider: agentProvider,
-            updates: {
-              model: activeModelId,
-              thinkingByModel: {
-                [activeModelId]: thinkingOptionId,
-              },
-            },
-            scope: preferenceScope,
-          }),
-        ).catch((error) => {
-          console.warn("[AgentControls] persist thinking preference failed", error);
-        });
-      }
       void client
         .setAgentThinkingOption(agentId, thinkingOptionId, { expectedProvider: agentProvider })
         .then((notice) => showProviderNoticeToast(toast, notice))
@@ -1637,17 +1585,7 @@ export const AgentControls = memo(function AgentControls({
           toast.error(toErrorMessage(error));
         });
     },
-    [
-      activeModelId,
-      activeStagedSwitch,
-      agentId,
-      agentProvider,
-      client,
-      preferenceScope,
-      serverId,
-      toast,
-      updatePreferences,
-    ],
+    [activeStagedSwitch, agentId, agentProvider, client, serverId, toast],
   );
 
   const handleSetOption = useCallback(
@@ -1785,21 +1723,6 @@ export const AgentControls = memo(function AgentControls({
     [refreshSnapshot],
   );
 
-  const agentModePicker = useMemo<AgentModePickerSlot | undefined>(
-    () =>
-      isSystemOwned
-        ? undefined
-        : (surface) => (
-            <LiveAgentModePicker
-              serverId={serverId}
-              agentId={agentId}
-              disabled={!client}
-              surface={surface}
-            />
-          ),
-    [agentId, client, isSystemOwned, serverId],
-  );
-
   if (!agent) {
     return null;
   }
@@ -1840,7 +1763,6 @@ export const AgentControls = memo(function AgentControls({
             onDropdownClose={onDropdownClose}
             disabled={!client}
             modeControl={modeControl}
-            agentModePicker={agentModePicker}
             modelSelectorServerId={serverId}
             isCompactLayout={isCompactLayout}
           />
@@ -1881,7 +1803,6 @@ export function DraftAgentControls({
   disabled = false,
   modelSelectorServerId = null,
   isCompactLayout,
-  agentMode,
   context = "draft",
   metadata,
   onSetMetadata,
@@ -1941,22 +1862,6 @@ export function DraftAgentControls({
           }
         : null,
     [selectedProvider, providerDefinitions, modeOptions, selectedMode, onSelectMode, disabled],
-  );
-
-  const agentModePicker = useMemo<AgentModePickerSlot | undefined>(
-    () =>
-      agentMode && modelSelectorServerId
-        ? (surface) => (
-            <AgentModePicker
-              serverId={modelSelectorServerId}
-              value={agentMode.value}
-              onSelect={agentMode.onSelect}
-              disabled={disabled}
-              surface={surface}
-            />
-          )
-        : undefined,
-    [agentMode, disabled, modelSelectorServerId],
   );
 
   const disabledRef = useRef(disabled);
@@ -2083,7 +1988,6 @@ export function DraftAgentControls({
               isRetryingModelProvider={isRetryingModelProvider}
               disabled={disabled}
               modeControl={modeControl}
-              agentModePicker={agentModePicker}
               modelSelectorServerId={modelSelectorServerId}
               isCompactLayout={isCompactLayout}
             />

@@ -249,13 +249,6 @@ export const zhCN: TranslationResources = {
       title_mr: "附加 issue 或 MR",
     },
   },
-  agentMode: {
-    label: "方式",
-    tooltip: "代理的工作方式",
-    messageChip: "方式: {{mode}}",
-    searchPlaceholder: "搜索方式...",
-    selectWithValue: "选择方式 ({{value}})",
-  },
   agentControls: {
     provider: {
       fallback: "Provider",
@@ -2997,12 +2990,6 @@ export const zhCN: TranslationResources = {
       projectRootHint: "此主机上新项目的父目录。",
       scratchRoot: "临时根目录",
       scratchRootHint: "此主机的临时项目，用于一次性工作。",
-      modelDefault: "任何其他模式",
-      modelHint: "此模式下代理的模型。",
-      modelNone: "未设置",
-      workModel: "{{mode}} 在工作主机上",
-      workModelHint: "覆盖工作主机上的模型。",
-      modelSameAsPersonal: "与个人相同",
       nameModelUrl: "命名模型 URL",
       nameModelUrlHint: "用于命名新项目的 OpenAI 兼容基础 URL。",
       nameModelId: "命名模型",

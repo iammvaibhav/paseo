@@ -4,12 +4,7 @@ import type {
   AgentProvider,
   ProviderSnapshotEntry,
 } from "@getpaseo/protocol/agent-types";
-import {
-  mergeProviderPreferencesWithScope,
-  type FormPreferenceScope,
-  type FormPreferences,
-  type ProviderPreferences,
-} from "@/hooks/use-form-preferences";
+import type { FormPreferences } from "@/hooks/use-form-preferences";
 import { findModelByReference } from "./model-catalog";
 
 export interface FormInitialValues {
@@ -229,20 +224,6 @@ function resolvePreferredModeId(input: {
     return defaultModeId;
   }
   return modes[0]?.id ?? "";
-}
-
-export function mergeSelectedComposerPreferences(args: {
-  preferences: FormPreferences;
-  provider: AgentProvider;
-  updates: Partial<ProviderPreferences>;
-  scope?: FormPreferenceScope | null;
-}): FormPreferences {
-  return mergeProviderPreferencesWithScope({
-    preferences: args.preferences,
-    provider: args.provider,
-    updates: args.updates,
-    scope: args.scope,
-  });
 }
 
 export function hasFormStateChanged(prev: FormState, next: FormState): boolean {

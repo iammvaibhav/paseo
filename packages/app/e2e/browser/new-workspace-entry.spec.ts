@@ -5,7 +5,6 @@ import {
   connectNewWorkspaceDaemonClient,
   expectNewWorkspaceControlsEnabled,
   expectNewWorkspaceProjectSelected,
-  expectNewWorkspaceTriggerLabelsAligned,
   openGlobalNewWorkspaceComposer,
   openMissingProjectNewWorkspaceComposer,
   openNewWorkspaceComposer,
@@ -86,51 +85,8 @@ test.describe("New workspace entry points", () => {
       await expect(page.getByTestId("new-workspace-project-picker-trigger")).toBeVisible({
         timeout: 30_000,
       });
-      await expect(page.getByTestId("host-picker-trigger")).toBeVisible({ timeout: 30_000 });
-      await expectNewWorkspaceTriggerLabelsAligned(page, {
-        projectLabel: seeded.projectDisplayName,
-        hostLabel: "localhost",
-      });
-    } finally {
-      await seeded.cleanup();
-    }
-  });
-
-  test("the New Workspace screen shows the host selector with Add host when there is only one host", async ({
-    page,
-  }) => {
-    const seeded: SeededWorkspace = await seedWorkspace({ repoPrefix: "entry-single-host-" });
-
-    try {
-      await seedSavedSettingsHosts(page, [
-        {
-          serverId: getServerId(),
-          label: "localhost",
-          endpoint: `127.0.0.1:${getE2EDaemonPort()}`,
-        },
-      ]);
-
-      await gotoAppShell(page);
-      await waitForSidebarHydration(page);
-      await expect(
-        page.getByTestId(`sidebar-workspace-row-${getServerId()}:${seeded.workspaceId}`),
-      ).toBeVisible({ timeout: 30_000 });
-
-      await openGlobalNewWorkspaceComposer(page);
-
-      await expect(page.getByTestId("new-workspace-project-picker-trigger")).toBeVisible({
-        timeout: 30_000,
-      });
-      const hostTrigger = page.getByTestId("host-picker-trigger");
-      await expect(hostTrigger).toContainText("localhost", { timeout: 30_000 });
-      const originalUrl = page.url();
-      await hostTrigger.click();
-      await expect(page.getByTestId("new-workspace-host-picker-add-host")).toBeVisible();
-      await page.getByTestId("new-workspace-host-picker-add-host").click();
-      await expect(
-        page.getByRole("button", { name: "Direct connection", exact: true }),
-      ).toBeVisible();
-      await expect(page).toHaveURL(originalUrl);
+      await expect(page.getByTestId("host-picker-trigger")).toHaveCount(0);
+      await expectNewWorkspaceProjectSelected(page, seeded.projectDisplayName);
     } finally {
       await seeded.cleanup();
     }

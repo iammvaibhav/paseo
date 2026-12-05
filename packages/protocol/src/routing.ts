@@ -26,11 +26,6 @@ export const RoutingConfigSchema = z.object({
   // serverId → extra names people use for that host ("dev", "work"). Given to the
   // placement classifier as the host's names.
   hostAliases: z.record(z.string(), z.array(z.string())).optional(),
-  // Agent mode id → model as "provider:model" (the ticked-models form, e.g.
-  // "omp:anthropic/claude-opus-5-5"). "default" covers unlisted modes.
-  modelByMode: z.record(z.string(), z.string()).optional(),
-  // Work-profile overrides of modelByMode, same keys.
-  workModelByMode: z.record(z.string(), z.string()).optional(),
   // Optional free-text routing rules, given to every routing question.
   rules: z.string().optional(),
   // OpenAI-compatible chat endpoints. nameModel: called once at Enter to
@@ -87,9 +82,11 @@ export const RoutingSuggestionSchema = z.object({
   // Next most likely placements, best first.
   alternatives: z.array(RoutingPlacementSchema),
   isolation: z.enum(["local", "worktree"]),
-  agentMode: z.string(),
-  // omp model for the chosen mode and profile ("provider/model"), or null
-  // when routing config names none.
+  // COMPAT(agentModes): the removed Approach feature; new daemons omit it.
+  // Remove after 2027-06-05.
+  agentMode: z.string().optional(),
+  // Model for the placement ("provider:model"): one the prompt names, else the
+  // target host's composer defaults; null when neither names one.
   model: z.string().nullable(),
   profile: z.enum(["personal", "work"]),
   latencyMs: z.number(),
@@ -148,8 +145,8 @@ export const RoutingProjectCreateResponseSchema = z.object({
 });
 export type RoutingProjectCreateResponse = z.infer<typeof RoutingProjectCreateResponseSchema>;
 
-// Change an agent's mode. Nothing is sent to the agent: the mode's block
-// rides the user's next message.
+// COMPAT(agentModes): the removed Approach feature's RPC. Daemons answer it
+// with accepted: false; kept so old clients parse. Remove after 2027-06-05.
 export const AgentModeSetRequestSchema = z.object({
   type: z.literal("agent.agent_mode.set.request"),
   agentId: z.string(),

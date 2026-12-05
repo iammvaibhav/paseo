@@ -39,20 +39,9 @@ import {
 import type { Logger } from "pino";
 import type { ToolPolicy } from "@getpaseo/protocol/agent-types";
 import type { AgentAttachment, TurnOrigin } from "@getpaseo/protocol/messages";
-import {
-  DEFAULT_AGENT_MODE_ID,
-  splitAgentModeBlock,
-  type AgentModeId,
-} from "@getpaseo/protocol/agent-modes";
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
 import { z } from "zod";
 import type { TerminalManager } from "../../terminal/terminal-manager.js";
-import {
-  buildAgentModeBlock,
-  canCarryAgentModeBlock,
-  prependToPrompt,
-} from "./agent-modes/index.js";
-import { isSystemOwnedAgentLabels } from "@getpaseo/protocol/mission-control/system-owned";
 
 import {
   AgentTurnStartCanceledError,
@@ -398,7 +387,7 @@ function submittedPromptText(prompt: AgentPromptInput): string {
 
 /** What started a turn when the dispatcher did not say: a callback message, else a fleet prompt. */
 function turnOriginOfPrompt(prompt: AgentPromptInput): TurnOrigin {
-  const messages = parseAgentMessages(splitAgentModeBlock(submittedPromptText(prompt)).body);
+  const messages = parseAgentMessages(submittedPromptText(prompt));
   const isCallback = messages?.some(
     (message) =>
       message.source?.kind === "agent-message" ||
@@ -406,6 +395,22 @@ function turnOriginOfPrompt(prompt: AgentPromptInput): TurnOrigin {
       message.source?.kind === "client-message",
   );
   return isCallback ? "callback" : "prompt";
+}
+
+/**
+ * Whether a prompt is a message the user typed. Messages the daemon marks (agent messages,
+ * client messages, daemon notices) and slash commands (which providers parse from the first
+ * character) are not, so they never carry hidden voice context.
+ */
+function isUserTypedPrompt(prompt: AgentPromptInput): boolean {
+  const firstText =
+    typeof prompt === "string"
+      ? prompt
+      : (prompt.find((block): block is { type: "text"; text: string } => block.type === "text")
+          ?.text ?? "");
+  if (firstText.trimStart().startsWith("/")) return false;
+  // Trailing `<paseo-message …/>` markers and legacy leading `<paseo-system …>` envelopes.
+  return parseAgentMessages(firstText) === null;
 }
 
 /**
@@ -623,8 +628,6 @@ interface ResumeAgentOptions {
   labels?: Record<string, string>;
   metadata?: AgentMetadata;
   workspaceId?: string;
-  agentMode?: AgentModeId;
-  appliedAgentMode?: AgentModeId | null;
   owner?: AgentOwner;
   /** Provisional title for a freshly created agent (e.g. a fork); ignored when a stored record already has one. */
   initialTitle?: string | null;
@@ -901,9 +904,6 @@ export interface CreateAgentOptions {
   env?: Record<string, string>;
   persistSession?: boolean;
   initialTitle?: string | null;
-  // Agent mode (Do it yourself, Orchestrator, …). Stamped at creation,
-  // persisted on the record, echoed on snapshots.
-  agentMode?: AgentModeId;
   // undefined is an explicit decision: the agent never appears in the sidebar.
   workspaceId: string | undefined;
   owner?: AgentOwner;
@@ -1171,14 +1171,6 @@ interface ManagedAgentBase {
    * summarizer pass. Optional, mirrors the stored record field.
    */
   shortDescription?: string;
-  /**
-   * Agent mode (Do it yourself, Orchestrator, …). Its instructions ride the
-   * next user message as a `<paseo-mode>` block whenever it differs from
-   * `appliedAgentMode`, never the system prompt.
-   */
-  agentMode?: AgentModeId;
-  /** The mode whose block the provider has already received. */
-  appliedAgentMode?: AgentModeId | null;
   /**
    * Set when title was auto-derived from prompt rather than explicitly set.
    */
@@ -1491,16 +1483,6 @@ function resolveRegistrationTimestamps(
   };
 }
 
-function agentModeStamp(options?: {
-  agentMode?: AgentModeId;
-  appliedAgentMode?: AgentModeId | null;
-}): { agentMode?: AgentModeId; appliedAgentMode?: AgentModeId | null } {
-  return {
-    ...(options?.agentMode ? { agentMode: options.agentMode } : {}),
-    ...(options?.appliedAgentMode ? { appliedAgentMode: options.appliedAgentMode } : {}),
-  };
-}
-
 function toTimelineEntry(event: Extract<AgentStreamEvent, { type: "timeline" }>): TimelineEntry {
   return {
     item: event.item,
@@ -1621,10 +1603,6 @@ interface RegisterSessionOptions {
   previousSessions?: AgentPersistenceHandle[];
   initialPrompt?: string;
   name?: string;
-  // Agent mode and the mode already delivered to the provider, carried
-  // through resume/reload via the stored record.
-  agentMode?: AgentModeId;
-  appliedAgentMode?: AgentModeId | null;
   publishWhenReady?: boolean;
   workspaceId?: string;
   owner?: AgentOwner;
@@ -1853,8 +1831,6 @@ export class AgentManager implements DaemonPermissionHost {
   >();
   private readonly lifecycleMutationTails = new Map<string, LifecycleMutationTail>();
   private readonly turnMetricsCache = new Map<string, Map<string, AgentUsage>>();
-  /** Agent mode a pending run is delivering in its prompt, until the provider accepts the turn. */
-  private readonly agentModeInFlight = new Map<string, AgentModeId>();
   private readonly pendingCancellations = new Map<string, Promise<unknown>>();
   private readonly pendingSubmittedPrompts = new Map<
     string,
@@ -2961,7 +2937,6 @@ export class AgentManager implements DaemonPermissionHost {
             labels: record.labels,
             metadata: record.metadata,
             workspaceId: record.workspaceId,
-            ...(record.agentMode ? { agentMode: record.agentMode } : {}),
             owner: record.owner,
             background: record.background,
             env: record.launchEnv,
@@ -3074,14 +3049,6 @@ export class AgentManager implements DaemonPermissionHost {
           initialPrompt: options.initialPrompt,
           name: options.name,
           workspaceId: options.workspaceId,
-          // Every user-facing agent gets a mode; Do it yourself unless the
-          // caller chose one. Mission Control machinery (Commander, verifier)
-          // and internal sessions run on their own contracts and get none.
-          agentMode:
-            options.agentMode ??
-            (storedConfig.internal || isSystemOwnedAgentLabels(options.labels)
-              ? undefined
-              : DEFAULT_AGENT_MODE_ID),
           owner: options.owner,
           background: options.background,
           launchEnv: options.env ? { ...options.env } : undefined,
@@ -4144,7 +4111,6 @@ export class AgentManager implements DaemonPermissionHost {
         labels: existing.labels,
         metadata: existing.metadata,
         workspaceId: existing.workspaceId,
-        ...agentModeStamp(existing),
         owner: existing.owner,
         background: existing.background,
         launchEnv: existing.launchEnv,
@@ -5926,9 +5892,7 @@ export class AgentManager implements DaemonPermissionHost {
       return null;
     }
     const now = Date.now();
-    // The echo may carry a leading agent mode block the dispatcher never saw.
-    const body = splitAgentModeBlock(text).body;
-    const index = entries.findIndex((entry) => entry.text === body);
+    const index = entries.findIndex((entry) => entry.text === text);
     if (index === -1) {
       // Drop expectations whose dispatch never echoed, so a stale entry cannot
       // stamp an unrelated later message of the same text.
@@ -6012,7 +5976,7 @@ export class AgentManager implements DaemonPermissionHost {
     carrier: AgentPromptInput,
   ): Promise<{ prompt: AgentPromptInput; attached: boolean; commit: () => void }> {
     const none = { prompt, attached: false, commit: () => {} };
-    const carries = canCarryAgentModeBlock(carrier);
+    const carries = isUserTypedPrompt(carrier);
     // Even a prompt that cannot carry fixes the watermark first: the row it adds must not read
     // as proof that earlier voice rows were delivered.
     if (!carries && this.voiceDelivered.has(agentId)) return none;
@@ -6334,10 +6298,7 @@ export class AgentManager implements DaemonPermissionHost {
     }
 
     const agent = existingAgent;
-    // Every run starts here, so the mode block cannot be skipped by any dispatch
-    // path (send, queue, interrupt, steer fallback, MCP runs).
-    const moded = this.withAgentModePrefix(agentId, prompt);
-    const runPrompt = moded.prompt;
+    const runPrompt = prompt;
     // A prompt with images or attachments is recorded as its own canonical row.
     // Providers echo it with the attachments rendered into the text, so the echo
     // can only reconcile with that row by client message id.
@@ -6352,17 +6313,6 @@ export class AgentManager implements DaemonPermissionHost {
 
     const pendingRun = this.runs.createPendingRun(agentId);
     promptStart?.bind(pendingRun);
-    if (moded.carriesMode && agent.agentMode) {
-      // The block is marked applied only once the provider accepted the turn. Until then a
-      // steer or queued prompt must not carry it a second time.
-      this.agentModeInFlight.set(agentId, agent.agentMode);
-      const clearInFlight = () => {
-        if (this.agentModeInFlight.get(agentId) === agent.agentMode) {
-          this.agentModeInFlight.delete(agentId);
-        }
-      };
-      void pendingRun.settledPromise.then(clearInFlight, clearInFlight);
-    }
     if (switchReservationToken) {
       this.releaseProviderSwitchReservation(agentId, switchReservationToken);
     }
@@ -6467,9 +6417,6 @@ export class AgentManager implements DaemonPermissionHost {
       try {
         // After the waiter is registered: an await before it would let a fast
         // turn complete unobserved.
-        if (moded.carriesMode) {
-          await this.markAgentModeApplied(agentId);
-        }
         const acceptedTurnStartedEvent: AgentStreamEvent = {
           type: "turn_started",
           provider: agent.provider,
@@ -6652,8 +6599,7 @@ export class AgentManager implements DaemonPermissionHost {
     prompt: AgentPromptInput,
     options: AgentPromptSteerOptions | undefined,
   ): Promise<SteerResult> {
-    const moded = this.withAgentModePrefix(agent.id, prompt);
-    const voice = await this.attachVoiceContext(agent.id, moded.prompt, prompt);
+    const voice = await this.attachVoiceContext(agent.id, prompt, prompt);
     const steerOptions = withProvidedClientMessageId(options, voice.attached);
     const admission = await agent.session.steerActiveTurn!(voice.prompt, {
       ...toProviderSteerOptions(steerOptions),
@@ -6669,9 +6615,6 @@ export class AgentManager implements DaemonPermissionHost {
         admission.providerMessageId,
         options?.uploadedImages,
       );
-      if (moded.carriesMode) {
-        await this.markAgentModeApplied(agent.id);
-      }
     }
     return admission;
   }
@@ -8246,8 +8189,6 @@ export class AgentManager implements DaemonPermissionHost {
           attention?: AttentionState;
           persistence?: AgentPersistenceHandle;
           workspaceId?: string;
-          agentMode?: AgentModeId;
-          appliedAgentMode?: AgentModeId | null;
           owner?: AgentOwner;
           launchEnv?: Record<string, string>;
         }
@@ -8300,7 +8241,6 @@ export class AgentManager implements DaemonPermissionHost {
       turnMetrics: resolveTurnMetricsFromOptions(options?.turnMetrics),
       attention: resolveInitialAttention(options?.attention),
       internal: config.internal ?? false,
-      ...agentModeStamp(options),
       background: params.background,
       ...agentEntityData(options),
     } as ActiveManagedAgent;
@@ -9358,53 +9298,6 @@ export class AgentManager implements DaemonPermissionHost {
 
   getMetadataCompletion(): ((prompt: string) => Promise<string | null>) | null {
     return this.metadataCompletion;
-  }
-
-  /**
-   * Change the agent mode. Nothing is sent: the block rides the next user
-   * message (see withAgentModePrefix), so a switch starts no work and keeps
-   * the provider's cached system prompt.
-   */
-  async selectAgentMode(agentId: string, agentMode: AgentModeId): Promise<void> {
-    const agent = this.requireAgent(agentId);
-    if (agent.agentMode === agentMode) return;
-    agent.agentMode = agentMode;
-    this.touchUpdatedAt(agent);
-    await this.persistSnapshot(agent);
-    this.emitState(agent);
-  }
-
-  /**
-   * Prepend the `<paseo-mode>` block when the provider does not have the
-   * current mode yet. Applied where a user prompt reaches the provider: run
-   * start (streamAgent), accepted steers (admitSteer), and OMP live steers.
-   * `carriesMode` tells the caller to call markAgentModeApplied once the prompt
-   * was accepted. Machinery envelopes and slash commands never carry it.
-   */
-  withAgentModePrefix(
-    agentId: string,
-    prompt: AgentPromptInput,
-  ): { prompt: AgentPromptInput; carriesMode: boolean } {
-    const agent = this.agents.get(agentId);
-    if (
-      !agent?.agentMode ||
-      agent.appliedAgentMode === agent.agentMode ||
-      this.agentModeInFlight.get(agentId) === agent.agentMode ||
-      !canCarryAgentModeBlock(prompt)
-    ) {
-      return { prompt, carriesMode: false };
-    }
-    return {
-      prompt: prependToPrompt(prompt, buildAgentModeBlock(agent.agentMode)),
-      carriesMode: true,
-    };
-  }
-
-  async markAgentModeApplied(agentId: string): Promise<void> {
-    const agent = this.agents.get(agentId);
-    if (!agent?.agentMode || agent.appliedAgentMode === agent.agentMode) return;
-    agent.appliedAgentMode = agent.agentMode;
-    await this.persistSnapshot(agent);
   }
 
   private lookupAgentForPermissionPolicy(

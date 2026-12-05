@@ -148,8 +148,6 @@ export async function ensureAgentLoaded(
           ...extractTimestamps(record),
           attention: extractAttention(record),
           approveProjectResources: !record.archivedAt,
-          ...(record.agentMode ? { agentMode: record.agentMode } : {}),
-          ...(record.appliedAgentMode ? { appliedAgentMode: record.appliedAgentMode } : {}),
         },
         deps.purpose ? { purpose: deps.purpose } : undefined,
       );

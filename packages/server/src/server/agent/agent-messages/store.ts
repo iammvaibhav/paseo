@@ -1,4 +1,3 @@
-import type { AgentModeId } from "@getpaseo/protocol/agent-modes";
 import type { AgentAttachment, QueuedProviderSwitch } from "@getpaseo/protocol/messages";
 import type { AgentPromptSource } from "./envelope.js";
 
@@ -17,8 +16,6 @@ export interface PersistedQueuedMessage {
   attachments: AgentAttachment[];
   source: AgentPromptSource | null;
   sessionMode?: string;
-  /** Agent mode selected before the run starts; the first message in a batch that names one wins. */
-  agentMode?: AgentModeId;
   /** Who supersedes an in-flight run when this delivery replaces it. */
   replaceOrigin?: "user" | "machinery";
   /** The recipient moves to this provider before the message runs there, alone. */

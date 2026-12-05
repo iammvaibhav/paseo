@@ -301,7 +301,6 @@ export const AgentGridDraftTile = memo(function AgentGridDraftTile({
             ? { images: imagePayload.images }
             : {}),
           ...(attachmentsForCreate.length > 0 ? { attachments: attachmentsForCreate } : {}),
-          ...(composerState?.agentMode ? { agentMode: composerState.agentMode } : {}),
         });
 
         chatDraft.clear("sent");

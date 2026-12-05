@@ -54,7 +54,6 @@ export function createTestAgentMessages(params: {
         prompt: request.prompt,
         ...(request.uploadedImages.length > 0 ? { uploadedImages: request.uploadedImages } : {}),
         sessionMode: request.sessionMode,
-        ...(request.agentMode ? { agentMode: request.agentMode } : {}),
         ...(request.replaceOrigin ? { replaceOrigin: request.replaceOrigin } : {}),
         unarchive: request.unarchive,
         activeTurnBehavior: request.activeTurnBehavior,

@@ -157,7 +157,6 @@ import { releaseWorkspaceServicePortPlan } from "./workspace-service-port-regist
 import { getErrorMessage, getErrorMessageOr } from "@getpaseo/protocol/error-utils";
 import { getAgentStatusPriority } from "@getpaseo/protocol/agent-state-bucket";
 import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
-import { isAgentModeId } from "@getpaseo/protocol/agent-modes";
 import { redactCentralConfigForClient } from "./mission-control/config.js";
 import { applyRecordPatch } from "./record-patch.js";
 import type { WorkspaceGitRuntimeSnapshot, WorkspaceGitService } from "./workspace-git-service.js";
@@ -4531,7 +4530,8 @@ export class Session {
       case "routing.project.create.request":
         return this.handleRoutingProjectCreateRequest(msg);
       case "agent.agent_mode.set.request":
-        return this.handleAgentModeSetRequest(msg);
+        this.handleAgentModeSetRequest(msg);
+        return undefined;
       default:
         return undefined;
     }
@@ -5744,39 +5744,20 @@ export class Session {
     }
   }
 
-  private async handleAgentModeSetRequest(
+  // COMPAT(agentModes): the Approach feature was removed 2026-12-05; old clients may still send
+  // this request. Remove after 2027-06-05.
+  private handleAgentModeSetRequest(
     request: Extract<SessionInboundMessage, { type: "agent.agent_mode.set.request" }>,
-  ): Promise<void> {
-    try {
-      if (!isAgentModeId(request.agentMode)) {
-        throw new Error(`Unknown agent mode: ${request.agentMode}`);
-      }
-      await ensureAgentLoaded(request.agentId, {
-        agentManager: this.agentManager,
-        agentStorage: this.agentStorage,
-        logger: this.sessionLogger,
-      });
-      await this.agentManager.selectAgentMode(request.agentId, request.agentMode);
-      this.emit({
-        type: "agent.agent_mode.set.response",
-        payload: {
-          requestId: request.requestId,
-          agentId: request.agentId,
-          accepted: true,
-          error: null,
-        },
-      });
-    } catch (error) {
-      this.emit({
-        type: "agent.agent_mode.set.response",
-        payload: {
-          requestId: request.requestId,
-          agentId: request.agentId,
-          accepted: false,
-          error: getErrorMessageOr(error, "Failed to set agent mode"),
-        },
-      });
-    }
+  ): void {
+    this.emit({
+      type: "agent.agent_mode.set.response",
+      payload: {
+        requestId: request.requestId,
+        agentId: request.agentId,
+        accepted: false,
+        error: "Approach was removed from Paseo",
+      },
+    });
   }
 
   private async handleProjectIconSetRequest(
@@ -6744,7 +6725,6 @@ export class Session {
           labels: resolvedIntent.intent.labels,
           metadata: msg.metadata,
           env,
-          ...(isAgentModeId(msg.agentMode) ? { agentMode: msg.agentMode } : {}),
           provisionalTitle,
           firstAgentContext,
         },

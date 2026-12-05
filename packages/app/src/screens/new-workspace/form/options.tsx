@@ -39,12 +39,15 @@ export function ProjectOption({
   onPress,
   project,
   iconDataUri,
-  selectedServerId,
+  serverId,
+  hostLabel,
   disabled,
 }: OptionRowState & {
   project: HostProjectListItem | undefined;
   iconDataUri: string | null;
-  selectedServerId: string;
+  /** The host this row creates on; the picker lists a project once per host. */
+  serverId: string;
+  hostLabel: string;
   disabled: boolean;
 }): ReactElement {
   const leadingSlot = useMemo(
@@ -61,13 +64,15 @@ export function ProjectOption({
     [iconDataUri, project],
   );
   if (!project) return <View key={option.id} />;
+  const path = getHostProjectSourceDirectory(project, serverId) ?? project.iconWorkingDir;
+  // A project on several hosts has a row per host; the host keeps each row's test id unique.
+  const testIdKey = project.hosts.length > 1 ? `${project.viewKey}@${serverId}` : project.viewKey;
   return (
     <ComboboxItem
-      testID={`new-workspace-project-picker-option-${project.viewKey}`}
+      testID={`new-workspace-project-picker-option-${testIdKey}`}
       label={project.projectName}
-      description={
-        getHostProjectSourceDirectory(project, selectedServerId) ?? project.iconWorkingDir
-      }
+      description={path}
+      subtitle={hostLabel}
       selected={selected}
       active={active}
       disabled={disabled}
@@ -91,30 +96,6 @@ export function AddProjectOption({ onPress }: { onPress: () => void }): ReactEle
       onPress={onPress}
       leadingSlot={addProjectIcon}
       trailingSlot={shortcut}
-    />
-  );
-}
-
-const addProjectLeading = <IconBox>{addProjectIcon}</IconBox>;
-
-/** "New project" / "Scratch" rows above the listed projects. */
-export function RoutingTargetOption({
-  option,
-  selected,
-  active,
-  onPress,
-  disabled,
-}: OptionRowState & { disabled: boolean }): ReactElement {
-  return (
-    <ComboboxItem
-      testID={`new-workspace-project-picker-option-${option.id}`}
-      label={option.label}
-      description={option.description}
-      selected={selected}
-      active={active}
-      disabled={disabled}
-      onPress={onPress}
-      leadingSlot={addProjectLeading}
     />
   );
 }
