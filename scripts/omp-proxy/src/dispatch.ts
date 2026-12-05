@@ -36,6 +36,7 @@ import { ImageInputError, prepareImages, restoreImages } from "./images";
 import { aliasFor, parseAccountSpec, pinForRequest } from "./accounts";
 import { createRecord, updateRecord } from "./records";
 import type { RequestFormat } from "./records";
+import { responseFormatHook } from "./response-format";
 import { parseableBody, resolveThinking } from "./thinking";
 import type { Boot } from "./boot";
 export const ROUTES: Record<string, { module: FormatModule; label: RequestFormat }> = {
@@ -107,13 +108,17 @@ function buildStreamOptions(
 		opts.thinkingBudgets = { ...opts.thinkingBudgets, [effort]: options.explicitThinkingBudgetTokens };
 		opts.reasoning ??= effort;
 	}
+	if (options.responseFormat !== undefined) {
+		const hook = responseFormatHook(api, options.responseFormat);
+		if (hook) opts.onPayload = hook;
+		else logger.debug("omp-proxy dropped response_format", { api });
+	}
 	if (
 		options.parallelToolCalls !== undefined ||
 		options.previousResponseId !== undefined ||
 		options.seed !== undefined ||
 		options.logitBias !== undefined ||
-		options.user !== undefined ||
-		options.responseFormat !== undefined
+		options.user !== undefined
 	) {
 		logger.debug("omp-proxy dropped unsupported typed options", { api });
 	}

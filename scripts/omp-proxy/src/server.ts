@@ -14,6 +14,7 @@ import { aliasFor, readRoutingConfig } from "./accounts";
 import { bootProxy, defaultModelFor, PROVIDER_LABELS, PROVIDERS, VERSION } from "./boot";
 import type { Boot, ProviderId } from "./boot";
 import { handleChat, ROUTES } from "./dispatch";
+import { responseFormatWire } from "./response-format";
 import { getRecord, listRecords } from "./records";
 import { defaultSelector, thinkingSelectors } from "./thinking";
 
@@ -187,8 +188,9 @@ function sampling(model: Model<Api>): { topP: boolean; presencePenalty: boolean 
  * The row is also Bifrost's parameter allowlist: with `compat.should_drop_params`
  * on, any request field the row does not grant is stripped before the proxy sees
  * it. Every omp model takes tools and `tool_choice`, so both are granted.
- * `response_format` and `parallel_tool_calls` stay off: omp's gateway drops them
- * (`buildStreamOptions` in dispatch.ts), so granting them would only hide that.
+ * `response_format` is granted where omp can send it (`responseFormatWire` in
+ * response-format.ts); `parallel_tool_calls` stays off because omp's gateway
+ * drops it (`buildStreamOptions` in dispatch.ts), so granting it would only hide that.
  * Sampling fields follow `sampling()`.
  */
 function bifrostRow(key: string, model: Model<Api>, settings: Settings, bifrostProvider: string) {
@@ -258,6 +260,7 @@ function bifrostRow(key: string, model: Model<Api>, settings: Settings, bifrostP
 		supports_vision: model.input.includes("image"),
 		supports_function_calling: true,
 		supports_tool_choice: true,
+		supports_response_schema: responseFormatWire(model.api) !== undefined,
 		supports_reasoning: model.reasoning,
 		...(model.reasoning ? { reasoning_effort_levels: [...efforts], supports_reasoning_disable: true } : {}),
 		model_parameters: parameters,
