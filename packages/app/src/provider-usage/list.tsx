@@ -5,13 +5,54 @@ import { settingsStyles } from "@/styles/settings";
 import { ProviderUsageCard } from "./card";
 import type { ProviderUsage } from "./types";
 
-export function ProviderUsageList({ providers }: { providers: ProviderUsage[] }) {
+function providerGroupKey(usage: ProviderUsage): string {
+  const explicitGroup = usage.groupId?.trim();
+  if (explicitGroup) return explicitGroup;
+  return usage.providerId.split(/[:/#]/, 1)[0] ?? usage.providerId;
+}
+
+function groupProviders<T extends ProviderUsage>(providers: T[]): { usage: T; group: T[] }[] {
+  const groups = new Map<string, T[]>();
+  for (const usage of providers) {
+    const key = providerGroupKey(usage);
+    const group = groups.get(key);
+    if (group) group.push(usage);
+    else groups.set(key, [usage]);
+  }
+  const result: { usage: T; group: T[] }[] = [];
+  for (const group of groups.values()) {
+    for (const usage of group) {
+      result.push({ usage, group });
+    }
+  }
+  return result;
+}
+
+export function ProviderUsageList<T extends ProviderUsage>({
+  providers,
+  listFetchedAt,
+  titleForUsage,
+  serverIdForUsage,
+}: {
+  providers: T[];
+  listFetchedAt?: string | null;
+  titleForUsage?: (usage: T) => string;
+  /** Host that reported each card; cards with a host get actions such as saved resets. */
+  serverIdForUsage?: (usage: T) => string;
+}) {
+  const groupedProviders = groupProviders(providers);
   return (
     <View style={settingsStyles.card}>
-      {providers.map((usage, index) => (
-        <Fragment key={usage.providerId}>
+      {groupedProviders.map(({ usage, group }, index) => (
+        <Fragment key={`${usage.providerId}:${usage.accountEmail ?? ""}`}>
           {index > 0 ? <View style={styles.divider} /> : null}
-          <ProviderUsageCard usage={usage} />
+          <ProviderUsageCard
+            usage={usage}
+            active={usage.active === true && group.length > 1}
+            listFetchedAt={listFetchedAt}
+            title={titleForUsage?.(usage)}
+            serverId={serverIdForUsage?.(usage)}
+          />
         </Fragment>
       ))}
     </View>

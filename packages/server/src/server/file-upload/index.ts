@@ -1,10 +1,114 @@
 import { randomUUID } from "node:crypto";
-import { appendFile, mkdir, rm, writeFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { constants } from "node:fs";
+import {
+  appendFile,
+  mkdir,
+  open,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
+import { basename, extname, isAbsolute, join, relative, sep } from "node:path";
 
 import { FileTransferOpcode, type FileTransferFrame } from "@getpaseo/protocol/binary-frames/index";
 import { getErrorMessage } from "@getpaseo/protocol/error-utils";
+import type { UploadedFileAttachment, UploadedImage } from "@getpaseo/protocol/messages";
 import type { FileUploadRequest, FileUploadResponse } from "../messages.js";
+
+export const MAX_UPLOADED_IMAGE_BYTES = 50 * 1024 * 1024;
+const READ_UPLOAD_OPEN_FLAGS =
+  process.platform === "win32" ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NOFOLLOW;
+
+export interface ResolvedUploadedImageFile {
+  bytes: Buffer;
+  resolvedPath: string;
+  size: number;
+}
+
+/**
+ * Reads an uploaded image from disk after proving its canonical realpath is strictly
+ * inside `join(paseoHome, "uploads")` and that the opened target is a bounded regular file.
+ */
+export async function readUploadedImageFile(input: {
+  paseoHome: string;
+  uploadedImage: UploadedImage;
+}): Promise<ResolvedUploadedImageFile> {
+  const uploadsRootPath = join(input.paseoHome, "uploads");
+  let uploadsRoot: string;
+  try {
+    uploadsRoot = await realpath(uploadsRootPath);
+  } catch {
+    throw new Error("Uploaded image path is outside the uploads directory.");
+  }
+
+  const candidatePath = input.uploadedImage.path.trim();
+  if (!candidatePath) {
+    throw new Error("Uploaded image path is outside the uploads directory.");
+  }
+
+  let resolvedPath: string;
+  try {
+    resolvedPath = await realpath(candidatePath);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      throw new Error(`Uploaded image not found: ${input.uploadedImage.fileName}`, {
+        cause: error,
+      });
+    }
+    throw error;
+  }
+
+  const rel = relative(uploadsRoot, resolvedPath);
+  if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    throw new Error("Uploaded image path is outside the uploads directory.");
+  }
+
+  const handle = await open(resolvedPath, READ_UPLOAD_OPEN_FLAGS);
+  try {
+    const stats = await handle.stat();
+    if (!stats.isFile()) {
+      throw new Error("Uploaded image path is not a regular file.");
+    }
+    if (stats.size > MAX_UPLOADED_IMAGE_BYTES) {
+      throw new Error(
+        `Uploaded image exceeds the ${MAX_UPLOADED_IMAGE_BYTES} byte limit (${stats.size} bytes).`,
+      );
+    }
+    const bytes = await handle.readFile();
+    return { bytes, resolvedPath, size: bytes.byteLength };
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Saves an image a client sent inline, so records can name the file instead of its bytes. */
+export async function writeUploadedImage(input: {
+  paseoHome: string;
+  data: string;
+  mimeType: string;
+}): Promise<UploadedFileAttachment & { role: "image" }> {
+  const bytes = Buffer.from(input.data, "base64");
+  const id = `upload_${randomUUID()}`;
+  const subtype = input.mimeType.split("/")[1]?.replace(/[^a-z0-9]/gi, "") || "bin";
+  const fileName = `image.${subtype}`;
+  const directory = join(input.paseoHome, "uploads", id);
+  const path = join(directory, fileName);
+  await mkdir(directory, { recursive: true });
+  await writeFile(path, bytes);
+  return {
+    type: "uploaded_file",
+    role: "image",
+    id,
+    fileName,
+    mimeType: input.mimeType,
+    size: bytes.byteLength,
+    path,
+  };
+}
 
 interface FileUploadStoreOptions {
   paseoHome: string;
@@ -40,6 +144,16 @@ export class FileUploadStore {
     this.paseoHome = options.paseoHome;
     this.staleUploadTimeoutMs =
       options.staleUploadTimeoutMs ?? FileUploadStore.defaultStaleUploadTimeoutMs;
+  }
+
+  hasPending(requestId: string, source?: object): boolean {
+    if (source) {
+      return this.pending.get(source)?.has(requestId) ?? false;
+    }
+    for (const uploads of this.pending.values()) {
+      if (uploads.has(requestId)) return true;
+    }
+    return false;
   }
 
   beginUpload(
@@ -152,6 +266,7 @@ export class FileUploadStore {
       );
     }
     upload.completed = true;
+    await writeUploadMetadata(this.paseoHome, upload.id, upload.fileName, upload.mimeType);
     return buildUploadResponse(upload, null);
   }
 
@@ -197,6 +312,161 @@ export class FileUploadStore {
 
   private async removeUploadDirectory(upload: PendingUpload): Promise<void> {
     await rm(join(this.paseoHome, "uploads", upload.id), { recursive: true, force: true });
+    await rm(uploadMetadataPath(this.paseoHome, upload.id), { force: true });
+  }
+}
+
+export type StoredUpload = NonNullable<FileUploadResponse["payload"]["file"]>;
+
+const UPLOAD_ID_PATTERN = /^upload_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+function uploadMetadataPath(paseoHome: string, id: string): string {
+  return join(paseoHome, "uploads", `${id}.json`);
+}
+
+// The mime type is recorded beside the upload directory so the file can be
+// resolved by id later (readStoredUpload) without trusting its extension.
+async function writeUploadMetadata(
+  paseoHome: string,
+  id: string,
+  fileName: string,
+  mimeType: string,
+): Promise<void> {
+  await writeFile(uploadMetadataPath(paseoHome, id), JSON.stringify({ fileName, mimeType }));
+}
+
+/**
+ * Writes a file whose bytes are already in memory into the attachment store,
+ * laid out exactly like a streamed upload, and returns its descriptor.
+ */
+export async function writeStoredUpload(
+  paseoHome: string,
+  file: { fileName: string; mimeType: string; bytes: Uint8Array },
+): Promise<StoredUpload> {
+  const id = `upload_${randomUUID()}`;
+  const fileName = sanitizeFileName(file.fileName);
+  const uploadDir = join(paseoHome, "uploads", id);
+  const path = join(uploadDir, fileName);
+  await mkdir(uploadDir, { recursive: true });
+  await writeFile(path, file.bytes);
+  await writeUploadMetadata(paseoHome, id, fileName, file.mimeType);
+  return {
+    type: "uploaded_file",
+    id,
+    fileName,
+    mimeType: file.mimeType,
+    size: file.bytes.byteLength,
+    path,
+  };
+}
+
+/**
+ * Looks up a completed upload in this daemon's attachment store by id.
+ * Null when the id is malformed or names no stored file.
+ */
+export async function readStoredUpload(
+  paseoHome: string,
+  id: string,
+): Promise<StoredUpload | null> {
+  if (!UPLOAD_ID_PATTERN.test(id)) return null;
+  const uploadDir = join(paseoHome, "uploads", id);
+  const metadata = await readFile(uploadMetadataPath(paseoHome, id), "utf8")
+    .then((text) => JSON.parse(text) as { fileName?: unknown; mimeType?: unknown })
+    .catch(() => null);
+  let fileName = typeof metadata?.fileName === "string" ? metadata.fileName : null;
+  // Uploads stored before the metadata file existed hold exactly one file.
+  if (!fileName) {
+    const entries = await readdir(uploadDir).catch(() => []);
+    fileName = entries.length === 1 ? entries[0] : null;
+  }
+  if (!fileName) return null;
+  const path = join(uploadDir, fileName);
+  const fileStat = await stat(path).catch(() => null);
+  if (!fileStat?.isFile()) return null;
+  return {
+    type: "uploaded_file",
+    id,
+    fileName,
+    mimeType:
+      typeof metadata?.mimeType === "string" ? metadata.mimeType : "application/octet-stream",
+    size: fileStat.size,
+    path,
+  };
+}
+
+export interface ChunkedUploadProgress {
+  receivedBytes: number;
+  size: number;
+  /** The stored file once the last byte arrived; null while chunks are outstanding. */
+  file: StoredUpload | null;
+}
+
+/**
+ * Uploads that arrive as a series of byte chunks over a request/response
+ * transport (the MCP upload tool), written through a FileUploadStore so they
+ * land in the same attachment store as WebSocket uploads. The upload completes
+ * when the declared size has arrived; idle uploads expire with the store's
+ * stale-upload timeout.
+ */
+export class ChunkedUploadSessions {
+  private readonly source = {};
+  private readonly sessions = new Map<string, { size: number; receivedBytes: number }>();
+
+  constructor(private readonly store: FileUploadStore) {}
+
+  async start(input: { fileName: string; mimeType: string; size: number }): Promise<string> {
+    const uploadId = `chunked_${randomUUID()}`;
+    const modifiedAt = new Date().toISOString();
+    this.store.beginUpload(
+      { type: "file.upload.request", requestId: uploadId, modifiedAt, ...input },
+      this.source,
+      () => this.sessions.delete(uploadId),
+    );
+    this.sessions.set(uploadId, { size: input.size, receivedBytes: 0 });
+    await this.store.receiveFrame(
+      {
+        opcode: FileTransferOpcode.FileBegin,
+        requestId: uploadId,
+        metadata: { mime: input.mimeType, size: input.size, encoding: "binary", modifiedAt },
+        payload: new Uint8Array(),
+      },
+      this.source,
+    );
+    return uploadId;
+  }
+
+  async append(uploadId: string, bytes: Uint8Array): Promise<ChunkedUploadProgress> {
+    const session = this.sessions.get(uploadId);
+    if (!session || !this.store.hasPending(uploadId, this.source)) {
+      this.sessions.delete(uploadId);
+      throw new Error(`unknown or expired uploadId "${uploadId}"; start a new upload`);
+    }
+    const receivedBytes = session.receivedBytes + bytes.byteLength;
+    const response = await this.store.receiveFrame(
+      { opcode: FileTransferOpcode.FileChunk, requestId: uploadId, payload: bytes },
+      this.source,
+    );
+    if (response?.payload.error) {
+      this.sessions.delete(uploadId);
+      throw new Error(
+        receivedBytes > session.size
+          ? `upload exceeds the declared size: ${receivedBytes} of ${session.size} bytes`
+          : response.payload.error,
+      );
+    }
+    session.receivedBytes = receivedBytes;
+    if (receivedBytes < session.size) {
+      return { receivedBytes, size: session.size, file: null };
+    }
+    this.sessions.delete(uploadId);
+    const done = await this.store.receiveFrame(
+      { opcode: FileTransferOpcode.FileEnd, requestId: uploadId, payload: new Uint8Array() },
+      this.source,
+    );
+    if (!done?.payload.file) {
+      throw new Error(done?.payload.error ?? "upload could not be completed");
+    }
+    return { receivedBytes, size: session.size, file: done.payload.file };
   }
 }
 
@@ -220,9 +490,26 @@ function buildUploadResponse(upload: PendingUpload, error: string | null): FileU
   };
 }
 
+// Most file systems cap a single file name at 255 bytes.
+const MAX_FILE_NAME_BYTES = 255;
+
+// Keeps the client's file name, replacing only what cannot appear in a single
+// file name on Linux, macOS, or Windows.
 function sanitizeFileName(value: string): string {
   const name = basename(value)
-    .replace(/[^a-zA-Z0-9._ -]/g, "_")
+    .replace(/[\p{Cc}\\/:*?"<>|]/gu, "_")
     .trim();
-  return name.length > 0 && name !== "." && name !== ".." ? name : "upload";
+  return fitFileNameLength(name.length > 0 && name !== "." && name !== ".." ? name : "upload");
+}
+
+function fitFileNameLength(name: string): string {
+  if (Buffer.byteLength(name) <= MAX_FILE_NAME_BYTES) return name;
+  const extension = extname(name);
+  const keptExtension = Buffer.byteLength(extension) < MAX_FILE_NAME_BYTES ? extension : "";
+  let stem = "";
+  for (const char of name.slice(0, name.length - keptExtension.length)) {
+    if (Buffer.byteLength(stem + char + keptExtension) > MAX_FILE_NAME_BYTES) break;
+    stem += char;
+  }
+  return stem + keptExtension;
 }

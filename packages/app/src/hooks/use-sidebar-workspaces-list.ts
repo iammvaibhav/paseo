@@ -1,15 +1,17 @@
+import { useHostFeatureAvailabilityMap } from "@/runtime/host-features";
 import { useCallback, useEffect, useMemo } from "react";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceDirectoryServerIds } from "@/stores/session-store-hooks";
 import { workspaceEqualityFns } from "@/stores/session-store-hooks/selectors";
-import { useHostProjects } from "@/projects/host-projects";
+import { useWorkspaceStructure } from "@/stores/session-store-hooks";
 import { getHostRuntimeStore, useHostRegistryLoaded, useHosts } from "@/runtime/host-runtime";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { useMissionControlVerbose } from "@/mission-control/use-mission-control-verbose";
 import {
-  buildSidebarWorkspacePlacementModel,
+  createSidebarWorkspacePlacementSelector,
   computeSidebarOrderUpdates,
   createSidebarWorkspaceEntry,
   deriveProjectStatusBucket,
@@ -85,6 +87,7 @@ const EMPTY_WORKSPACES: SidebarWorkspacePlacement[] = [];
 const EMPTY_PROJECT_NAMES = new Map<string, string>();
 
 export interface SidebarWorkspacesListResult {
+  workspaceSortSupported: boolean;
   workspacePlacements: SidebarWorkspacePlacement[];
   projects: SidebarProjectEntry[];
   projectNamesByViewKey: Map<string, string>;
@@ -138,14 +141,31 @@ export function useSidebarWorkspacesList(options?: {
 
   const directoryServerIds = useWorkspaceDirectoryServerIds(serverIds);
 
-  const hostProjects = useHostProjects(directoryServerIds);
+  // Mission Control system-owned workspaces stay hidden by default so the
+  // project list doesn't grow a "Mission Control" project the user never
+  // created. Flip Settings → Mission Control → Show system workspaces to
+  // surface them (and the per-run history ask agents) for debugging. This is a
+  // second preference key so it never collides with the main MC enabled
+  // toggle (which would otherwise clear the verbose flag when flipped off as
+  // a second preference).
+  const [missionControlVerbose] = useMissionControlVerbose();
+  const workspaceSort = useSidebarViewStore((state) => state.workspaceSort);
+  const groupMode = useSidebarViewStore((state) => state.groupMode);
+  const sortSupport = useHostFeatureAvailabilityMap(directoryServerIds, "workspaceSortTimes");
+  // Cached workspaces are visible before their host sends server info.
+  const workspaceSortSupported = ![...sortSupport.values()].includes(false);
+  const sort =
+    groupMode === "project" && (workspaceSort === "manual" || workspaceSortSupported)
+      ? workspaceSort
+      : undefined;
+  const { projects: hostProjects } = useWorkspaceStructure(directoryServerIds, sort, {
+    hideSystemOwnedWorkspaces: !missionControlVerbose,
+  });
 
+  const selectPlacements = useMemo(createSidebarWorkspacePlacementSelector, []);
   const sidebarModel = useMemo(
-    () =>
-      buildSidebarWorkspacePlacementModel({
-        projects: hostProjects,
-      }),
-    [hostProjects],
+    () => selectPlacements(hostProjects),
+    [hostProjects, selectPlacements],
   );
 
   const projects = sidebarModel.projects.length > 0 ? sidebarModel.projects : EMPTY_PROJECTS;
@@ -161,17 +181,16 @@ export function useSidebarWorkspacesList(options?: {
     const updates = computeSidebarOrderUpdates({
       projects,
       persistedProjectOrder,
-      getWorkspaceOrder: (projectViewKey) =>
-        orderStore.workspaceOrderByProject[projectViewKey] ?? EMPTY_ORDER,
+      getWorkspaceOrder: sort === "manual" ? orderStore.getWorkspaceOrder : undefined,
     });
 
     if (updates.projectOrder) {
       orderStore.setProjectOrder(updates.projectOrder);
     }
-    for (const { projectViewKey, order } of updates.workspaceOrders) {
-      orderStore.setWorkspaceOrder(projectViewKey, order);
+    for (const update of updates.workspaceOrders) {
+      orderStore.setWorkspaceOrder(update.projectViewKey, update.order);
     }
-  }, [persistedProjectOrder, projects]);
+  }, [persistedProjectOrder, projects, sort]);
 
   const refreshAll = useCallback(() => {
     if (!isActive) return;
@@ -185,18 +204,35 @@ export function useSidebarWorkspacesList(options?: {
     }
   }, [isActive, runtime, serverIds]);
 
-  const loadingState = deriveSidebarLoadingState({
+  const { isLoading, isInitialLoad, isRevalidating } = deriveSidebarLoadingState({
     isActive,
     serverIds,
     hydratedServerIds: directoryServerIds,
     hasProjects: projects.length > 0,
   });
 
-  return {
-    workspacePlacements,
-    projects,
-    projectNamesByViewKey,
-    ...loadingState,
-    refreshAll,
-  };
+  // The sidebar model spreads this into the value every sidebar surface reads, so it changes only
+  // when one of its fields does.
+  return useMemo(
+    () => ({
+      workspaceSortSupported,
+      workspacePlacements,
+      projects,
+      projectNamesByViewKey,
+      isLoading,
+      isInitialLoad,
+      isRevalidating,
+      refreshAll,
+    }),
+    [
+      workspaceSortSupported,
+      workspacePlacements,
+      projects,
+      projectNamesByViewKey,
+      isLoading,
+      isInitialLoad,
+      isRevalidating,
+      refreshAll,
+    ],
+  );
 }

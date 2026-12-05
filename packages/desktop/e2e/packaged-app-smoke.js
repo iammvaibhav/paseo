@@ -6,9 +6,13 @@ const path = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const { chromium } = require("playwright");
 const { extractFile } = require("@electron/asar");
+const { WebSocket } = require("ws");
+const assert = require("node:assert/strict");
 
 const EXECUTABLE_NAME = "Paseo";
 const SMOKE_TIMEOUT_MS = 60_000;
+const DAEMON_STATUS_CALL_TIMEOUT_MS = 10_000;
+const ARTIFACT_PAGE_TIMEOUT_MS = 5_000;
 const EXIT_TIMEOUT_MS = 10_000;
 const TERMINAL_CAPTURE_ATTEMPTS = 20;
 const TERMINAL_CAPTURE_INTERVAL_MS = 500;
@@ -29,6 +33,29 @@ const REQUIRED_DESKTOP_BRIDGE_KEYS = [
 
 function createTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+async function assertBuiltinPluginsStarted(listen) {
+  const { DaemonClient } = await import("@getpaseo/client/internal/daemon-client");
+  const { builtinPlugins } =
+    await import("../../server/dist/server/server/plugins/builtin/index.js");
+  const client = new DaemonClient({
+    url: `ws://${listen}/ws`,
+    clientId: "packaged-builtin-smoke",
+    webSocketFactory: (url, options) =>
+      new WebSocket(url, options?.protocols, { headers: options?.headers }),
+  });
+  try {
+    await client.connect();
+    const catalog = await client.getPluginCatalog();
+    assert.deepEqual(
+      catalog.map(({ id }) => id).sort(),
+      [...builtinPlugins].sort(),
+      "Every built-in plugin must start in the packaged desktop daemon",
+    );
+  } finally {
+    await client.close();
+  }
 }
 
 function assertExecutable(filePath, label) {
@@ -266,14 +293,122 @@ function readIfExists(filePath) {
   return fs.existsSync(filePath) ? fs.readFileSync(filePath, "utf8") : null;
 }
 
-function formatLogs({ stdout, stderr, userData, daemonHome }) {
+function captureProcessList() {
+  if (process.platform === "win32") {
+    return null;
+  }
+
+  const result = spawnSync("ps", ["-axo", "pid,ppid,%cpu,%mem,rss,state,comm,args"], {
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  if (result.error) {
+    return `<ps error: ${result.error.message}>`;
+  }
+  if (result.status !== 0) {
+    return `<ps exited ${result.status}: ${result.stderr.trim() || "<empty>"}>`;
+  }
+  return result.stdout.trim();
+}
+
+function captureVmStat() {
+  if (process.platform !== "darwin") {
+    return null;
+  }
+
+  const result = spawnSync("vm_stat", [], {
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  if (result.error) {
+    return `<vm_stat error: ${result.error.message}>`;
+  }
+  if (result.status !== 0) {
+    return `<vm_stat exited ${result.status}: ${result.stderr.trim() || "<empty>"}>`;
+  }
+  return result.stdout.trim();
+}
+
+function extractPaseoElectronPids(processList) {
+  if (!processList) {
+    return [];
+  }
+
+  const pids = [];
+  for (const line of processList.split(/\r?\n/).slice(1)) {
+    if (!line.includes("Paseo.app/Contents/")) {
+      continue;
+    }
+    const match = line.trim().match(/^(\d+)\s+/);
+    if (match) {
+      pids.push(Number(match[1]));
+    }
+  }
+  return pids.slice(0, 6);
+}
+
+function captureDarwinSamples(artifactDir, processList) {
+  if (process.platform !== "darwin") {
+    return;
+  }
+
+  for (const pid of extractPaseoElectronPids(processList)) {
+    const result = spawnSync("sample", [String(pid), "1"], {
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    const output = result.error
+      ? `<sample error for pid ${pid}: ${result.error.message}>`
+      : [result.stdout, result.stderr].filter(Boolean).join("\n");
+    fs.writeFileSync(path.join(artifactDir, `sample-${pid}.txt`), `${output}\n`);
+  }
+}
+
+function filterRelevantProcesses(processList) {
+  if (!processList) {
+    return null;
+  }
+
+  const lines = processList.split(/\r?\n/);
+  const header = lines[0] ?? "";
+  const matching = lines.slice(1).filter((line) => /paseo|node/i.test(line));
+  return [header, ...matching].filter(Boolean).join("\n") || "<none>";
+}
+
+function raceWithTimeout(promise, timeoutMs, label) {
+  // Prevent unhandled rejections if the inner promise rejects after the timeout wins.
+  promise.catch(() => undefined);
+  let timer = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  });
+}
+
+function formatLogs({
+  stdout,
+  stderr,
+  userData,
+  daemonHome,
+  processList = captureProcessList(),
+  vmStat = captureVmStat(),
+}) {
   const desktopLog = readIfExists(path.join(userData, "logs", "main.log"));
   const daemonLog = readIfExists(path.join(daemonHome, "daemon.log"));
+  const relevantProcesses = filterRelevantProcesses(processList);
   return [
     `App stdout:\n${stdout.join("").trim() || "<empty>"}`,
     `App stderr:\n${stderr.join("").trim() || "<empty>"}`,
     `Desktop log:\n${desktopLog?.trim() || "<missing>"}`,
     `Daemon log:\n${daemonLog?.trim() || "<missing>"}`,
+    `Live processes (paseo|node):\n${relevantProcesses || "<unavailable>"}`,
+    ...(vmStat !== null ? [`vm_stat:\n${vmStat}`] : []),
   ].join("\n\n");
 }
 
@@ -283,6 +418,8 @@ async function writeSmokeArtifacts({ page, stdout, stderr, userData, daemonHome,
     return;
   }
 
+  const processList = captureProcessList();
+  const vmStat = captureVmStat();
   fs.mkdirSync(artifactDir, { recursive: true });
   fs.writeFileSync(
     path.join(artifactDir, error ? "failure.txt" : "success.txt"),
@@ -292,10 +429,21 @@ async function writeSmokeArtifacts({ page, stdout, stderr, userData, daemonHome,
         stderr,
         userData,
         daemonHome,
+        processList,
+        vmStat,
       },
     )}\n`,
   );
 
+  if (processList !== null) {
+    fs.writeFileSync(path.join(artifactDir, "ps.txt"), `${processList}\n`);
+  }
+  if (vmStat !== null) {
+    fs.writeFileSync(path.join(artifactDir, "vm_stat.txt"), `${vmStat}\n`);
+  }
+  if (error) {
+    captureDarwinSamples(artifactDir, processList);
+  }
   const desktopLog = readIfExists(path.join(userData, "logs", "main.log"));
   if (desktopLog !== null) {
     fs.writeFileSync(path.join(artifactDir, "desktop-main.log"), desktopLog);
@@ -306,8 +454,8 @@ async function writeSmokeArtifacts({ page, stdout, stderr, userData, daemonHome,
   }
 
   if (page) {
-    const renderer = await page
-      .evaluate(() => ({
+    const renderer = await raceWithTimeout(
+      page.evaluate(() => ({
         url: window.location.href,
         title: document.title,
         rootChildCount: document.querySelector("#root")?.childElementCount ?? 0,
@@ -316,15 +464,19 @@ async function writeSmokeArtifacts({ page, stdout, stderr, userData, daemonHome,
           typeof window.paseoDesktop === "object" && window.paseoDesktop !== null
             ? Object.keys(window.paseoDesktop)
             : [],
-      }))
-      .catch((evaluationError) => ({ evaluationError: String(evaluationError) }));
+      })),
+      ARTIFACT_PAGE_TIMEOUT_MS,
+      "renderer artifact capture",
+    ).catch((evaluationError) => ({ evaluationError: String(evaluationError) }));
     fs.writeFileSync(
       path.join(artifactDir, "renderer.json"),
       `${JSON.stringify(renderer, null, 2)}\n`,
     );
-    await page
-      .screenshot({ path: path.join(artifactDir, "renderer.png"), fullPage: true })
-      .catch(() => undefined);
+    await raceWithTimeout(
+      page.screenshot({ path: path.join(artifactDir, "renderer.png"), fullPage: true }),
+      ARTIFACT_PAGE_TIMEOUT_MS,
+      "renderer screenshot capture",
+    ).catch(() => undefined);
   }
 }
 
@@ -480,10 +632,24 @@ async function waitForRendererStartedDaemon({
 }) {
   let lastStatus = null;
   let lastError = null;
+  let loggedFirstOutcome = false;
+  let attempt = 0;
 
   while (Date.now() < deadline) {
+    attempt += 1;
+    const callTimeoutMs = Math.min(DAEMON_STATUS_CALL_TIMEOUT_MS, remainingTime(deadline));
     try {
-      lastStatus = await page.evaluate(() => window.paseoDesktop.invoke("desktop_daemon_status"));
+      lastStatus = await raceWithTimeout(
+        page.evaluate(() => window.paseoDesktop.invoke("desktop_daemon_status")),
+        callTimeoutMs,
+        "desktop_daemon_status",
+      );
+      if (!loggedFirstOutcome) {
+        loggedFirstOutcome = true;
+        console.log(
+          `Packaged desktop smoke: first desktop_daemon_status response (attempt ${attempt}): ${JSON.stringify(lastStatus)}`,
+        );
+      }
       if (
         lastStatus?.status === "running" &&
         lastStatus.desktopManaged === true &&
@@ -497,8 +663,16 @@ async function waitForRendererStartedDaemon({
       }
     } catch (error) {
       lastError = error;
+      if (!loggedFirstOutcome || String(error).includes("timed out")) {
+        loggedFirstOutcome = true;
+        console.warn(
+          `Packaged desktop smoke: desktop_daemon_status attempt ${attempt} failed: ${error}`,
+        );
+      }
     }
-    await delay(250);
+    if (Date.now() < deadline) {
+      await delay(Math.min(250, remainingTime(deadline)));
+    }
   }
 
   throw new Error(
@@ -779,6 +953,11 @@ async function openSmokeWorkspace({ appPath, env, page, daemonHome }) {
     ],
     label: "Create packaged smoke workspace",
   });
+  // The fresh daemon had no projects at launch, so first-run setup is open over the sidebar.
+  await page.evaluate(() =>
+    localStorage.setItem("@paseo:onboarding", JSON.stringify({ completedAt: "1970-01-01" })),
+  );
+  await page.reload();
   await page.getByRole("button", { name: "Sandbox smoke workspace", exact: true }).click();
   await page.waitForURL((url) => url.pathname.endsWith(`/workspace/${workspace.workspaceId}`));
   await page.getByRole("button", { name: "Agent", exact: true }).click();
@@ -823,6 +1002,11 @@ async function assertSandboxState({ browser, page, expectedSandbox, stdout, stde
 
 function assertLinuxDesktopIdentity(appPath) {
   if (process.platform === "linux") {
+    assert.deepEqual(
+      fs.readFileSync(path.join(appPath, "resources", "icon.png")),
+      fs.readFileSync(path.join(__dirname, "..", "assets", "icon.png")),
+      "Packaged Linux windows must have the Paseo icon at their runtime lookup path",
+    );
     const metadata = JSON.parse(
       extractFile(path.join(appPath, "resources", "app.asar"), "package.json").toString(),
     );
@@ -915,6 +1099,8 @@ async function smokePackagedDesktopApp({
       deadline,
     });
     console.log("Packaged desktop smoke: renderer-started desktop daemon reported running");
+    await assertBuiltinPluginsStarted(listen);
+    console.log("Packaged desktop smoke: every built-in plugin started");
     await smokeCliShim({ appPath, env });
     await smokeCliTerminal({ appPath, env });
     if (expectedSandbox !== undefined) {

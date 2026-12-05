@@ -4,7 +4,6 @@ import {
   resolveFormState,
   resolveEffectiveModel,
   resolveThinkingOptionId,
-  mergeSelectedComposerPreferences,
   buildProviderDefinitionMap,
   buildProviderDefinitionMapForStatuses,
   resolveDefaultModel,
@@ -94,6 +93,7 @@ function makeState(
       modeId: "",
       model: "",
       thinkingOptionId: "",
+      systemPrompt: "",
 
       ...overrides,
     },
@@ -128,6 +128,34 @@ describe("resolveDefaultModel", () => {
       { provider: "codex", id: "b", label: "B", isDefault: false },
     ];
     expect(resolveDefaultModel(models)?.id).toBe("a");
+  });
+});
+
+describe("remembered model availability", () => {
+  it("uses the selected host's default when the remembered model belongs to another host", () => {
+    const preferences = {
+      provider: "codex" as const,
+      providerPreferences: { codex: { model: "remote/model" } },
+    };
+    const models: AgentModelDefinition[] = [
+      { provider: "codex", id: "local/first", label: "First" },
+      { provider: "codex", id: "local/default", label: "Default", isDefault: true },
+    ];
+    const resolve = (availableModels: AgentModelDefinition[] | null) =>
+      resolveFormState(
+        undefined,
+        preferences,
+        availableModels,
+        INITIAL_USER_MODIFIED,
+        makeState().form,
+        codexProviderMap,
+      ).model;
+
+    expect(resolve(null)).toBe("remote/model");
+    expect(resolve(models)).toBe("local/default");
+    expect(resolve([{ provider: "codex", id: "remote/model", label: "Remote" }])).toBe(
+      "remote/model",
+    );
   });
 });
 
@@ -258,83 +286,6 @@ describe("resolveThinkingOptionId", () => {
         requestedThinkingOptionId: "",
       }),
     ).toBe("low");
-  });
-});
-
-describe("mergeSelectedComposerPreferences", () => {
-  it("stores the selected model for the selected provider", () => {
-    expect(
-      mergeSelectedComposerPreferences({
-        preferences: {},
-        provider: "codex",
-        updates: { model: "gpt-5.4" },
-      }),
-    ).toEqual({
-      provider: "codex",
-      providerPreferences: { codex: { model: "gpt-5.4" } },
-    });
-  });
-
-  it("preserves existing provider preferences when the selected model changes", () => {
-    expect(
-      mergeSelectedComposerPreferences({
-        preferences: {
-          provider: "claude",
-          providerPreferences: {
-            codex: {
-              mode: "full-access",
-              thinkingByModel: { "gpt-5.4-mini": "medium" },
-              featureValues: { fast_mode: true },
-            },
-            claude: { model: "claude-sonnet-4-6" },
-          },
-        },
-        provider: "codex",
-        updates: { model: "gpt-5.4" },
-      }),
-    ).toEqual({
-      provider: "codex",
-      providerPreferences: {
-        codex: {
-          model: "gpt-5.4",
-          mode: "full-access",
-          thinkingByModel: { "gpt-5.4-mini": "medium" },
-          featureValues: { fast_mode: true },
-        },
-        claude: { model: "claude-sonnet-4-6" },
-      },
-    });
-  });
-
-  it("stores mode and thinking preferences without dropping the selected model", () => {
-    expect(
-      mergeSelectedComposerPreferences({
-        preferences: {
-          provider: "codex",
-          providerPreferences: {
-            codex: {
-              model: "gpt-5.4",
-              mode: "auto",
-              thinkingByModel: { "gpt-5.4-mini": "low" },
-            },
-          },
-        },
-        provider: "codex",
-        updates: {
-          mode: "full-access",
-          thinkingByModel: { "gpt-5.4": "xhigh" },
-        },
-      }),
-    ).toEqual({
-      provider: "codex",
-      providerPreferences: {
-        codex: {
-          model: "gpt-5.4",
-          mode: "full-access",
-          thinkingByModel: { "gpt-5.4-mini": "low", "gpt-5.4": "xhigh" },
-        },
-      },
-    });
   });
 });
 
@@ -556,6 +507,7 @@ describe("resolveFormState", () => {
         modeId: true,
         model: true,
         thinkingOptionId: true,
+        systemPrompt: false,
       },
       makeState({
         provider: "codex",
@@ -791,17 +743,16 @@ describe("resolveFormState", () => {
   });
 });
 
-it("keeps the explicit model when a refreshed catalogue no longer lists it", () => {
+it("keeps a user-selected model when a refreshed catalog no longer lists it", () => {
   const resolved = resolveFormState(
     undefined,
-    { provider: "codex", providerPreferences: { codex: { model: "gpt-6-astra" } } },
+    { provider: "codex" },
     CODEX_MODELS,
-    INITIAL_USER_MODIFIED,
-    makeState().form,
+    { ...INITIAL_USER_MODIFIED, model: true },
+    makeState({ provider: "codex", model: "gpt-6-astra" }).form,
     codexProviderMap,
   );
   expect(resolved.model).toBe("gpt-6-astra");
-  // Label/persistence lookup must not reinterpret the submitted ID as another model.
   expect(resolveEffectiveModel(CODEX_MODELS, resolved.model)).toBeNull();
 });
 
@@ -1031,7 +982,7 @@ describe("resolveAgentForm", () => {
       expect(next.form.model).toBe("gpt-5.3-codex");
     });
 
-    it("selects default thinking option for the chosen model", () => {
+    it("selects default thinking option for the chosen model when no preference is saved", () => {
       const state = makeState();
       const next = resolveAgentForm(state, {
         type: "SET_PROVIDER_AND_MODEL_FROM_USER",
@@ -1040,6 +991,24 @@ describe("resolveAgentForm", () => {
         providerDef: TEST_CODEX_DEFINITION,
         providerModels: CODEX_MODELS,
         providerPrefs: { thinkingByModel: { "gpt-5.3-codex": "low" } },
+      });
+
+      expect(next.form.thinkingOptionId).toBe("low");
+    });
+
+    it("restores thinkingByModel for the selected favorite/model", () => {
+      const state = makeState();
+      const next = resolveAgentForm(state, {
+        type: "SET_PROVIDER_AND_MODEL_FROM_USER",
+        provider: "codex",
+        modelId: "gpt-5.3-codex",
+        providerDef: TEST_CODEX_DEFINITION,
+        providerModels: CODEX_MODELS,
+        providerPrefs: {
+          thinkingByModel: {
+            "gpt-5.3-codex": "low",
+          },
+        },
       });
 
       expect(next.form.thinkingOptionId).toBe("low");
@@ -1064,6 +1033,7 @@ describe("resolveAgentForm", () => {
         modelId: "anthropic/sonnet",
         modeId: "",
         thinkingOptionId: "",
+        systemPrompt: "",
         providerDef: TEST_PI_DEFINITION,
         providerModels: [{ provider: "pi", id: "anthropic/sonnet", label: "Sonnet" }],
         providerPrefs: { mode: "full-access" },
@@ -1073,6 +1043,7 @@ describe("resolveAgentForm", () => {
         provider: "pi",
         model: "anthropic/sonnet",
         modeId: "",
+        systemPrompt: "",
       });
     });
 
@@ -1083,12 +1054,63 @@ describe("resolveAgentForm", () => {
         modelId: "gpt-5.3-codex",
         modeId: "full-access",
         thinkingOptionId: "",
+        systemPrompt: "",
         providerDef: TEST_CODEX_DEFINITION,
         providerModels: CODEX_MODELS,
         providerPrefs: { thinkingByModel: { "gpt-5.3-codex": "low" } },
       });
 
       expect(next.form.thinkingOptionId).toBe("low");
+    });
+
+    it("sets systemPrompt from the profile, preserves it across mode/thinking edits, and clears it on model switch", () => {
+      let state = resolveAgentForm(makeState(), {
+        type: "APPLY_PROFILE_FROM_USER",
+        provider: "codex",
+        modelId: "gpt-5.3-codex",
+        modeId: "auto",
+        thinkingOptionId: "xhigh",
+        systemPrompt: "Always write tests first.",
+        providerDef: TEST_CODEX_DEFINITION,
+        providerModels: CODEX_MODELS,
+      });
+      expect(state.form.systemPrompt).toBe("Always write tests first.");
+
+      state = resolveAgentForm(state, { type: "SET_MODE_FROM_USER", modeId: "full-access" });
+      state = resolveAgentForm(state, {
+        type: "SET_THINKING_OPTION_FROM_USER",
+        thinkingOptionId: "low",
+      });
+      expect(state.form.systemPrompt).toBe("Always write tests first.");
+
+      const afterModelPick = resolveAgentForm(state, {
+        type: "SET_MODEL_FROM_USER",
+        modelId: "gpt-5.3-codex",
+        availableModels: CODEX_MODELS,
+        providerPrefs: undefined,
+      });
+      expect(afterModelPick.form.systemPrompt).toBe("");
+
+      const afterProviderModelPick = resolveAgentForm(state, {
+        type: "SET_PROVIDER_AND_MODEL_FROM_USER",
+        provider: "claude",
+        modelId: "claude-sonnet",
+        providerDef: TEST_CLAUDE_DEFINITION,
+        providerModels: null,
+      });
+      expect(afterProviderModelPick.form.systemPrompt).toBe("");
+
+      const afterProfileWithoutPrompt = resolveAgentForm(state, {
+        type: "APPLY_PROFILE_FROM_USER",
+        provider: "codex",
+        modelId: "gpt-5.3-codex",
+        modeId: "auto",
+        thinkingOptionId: "low",
+        systemPrompt: "",
+        providerDef: TEST_CODEX_DEFINITION,
+        providerModels: CODEX_MODELS,
+      });
+      expect(afterProfileWithoutPrompt.form.systemPrompt).toBe("");
     });
   });
 
@@ -1105,6 +1127,42 @@ describe("resolveAgentForm", () => {
       expect(next.form.model).toBe("gpt-5.3-codex");
       expect(next.form.thinkingOptionId).toBe("xhigh");
       expect(next.userModified.model).toBe(true);
+    });
+
+    it("restores thinkingByModel for the selected model", () => {
+      const state = makeState({ provider: "codex", model: "other", thinkingOptionId: "xhigh" });
+      const next = resolveAgentForm(state, {
+        type: "SET_MODEL_FROM_USER",
+        modelId: "gpt-5.3-codex",
+        availableModels: CODEX_MODELS,
+        providerPrefs: {
+          thinkingByModel: {
+            "gpt-5.3-codex": "low",
+          },
+        },
+      });
+
+      expect(next.form.model).toBe("gpt-5.3-codex");
+      expect(next.form.thinkingOptionId).toBe("low");
+    });
+
+    it("prefers saved thinkingByModel over a previously user-chosen thinking option", () => {
+      const state = makeState(
+        { provider: "codex", model: "other", thinkingOptionId: "xhigh" },
+        { thinkingOptionId: true },
+      );
+      const next = resolveAgentForm(state, {
+        type: "SET_MODEL_FROM_USER",
+        modelId: "gpt-5.3-codex",
+        availableModels: CODEX_MODELS,
+        providerPrefs: {
+          thinkingByModel: {
+            "gpt-5.3-codex": "low",
+          },
+        },
+      });
+
+      expect(next.form.thinkingOptionId).toBe("low");
     });
 
     it("preserves user-chosen thinking option when switching to same model", () => {
@@ -1268,4 +1326,198 @@ it("owns input readiness, reopening and user edits in the reducer", () => {
   expect(state.resolution.status).toBe("pending");
   state = resolveAgentForm(state, { ...inputs, isPreferencesLoading: false, hasSnapshot: true });
   expect(state.form).toMatchObject({ provider: "codex", model: "astra" });
+});
+
+it("resolves a remembered model against the new host after its catalog finishes loading", () => {
+  const inputs = {
+    type: "INPUTS_CHANGED" as const,
+    serverId: "second-host",
+    isVisible: true,
+    isCreateFlow: true,
+    isPreferencesLoading: false,
+    hasSnapshot: true,
+    initialValues: undefined,
+    preferences: {
+      provider: "codex",
+      providerPreferences: { codex: { model: "remote/model" } },
+    },
+    allowedProviderMap: codexProviderMap,
+    providerModelsByProvider: makeProviderModelsByProvider([["codex", null]]),
+  };
+  const firstHost = resolveAgentForm(makeState(), {
+    ...inputs,
+    serverId: "first-host",
+    providerModelsByProvider: makeProviderModelsByProvider([
+      ["codex", [{ provider: "codex", id: "remote/model", label: "Remote" }]],
+    ]),
+  });
+  const opening = resolveAgentForm(firstHost, inputs);
+  expect(opening.form.model).toBe("remote/model");
+  expect(opening.resolution.status).toBe("pending");
+  const ready = resolveAgentForm(opening, {
+    ...inputs,
+    providerModelsByProvider: makeProviderModelsByProvider([["codex", CODEX_MODELS]]),
+  });
+  expect(ready.form.model).toBe("gpt-5.3-codex");
+  expect(ready.form.thinkingOptionId).toBe("xhigh");
+  expect(ready.resolution.status).toBe("completed");
+});
+
+it("retains user input while the opening catalog is pending", () => {
+  const inputs = {
+    type: "INPUTS_CHANGED" as const,
+    serverId: "host",
+    isVisible: true,
+    isCreateFlow: true,
+    isPreferencesLoading: false,
+    hasSnapshot: true,
+    initialValues: undefined,
+    preferences: { provider: "codex", providerPreferences: { codex: { model: "remote/model" } } },
+    allowedProviderMap: codexProviderMap,
+    providerModelsByProvider: makeProviderModelsByProvider([["codex", null]]),
+  };
+  const opening = resolveAgentForm(makeState(), inputs);
+  const edited = resolveAgentForm(opening, {
+    type: "SET_MODEL_FROM_USER",
+    modelId: "manual/model",
+    availableModels: null,
+    providerPrefs: undefined,
+  });
+  const ready = resolveAgentForm(edited, {
+    ...inputs,
+    providerModelsByProvider: makeProviderModelsByProvider([["codex", CODEX_MODELS]]),
+  });
+  expect(ready.form.model).toBe("manual/model");
+  expect(ready.resolution.status).toBe("completed");
+});
+
+it("resolves modeless providers once their empty catalog is ready", () => {
+  const ready = resolveAgentForm(makeState(), {
+    type: "COMPLETE_RESOLUTION",
+    initialValues: undefined,
+    preferences: { provider: "pi" },
+    providerModelsByProvider: makeProviderModelsByProvider([["pi", []]]),
+    allowedProviderMap: buildProviderDefinitionMap([TEST_PI_DEFINITION]),
+  });
+  expect(ready.form).toMatchObject({ provider: "pi", model: "" });
+  expect(ready.resolution.status).toBe("completed");
+});
+
+it("ignores equivalent pending inputs with freshly built fork defaults", () => {
+  const inputs = {
+    type: "INPUTS_CHANGED" as const,
+    serverId: "host",
+    isVisible: true,
+    isCreateFlow: true,
+    isPreferencesLoading: false,
+    hasSnapshot: true,
+    initialValues: { provider: "codex", model: "gpt-5.3-codex", modeId: "full-access" },
+    preferences: null,
+    allowedProviderMap: codexProviderMap,
+    providerModelsByProvider: makeProviderModelsByProvider([["codex", null]]),
+  };
+  const pending = resolveAgentForm(makeState(), inputs);
+  expect(resolveAgentForm(pending, { ...inputs, initialValues: { ...inputs.initialValues } })).toBe(
+    pending,
+  );
+});
+
+it("keeps the new provider's mode and thinking when switching away from pending fork defaults", () => {
+  const claudeModels: AgentModelDefinition[] = [
+    {
+      provider: "claude",
+      id: "sonnet",
+      label: "Sonnet",
+      defaultThinkingOptionId: "low",
+      thinkingOptions: [
+        { id: "low", label: "Low" },
+        { id: "high", label: "High" },
+      ],
+    },
+  ];
+  const claudePrefs = { mode: "bypassPermissions", thinkingByModel: { sonnet: "high" } };
+  const inputs = {
+    type: "INPUTS_CHANGED" as const,
+    serverId: "host",
+    isVisible: true,
+    isCreateFlow: true,
+    isPreferencesLoading: false,
+    hasSnapshot: true,
+    initialValues: {
+      provider: "codex",
+      model: "gpt-5.3-codex",
+      modeId: "full-access",
+      thinkingOptionId: "low",
+    },
+    preferences: { providerPreferences: { claude: claudePrefs } },
+    allowedProviderMap: bothProviderMap,
+    providerModelsByProvider: makeProviderModelsByProvider([
+      ["codex", null],
+      ["claude", claudeModels],
+    ]),
+  };
+  const pending = resolveAgentForm(makeState(), inputs);
+  const switched = resolveAgentForm(pending, {
+    type: "SET_PROVIDER_AND_MODEL_FROM_USER",
+    provider: "claude",
+    modelId: "sonnet",
+    providerDef: TEST_CLAUDE_DEFINITION,
+    providerModels: claudeModels,
+    providerPrefs: claudePrefs,
+  });
+  expect(switched.form).toMatchObject({
+    provider: "claude",
+    model: "sonnet",
+    modeId: "bypassPermissions",
+    thinkingOptionId: "high",
+  });
+  expect(resolveAgentForm(switched, inputs).form).toEqual(switched.form);
+});
+
+it("keeps a new model's thinking preference when pending fork defaults finish resolving", () => {
+  const models: AgentModelDefinition[] = [
+    ...CODEX_MODELS,
+    { ...CODEX_MODELS[0], id: "next-model", defaultThinkingOptionId: "low" },
+  ];
+  const preferences = {
+    providerPreferences: { codex: { thinkingByModel: { "next-model": "xhigh" } } },
+  };
+  const inputs = {
+    type: "INPUTS_CHANGED" as const,
+    serverId: "host",
+    isVisible: true,
+    isCreateFlow: true,
+    isPreferencesLoading: false,
+    hasSnapshot: true,
+    initialValues: { provider: "codex", model: "gpt-5.3-codex", thinkingOptionId: "low" },
+    preferences,
+    allowedProviderMap: codexProviderMap,
+    providerModelsByProvider: makeProviderModelsByProvider([["codex", null]]),
+  };
+  const pending = resolveAgentForm(makeState(), inputs);
+  const edited = resolveAgentForm(pending, {
+    type: "SET_MODEL_FROM_USER",
+    modelId: "next-model",
+    availableModels: models,
+    providerPrefs: preferences.providerPreferences.codex,
+  });
+  expect(edited.form.thinkingOptionId).toBe("xhigh");
+  const ready = resolveAgentForm(edited, {
+    ...inputs,
+    providerModelsByProvider: makeProviderModelsByProvider([["codex", models]]),
+  });
+  expect(ready.form).toEqual(edited.form);
+});
+
+it("preserves saved thinking when a legacy default-model fork resolves", () => {
+  const resolved = resolveFormState(
+    { provider: "codex", model: "default", thinkingOptionId: "low" },
+    { providerPreferences: { codex: { thinkingByModel: { "gpt-5.3-codex": "xhigh" } } } },
+    CODEX_MODELS,
+    INITIAL_USER_MODIFIED,
+    makeState().form,
+    codexProviderMap,
+  );
+  expect(resolved.model).toBe("gpt-5.3-codex");
+  expect(resolved.thinkingOptionId).toBe("low");
 });

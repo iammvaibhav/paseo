@@ -1,4 +1,5 @@
 import { i18n } from "@/i18n/i18next";
+import type { MessageDispatchMode } from "@/composer/types";
 
 export type AgentInputSubmitResult = "noop" | "queued" | "submitted" | "failed";
 
@@ -9,10 +10,21 @@ export interface AgentInputSubmitActionInput<TAttachment> {
   allowEmptySubmit?: boolean;
   submitBehavior?: "clear" | "preserve-and-lock";
   forceSend?: boolean;
+  /**
+   * Wire delivery semantics for the submitted message. With "steer" the
+   * daemon delivers the prompt against the live turn instead of starting a
+   * new one; absent means interrupt.
+   */
+  dispatchMode?: MessageDispatchMode;
   isAgentRunning: boolean;
   canSubmit: boolean;
-  queueMessage: (input: { message: string; attachments: TAttachment[] }) => void;
-  submitMessage: (input: { message: string; attachments: TAttachment[] }) => Promise<void>;
+  /** Resolves once the host has the message in its queue. */
+  queueMessage: (input: { message: string; attachments: TAttachment[] }) => Promise<void>;
+  submitMessage: (input: {
+    message: string;
+    attachments: TAttachment[];
+    dispatchMode?: MessageDispatchMode;
+  }) => Promise<void>;
   clearDraft: (lifecycle: "sent" | "abandoned") => void;
   setUserInput: (text: string) => void;
   setAttachments: (attachments: TAttachment[]) => void;
@@ -42,14 +54,7 @@ export async function submitAgentInput<TAttachment>(
     return "noop";
   }
 
-  if (input.isAgentRunning && !input.forceSend) {
-    input.queueMessage({ message: trimmedMessage, attachments });
-    if (shouldClearOnSubmit) {
-      input.setUserInput("");
-      input.setAttachments([]);
-    }
-    return "queued";
-  }
+  const shouldQueue = input.isAgentRunning && !input.forceSend;
 
   // Clear immediately so the submitted timeline row and composer state stay in sync.
   if (shouldClearOnSubmit) {
@@ -60,10 +65,18 @@ export async function submitAgentInput<TAttachment>(
   input.setIsProcessing(true);
 
   try {
-    await input.submitMessage({ message: trimmedMessage, attachments });
+    if (shouldQueue) {
+      await input.queueMessage({ message: trimmedMessage, attachments });
+    } else {
+      await input.submitMessage({
+        message: trimmedMessage,
+        attachments,
+        ...(input.dispatchMode ? { dispatchMode: input.dispatchMode } : {}),
+      });
+    }
     input.clearDraft("sent");
     input.setIsProcessing(false);
-    return "submitted";
+    return shouldQueue ? "queued" : "submitted";
   } catch (error) {
     input.onSubmitError?.(error);
     if (shouldClearOnSubmit) {

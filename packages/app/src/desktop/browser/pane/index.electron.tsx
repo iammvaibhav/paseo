@@ -1,4 +1,10 @@
 import {
+  DEFAULT_BROWSER_PROFILE_SLUG,
+  getBrowserProfilePartition,
+  useBrowserProfileCatalog,
+} from "../profiles";
+import { ProfileSelector } from "./profile-selector.electron";
+import {
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -10,7 +16,18 @@ import {
   createElement,
 } from "react";
 import { createPortal } from "react-dom";
-import { Pressable, Text, View, type StyleProp, type ViewStyle } from "react-native";
+import {
+  buildBrowserEditorGlassScript,
+  type BrowserEditorGlassPalette,
+} from "./browser-editor-glass.electron";
+import {
+  Pressable,
+  Text,
+  View,
+  type PressableStateCallbackType,
+  type StyleProp,
+  type ViewStyle,
+} from "react-native";
 import {
   EditingTextInput as TextInput,
   type EditingTextInputHandle,
@@ -33,7 +50,9 @@ import {
 import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import * as Clipboard from "expo-clipboard";
+import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useToast } from "@/contexts/toast-context";
@@ -51,7 +70,19 @@ import {
 import type { AttachmentMetadata, BrowserElementAttachment } from "@/attachments/types";
 import { persistAttachmentFromDataUrl } from "@/attachments/service";
 import { WORKSPACE_SECONDARY_HEADER_HEIGHT } from "@/constants/layout";
+import { defaultHostAppearance, resolveHostIcon } from "@/hosts/appearance";
+import { HostIconGlyph } from "@/hosts/host-icon-glyph";
 import { getOverlayRoot } from "@/lib/overlay-root";
+import { useHosts } from "@/runtime/host-runtime";
+import { useSessionStore } from "@/stores/session-store";
+import { STATUS_INDICATOR_FILLED_DOT_SIZE } from "@/utils/status-indicator-geometry";
+import {
+  buildBridgeCloseAllPath,
+  buildBridgeCommandPath,
+  buildBridgeOpenPath,
+  buildBridgeRestorePath,
+} from "@/workspace/browser-editor-url";
+import { buildBridgePostScript } from "@/desktop/browser/bridge-script";
 import {
   getDesktopHost,
   isElectronRuntime,
@@ -64,15 +95,26 @@ import {
   RESPONSIVE_BROWSER_VIEWPORT,
   useBrowserStore,
 } from "@/desktop/browser/store";
+import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import {
   applyInactiveBrowserWebviewViewport,
+  ensurePersistentBrowserWebview,
+  getResidentBrowserWebviewPartition,
+  hidePersistentBrowserWebview,
+  isBrowserWebviewDomReady,
+  isMainFrameDocumentNavigation,
+  isResidentBrowserWebviewReady,
   prepareBrowserWebview,
   presentBrowserWebview,
   rememberBrowserWebviewSize,
   releaseResidentBrowserWebview,
   removeResidentBrowserWebview,
+  showPersistentBrowserWebview,
   takeResidentBrowserWebview,
 } from "../resident-webviews";
+import { useHostBrowserProxy, type BrowserProxyPaneState } from "../proxy";
+import { isAgentInputMovingFocus } from "../automation/focus-guard";
 import {
   createElementSelectorController,
   type BrowserElementSelection,
@@ -86,6 +128,7 @@ type ElectronWebview = HTMLElement & {
   goForward?: () => void;
   reload?: () => void;
   stop?: () => void;
+  getWebContentsId(): number;
   loadURL?: (url: string) => Promise<void>;
   getURL?: () => string;
   isLoading?: () => boolean;
@@ -306,6 +349,17 @@ function buildBrowserAttachmentScopeKey(input: {
   });
 }
 
+function applyBrowserEditorGlass(
+  webview: ElectronWebview,
+  palette: BrowserEditorGlassPalette | null,
+): void {
+  executeWebviewJavaScript(webview, buildBrowserEditorGlassScript(palette)).catch(
+    (error: unknown) => {
+      console.warn("[browser-pane] failed to apply VS Code glass", error);
+    },
+  );
+}
+
 function executeWebviewJavaScript(webview: ElectronWebview, code: string): Promise<unknown> {
   if (!webview.isConnected) {
     return Promise.resolve(null);
@@ -318,6 +372,116 @@ function executeWebviewJavaScript(webview: ElectronWebview, code: string): Promi
 }
 
 function ignoreWebviewJavaScriptError() {}
+
+interface BridgeOpenResult {
+  ok?: boolean;
+  status?: number;
+  error?: string;
+}
+
+interface BridgeRestoreResult extends BridgeOpenResult {
+  found?: boolean;
+  restored?: number;
+  failed?: number;
+}
+
+const SESSION_RESTORE_PENDING_ATTRIBUTE = "data-paseo-session-restore-pending";
+const SESSION_RESTORED_URL_ATTRIBUTE = "data-paseo-session-restored-url";
+
+function buildBridgeOpenScript(input: {
+  path: string;
+  line: number | null;
+  column: number | null;
+  mode: "file" | "diff";
+  baseRef: string | null;
+  folder: string | null;
+}): string {
+  return buildBridgePostScript(buildBridgeOpenPath(), {
+    path: input.path,
+    ...(input.line ? { line: input.line } : {}),
+    ...(input.column ? { column: input.column } : {}),
+    ...(input.mode === "diff" ? { mode: "diff" } : {}),
+    ...(input.baseRef ? { baseRef: input.baseRef } : {}),
+    ...(input.folder ? { folder: input.folder } : {}),
+  });
+}
+
+function buildBridgeCloseAllScript(folder: string | null): string {
+  return buildBridgePostScript(buildBridgeCloseAllPath(), folder ? { folder } : {});
+}
+
+function buildBridgeRestoreScript(): string {
+  return buildBridgePostScript(buildBridgeRestorePath(), {});
+}
+
+function browserEditorFolder(url: string): string | null {
+  try {
+    return new URL(url).searchParams.get("folder");
+  } catch {
+    return null;
+  }
+}
+
+function restoreBrowserEditorSession(
+  webview: ElectronWebview,
+  expectedUrl: string | null | undefined,
+): void {
+  const currentUrl = webview.getURL?.() ?? webview.getAttribute("src") ?? "";
+  // Only single-folder windows: a `?workspace=` window restores its tabs through
+  // the project switch that follows every load (preload-browser-editor.ts).
+  const currentFolder = browserEditorFolder(currentUrl);
+  const expectedFolder = expectedUrl ? browserEditorFolder(expectedUrl) : null;
+  if (
+    !currentUrl ||
+    !currentFolder ||
+    (expectedFolder !== null && currentFolder !== expectedFolder) ||
+    webview.getAttribute(SESSION_RESTORE_PENDING_ATTRIBUTE) === currentUrl ||
+    webview.getAttribute(SESSION_RESTORED_URL_ATTRIBUTE) === currentUrl
+  ) {
+    return;
+  }
+  webview.setAttribute(SESSION_RESTORE_PENDING_ATTRIBUTE, currentUrl);
+  void executeWebviewJavaScript(webview, buildBridgeRestoreScript())
+    .then((result) => {
+      const restoreResult = (result ?? {}) as BridgeRestoreResult;
+      if (restoreResult.ok === true) {
+        webview.setAttribute(SESSION_RESTORED_URL_ATTRIBUTE, currentUrl);
+        console.log(
+          `[paseo-bridge] session restore url=${currentUrl} found=${restoreResult.found} files=${restoreResult.restored ?? 0} failed=${restoreResult.failed ?? 0}`,
+        );
+      } else {
+        console.warn(
+          `[paseo-bridge] session restore failed url=${currentUrl} status=${restoreResult.status ?? "-"} error=${restoreResult.error ?? "-"}`,
+        );
+      }
+      return undefined;
+    })
+    .catch(ignoreWebviewJavaScriptError)
+    .finally(() => {
+      if (webview.getAttribute(SESSION_RESTORE_PENDING_ATTRIBUTE) === currentUrl) {
+        webview.removeAttribute(SESSION_RESTORE_PENDING_ATTRIBUTE);
+      }
+    });
+}
+
+function workspaceHasBrowserTab(workspaceKey: string, browserId: string): boolean {
+  const layout = useWorkspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
+  if (!layout) {
+    return false;
+  }
+  return collectAllTabs(layout.root).some(
+    (tab) => tab.target.kind === "browser" && tab.target.browserId === browserId,
+  );
+}
+
+function isBridgeWebviewReady(
+  webview: ElectronWebview | null,
+  domReady: boolean,
+  showChrome: boolean,
+  host: HTMLDivElement | null,
+): webview is ElectronWebview {
+  return Boolean(webview && domReady && (!showChrome || host?.contains(webview)));
+}
 
 interface BrowserAnnotationMarker {
   index: number;
@@ -476,9 +640,188 @@ const ThemedSmartphone = withUnistyles(Smartphone);
 const ThemedTablet = withUnistyles(Tablet);
 const ThemedMonitor = withUnistyles(Monitor);
 const ThemedChevronDown = withUnistyles(ChevronDown);
+const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const deviceMutedIconMapping = (theme: { colors: { foregroundMuted: string } }) => ({
   color: theme.colors.foregroundMuted,
 });
+
+function BrowserRoutingButton({
+  serverId,
+  state,
+  style,
+  onToggle,
+}: {
+  serverId: string;
+  state: BrowserProxyPaneState;
+  style: (state: { hovered?: boolean; pressed?: boolean }) => StyleProp<ViewStyle>;
+  onToggle: () => void;
+}) {
+  const { t } = useTranslation();
+  const hosts = useHosts();
+  const host = useMemo(
+    () => hosts.find((entry) => entry.serverId === serverId) ?? null,
+    [hosts, serverId],
+  );
+  const detectedMachineKind = useSessionStore(
+    (store) => store.sessions[serverId]?.serverInfo?.machineKind ?? null,
+  );
+  const hostIcon = useMemo(
+    () =>
+      resolveHostIcon({
+        appearance: host?.appearance ?? defaultHostAppearance(),
+        detectedMachineKind,
+      }),
+    [detectedMachineKind, host?.appearance],
+  );
+  const hostColor = host?.appearance.color ?? "none";
+
+  const isHostRouted = state.effectiveRoutingMode === "host";
+  const tooltipText = isHostRouted
+    ? t("workspace.browser.routing.tooltipHost", { hostName: state.hostLabel })
+    : t("workspace.browser.routing.tooltipLocal", { hostName: state.hostLabel });
+  const accessibilityLabel = isHostRouted
+    ? t("workspace.browser.routing.switchToLocal", { hostName: state.hostLabel })
+    : t("workspace.browser.routing.switchToHost", { hostName: state.hostLabel });
+  const accessibilityState = useMemo(() => ({ selected: isHostRouted }), [isHostRouted]);
+
+  let dotStyle = styles.routingDotPending;
+  if (state.kind === "ready" && state.proxyStatus === "ready") {
+    dotStyle = styles.routingDotReady;
+  } else if (
+    state.kind === "proxy_error" ||
+    (state.kind === "ready" && state.proxyStatus === "error")
+  ) {
+    dotStyle = styles.routingDotError;
+  }
+
+  return (
+    <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
+      <TooltipTrigger asChild>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={accessibilityLabel}
+          accessibilityState={accessibilityState}
+          onPress={onToggle}
+          style={style}
+          testID="browser-routing-pill"
+        >
+          {({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) =>
+            isHostRouted ? (
+              <View style={styles.routingIconFrame}>
+                <HostIconGlyph icon={hostIcon} color={hostColor} size={16} />
+                <View
+                  style={[
+                    styles.routingDotHalo,
+                    hovered || pressed ? styles.routingDotHaloHovered : styles.routingDotHaloRest,
+                  ]}
+                >
+                  <View style={[styles.routingDot, dotStyle]} />
+                </View>
+              </View>
+            ) : (
+              <ThemedMonitor size={16} uniProps={deviceMutedIconMapping} />
+            )
+          }
+        </Pressable>
+      </TooltipTrigger>
+      <TooltipContent side="bottom" align="center" offset={8}>
+        <Text style={styles.toolbarTooltipText}>{tooltipText}</Text>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+function BrowserProxyStatusPanel({
+  state,
+  onBrowseLocally,
+}: {
+  state: Exclude<BrowserProxyPaneState, { kind: "ready" }>;
+  onBrowseLocally: () => void;
+}) {
+  const { t } = useTranslation();
+
+  if (state.kind === "connecting") {
+    const label = state.isReconnecting
+      ? t("workspace.browser.proxy.reconnecting", { hostName: state.hostLabel })
+      : t("workspace.browser.proxy.connecting", { hostName: state.hostLabel });
+    return (
+      <View style={styles.proxyStatusContainer} testID="browser-proxy-status">
+        <View style={styles.proxyConnectingCard}>
+          <View style={styles.proxyConnectingRow}>
+            <ThemedLoadingSpinner size={16} uniProps={deviceMutedIconMapping} />
+            <Text style={styles.proxyConnectingText}>{label}</Text>
+          </View>
+          <Button variant="outline" onPress={onBrowseLocally} testID="browser-proxy-browse-locally">
+            {t("workspace.browser.proxy.browseLocally")}
+          </Button>
+        </View>
+      </View>
+    );
+  }
+
+  if (state.kind === "daemon_update_required") {
+    return (
+      <View style={styles.proxyStatusContainer} testID="browser-proxy-status">
+        <View style={styles.proxyAlertFrame}>
+          <Alert
+            variant="warning"
+            title={t("workspace.browser.proxy.updateTitle", { hostName: state.hostLabel })}
+            description={t("workspace.browser.proxy.updateDescription")}
+          >
+            <Button
+              variant="outline"
+              onPress={onBrowseLocally}
+              testID="browser-proxy-browse-locally"
+            >
+              {t("workspace.browser.proxy.browseLocally")}
+            </Button>
+          </Alert>
+        </View>
+      </View>
+    );
+  }
+
+  if (state.kind === "host_offline") {
+    return (
+      <View style={styles.proxyStatusContainer} testID="browser-proxy-status">
+        <View style={styles.proxyAlertFrame}>
+          <Alert
+            variant="warning"
+            title={t("workspace.browser.proxy.offlineTitle", { hostName: state.hostLabel })}
+            description={t("workspace.browser.proxy.offlineDescription")}
+          >
+            <Button
+              variant="outline"
+              onPress={onBrowseLocally}
+              testID="browser-proxy-browse-locally"
+            >
+              {t("workspace.browser.proxy.browseLocally")}
+            </Button>
+          </Alert>
+        </View>
+      </View>
+    );
+  }
+
+  return (
+    <View style={styles.proxyStatusContainer} testID="browser-proxy-status">
+      <View style={styles.proxyAlertFrame}>
+        <Alert
+          variant="error"
+          title={t("workspace.browser.proxy.errorTitle")}
+          description={state.message}
+        >
+          <Button variant="secondary" onPress={state.retry} testID="browser-proxy-retry">
+            {t("common.actions.retry")}
+          </Button>
+          <Button variant="outline" onPress={onBrowseLocally} testID="browser-proxy-browse-locally">
+            {t("workspace.browser.proxy.browseLocally")}
+          </Button>
+        </Alert>
+      </View>
+    </View>
+  );
+}
 
 function resolveThemedDeviceIcon(icon: LucideIcon): typeof ThemedMaximize {
   if (icon === Smartphone) return ThemedSmartphone;
@@ -573,6 +916,32 @@ function deviceSizeIdForViewport(viewport: BrowserViewport): DeviceSizeId | null
   );
 }
 
+function acquirePartitionedWebview(input: {
+  browserId: string;
+  workspaceId: string;
+  partition: string;
+  initialUrl: string;
+}): ElectronWebview {
+  const existingResident = takeResidentBrowserWebview(input.browserId) as ElectronWebview | null;
+  if (
+    existingResident &&
+    getResidentBrowserWebviewPartition(existingResident) === input.partition
+  ) {
+    return existingResident;
+  }
+  if (existingResident) {
+    removeResidentBrowserWebview(input.browserId);
+  }
+  const webview = document.createElement("webview") as ElectronWebview;
+  prepareBrowserWebview(webview, {
+    browserId: input.browserId,
+    workspaceId: input.workspaceId,
+    initialUrl: input.initialUrl,
+    partition: input.partition,
+  });
+  return webview;
+}
+
 function rememberResolvedBrowserWebviewSize(browserId: string, webview: HTMLElement): void {
   const bounds = webview.getBoundingClientRect();
   rememberBrowserWebviewSize({ browserId, width: bounds.width, height: bounds.height });
@@ -585,6 +954,7 @@ export function BrowserPane({
   workspaceId,
   cwd,
   isInteractive,
+  isWorkspaceActive = true,
   onFocusPane,
 }: {
   browserId: string;
@@ -592,13 +962,60 @@ export function BrowserPane({
   workspaceId: string;
   cwd: string | null;
   isInteractive?: boolean;
+  isWorkspaceActive?: boolean;
   onFocusPane?: () => void;
 }) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
   const browser = useBrowserStore((state) => state.browsersById[browserId] ?? null);
+  // `embedded` = chrome-less + persistent webview (VS Code Web).
+  // `embedded-transient` = chrome-less + normal lifecycle.
+  // `full` = toolbar + resident lifecycle.
+  const chromeMode = browser?.chrome ?? "full";
+  const showChrome = chromeMode === "full";
+  const usePersistentWebview = chromeMode === "embedded";
+  // VS Code Web joins the glass theme; other pages keep their own backgrounds.
+  const browserEditorGlass = useMemo<BrowserEditorGlassPalette | null>(
+    () =>
+      usePersistentWebview && theme.glass
+        ? {
+            overlay: theme.glass.overlay,
+            cover: theme.glass.cover,
+            activeTab: theme.colors.surface2,
+            inactiveActiveTab: theme.colors.surface1,
+            input: theme.colors.surface2,
+          }
+        : null,
+    [usePersistentWebview, theme.glass, theme.colors.surface1, theme.colors.surface2],
+  );
+  const browserEditorGlassRef = useRef(browserEditorGlass);
+  const profileSlug = browser?.profileSlug ?? DEFAULT_BROWSER_PROFILE_SLUG;
+  const catalog = useBrowserProfileCatalog();
   const updateBrowser = useBrowserStore((state) => state.updateBrowser);
+  const navigationRequest = useBrowserStore(
+    (state) => state.navigationRequestByBrowserId[browserId] ?? null,
+  );
+  const clearNavigationRequest = useBrowserStore((state) => state.clearNavigationRequest);
+  const bridgeOpenRequest = useBrowserStore(
+    (state) => state.bridgeOpenRequestByBrowserId[browserId] ?? null,
+  );
+  const clearBridgeOpenRequest = useBrowserStore((state) => state.clearBridgeOpenRequest);
+  const bridgeCommandRequest = useBrowserStore(
+    (state) => state.bridgeCommandRequestByBrowserId[browserId] ?? null,
+  );
+  const clearBridgeCommandRequest = useBrowserStore((state) => state.clearBridgeCommandRequest);
   const setBrowserViewport = useBrowserStore((state) => state.setBrowserViewport);
+  const setBrowserRoutingMode = useBrowserStore((state) => state.setBrowserRoutingMode);
+  const proxyState = useHostBrowserProxy({ serverId, routingMode: browser?.routingMode });
+  const isLocalProfileMode =
+    proxyState.kind === "ready" && proxyState.effectiveRoutingMode === "local";
+  let activePartition: string | null = null;
+  if (proxyState.kind === "ready") {
+    activePartition =
+      proxyState.effectiveRoutingMode === "host"
+        ? proxyState.partition
+        : getBrowserProfilePartition(profileSlug);
+  }
   const browserViewport = browser?.viewport ?? RESPONSIVE_BROWSER_VIEWPORT;
   const browserViewportRef = useRef(browserViewport);
   browserViewportRef.current = browserViewport;
@@ -608,13 +1025,40 @@ export function BrowserPane({
   const webviewRef = useRef<ElectronWebview | null>(null);
   const webviewHostRef = useRef<HTMLDivElement | null>(null);
   const webviewClipRef = useRef<HTMLElement | null>(null);
+  const domReadyRef = useRef(false);
+  useEffect(() => {
+    browserEditorGlassRef.current = browserEditorGlass;
+    const webview = webviewRef.current;
+    if (webview && domReadyRef.current) applyBrowserEditorGlass(webview, browserEditorGlass);
+  }, [browserEditorGlass]);
   const urlInputRef = useRef<EditingTextInputHandle | null>(null);
-  const initialUrlRef = useRef(browser?.url ?? "https://example.com");
+  const initialUrlRef = useRef(browser?.url ?? "about:blank");
+  initialUrlRef.current = browser?.url ?? "about:blank";
   const browserIdRef = useRef(browserId);
   browserIdRef.current = browserId;
   const browserRef = useRef(browser);
   browserRef.current = browser;
+  // The workspace folder this pane belongs to: names the project in bridge
+  // requests, since a multi-root VS Code window's URL carries no folder.
+  const cwdRef = useRef(cwd);
+  cwdRef.current = cwd;
+  const onFocusPaneRef = useRef(onFocusPane);
+  onFocusPaneRef.current = onFocusPane;
+  // Moves keyboard focus into the guest page and its pane, the same as a click
+  // into the webview.
+  const focusGuestWebview = useCallback((webview: ElectronWebview) => {
+    onFocusPaneRef.current?.();
+    webview.focus?.();
+    const focusBrowser = getDesktopHost()?.browser?.focus;
+    if (typeof focusBrowser === "function") {
+      void focusBrowser(browserIdRef.current).catch((error) => {
+        console.error("[browser-webview] focus failed", error);
+      });
+    }
+  }, []);
   const pendingNavigationUrlRef = useRef<string | null>(null);
+  const queuedNavigationUrlRef = useRef<string | null>(null);
+  const navigateRef = useRef<(nextUrl: string) => void>(() => {});
   const annotationMarkersRef = useRef<BrowserAnnotationMarker[]>([]);
   const [selectorMode, setSelectorMode] = useState<"annotate" | "screenshot" | null>(null);
   const selectorControllerRef = useRef<ReturnType<typeof createElementSelectorController> | null>(
@@ -631,10 +1075,16 @@ export function BrowserPane({
   // Screenshot is captured at selection time (overlay already torn down, no
   // scroll drift) and reused when the annotation card is submitted.
   const pendingScreenshotRef = useRef<AttachmentMetadata | undefined>(undefined);
-  const [draftUrl, setDraftUrl] = useState(browser?.url ?? "https://example.com");
+  const [draftUrl, setDraftUrl] = useState(
+    browser?.url === "about:blank" ? "" : (browser?.url ?? ""),
+  );
   const workspaceAttachmentScopeKey = useMemo(
     () => buildBrowserAttachmentScopeKey({ cwd, serverId, workspaceId }),
     [cwd, serverId, workspaceId],
+  );
+  const workspaceKey = useMemo(
+    () => buildWorkspaceTabPersistenceKey({ serverId, workspaceId }),
+    [serverId, workspaceId],
   );
   const workspaceAttachments = useWorkspaceAttachments(workspaceAttachmentScopeKey ?? "");
   const setWorkspaceAttachments = useWorkspaceAttachmentsStore(
@@ -675,7 +1125,7 @@ export function BrowserPane({
   browserErrorLabelsRef.current = browserErrorLabels;
 
   useEffect(() => {
-    const nextUrl = browser?.url ?? "https://example.com";
+    const nextUrl = browser?.url === "about:blank" ? "" : (browser?.url ?? "");
     urlInputRef.current?.replaceText(nextUrl);
     setDraftUrl((current) => (current === nextUrl ? current : nextUrl));
   }, [browser?.url]);
@@ -709,7 +1159,7 @@ export function BrowserPane({
       const patch = {
         canGoBack: webview.canGoBack?.() ?? false,
         canGoForward: webview.canGoForward?.() ?? false,
-        ...(input?.syncUrl === false
+        ...(input?.syncUrl === false || !currentUrl
           ? {}
           : { url: normalizeWorkspaceBrowserUrl(pendingNavigationUrlRef.current ?? currentUrl) }),
       };
@@ -719,41 +1169,79 @@ export function BrowserPane({
     }
   }, []);
 
+  // Mount + event wiring for resident and persistent webviews in one effect.
+  // eslint-disable-next-line complexity -- hybrid persistent/resident lifecycle
   useEffect(() => {
     if (!isElectronRuntime()) {
+      return;
+    }
+    // Inactive retained tabs must not keep a fixed-position persistent webview
+    // painted on screen (VS Code Web). Also skip mounting transient panes.
+    if (!isWorkspaceActive) {
+      if (usePersistentWebview) {
+        hidePersistentBrowserWebview(browserId, webviewHostRef.current);
+      }
       return;
     }
 
     const host = webviewHostRef.current;
     const clip = webviewClipRef.current;
+    // VS Code Web (persistent) is addressed by its own URL, not routed through a host profile.
+    if (!usePersistentWebview && !activePartition) {
+      host?.replaceChildren();
+      removeResidentBrowserWebview(browserId);
+      webviewRef.current = null;
+      return;
+    }
+
     if (!host || !clip) {
       return;
     }
 
     host.replaceChildren();
 
+    const currentUrl = browserRef.current?.url ?? initialUrlRef.current;
     const initialUnsafeNavigationMessage = getUnsafeNavigationMessage(
-      initialUrlRef.current,
+      currentUrl,
       browserErrorLabelsRef.current,
     );
-    const residentWebview = takeResidentBrowserWebview(browserId) as ElectronWebview | null;
-    const webview = residentWebview ?? (document.createElement("webview") as ElectronWebview);
+    const persistentWebview = usePersistentWebview
+      ? (ensurePersistentBrowserWebview({
+          browserId,
+          workspaceId,
+          url: initialUnsafeNavigationMessage ? "about:blank" : initialUrlRef.current,
+        }) as ElectronWebview | null)
+      : null;
+    const webview =
+      persistentWebview ??
+      (activePartition
+        ? acquirePartitionedWebview({
+            browserId,
+            workspaceId,
+            partition: activePartition,
+            initialUrl: initialUnsafeNavigationMessage ? "about:blank" : currentUrl,
+          })
+        : null);
+    if (!webview) {
+      return;
+    }
     webviewRef.current = webview;
-    if (!residentWebview) {
-      prepareBrowserWebview(webview, {
-        browserId,
-        workspaceId,
-        initialUrl: initialUnsafeNavigationMessage ? "about:blank" : initialUrlRef.current,
-      });
-    }
-    releaseResidentBrowserWebview(browserId, webview);
-    if (isPresentedRef.current) {
-      presentBrowserWebview(browserId, webview, host, clip, browserViewportRef.current);
-    } else {
-      applyInactiveBrowserWebviewViewport(browserId, webview, browserViewportRef.current);
-    }
+    domReadyRef.current =
+      isBrowserWebviewDomReady(webview) || isResidentBrowserWebviewReady(webview);
+    // A persistent webview may have finished loading before this pane mounted, so `dom-ready`
+    // will not fire again for it.
+    if (domReadyRef.current) applyBrowserEditorGlass(webview, browserEditorGlassRef.current);
+    const onRegistered = () => {
+      if (webview.dataset.registeredPartition && queuedNavigationUrlRef.current) {
+        const queuedUrl = queuedNavigationUrlRef.current;
+        queuedNavigationUrlRef.current = null;
+        navigateRef.current(queuedUrl);
+      }
+    };
+    onRegistered();
+    webview.addEventListener("paseo-profile-registered", onRegistered);
     const sizeObserver =
-      typeof ResizeObserver === "undefined"
+      typeof ResizeObserver === "undefined" || usePersistentWebview
         ? null
         : new ResizeObserver(() => {
             if (!isPresentedRef.current) {
@@ -768,17 +1256,39 @@ export function BrowserPane({
             );
             rememberResolvedBrowserWebviewSize(browserIdRef.current, webview);
           });
+    if (usePersistentWebview) {
+      // Persistent webviews stay on their fixed wrapper; only geometry updates.
+    } else {
+      releaseResidentBrowserWebview(browserId, webview);
+      if (isPresentedRef.current) {
+        presentBrowserWebview(browserId, webview, host, clip, browserViewportRef.current);
+      } else {
+        applyInactiveBrowserWebviewViewport(browserId, webview, browserViewportRef.current);
+      }
+    }
 
     const handleStartLoading = () => {
       selectorControllerRef.current?.stopForWebview(webview);
       updateBrowser(browserId, { isLoading: true, lastError: null });
       syncNavigationState({ syncUrl: false });
     };
+    const handleStartNavigation = (event: Event) => {
+      if (!isMainFrameDocumentNavigation(event)) {
+        return;
+      }
+      webview.removeAttribute(SESSION_RESTORED_URL_ATTRIBUTE);
+      domReadyRef.current = false;
+    };
     const handleStopLoading = () => {
       updateBrowser(browserId, { isLoading: false });
       syncNavigationState();
     };
     const handleNavigate = (event: Event) => {
+      if (
+        !webview.isConnected ||
+        (event as Event & { isMainFrame?: boolean }).isMainFrame === false
+      )
+        return;
       const nextUrl =
         typeof (event as Event & { url?: unknown }).url === "string"
           ? ((event as Event & { url?: string }).url ?? "")
@@ -792,6 +1302,7 @@ export function BrowserPane({
         lastError: null,
       });
       setDraftUrl((current) => {
+        if (normalized === "about:blank") return "";
         return current === normalized ? current : normalized;
       });
       syncNavigationState();
@@ -837,6 +1348,10 @@ export function BrowserPane({
       });
     };
     const handleDomReady = () => {
+      // Regression fix: the persistent-webview refactor dropped this line, so
+      // any load while the pane is mounted left domReadyRef false forever and
+      // every bridge-open fell back to a reload after a 20s wait.
+      domReadyRef.current = true;
       syncNavigationState();
       // The previous page's overlay is gone after a load; re-apply markers for
       // the freshly loaded document.
@@ -844,19 +1359,20 @@ export function BrowserPane({
       if (markers.length > 0) {
         applyAnnotationMarkers(webview, markers);
       }
+      if (persistentWebview) {
+        restoreBrowserEditorSession(webview, browserRef.current?.url);
+      }
+      applyBrowserEditorGlass(webview, browserEditorGlassRef.current);
     };
     const handleWebviewFocus = () => {
-      onFocusPane?.();
-      webview.focus?.();
-      const focusBrowser = getDesktopHost()?.browser?.focus;
-      if (typeof focusBrowser === "function") {
-        void focusBrowser(browserIdRef.current).catch((error) => {
-          console.error("[browser-webview] focus failed", error);
-        });
+      if (!isPresentedRef.current || isAgentInputMovingFocus(browserIdRef.current)) {
+        return;
       }
+      focusGuestWebview(webview);
     };
 
     webview.addEventListener("did-start-loading", handleStartLoading);
+    webview.addEventListener("did-start-navigation", handleStartNavigation);
     webview.addEventListener("did-stop-loading", handleStopLoading);
     webview.addEventListener("will-navigate", handleWillNavigate);
     webview.addEventListener("did-navigate", handleNavigate);
@@ -868,11 +1384,18 @@ export function BrowserPane({
     webview.addEventListener("focus", handleWebviewFocus);
     webview.addEventListener("mousedown", handleWebviewFocus);
 
-    if (isPresentedRef.current) {
-      rememberResolvedBrowserWebviewSize(browserId, webview);
+    if (persistentWebview) {
+      showPersistentBrowserWebview(browserId, host);
+      if (domReadyRef.current) {
+        restoreBrowserEditorSession(webview, browserRef.current?.url);
+      }
+    } else {
+      if (isPresentedRef.current) {
+        rememberResolvedBrowserWebviewSize(browserId, webview);
+      }
+      sizeObserver?.observe(host);
+      sizeObserver?.observe(clip);
     }
-    sizeObserver?.observe(host);
-    sizeObserver?.observe(clip);
     if (initialUnsafeNavigationMessage) {
       updateBrowserRef.current(browserIdRef.current, {
         isLoading: false,
@@ -881,8 +1404,10 @@ export function BrowserPane({
     }
 
     return () => {
+      webview.removeEventListener("paseo-profile-registered", onRegistered);
       sizeObserver?.disconnect();
       webview.removeEventListener("did-start-loading", handleStartLoading);
+      webview.removeEventListener("did-start-navigation", handleStartNavigation);
       webview.removeEventListener("did-stop-loading", handleStopLoading);
       webview.removeEventListener("will-navigate", handleWillNavigate);
       webview.removeEventListener("did-navigate", handleNavigate);
@@ -893,13 +1418,26 @@ export function BrowserPane({
       webview.removeEventListener("dom-ready", handleDomReady);
       webview.removeEventListener("focus", handleWebviewFocus);
       webview.removeEventListener("mousedown", handleWebviewFocus);
-      const browserStillExists = Boolean(
-        useBrowserStore.getState().browsersById[browserIdRef.current],
-      );
-      if (browserStillExists) {
-        releaseResidentBrowserWebview(browserIdRef.current, webview);
+      if (persistentWebview) {
+        if (
+          workspaceKey !== null &&
+          !workspaceHasBrowserTab(workspaceKey, browserIdRef.current) &&
+          isBrowserWebviewDomReady(webview)
+        ) {
+          void executeWebviewJavaScript(webview, buildBridgeCloseAllScript(cwdRef.current)).catch(
+            ignoreWebviewJavaScriptError,
+          );
+        }
+        hidePersistentBrowserWebview(browserIdRef.current, host);
       } else {
-        removeResidentBrowserWebview(browserIdRef.current);
+        const browserStillExists = Boolean(
+          useBrowserStore.getState().browsersById[browserIdRef.current],
+        );
+        if (browserStillExists && webview.isConnected) {
+          releaseResidentBrowserWebview(browserIdRef.current, webview);
+        } else if (!browserStillExists) {
+          removeResidentBrowserWebview(browserIdRef.current);
+        }
       }
       selectorControllerRef.current?.stopForWebview(webview);
       if (webviewRef.current === webview) {
@@ -907,9 +1445,21 @@ export function BrowserPane({
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [browserId, onFocusPane]);
+  }, [
+    activePartition,
+    browserId,
+    isWorkspaceActive,
+    onFocusPane,
+    showChrome,
+    usePersistentWebview,
+    workspaceId,
+    workspaceKey,
+  ]);
 
   useEffect(() => {
+    if (usePersistentWebview) {
+      return;
+    }
     const webview = webviewRef.current;
     if (!webview) {
       return;
@@ -932,22 +1482,16 @@ export function BrowserPane({
     } else {
       rememberResolvedBrowserWebviewSize(browserId, webview);
     }
-  }, [browserId, browserViewport, isPresented]);
+  }, [browserId, browserViewport, isPresented, usePersistentWebview]);
 
   const navigate = useCallback(
     (nextUrl: string) => {
+      if (!nextUrl.trim()) {
+        return;
+      }
       const normalizedUrl = normalizeWorkspaceBrowserUrl(nextUrl);
-      const webview = webviewRef.current;
       const unsafeNavigationMessage = getUnsafeNavigationMessage(normalizedUrl, browserErrorLabels);
       const previousUrl = browserRef.current?.url ?? initialUrlRef.current;
-      pendingNavigationUrlRef.current = unsafeNavigationMessage ? null : normalizedUrl;
-      updateBrowserRef.current(browserIdRef.current, {
-        url: normalizedUrl,
-        isLoading: unsafeNavigationMessage === null,
-        ...(normalizedUrl !== previousUrl ? { faviconUrl: null } : {}),
-        lastError: null,
-      });
-      setDraftUrl((current) => (current === normalizedUrl ? current : normalizedUrl));
       if (unsafeNavigationMessage) {
         updateBrowserRef.current(browserIdRef.current, {
           isLoading: false,
@@ -955,25 +1499,254 @@ export function BrowserPane({
         });
         return;
       }
-      if (webview?.loadURL) {
-        void webview.loadURL(normalizedUrl).catch((error: unknown) => {
-          const message = getLoadUrlRejectionMessage(error, browserErrorLabels.failedToLoad);
-          if (!message) {
-            return;
-          }
-          updateBrowserRef.current(browserIdRef.current, {
-            isLoading: false,
-            lastError: message,
-          });
+      const webview = webviewRef.current;
+      if (!webview?.isConnected || !webview.dataset.registeredPartition) {
+        // Queue navigation submitted before did-attach finishes registering the guest.
+        queuedNavigationUrlRef.current = normalizedUrl;
+        setDraftUrl((current) => (current === normalizedUrl ? current : normalizedUrl));
+        updateBrowserRef.current(browserIdRef.current, {
+          url: normalizedUrl,
+          isLoading: true,
+          lastError: null,
         });
         return;
       }
-      if (webview) {
-        webview.setAttribute("src", normalizedUrl);
+      queuedNavigationUrlRef.current = null;
+      pendingNavigationUrlRef.current = normalizedUrl;
+      updateBrowserRef.current(browserIdRef.current, {
+        url: normalizedUrl,
+        isLoading: true,
+        ...(normalizedUrl !== previousUrl ? { faviconUrl: null } : {}),
+        lastError: null,
+      });
+      setDraftUrl((current) => (current === normalizedUrl ? current : normalizedUrl));
+      // loadURL throws synchronously ("WebView must be attached to the DOM and
+      // the dom-ready event emitted") if the webview isn't ready yet. Only use it
+      // when dom-ready; otherwise (or if it still throws) fall back to `src`,
+      // which the webview loads once it attaches.
+      if (webview.loadURL && domReadyRef.current) {
+        try {
+          void webview.loadURL(normalizedUrl).catch((error: unknown) => {
+            const message = getLoadUrlRejectionMessage(error, browserErrorLabels.failedToLoad);
+            if (!message) {
+              return;
+            }
+            updateBrowserRef.current(browserIdRef.current, {
+              isLoading: false,
+              lastError: message,
+            });
+          });
+          return;
+        } catch {
+          // Webview exposes loadURL but isn't attached/ready — fall through to src.
+        }
       }
+      webview.setAttribute("src", normalizedUrl);
     },
     [browserErrorLabels],
   );
+  navigateRef.current = navigate;
+
+  const refetchCatalog = catalog.refetch;
+  const refreshProfiles = useCallback(() => {
+    void refetchCatalog();
+  }, [refetchCatalog]);
+  const selectProfile = useCallback(
+    (nextSlug: string) => {
+      const current = useBrowserStore.getState().browsersById[browserId];
+      if (!current || current.profileSlug === nextSlug) {
+        return;
+      }
+      updateBrowser(browserId, {
+        profileSlug: nextSlug,
+        canGoBack: false,
+        canGoForward: false,
+        lastError: null,
+      });
+    },
+    [browserId, updateBrowser],
+  );
+
+  useEffect(() => {
+    if (!navigationRequest) {
+      return;
+    }
+    if (!showChrome && !isWorkspaceActive) {
+      return;
+    }
+    navigate(navigationRequest.url);
+    clearNavigationRequest(browserId, navigationRequest.requestId);
+  }, [
+    browserId,
+    clearNavigationRequest,
+    isWorkspaceActive,
+    navigate,
+    navigationRequest,
+    showChrome,
+  ]);
+
+  // Waits for the webview to attach and emit dom-ready before a bridge call: a
+  // freshly opened or adopted tab, or a cold code-server boot, is not ready at
+  // once, and giving up too early turns an in-place open into a reload.
+  const waitForBridgeWebview = useCallback(
+    async (isCancelled: () => boolean): Promise<ElectronWebview | null> => {
+      const deadline = Date.now() + 20000;
+      while (Date.now() < deadline && !isCancelled()) {
+        const webview = webviewRef.current;
+        if (
+          isBridgeWebviewReady(webview, domReadyRef.current, showChrome, webviewHostRef.current)
+        ) {
+          return webview;
+        }
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 150);
+        });
+      }
+      return null;
+    },
+    [showChrome],
+  );
+
+  useEffect(() => {
+    if (!bridgeOpenRequest) {
+      return;
+    }
+    if (!showChrome && !isWorkspaceActive) {
+      return;
+    }
+    const { path, line, column, mode, baseRef, fallbackUrl, requestId, targetWorkspaceKey } =
+      bridgeOpenRequest;
+    if (targetWorkspaceKey && targetWorkspaceKey !== workspaceKey) {
+      return;
+    }
+    let cancelled = false;
+    console.log(
+      `[paseo-bridge] ${mode} requested browserId=${browserId} req=${requestId} path=${path} domReady=${domReadyRef.current} hasWebview=${Boolean(
+        webviewRef.current,
+      )}`,
+    );
+
+    const runFallback = (reason: string) => {
+      console.warn(`[paseo-bridge] fallback (reload) path=${path} reason=${reason}`);
+      if (fallbackUrl) {
+        navigate(fallbackUrl);
+      }
+      clearBridgeOpenRequest(browserId, requestId);
+    };
+
+    void (async () => {
+      const webview = await waitForBridgeWebview(() => cancelled);
+      if (cancelled) {
+        return;
+      }
+      if (!webview) {
+        // Never became ready — load the file the classic way (may reload).
+        runFallback("webview-not-ready");
+        return;
+      }
+      let result: BridgeOpenResult = {};
+      try {
+        result =
+          ((await executeWebviewJavaScript(
+            webview,
+            buildBridgeOpenScript({
+              path,
+              line,
+              column,
+              mode,
+              baseRef,
+              folder: cwdRef.current,
+            }),
+          )) as BridgeOpenResult | null) ?? {};
+      } catch (error) {
+        console.warn(`[paseo-bridge] executeJavaScript threw path=${path}`, error);
+        result = { ok: false, error: "executeJavaScript threw" };
+      }
+      if (cancelled) {
+        return;
+      }
+      console.log(
+        `[paseo-bridge] bridge fetch path=${path} ok=${result.ok} status=${result.status ?? "-"} error=${result.error ?? "-"}`,
+      );
+      if (result.ok === true) {
+        clearBridgeOpenRequest(browserId, requestId);
+        focusGuestWebview(webview);
+        return;
+      }
+      if (result.status === 404) {
+        // The bridge reached VS Code and the path is not on disk. Reloading to the
+        // `?payload` URL would open a phantom blank editor named after it.
+        console.warn(`[paseo-bridge] file not found path=${path}`);
+        toastRef.current.error(t("workspace.file.notFoundOnHost", { path }));
+        clearBridgeOpenRequest(browserId, requestId);
+        return;
+      }
+      // Bridge unreachable / errored — fall back to a reload.
+      runFallback(`bridge-status-${result.status ?? "none"}`);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    browserId,
+    bridgeOpenRequest,
+    clearBridgeOpenRequest,
+    focusGuestWebview,
+    isWorkspaceActive,
+    navigate,
+    showChrome,
+    t,
+    waitForBridgeWebview,
+    workspaceKey,
+  ]);
+
+  useEffect(() => {
+    if (!bridgeCommandRequest || (!showChrome && !isWorkspaceActive)) {
+      return;
+    }
+    const { command, requestId, targetWorkspaceKey } = bridgeCommandRequest;
+    if (targetWorkspaceKey && targetWorkspaceKey !== workspaceKey) {
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      const webview = await waitForBridgeWebview(() => cancelled);
+      if (cancelled) {
+        return;
+      }
+      clearBridgeCommandRequest(browserId, requestId);
+      if (!webview) {
+        console.warn(`[paseo-bridge] command ${command} skipped: webview not ready`);
+        return;
+      }
+      // Focus first: VS Code puts Quick Open in the focused window, and keys
+      // typed right after the shortcut must land in it.
+      focusGuestWebview(webview);
+      const result = ((await executeWebviewJavaScript(
+        webview,
+        buildBridgePostScript(buildBridgeCommandPath(), {
+          command,
+          ...(cwdRef.current ? { folder: cwdRef.current } : {}),
+        }),
+      ).catch(() => null)) ?? {}) as BridgeOpenResult;
+      console.log(
+        `[paseo-bridge] command ${command} ok=${result.ok} status=${result.status ?? "-"} error=${result.error ?? "-"}`,
+      );
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    browserId,
+    bridgeCommandRequest,
+    clearBridgeCommandRequest,
+    focusGuestWebview,
+    isWorkspaceActive,
+    showChrome,
+    waitForBridgeWebview,
+    workspaceKey,
+  ]);
 
   const handleBack = useCallback(() => {
     webviewRef.current?.goBack?.();
@@ -1333,6 +2106,13 @@ export function BrowserPane({
     ],
     [],
   );
+  const profileTriggerStyle = useCallback(
+    ({ hovered, pressed }: { hovered?: boolean; pressed?: boolean }) => [
+      styles.profileTriggerButton,
+      (hovered || pressed) && styles.iconButtonHovered,
+    ],
+    [],
+  );
   const backIconButtonStyle = useCallback(
     ({ hovered, pressed }: { hovered?: boolean; pressed?: boolean }) => [
       styles.iconButton,
@@ -1415,6 +2195,18 @@ export function BrowserPane({
     [isResponsiveDevice],
   );
 
+  const handleToggleRoutingMode = useCallback(() => {
+    if (!proxyState.isRemoteHost) {
+      return;
+    }
+    const nextMode = proxyState.effectiveRoutingMode === "host" ? "local" : "host";
+    setBrowserRoutingMode(browserId, nextMode);
+  }, [browserId, proxyState.effectiveRoutingMode, proxyState.isRemoteHost, setBrowserRoutingMode]);
+
+  const handleBrowseLocally = useCallback(() => {
+    setBrowserRoutingMode(browserId, "local");
+  }, [browserId, setBrowserRoutingMode]);
+
   const setWebviewHostNode = useCallback((node: HTMLDivElement | null) => {
     webviewHostRef.current = node;
   }, []);
@@ -1434,105 +2226,129 @@ export function BrowserPane({
 
   return (
     <View style={styles.container}>
-      <View style={styles.chromeRow}>
-        <View style={styles.chromeLeft}>
-          <ToolbarButton
-            label={t("workspace.browser.controls.back")}
-            disabled={!browser?.canGoBack}
-            onPress={handleBack}
-            style={backIconButtonStyle}
-          >
-            <ArrowLeft size={16} color={theme.colors.foregroundMuted} />
-          </ToolbarButton>
-          <ToolbarButton
-            label={t("workspace.browser.controls.forward")}
-            disabled={!browser?.canGoForward}
-            onPress={handleForward}
-            style={forwardIconButtonStyle}
-          >
-            <ArrowRight size={16} color={theme.colors.foregroundMuted} />
-          </ToolbarButton>
-          <ToolbarButton
-            label={
-              browser?.isLoading
-                ? t("workspace.browser.controls.stopLoading")
-                : t("workspace.browser.controls.refresh")
-            }
-            onPress={handleRefresh}
-            style={baseIconButtonStyle}
-          >
-            <RotateCw size={16} color={theme.colors.foregroundMuted} />
-          </ToolbarButton>
-        </View>
-        <View style={styles.urlBarWrap}>
-          <TextInput
-            accessibilityLabel={t("workspace.browser.controls.browserUrl")}
-            autoCapitalize="none"
-            autoCorrect={false}
-            onChangeText={setDraftUrl}
-            onFocus={handleUrlBarFocus}
-            onSubmitEditing={handleNavigateDraftUrl}
-            placeholder={t("workspace.browser.controls.enterUrl")}
-            placeholderTextColor={theme.colors.foregroundMuted}
-            ref={urlInputRef}
-            style={urlInputStyle}
-            initialValue={draftUrl}
-          />
-        </View>
-        <View style={styles.chromeRight}>
-          <DeviceSizeMenu
-            selectedId={selectedDeviceSizeId}
-            onSelect={handleSelectDeviceSize}
-            triggerStyle={baseIconButtonStyle}
-          />
-          <ToolbarButton
-            label={t("workspace.browser.controls.openDevTools")}
-            onPress={handleOpenDevTools}
-            style={baseIconButtonStyle}
-          >
-            <Wrench size={16} color={theme.colors.foregroundMuted} />
-          </ToolbarButton>
-          <ToolbarButton
-            label={
-              selectorMode === "annotate"
-                ? t("workspace.browser.controls.cancelSelector")
-                : t("workspace.browser.controls.annotateElement")
-            }
-            active={selectorMode === "annotate"}
-            onPress={handleToggleElementSelector}
-            style={annotateIconButtonStyle}
-          >
-            <MousePointer2
-              size={16}
-              color={
-                selectorMode === "annotate" ? theme.colors.accent : theme.colors.foregroundMuted
+      {showChrome ? (
+        <View style={styles.chromeRow}>
+          <View style={styles.chromeLeft}>
+            <ToolbarButton
+              label={t("workspace.browser.controls.back")}
+              disabled={!browser?.canGoBack}
+              onPress={handleBack}
+              style={backIconButtonStyle}
+            >
+              <ArrowLeft size={16} color={theme.colors.foregroundMuted} />
+            </ToolbarButton>
+            <ToolbarButton
+              label={t("workspace.browser.controls.forward")}
+              disabled={!browser?.canGoForward}
+              onPress={handleForward}
+              style={forwardIconButtonStyle}
+            >
+              <ArrowRight size={16} color={theme.colors.foregroundMuted} />
+            </ToolbarButton>
+            <ToolbarButton
+              label={
+                browser?.isLoading
+                  ? t("workspace.browser.controls.stopLoading")
+                  : t("workspace.browser.controls.refresh")
               }
+              onPress={handleRefresh}
+              style={baseIconButtonStyle}
+            >
+              <RotateCw size={16} color={theme.colors.foregroundMuted} />
+            </ToolbarButton>
+          </View>
+          {proxyState.isRemoteHost ? (
+            <BrowserRoutingButton
+              serverId={serverId}
+              state={proxyState}
+              style={baseIconButtonStyle}
+              onToggle={handleToggleRoutingMode}
             />
-          </ToolbarButton>
-          <ToolbarButton
-            label={
-              selectorMode === "screenshot"
-                ? t("workspace.browser.controls.cancelSelector")
-                : t("workspace.browser.controls.screenshotElement")
-            }
-            active={selectorMode === "screenshot"}
-            onPress={handleToggleScreenshot}
-            style={screenshotIconButtonStyle}
-          >
-            <Camera
-              size={16}
-              color={
-                selectorMode === "screenshot" ? theme.colors.accent : theme.colors.foregroundMuted
+          ) : null}
+          <View style={styles.urlBarWrap}>
+            <TextInput
+              accessibilityLabel={t("workspace.browser.controls.browserUrl")}
+              autoCapitalize="none"
+              autoCorrect={false}
+              onChangeText={setDraftUrl}
+              onFocus={handleUrlBarFocus}
+              onSubmitEditing={handleNavigateDraftUrl}
+              placeholder={t("workspace.browser.controls.enterUrl")}
+              placeholderTextColor={theme.colors.foregroundMuted}
+              ref={urlInputRef}
+              style={urlInputStyle}
+              initialValue={draftUrl}
+            />
+          </View>
+          {isLocalProfileMode ? (
+            <ProfileSelector
+              selectedSlug={profileSlug}
+              catalog={catalog.data ?? []}
+              triggerStyle={profileTriggerStyle}
+              onSelect={selectProfile}
+              refresh={refreshProfiles}
+            />
+          ) : null}
+          <View style={styles.chromeRight}>
+            <DeviceSizeMenu
+              selectedId={selectedDeviceSizeId}
+              onSelect={handleSelectDeviceSize}
+              triggerStyle={baseIconButtonStyle}
+            />
+            <ToolbarButton
+              label={t("workspace.browser.controls.openDevTools")}
+              onPress={handleOpenDevTools}
+              style={baseIconButtonStyle}
+            >
+              <Wrench size={16} color={theme.colors.foregroundMuted} />
+            </ToolbarButton>
+            <ToolbarButton
+              label={
+                selectorMode === "annotate"
+                  ? t("workspace.browser.controls.cancelSelector")
+                  : t("workspace.browser.controls.annotateElement")
               }
-            />
-          </ToolbarButton>
+              active={selectorMode === "annotate"}
+              onPress={handleToggleElementSelector}
+              style={annotateIconButtonStyle}
+            >
+              <MousePointer2
+                size={16}
+                color={
+                  selectorMode === "annotate" ? theme.colors.accent : theme.colors.foregroundMuted
+                }
+              />
+            </ToolbarButton>
+            <ToolbarButton
+              label={
+                selectorMode === "screenshot"
+                  ? t("workspace.browser.controls.cancelSelector")
+                  : t("workspace.browser.controls.screenshotElement")
+              }
+              active={selectorMode === "screenshot"}
+              onPress={handleToggleScreenshot}
+              style={screenshotIconButtonStyle}
+            >
+              <Camera
+                size={16}
+                color={
+                  selectorMode === "screenshot" ? theme.colors.accent : theme.colors.foregroundMuted
+                }
+              />
+            </ToolbarButton>
+          </View>
         </View>
-      </View>
-      {browser?.lastError ? (
+      ) : null}
+      {(showChrome && catalog.error) || browser?.lastError ? (
         <View style={styles.errorRow}>
           <Text numberOfLines={1} style={errorTextStyle}>
-            {browser.lastError}
+            {browser?.lastError ?? t("workspace.browser.profiles.loadFailed")}
           </Text>
+          {!browser?.lastError && catalog.error ? (
+            <Button variant="ghost" size="sm" onPress={refreshProfiles}>
+              {t("common.actions.retry")}
+            </Button>
+          ) : null}
         </View>
       ) : null}
       <View
@@ -1540,18 +2356,24 @@ export function BrowserPane({
         style={webviewWrapStyle}
         testID={`browser-webview-clip-${browserId}`}
       >
-        {createElement("div", {
-          ref: setWebviewHostNode,
-          style: webviewHostStyle,
-        })}
-        {pendingSelection ? (
-          <BrowserElementAnnotationCard
-            anchor={webviewClipRef.current}
-            selection={pendingSelection}
-            onSubmit={submitAnnotation}
-            onCancel={cancelAnnotation}
-          />
-        ) : null}
+        {proxyState.kind === "ready" || usePersistentWebview ? (
+          <>
+            {createElement("div", {
+              ref: setWebviewHostNode,
+              style: webviewHostStyle,
+            })}
+            {pendingSelection ? (
+              <BrowserElementAnnotationCard
+                anchor={webviewClipRef.current}
+                selection={pendingSelection}
+                onSubmit={submitAnnotation}
+                onCancel={cancelAnnotation}
+              />
+            ) : null}
+          </>
+        ) : (
+          <BrowserProxyStatusPanel state={proxyState} onBrowseLocally={handleBrowseLocally} />
+        )}
       </View>
     </View>
   );
@@ -1635,10 +2457,10 @@ function BrowserElementAnnotationCard({
           initialValue={comment}
         />
         <View style={styles.annotationActions}>
-          <Button variant="ghost" size="sm" onPress={onCancel}>
+          <Button variant="ghost" onPress={onCancel}>
             {t("workspace.browser.annotate.cancel")}
           </Button>
-          <Button variant="default" size="sm" onPress={handleSubmit}>
+          <Button variant="default" onPress={handleSubmit}>
             {t("workspace.browser.annotate.submit")}
           </Button>
         </View>
@@ -1717,6 +2539,14 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
   },
+  profileTriggerButton: {
+    minWidth: 28,
+    height: 28,
+    paddingHorizontal: theme.spacing[1.5],
+    borderRadius: theme.borderRadius.md,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   selectorActiveButton: {
     backgroundColor: `${String(theme.colors.accent)}20`,
   },
@@ -1746,6 +2576,9 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: 0,
   },
   errorRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
     paddingHorizontal: theme.spacing[2],
     paddingVertical: theme.spacing[1],
     borderBottomWidth: 1,
@@ -1753,6 +2586,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface0,
   },
   metaError: {
+    flex: 1,
     fontSize: theme.fontSize.sm,
   },
   webviewWrap: {
@@ -1852,5 +2686,66 @@ const styles = StyleSheet.create((theme) => ({
   },
   unavailableSubtitle: {
     fontSize: theme.fontSize.sm,
+  },
+  routingIconFrame: {
+    position: "relative",
+    width: 18,
+    height: 18,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  routingDotHalo: {
+    position: "absolute",
+    right: -2,
+    bottom: -2,
+    width: STATUS_INDICATOR_FILLED_DOT_SIZE + 3,
+    height: STATUS_INDICATOR_FILLED_DOT_SIZE + 3,
+    borderRadius: theme.borderRadius.full,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  routingDotHaloRest: {
+    backgroundColor: theme.colors.surface0,
+  },
+  routingDotHaloHovered: {
+    backgroundColor: theme.colors.surface2,
+  },
+  routingDot: {
+    width: STATUS_INDICATOR_FILLED_DOT_SIZE,
+    height: STATUS_INDICATOR_FILLED_DOT_SIZE,
+    borderRadius: theme.borderRadius.full,
+  },
+  routingDotReady: {
+    backgroundColor: theme.colors.statusDotSuccess,
+  },
+  routingDotPending: {
+    backgroundColor: theme.colors.statusDotWarning,
+  },
+  routingDotError: {
+    backgroundColor: theme.colors.statusDotDanger,
+  },
+  proxyStatusContainer: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    padding: theme.spacing[6],
+    backgroundColor: theme.colors.surface0,
+  },
+  proxyConnectingCard: {
+    alignItems: "center",
+    gap: theme.spacing[3],
+  },
+  proxyConnectingRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  proxyConnectingText: {
+    fontSize: theme.fontSize.base,
+    color: theme.colors.foregroundMuted,
+  },
+  proxyAlertFrame: {
+    width: "100%",
+    maxWidth: 420,
   },
 }));

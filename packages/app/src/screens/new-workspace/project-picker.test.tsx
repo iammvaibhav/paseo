@@ -27,6 +27,15 @@ function project(input: {
   };
 }
 
+const HOST_LABELS = new Map([
+  ["host", "Dev"],
+  ["work", "Work"],
+]);
+const ALLOW_ALL = new Map([
+  ["host", true],
+  ["work", true],
+]);
+
 describe("useNewWorkspaceProjectPicker", () => {
   it("preserves a manual choice when the routed project hydrates", () => {
     const routePlacement = project({
@@ -56,6 +65,8 @@ describe("useNewWorkspaceProjectPicker", () => {
           routeProjectContextViewKey: routePlacement.viewKey,
           lastActiveProject: null,
           allowAllProjects: true,
+          hostLabelByServerId: HOST_LABELS,
+          allowAllProjectsByServerId: ALLOW_ALL,
         }),
       {
         initialProps: {
@@ -78,5 +89,57 @@ describe("useNewWorkspaceProjectPicker", () => {
     });
 
     expect(result.current.selectedProject).toEqual(manualProject);
+  });
+
+  it("lists a project once per host and names the picked row's host", () => {
+    const shared = project({
+      viewKey: "remote:github.com/acme/paseo",
+      projectKey: "remote:github.com/acme/paseo",
+      projectId: "paseo-dev",
+      projectName: "paseo",
+    });
+    shared.hosts.push({
+      serverId: "work",
+      projectId: "paseo-work",
+      iconWorkingDir: "/home/me/paseo",
+      worktreeSupport: "supported",
+    });
+    const workOnly = project({
+      viewKey: '["work","stackmod"]',
+      projectKey: null,
+      projectId: "stackmod",
+      projectName: "stackmod",
+    });
+    workOnly.hosts[0]!.serverId = "work";
+    // Stable across renders, as the screen's project list is.
+    const projects = [shared, workOnly];
+    const { result } = renderHook(() =>
+      useNewWorkspaceProjectPicker({
+        selectedServerId: "work",
+        projects,
+        routeProject: null,
+        routeProjectContextViewKey: null,
+        lastActiveProject: null,
+        allowAllProjects: true,
+        hostLabelByServerId: HOST_LABELS,
+        allowAllProjectsByServerId: ALLOW_ALL,
+      }),
+    );
+
+    const rows = result.current.projectPickerOptions.map((option) => {
+      const placement = result.current.placementByOptionId.get(option.id)!;
+      return `${placement.project.projectName}@${placement.hostLabel}`;
+    });
+    expect(rows).toEqual(["paseo@Dev", "paseo@Work", "stackmod@Work"]);
+
+    const workRow = result.current.projectPickerOptions.find((option) => {
+      const placement = result.current.placementByOptionId.get(option.id)!;
+      return placement.project === shared && placement.serverId === "work";
+    });
+    act(() => result.current.handleSelectProjectOption(workRow!.id));
+    expect(result.current.selectedProject).toBe(shared);
+    expect(result.current.selectedProjectOptionId).toBe(workRow!.id);
+    expect(result.current.projectTriggerLabel).toBe("paseo");
+    expect(result.current.projectTriggerHost).toBe("Work");
   });
 });

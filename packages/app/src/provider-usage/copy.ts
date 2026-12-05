@@ -15,4 +15,48 @@ export const providerUsageCopy = {
   clientUnavailable: "Host connection is not ready",
   retry: "Try again",
   tooltipLoading: "Loading plan usage…",
+  resets: {
+    kinds: {
+      fable: {
+        label: "Fable reset",
+        action: "Reset Fable-only limits",
+        description:
+          "Refills your Fable allowance and your 5-hour limit. The rest of your weekly limit stays as it is.",
+      },
+      full: {
+        label: "Full reset",
+        action: "Reset limits",
+        description: "Refills your 5-hour and weekly limits.",
+      },
+      session: {
+        label: "5-hour reset",
+        action: "Reset 5-hour limit",
+        description: "Refills your 5-hour limit.",
+      },
+      weekly: {
+        label: "Weekly reset",
+        action: "Reset weekly limit",
+        description: "Refills your weekly limit.",
+      },
+    },
+    otherKind: { label: "Saved reset", action: "Use reset", description: "Refills your limits." },
+    available: (count: number) => `${count} available`,
+    // Claude only spends its next reset in line (next_grant_id); any other grant is refused.
+    notNextInLine: (nextLabel: string) =>
+      `Claude spends resets in order: use the ${nextLabel.toLowerCase()} first`,
+    notUsableYet: "Claude isn't offering this reset right now",
+    hostUpgradeRequired: "Update the host to use resets",
+    confirmTitle: (action: string) => `${action}?`,
+    confirmMessage: (input: {
+      description: string;
+      label: string;
+      count: number;
+      account: string;
+    }) =>
+      `${input.description}\n\nThis uses 1 of ${input.count} saved ${input.label.toLowerCase()}${input.count === 1 ? "" : "s"} on ${input.account}. It can't be undone.`,
+    confirmAction: "Reset",
+    cancel: "Cancel",
+    succeeded: "Limits reset",
+    failed: "The reset didn't go through",
+  },
 } as const;

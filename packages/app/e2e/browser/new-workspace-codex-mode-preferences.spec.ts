@@ -5,7 +5,6 @@ import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
 import type { FormPreferences } from "@/create-agent-preferences/preferences";
 import { gotoAppShell } from "../support/helpers/app";
 import { captureWorkspaceAgentRequest } from "../support/helpers/creation";
-import { openAgentRoute } from "../support/helpers/mock-agent";
 import {
   openGlobalNewWorkspaceComposer,
   selectNewWorkspaceProject,
@@ -66,17 +65,6 @@ async function seedCodexDefaultPermissionPreferences(page: Page, cwd: string): P
   }
 }
 
-async function readCodexModePreference(page: Page): Promise<unknown> {
-  return page.evaluate((preferencesKey) => {
-    const raw = localStorage.getItem(preferencesKey);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as {
-      providerPreferences?: Record<string, { mode?: unknown }>;
-    };
-    return parsed.providerPreferences?.codex?.mode ?? null;
-  }, CREATE_AGENT_PREFERENCES_KEY);
-}
-
 async function selectMode(page: Page, label: string): Promise<void> {
   const modeControl = page.getByRole("button", { name: /^Select agent mode \(/ });
   await expect(modeControl).toBeVisible({ timeout: 30_000 });
@@ -112,7 +100,7 @@ async function expectThinkingOptionsFit(page: Page): Promise<void> {
 test.describe("New workspace Codex mode preferences", () => {
   test.describe.configure({ timeout: 240_000 });
 
-  test("keeps Full Access as the global Codex mode after the workspace draft auto-submit handoff", async ({
+  test("creates with the Codex mode picked before the workspace draft auto-submit handoff", async ({
     page,
     startup,
   }) => {
@@ -148,51 +136,8 @@ test.describe("New workspace Codex mode preferences", () => {
         provider: "codex",
         modeId: "full-access",
       });
-      await expect
-        .poll(() => readCodexModePreference(page), { timeout: 10_000 })
-        .toBe("full-access");
       await startup.fail();
       await expect(page.getByText(/Creation startup failed for test/).first()).toBeVisible();
-    } finally {
-      await seeded.cleanup();
-    }
-  });
-
-  test("uses the live Codex agent mode as the next New Workspace default", async ({ page }) => {
-    const seeded = await seedWorkspace({ repoPrefix: "codex-live-mode-preferences-" });
-    try {
-      const model = await seedCodexDefaultPermissionPreferences(page, seeded.repoPath);
-      const agent = await seeded.client.createAgent({
-        provider: "codex",
-        cwd: seeded.repoPath,
-        workspaceId: seeded.workspaceId,
-        title: "Codex live mode preference e2e",
-        modeId: "auto",
-        model,
-      });
-
-      await openAgentRoute(page, {
-        workspaceId: seeded.workspaceId,
-        agentId: agent.id,
-      });
-      await expect(
-        page.getByRole("button", { name: "Select agent mode (Default permissions)" }),
-      ).toBeVisible({ timeout: 30_000 });
-
-      await selectMode(page, "Full access");
-      await expect(
-        page.getByRole("button", { name: "Select agent mode (Full access)" }),
-      ).toBeVisible({ timeout: 30_000 });
-
-      await openGlobalNewWorkspaceComposer(page);
-      await selectNewWorkspaceProject(page, {
-        projectKey: seeded.projectKey,
-        projectDisplayName: seeded.projectDisplayName,
-      });
-
-      await expect(
-        page.getByRole("button", { name: "Select agent mode (Full access)" }),
-      ).toBeVisible({ timeout: 30_000 });
     } finally {
       await seeded.cleanup();
     }

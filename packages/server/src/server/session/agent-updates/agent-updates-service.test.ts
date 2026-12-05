@@ -36,6 +36,7 @@ function makeAgentPayload(input: {
   requiresAttention?: boolean;
   effectiveThinkingOptionId?: string | null;
   thinkingOptionId?: string | null;
+  internal?: boolean;
 }): AgentSnapshotPayload {
   const updatedAt = input.updatedAt ?? "2026-03-01T12:00:00.000Z";
   const provider = input.provider ?? "codex";
@@ -44,6 +45,7 @@ function makeAgentPayload(input: {
     provider,
     cwd: "/tmp/repo",
     ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+    ...(input.internal ? { internal: true } : {}),
     model: null,
     thinkingOptionId: input.thinkingOptionId ?? null,
     effectiveThinkingOptionId: input.effectiveThinkingOptionId ?? null,
@@ -94,6 +96,7 @@ function makeProject(overrides?: Partial<ProjectPlacementPayload>): ProjectPlace
 function buildHarness() {
   const emitted: SessionOutboundMessage[] = [];
   const workspaceUpdates: string[] = [];
+  const queuedWorkspaceUpdates: Promise<void>[] = [];
   const loggedErrors: unknown[][] = [];
   const payloadById = new Map<string, AgentSnapshotPayload>();
   const queuedPayloadBuilds: Promise<AgentSnapshotPayload>[] = [];
@@ -101,6 +104,8 @@ function buildHarness() {
   let providerVisible: (provider: string) => boolean = () => true;
   let buildAgentPayloadError: Error | null = null;
   let enrichProjectedPayload = false;
+  let storedEnricher: ((payload: AgentSnapshotPayload) => Promise<AgentSnapshotPayload>) | null =
+    null;
   const directorySync = new DirectorySyncService("test-generation");
 
   const service = createAgentUpdatesService({
@@ -122,6 +127,8 @@ function buildHarness() {
       }
       return registeredPayload;
     },
+    enrichStoredPayload: (payload) =>
+      storedEnricher ? storedEnricher(payload) : Promise.resolve(payload),
     buildStoredAgentPayload: (record) => {
       const payload = payloadById.get(record.id);
       if (!payload) {
@@ -134,6 +141,10 @@ function buildHarness() {
       projectByWorkspaceId.get(workspaceId) ?? null,
     emitWorkspaceUpdateForWorkspaceId: async (workspaceId) => {
       workspaceUpdates.push(workspaceId);
+      const pending = queuedWorkspaceUpdates.shift();
+      if (pending) {
+        await pending;
+      }
     },
     sequenceAgentUpdate: (payload, agent, project, agentId, includeSequence) =>
       directorySync.sequenceAgentUpdate(
@@ -142,7 +153,10 @@ function buildHarness() {
         agentId,
         includeSequence,
       ),
-    logger: { error: (...args: unknown[]) => loggedErrors.push(args) } as unknown as pino.Logger,
+    logger: {
+      error: (...args: unknown[]) => loggedErrors.push(args),
+      warn: (...args: unknown[]) => loggedErrors.push(args),
+    } as unknown as pino.Logger,
   });
 
   return {
@@ -173,6 +187,14 @@ function buildHarness() {
     },
     queuePayloadBuilds(...payloads: Promise<AgentSnapshotPayload>[]) {
       queuedPayloadBuilds.push(...payloads);
+    },
+    setStoredEnricher(
+      fn: ((payload: AgentSnapshotPayload) => Promise<AgentSnapshotPayload>) | null,
+    ) {
+      storedEnricher = fn;
+    },
+    queueWorkspaceUpdates(...updates: Promise<void>[]) {
+      queuedWorkspaceUpdates.push(...updates);
     },
     agentUpdates(): AgentUpdatePayload[] {
       return emitted
@@ -231,6 +253,15 @@ describe("matchesAgentUpdatesFilter", () => {
     const agent = makeAgentPayload({ id: "a", archivedAt: "2026-03-02T00:00:00.000Z" });
     expect(matchesAgentUpdatesFilter({ agent, project, filter: {} })).toBe(false);
     expect(matchesAgentUpdatesFilter({ agent, project, filter: { includeArchived: true } })).toBe(
+      true,
+    );
+  });
+
+  test("internal agents are excluded unless includeInternal", () => {
+    const agent = makeAgentPayload({ id: "a", internal: true });
+    expect(matchesAgentUpdatesFilter({ agent, project })).toBe(false);
+    expect(matchesAgentUpdatesFilter({ agent, project, filter: {} })).toBe(false);
+    expect(matchesAgentUpdatesFilter({ agent, project, filter: { includeInternal: true } })).toBe(
       true,
     );
   });
@@ -395,10 +426,10 @@ describe("forwardLiveAgent", () => {
     expect(JSON.stringify(update.agent)).not.toContain("execution-secret");
   });
 
-  test("emits a remove when the agent's workspace resolves to no project", async () => {
+  test("emits a remove when an included agent's workspace resolves to no project", async () => {
     const h = buildHarness();
     h.service.beginSubscription({ subscriptionId: "sub", filter: {} });
-    h.service.flushBootstrapped("sub");
+    h.service.flushBootstrapped("sub", { snapshotAgentIds: ["a"] });
     h.register(makeAgentPayload({ id: "a", workspaceId: "ws-1" }), null);
 
     await h.service.forwardLiveAgent(h.managed("a"));
@@ -406,10 +437,10 @@ describe("forwardLiveAgent", () => {
     expect(h.agentUpdates()).toEqual([{ kind: "remove", agentId: "a" }]);
   });
 
-  test("emits a remove when the agent does not match the filter", async () => {
+  test("emits a remove when an included agent no longer matches the filter", async () => {
     const h = buildHarness();
     h.service.beginSubscription({ subscriptionId: "sub", filter: { statuses: ["closed"] } });
-    h.service.flushBootstrapped("sub");
+    h.service.flushBootstrapped("sub", { snapshotAgentIds: ["a"] });
     h.register(makeAgentPayload({ id: "a", workspaceId: "ws-1", status: "running" }));
 
     await h.service.forwardLiveAgent(h.managed("a"));
@@ -468,10 +499,10 @@ describe("emitStoredRecord", () => {
     ]);
   });
 
-  test("emits a remove when no project resolves", async () => {
+  test("emits a remove when an included record's project no longer resolves", async () => {
     const h = buildHarness();
     h.service.beginSubscription({ subscriptionId: "sub", filter: {} });
-    h.service.flushBootstrapped("sub");
+    h.service.flushBootstrapped("sub", { snapshotAgentIds: ["a"] });
     h.register(makeAgentPayload({ id: "a", workspaceId: "ws-1" }), null);
 
     await h.service.emitStoredRecord(h.stored("a"));
@@ -479,10 +510,10 @@ describe("emitStoredRecord", () => {
     expect(h.agentUpdates()).toEqual([{ kind: "remove", agentId: "a" }]);
   });
 
-  test("emits a remove when the record no longer matches the filter", async () => {
+  test("emits a remove when an included record no longer matches the filter", async () => {
     const h = buildHarness();
     h.service.beginSubscription({ subscriptionId: "sub", filter: { includeArchived: false } });
-    h.service.flushBootstrapped("sub");
+    h.service.flushBootstrapped("sub", { snapshotAgentIds: ["a"] });
     h.register(
       makeAgentPayload({ id: "a", workspaceId: "ws-1", archivedAt: "2026-03-02T00:00:00.000Z" }),
     );
@@ -500,6 +531,44 @@ describe("emitStoredRecord", () => {
 
     expect(payload.id).toBe("a");
     expect(h.agentUpdates()).toEqual([]);
+  });
+
+  test("applies enrichStoredPayload to the emitted upsert (recomputed bucket rides the push)", async () => {
+    const h = buildHarness();
+    // F2: session wires the same wire-boundary enrich the live path uses, so
+    // a stored-record push carries the recomputed lifecycle bucket.
+    h.setStoredEnricher(async (payload) => ({ ...payload, bucket: "done" as const }));
+    h.service.beginSubscription({ subscriptionId: "sub", filter: {} });
+    h.service.flushBootstrapped("sub");
+    h.register(makeAgentPayload({ id: "a", workspaceId: "ws-1" }));
+
+    await h.service.emitStoredRecord(h.stored("a"));
+
+    expect(h.agentUpdates()).toEqual([
+      {
+        kind: "upsert",
+        agent: expect.objectContaining({ id: "a", bucket: "done" }),
+        project: makeProject(),
+      },
+    ]);
+  });
+
+  test("a failing enrichStoredPayload falls back to the built payload and logs", async () => {
+    const h = buildHarness();
+    h.setStoredEnricher(async () => {
+      throw new Error("enrich boom");
+    });
+    h.service.beginSubscription({ subscriptionId: "sub", filter: {} });
+    h.service.flushBootstrapped("sub");
+    h.register(makeAgentPayload({ id: "a", workspaceId: "ws-1" }));
+
+    const payload = await h.service.emitStoredRecord(h.stored("a"));
+
+    expect(payload.id).toBe("a");
+    expect(h.agentUpdates()).toEqual([
+      { kind: "upsert", agent: expect.objectContaining({ id: "a" }), project: makeProject() },
+    ]);
+    expect(h.loggedErrors).toHaveLength(1);
   });
 });
 
@@ -671,10 +740,10 @@ describe("subscription lifecycle", () => {
     expect(h.agentUpdates()).toEqual([]);
   });
 
-  test("removeAgent emits a remove for a live subscription", async () => {
+  test("removeAgent emits a remove for an included agent on a live subscription", async () => {
     const h = buildHarness();
     h.service.beginSubscription({ subscriptionId: "sub", filter: {} });
-    h.service.flushBootstrapped("sub");
+    h.service.flushBootstrapped("sub", { snapshotAgentIds: ["a"] });
 
     await h.service.removeAgent("a");
 
@@ -690,4 +759,130 @@ test("an idle session skips agent hydration while preserving workspace updates",
   expect(h.loggedErrors).toEqual([]);
   expect(h.agentUpdates()).toEqual([]);
   expect(h.workspaceUpdates).toEqual([agent.workspaceId]);
+});
+
+test("skips non-matching agents that are not in the subscription without advancing DirectorySync", async () => {
+  const h = buildHarness();
+  h.service.beginSubscription({
+    subscriptionId: "sub",
+    filter: { includeArchived: false },
+    syncEnabled: true,
+  });
+  h.service.flushBootstrapped("sub", { snapshotAgentIds: [] });
+
+  const archived = makeAgentPayload({
+    id: "archived-a",
+    workspaceId: "ws-1",
+    archivedAt: "2026-03-02T00:00:00.000Z",
+  });
+  h.register(archived);
+
+  // Never included: emits zero removals and does not advance DirectorySync sequence numbers.
+  await h.service.emitStoredRecord(h.stored("archived-a"));
+  await h.service.forwardLiveAgent(h.managed("archived-a"));
+  expect(h.agentUpdates()).toEqual([]);
+
+  // First real inclusion gets sequence 1 (proving the skipped archived events did not advance seq).
+  const active = makeAgentPayload({ id: "archived-a", workspaceId: "ws-1", archivedAt: null });
+  h.register(active);
+  await h.service.emitStoredRecord(h.stored("archived-a"));
+
+  // Archiving an included agent emits exactly one remove (sequence 2) and ignores repeats.
+  h.register(archived);
+  await h.service.emitStoredRecord(h.stored("archived-a"));
+  await h.service.emitStoredRecord(h.stored("archived-a"));
+  await h.service.forwardLiveAgent(h.managed("archived-a"));
+
+  const updates = h.agentUpdates();
+  expect(updates).toEqual([
+    expect.objectContaining({
+      kind: "upsert",
+      agent: expect.objectContaining({ id: "archived-a", archivedAt: null }),
+      seq: 1,
+    }),
+    expect.objectContaining({
+      kind: "remove",
+      agentId: "archived-a",
+      seq: 2,
+    }),
+  ]);
+});
+
+test("flushPendingUpdates waits for in-flight live agent updates to finish", async () => {
+  const h = buildHarness();
+  h.service.beginSubscription({ subscriptionId: "sub", filter: {} });
+  h.service.flushBootstrapped("sub");
+
+  const gate = deferred<AgentSnapshotPayload>();
+  const active = makeAgentPayload({ id: "a", workspaceId: "ws-1" });
+  h.register(active);
+  h.queuePayloadBuilds(gate.promise);
+
+  const forwardPromise = h.service.forwardLiveAgent(h.managed("a"));
+  let flushed = false;
+  const flushPromise = (async () => {
+    await h.service.flushPendingUpdates();
+    flushed = true;
+  })();
+
+  await Promise.resolve();
+  expect(flushed).toBe(false);
+
+  gate.resolve(active);
+  await flushPromise;
+  await forwardPromise;
+
+  expect(flushed).toBe(true);
+  expect(h.agentUpdates()).toEqual([
+    { kind: "upsert", agent: expect.objectContaining({ id: "a" }), project: makeProject() },
+  ]);
+});
+
+test("non-sync paginated subscriptions (snapshotAgentIds: null) still emit removals for page-2+ agents", async () => {
+  const h = buildHarness();
+  h.service.beginSubscription({ subscriptionId: "sub", filter: { archived: false } });
+  h.service.flushBootstrapped("sub", { snapshotAgentIds: null });
+
+  const pageTwoArchived = makeAgentPayload({
+    id: "page-2-agent",
+    archivedAt: "2026-04-20T00:05:00.000Z",
+  });
+  h.register(pageTwoArchived);
+
+  await h.service.forwardLiveAgent(h.managed("page-2-agent"));
+
+  expect(h.agentUpdates()).toEqual([{ kind: "remove", agentId: "page-2-agent" }]);
+});
+
+test("does not block a subsequent agent_update behind a slow workspace update", async () => {
+  const h = buildHarness();
+  h.service.beginSubscription({ subscriptionId: "sub", filter: {} });
+  h.service.flushBootstrapped("sub");
+
+  const running = makeAgentPayload({ id: "a", workspaceId: "ws-1", status: "running" });
+  const idle = makeAgentPayload({ id: "a", workspaceId: "ws-1", status: "idle" });
+  h.register(running);
+  h.queuePayloadBuilds(Promise.resolve(running), Promise.resolve(idle));
+  const slowWorkspaceUpdate = deferred<void>();
+  h.queueWorkspaceUpdates(slowWorkspaceUpdate.promise);
+
+  const runningForward = h.service.forwardLiveAgent(h.managed("a"));
+  const idleForward = h.service.forwardLiveAgent(h.managed("a"));
+
+  // Both agent_update emissions complete while the first workspace broadcast is still in flight.
+  await expect
+    .poll(() => h.agentUpdates().map((update) => update.kind === "upsert" && update.agent.status))
+    .toEqual(["running", "idle"]);
+
+  let flushed = false;
+  const flushPromise = (async () => {
+    await h.service.flushPendingUpdates();
+    flushed = true;
+  })();
+  await Promise.resolve();
+  expect(flushed).toBe(false);
+
+  slowWorkspaceUpdate.resolve();
+  await Promise.all([runningForward, idleForward, flushPromise]);
+  expect(flushed).toBe(true);
 });

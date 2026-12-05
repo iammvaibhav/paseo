@@ -104,9 +104,113 @@ describe("submitAgentInput", () => {
     expect(clearDraft).toHaveBeenCalledWith("sent");
   });
 
-  it("queues while the agent is running and clears the composer immediately", async () => {
+  function queueingComposer(queueMessage: () => Promise<void>) {
+    const composer = {
+      text: "  queued message  ",
+      attachments: [{ id: "img-1" }],
+      error: null as string | null,
+      draft: "active",
+      isProcessing: false,
+    };
+    const sent: string[] = [];
+    const submit = () =>
+      submitAgentInput({
+        message: composer.text,
+        attachments: composer.attachments,
+        isAgentRunning: true,
+        canSubmit: true,
+        queueMessage,
+        submitMessage: async ({ message }) => {
+          sent.push(message);
+        },
+        clearDraft: (lifecycle) => {
+          composer.draft = lifecycle;
+        },
+        setUserInput: (text) => {
+          composer.text = text;
+        },
+        setAttachments: (attachments) => {
+          composer.attachments = attachments;
+        },
+        setSendError: (message) => {
+          composer.error = message;
+        },
+        setIsProcessing: (isProcessing) => {
+          composer.isProcessing = isProcessing;
+        },
+      });
+    return { composer, sent, submit };
+  }
+
+  it("queues while the agent is running and stays busy until the host accepts", async () => {
+    const accepted = createDeferredPromise<void>();
+    const { composer, sent, submit } = queueingComposer(() => accepted.promise);
+
+    const result = submit();
+
+    expect(composer).toMatchObject({ text: "", attachments: [], isProcessing: true });
+    accepted.resolve();
+    await expect(result).resolves.toBe("queued");
+    expect(composer).toMatchObject({ draft: "sent", isProcessing: false, error: null });
+    expect(sent).toEqual([]);
+  });
+
+  it("restores the composer when the host does not accept a queued message", async () => {
+    const { composer, submit } = queueingComposer(async () => {
+      throw new Error("Host disconnected");
+    });
+
+    await expect(submit()).resolves.toBe("failed");
+
+    expect(composer).toEqual({
+      text: "queued message",
+      attachments: [{ id: "img-1" }],
+      error: "Host disconnected",
+      draft: "active",
+      isProcessing: false,
+    });
+  });
+
+  it("forwards the steer dispatch mode to the submit message", async () => {
     const queueMessage = vi.fn();
-    const submitMessage = vi.fn();
+    const submitMessage = vi.fn(async () => {});
+    const clearDraft = vi.fn();
+    const setUserInput = vi.fn();
+    const setAttachments = vi.fn();
+    const setSendError = vi.fn();
+    const setIsProcessing = vi.fn();
+
+    await submitAgentInput({
+      message: "  steer me  ",
+      attachments: [],
+      dispatchMode: "steer",
+      forceSend: true,
+      isAgentRunning: true,
+      canSubmit: true,
+      queueMessage,
+      submitMessage,
+      clearDraft,
+      setUserInput,
+      setAttachments,
+      setSendError,
+      setIsProcessing,
+    });
+
+    // A steer always sends (never queues) and carries its dispatch mode along.
+    expect(queueMessage).not.toHaveBeenCalled();
+    expect(submitMessage).toHaveBeenCalledWith({
+      message: "steer me",
+      attachments: [],
+      dispatchMode: "steer",
+    });
+    expect(setUserInput).toHaveBeenCalledWith("");
+    expect(setAttachments).toHaveBeenCalledWith([]);
+    expect(clearDraft).toHaveBeenCalledWith("sent");
+  });
+
+  it("skips the queue while the agent is running when the caller forces a send", async () => {
+    const queueMessage = vi.fn();
+    const submitMessage = vi.fn(async () => {});
     const clearDraft = vi.fn();
     const setUserInput = vi.fn();
     const setAttachments = vi.fn();
@@ -115,9 +219,10 @@ describe("submitAgentInput", () => {
 
     await expect(
       submitAgentInput({
-        message: "  queued message  ",
-        attachments: [{ id: "img-1" }],
+        message: "/steer run the printf instead",
+        attachments: [],
         isAgentRunning: true,
+        forceSend: true,
         canSubmit: true,
         queueMessage,
         submitMessage,
@@ -127,18 +232,13 @@ describe("submitAgentInput", () => {
         setSendError,
         setIsProcessing,
       }),
-    ).resolves.toBe("queued");
+    ).resolves.toBe("submitted");
 
-    expect(queueMessage).toHaveBeenCalledWith({
-      message: "queued message",
-      attachments: [{ id: "img-1" }],
+    expect(queueMessage).not.toHaveBeenCalled();
+    expect(submitMessage).toHaveBeenCalledWith({
+      message: "/steer run the printf instead",
+      attachments: [],
     });
-    expect(submitMessage).not.toHaveBeenCalled();
-    expect(setUserInput).toHaveBeenCalledWith("");
-    expect(setAttachments).toHaveBeenCalledWith([]);
-    expect(setSendError).not.toHaveBeenCalled();
-    expect(setIsProcessing).not.toHaveBeenCalled();
-    expect(clearDraft).not.toHaveBeenCalled();
   });
 
   it("restores the composer when submit fails", async () => {

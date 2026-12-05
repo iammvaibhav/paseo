@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { decideBrowserWindowOpenRequest, PendingBrowserWindowOpenRequests } from ".";
+import {
+  buildBrowserPopupWebPreferences,
+  decideBrowserWindowOpenRequest,
+  PendingBrowserWindowOpenRequests,
+} from ".";
 
 describe("browser webview window-open requests", () => {
   it("routes foreground tabs to a Paseo workspace tab", () => {
@@ -153,6 +157,31 @@ describe("browser webview window-open requests", () => {
 
     expect(result).toEqual({ kind: "deny" });
   });
+
+  it("routes paseo:// agent deep links instead of denying them", () => {
+    const url = "paseo://h/srv_abc/agent/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    const result = decideBrowserWindowOpenRequest({
+      url,
+      disposition: "new-window",
+      frameName: "_blank",
+      features: "noopener,noreferrer",
+      hasPostBody: false,
+    });
+
+    expect(result).toEqual({ kind: "paseo-agent", url });
+  });
+
+  it("still denies other paseo:// URLs that are not agent deep links", () => {
+    const result = decideBrowserWindowOpenRequest({
+      url: "paseo://settings",
+      disposition: "foreground-tab",
+      frameName: "_blank",
+      features: "",
+      hasPostBody: false,
+    });
+
+    expect(result).toEqual({ kind: "deny" });
+  });
 });
 
 describe("pending browser window-open requests", () => {
@@ -172,5 +201,18 @@ describe("pending browser window-open requests", () => {
     pending.delete(202);
 
     expect(pending.take(202)).toEqual([]);
+  });
+});
+
+describe("buildBrowserPopupWebPreferences", () => {
+  it("inherits the opener guest session instead of hardcoding a partition", () => {
+    const openerSession = { id: "proxied-host-session" };
+    const prefs = buildBrowserPopupWebPreferences(openerSession);
+
+    expect(prefs.session).toBe(openerSession);
+    expect("partition" in prefs).toBe(false);
+    expect(prefs.sandbox).toBe(true);
+    expect(prefs.contextIsolation).toBe(true);
+    expect(prefs.nodeIntegration).toBe(false);
   });
 });

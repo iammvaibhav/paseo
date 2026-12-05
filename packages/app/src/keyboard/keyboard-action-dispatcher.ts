@@ -12,7 +12,11 @@ export type KeyboardActionId =
   | "message-input.dictation-confirm"
   | "message-input.voice-toggle"
   | "message-input.voice-mute-toggle"
+  | "message-input.voice-relay-mode"
+  | "message-input.voice-assistant-mode"
   | "message-input.mode-cycle"
+  | "message-input.model-toggle"
+  | "message-input.effort-cycle"
   | "workspace.agent.new"
   | "workspace.tab.menu.open"
   | "workspace.tab.target.agent"
@@ -28,6 +32,7 @@ export type KeyboardActionId =
   | "workspace.tab.copy-resume-command"
   | "workspace.tab.copy-id"
   | "workspace.tab.copy-file-path"
+  | "workspace.tab.reveal-in-files"
   | "workspace.tab.close-left"
   | "workspace.tab.close-right"
   | "workspace.tab.close-others"
@@ -45,12 +50,15 @@ export type KeyboardActionId =
   | "workspace.focus.toggle"
   | "workspace.terminal.new"
   | "workspace.browser.new"
+  | "workspace.editor.quick-open"
+  | "workspace.editor.open-file"
   | "sidebar.toggle.right"
   | "sidebar.toggle.both"
   | "workspace.new"
   | "workspace.project.pick"
   | "worktree.new"
   | "workspace.archive"
+  | "workspace.archive.undo"
   | "workspace.pin"
   // Command-center only: no keybind, so these are absent from route-shortcut.ts.
   | "workspace.rename"
@@ -65,7 +73,11 @@ export type KeyboardActionDefinition =
   | { id: "message-input.dictation-confirm"; scope: KeyboardActionScope }
   | { id: "message-input.voice-toggle"; scope: KeyboardActionScope }
   | { id: "message-input.voice-mute-toggle"; scope: KeyboardActionScope }
+  | { id: "message-input.voice-relay-mode"; scope: KeyboardActionScope }
+  | { id: "message-input.voice-assistant-mode"; scope: KeyboardActionScope }
   | { id: "message-input.mode-cycle"; scope: KeyboardActionScope }
+  | { id: "message-input.model-toggle"; scope: KeyboardActionScope }
+  | { id: "message-input.effort-cycle"; scope: KeyboardActionScope }
   | { id: "workspace.agent.new"; scope: KeyboardActionScope }
   | { id: "workspace.tab.menu.open"; scope: KeyboardActionScope }
   | { id: "workspace.tab.target.agent"; scope: KeyboardActionScope }
@@ -86,6 +98,7 @@ export type KeyboardActionDefinition =
   | { id: "workspace.tab.copy-resume-command"; scope: KeyboardActionScope }
   | { id: "workspace.tab.copy-id"; scope: KeyboardActionScope }
   | { id: "workspace.tab.copy-file-path"; scope: KeyboardActionScope }
+  | { id: "workspace.tab.reveal-in-files"; scope: KeyboardActionScope }
   | { id: "workspace.tab.close-left"; scope: KeyboardActionScope }
   | { id: "workspace.tab.close-right"; scope: KeyboardActionScope }
   | { id: "workspace.tab.close-others"; scope: KeyboardActionScope }
@@ -103,12 +116,15 @@ export type KeyboardActionDefinition =
   | { id: "workspace.focus.toggle"; scope: KeyboardActionScope }
   | { id: "workspace.terminal.new"; scope: KeyboardActionScope }
   | { id: "workspace.browser.new"; scope: KeyboardActionScope }
+  | { id: "workspace.editor.quick-open"; scope: KeyboardActionScope }
+  | { id: "workspace.editor.open-file"; scope: KeyboardActionScope }
   | { id: "sidebar.toggle.right"; scope: KeyboardActionScope }
   | { id: "sidebar.toggle.both"; scope: KeyboardActionScope }
   | { id: "workspace.new"; scope: KeyboardActionScope }
   | { id: "workspace.project.pick"; scope: KeyboardActionScope }
   | { id: "worktree.new"; scope: KeyboardActionScope }
   | { id: "workspace.archive"; scope: KeyboardActionScope }
+  | { id: "workspace.archive.undo"; scope: KeyboardActionScope }
   | { id: "workspace.pin"; scope: KeyboardActionScope }
   | { id: "workspace.rename"; scope: KeyboardActionScope }
   | { id: "workspace.setup.show"; scope: KeyboardActionScope };

@@ -78,11 +78,15 @@ describe("SessionAuthorization", () => {
     const authorization = new SessionAuthorization(["hub.execute"]);
     for (const type of [
       "create_agent_request",
-      "send_agent_message_request",
+      "workspace.title.set.request",
+      "fetch_agents_request",
       "fetch_agent_request",
       "agent.timeline.set_subscription.request",
+      "send_agent_message_request",
       "workspace.recovery.inspect.request",
       "workspace.recovery.restore.request",
+      "archive_workspace_request",
+      "cancel_agent_request",
     ] as const) {
       expect(authorization.allowsInbound(inboundMessage(type))).toBe(true);
     }
@@ -90,8 +94,17 @@ describe("SessionAuthorization", () => {
       "status",
       "agent_update",
       "agent_stream",
+      "workspace_update",
+      "rpc_error",
+      "workspace.title.set.response",
+      "fetch_agents_response",
+      "fetch_agent_response",
+      "agent.timeline.set_subscription.response",
       "send_agent_message_response",
+      "workspace.recovery.inspect.response",
       "workspace.recovery.restore.response",
+      "archive_workspace_response",
+      "cancel_agent_response",
     ] as const) {
       expect(authorization.allowsOutbound(outboundMessage(type))).toBe(true);
     }
@@ -135,5 +148,28 @@ describe("SessionAuthorization", () => {
   test("permission parsing validates against the shared registry and removes duplicates", () => {
     expect(parseDaemonPermissions(["hub.execute", "hub.execute"])).toEqual(["hub.execute"]);
     expect(() => parseDaemonPermissions(["hub.execution.*"])).toThrow("Invalid daemon permission");
+  });
+
+  test("authorizes agent.queue operations with workspace.read, workspace.write, and hub.execute", () => {
+    const readOnly = new SessionAuthorization(["workspace.read"]);
+    expect(readOnly.allowsInbound(inboundMessage("agent.queue.sync.request"))).toBe(true);
+    expect(readOnly.allowsInbound(inboundMessage("agent.queue.withdraw.request"))).toBe(false);
+    expect(readOnly.allowsInbound(inboundMessage("agent.queue.promote.request"))).toBe(false);
+    expect(readOnly.allowsOutbound(outboundMessage("agent.queue.sync.response"))).toBe(true);
+    expect(readOnly.allowsOutbound(outboundMessage("agent.queue.update"))).toBe(true);
+    expect(readOnly.allowsOutbound(outboundMessage("agent.queue.withdraw.response"))).toBe(false);
+    expect(readOnly.allowsOutbound(outboundMessage("agent.queue.promote.response"))).toBe(false);
+
+    const writer = new SessionAuthorization(["workspace.write"]);
+    expect(writer.allowsInbound(inboundMessage("agent.queue.withdraw.request"))).toBe(true);
+    expect(writer.allowsInbound(inboundMessage("agent.queue.promote.request"))).toBe(true);
+    expect(writer.allowsOutbound(outboundMessage("agent.queue.withdraw.response"))).toBe(true);
+    expect(writer.allowsOutbound(outboundMessage("agent.queue.promote.response"))).toBe(true);
+
+    const hub = new SessionAuthorization(["hub.execute"]);
+    expect(hub.allowsInbound(inboundMessage("agent.queue.withdraw.request"))).toBe(true);
+    expect(hub.allowsInbound(inboundMessage("agent.queue.promote.request"))).toBe(true);
+    expect(hub.allowsOutbound(outboundMessage("agent.queue.withdraw.response"))).toBe(true);
+    expect(hub.allowsOutbound(outboundMessage("agent.queue.promote.response"))).toBe(true);
   });
 });

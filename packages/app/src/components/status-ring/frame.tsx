@@ -32,7 +32,7 @@ export interface StatusRingProps {
  */
 export function StatusRingFrame({ backdrop, children }: StatusRingProps & { children: ReactNode }) {
   return (
-    <View style={[styles.frame, getBackdropStyle(backdrop)]}>
+    <View style={[styles.frame, getBackdropStyle(backdrop)]} testID="status-ring">
       <View style={styles.track} />
       {children}
       <View style={styles.centerDot} />
@@ -60,10 +60,9 @@ function getBackdropStyle(backdrop: SurfaceBackdrop | null | undefined) {
 }
 
 // The rotating quarter's geometry, deliberately plain React Native rather than Unistyles: on
-// native this style lands on a Reanimated `Animated.View`, and applying a theme-tracked style to
-// one crashes when the theme changes — Unistyles and Reanimated both mutate the same native node.
-// See docs/unistyles.md. The colour it needs lives on `styles.arc`, one level in, on a view
-// Reanimated never touches.
+// native this style lands on an `Animated.View` the native animation driver writes to, and a
+// theme-tracked style on the same node gives it two writers. See docs/unistyles.md. The colour it
+// needs lives on `styles.arc`, one level in, on a view nothing animates.
 export const rotatorStyles = RNStyleSheet.create({
   rotator: {
     position: "absolute",
@@ -89,12 +88,19 @@ export const styles = StyleSheet.create((theme) => {
       alignItems: "center",
       justifyContent: "center",
     },
-    backdropSurface0: { backgroundColor: theme.colors.surface0 },
-    backdropSurface1: { backgroundColor: theme.colors.surface1 },
-    backdropSurfaceSidebar: { backgroundColor: theme.colors.surfaceSidebar },
-    backdropSurfaceSidebarHover: { backgroundColor: theme.colors.surfaceSidebarHover },
-    backdropSurfaceSidebarSelected: { backgroundColor: theme.colors.surfaceSidebarSelected },
-    backdropSurface2: { backgroundColor: theme.colors.surface2 },
+    backdropSurface0: { backgroundColor: theme.glass?.scrim.surface0 ?? theme.colors.surface0 },
+    backdropSurface1: { backgroundColor: theme.glass?.scrim.surface1 ?? theme.colors.surface1 },
+    backdropSurfaceSidebar: {
+      backgroundColor: theme.glass?.scrim.surfaceSidebar ?? theme.colors.surfaceSidebar,
+    },
+    backdropSurfaceSidebarHover: {
+      backgroundColor: theme.glass?.scrim.surfaceSidebarHover ?? theme.colors.surfaceSidebarHover,
+    },
+    backdropSurfaceSidebarSelected: {
+      backgroundColor:
+        theme.glass?.scrim.surfaceSidebarSelected ?? theme.colors.surfaceSidebarSelected,
+    },
+    backdropSurface2: { backgroundColor: theme.glass?.scrim.surface2 ?? theme.colors.surface2 },
 
     // The closed ring the quarter runs on. Same colour rather than a grey so the indicator is one
     // object at one hue; the opacity is what puts it behind the quarter instead of competing.

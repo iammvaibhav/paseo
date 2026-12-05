@@ -1,7 +1,5 @@
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { mergeCreateAgentSelectionPreferences } from "@/create-agent-preferences/preferences";
-import { useFormPreferences } from "@/hooks/use-form-preferences";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useSessionStore } from "@/stores/session-store";
 import { useToast } from "@/contexts/toast-context";
@@ -13,6 +11,7 @@ import {
   toAgentConfigApply,
   type MaterializedAgentProfile,
 } from "./materialize-profile";
+import { selectApplicableProfiles } from "./applicable-profiles";
 import { buildAgentProfileTags } from "./profile-summary";
 import { useAgentProfiles } from "./use-agent-profiles";
 
@@ -22,7 +21,15 @@ export interface DraftAgentProfileControls {
 }
 
 export type AgentProfileApplyTarget =
-  | { kind: "agent"; agentId: string; availableModeIds: readonly string[] | null }
+  | {
+      kind: "agent";
+      agentId: string;
+      availableModeIds: readonly string[] | null;
+      currentProvider?: string | null;
+      isSwitchInFlight?: () => boolean;
+      onApplySameProvider?: () => void;
+      onStageProviderSwitch?: (profile: MaterializedAgentProfile) => void;
+    }
   | { kind: "draft"; controls: DraftAgentProfileControls };
 
 /** Everything the model picker renders for one profile. It never sees the profile itself. */
@@ -42,6 +49,8 @@ export interface AgentProfilePickerRow {
 export interface AgentProfilePicker {
   rows: AgentProfilePickerRow[];
   applyProfile: (profileId: string) => void;
+  /** What a picked profile configures: a running agent, or the draft of a new one. */
+  target: AgentProfileApplyTarget["kind"];
 }
 
 export interface UseAgentProfilePickerInput {
@@ -72,7 +81,6 @@ export function useAgentProfilePicker(
   // rather than a workspace's. That is also the key the settings section uses,
   // so every composer on a host shares one query instead of adding its own.
   const { entries } = useProvidersSnapshot(serverId, { cwd: null });
-  const { updatePreferences } = useFormPreferences();
   const client = useSessionStore((state) => state.sessions[serverId ?? ""]?.client ?? null);
   const toast = useToast();
 
@@ -80,8 +88,7 @@ export function useAgentProfilePicker(
     if (!isSupported || !profiles) {
       return [];
     }
-    const available = new Set(availableProviders);
-    return profiles.filter((profile) => available.has(profile.provider));
+    return selectApplicableProfiles(profiles, availableProviders);
   }, [availableProviders, isSupported, profiles]);
 
   const formatFeatureCount = useCallback(
@@ -92,6 +99,8 @@ export function useAgentProfilePicker(
     [t],
   );
 
+  const systemPromptLabel = t("settings.host.agentProfiles.systemPromptLabel");
+
   const rows = useMemo<AgentProfilePickerRow[]>(
     () =>
       applicableProfiles.map((profile) => ({
@@ -101,31 +110,16 @@ export function useAgentProfilePicker(
         icon: profile.icon ?? "",
         color: profile.color ?? "",
         name: profile.name,
-        summary: buildAgentProfileTags({ profile, entries, formatFeatureCount })
+        summary: buildAgentProfileTags({
+          profile,
+          entries,
+          formatFeatureCount,
+          systemPromptLabel,
+        })
           .map((tag) => tag.label)
           .join(" · "),
       })),
-    [applicableProfiles, entries, formatFeatureCount],
-  );
-
-  const persistSelection = useCallback(
-    (resolved: MaterializedAgentProfile) => {
-      void updatePreferences((current) =>
-        mergeCreateAgentSelectionPreferences({
-          preferences: current,
-          provider: resolved.provider,
-          modelId: resolved.modelId,
-          modeId: resolved.modeId,
-          thinkingOptionId: resolved.thinkingOptionId,
-          ...(Object.keys(resolved.featureValues).length > 0
-            ? { featureValues: resolved.featureValues }
-            : {}),
-        }),
-      ).catch((error) => {
-        console.warn("[useAgentProfilePicker] persist profile selection failed", error);
-      });
-    },
-    [updatePreferences],
+    [applicableProfiles, entries, formatFeatureCount, systemPromptLabel],
   );
 
   const applyProfile = useCallback(
@@ -141,27 +135,40 @@ export function useAgentProfilePicker(
         return;
       }
 
+      if (
+        target.onStageProviderSwitch &&
+        (target.isSwitchInFlight?.() ||
+          (target.currentProvider && resolved.provider !== target.currentProvider))
+      ) {
+        target.onStageProviderSwitch(resolved);
+        return;
+      }
+
+      target.onApplySameProvider?.();
       const reconciled = reconcileMaterializedProfileMode(resolved, target.availableModeIds);
       if (!reconciled) {
         return;
       }
-      persistSelection(reconciled);
       if (!client) {
         return;
       }
       void client
-        .applyAgentConfig(target.agentId, toAgentConfigApply(reconciled))
+        .applyAgentConfig(
+          target.agentId,
+          toAgentConfigApply(reconciled),
+          target.currentProvider ? { expectedProvider: target.currentProvider } : undefined,
+        )
         .then((notice) => showProviderNoticeToast(toast, notice))
         .catch((error) => {
           console.warn("[useAgentProfilePicker] applyAgentConfig failed", error);
           toast.error(toErrorMessage(error));
         });
     },
-    [applicableProfiles, client, persistSelection, target, toast],
+    [applicableProfiles, client, target, toast],
   );
 
   return useMemo(
-    () => (isSupported && profiles !== null ? { rows, applyProfile } : null),
-    [applyProfile, isSupported, profiles, rows],
+    () => (isSupported && profiles !== null ? { rows, applyProfile, target: target.kind } : null),
+    [applyProfile, isSupported, profiles, rows, target.kind],
   );
 }
