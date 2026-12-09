@@ -269,6 +269,8 @@ function createServer(options?: {
     createStub<AgentManager>({
       subscribe: vi.fn(() => () => {}),
       onStop: () => () => {},
+      setQueuedFollowUpHook: vi.fn(),
+      releasePendingTurnClaim: vi.fn(),
       setAgentAttentionCallback: vi.fn(),
       getAgent: vi.fn(() => null),
       getMetricsSnapshot: vi.fn(() => ({

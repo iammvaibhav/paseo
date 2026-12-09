@@ -3,17 +3,15 @@ import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
-import {
-  ArrowRightLeft,
-  ArrowUp,
-  Bot,
-  GitPullRequest,
-  Paperclip,
-  Pause,
-  Pencil,
-  Split,
-  X,
-} from "lucide-react-native";
+import ArrowRightLeft from "lucide-react-native/icons/arrow-right-left";
+import ArrowUp from "lucide-react-native/icons/arrow-up";
+import Bot from "lucide-react-native/icons/bot";
+import GitPullRequest from "lucide-react-native/icons/git-pull-request";
+import Paperclip from "lucide-react-native/icons/paperclip";
+import Pause from "lucide-react-native/icons/pause";
+import Pencil from "lucide-react-native/icons/pencil";
+import Split from "lucide-react-native/icons/split";
+import X from "lucide-react-native/icons/x";
 import type { PaseoAgentQueueItem } from "@getpaseo/client";
 import { useAgentQueue } from "@/agent-queue";
 import { Button } from "@/components/ui/button";
@@ -52,9 +50,10 @@ const QUEUE_MAX_HEIGHT_COMPACT = 140;
 interface ComposerQueueTrackProps {
   serverId: string;
   agentId: string;
-  /** The user's send behavior setting. Send now steers or interrupts accordingly. */
+  /** The user's send behavior setting. Send now interrupts only when it is `interrupt`; otherwise it steers. */
   sendBehavior: SendBehavior;
   providerLabel: (provider: string) => string;
+  onMessageSent?: () => void;
   onRestore: (message: RestoredQueuedMessage) => void;
   /** Present when the chat can fork: spins a queued message off into a new sibling agent. */
   onFork?: (message: RestoredQueuedMessage) => Promise<void>;
@@ -68,6 +67,7 @@ export function ComposerQueueTrack({
   agentId,
   sendBehavior,
   providerLabel,
+  onMessageSent,
   onRestore,
   onFork,
   onAlreadySending,
@@ -77,14 +77,20 @@ export function ComposerQueueTrack({
   const isCompact = useIsCompactFormFactor();
   const { model, queue } = useAgentQueue(serverId, agentId);
   const titles = useSessionStore(useShallow(selectSenderTitles(queue.items, serverId)));
+  const deliveredIds = useSessionStore((state) =>
+    queue.items.length > 0
+      ? state.sessions[serverId]?.observedDeliveredQueueIds.get(agentId)
+      : undefined,
+  );
   const view = useMemo(
     () =>
       presentQueue(queue, {
         t,
         agentTitle: (senderId) => titles[senderId] ?? null,
         providerLabel,
+        deliveredIds,
       }),
-    [providerLabel, queue, t, titles],
+    [deliveredIds, providerLabel, queue, t, titles],
   );
 
   const handleEdit = useCallback(
@@ -118,9 +124,26 @@ export function ComposerQueueTrack({
   );
   const handleSendNow = useCallback(
     (messageId: string) => {
-      sendQueuedMessageNow({ model, messageId, sendBehavior }).catch(onError);
+      const subscribeDelivered = (onDelivered: () => void) => {
+        const before = useSessionStore
+          .getState()
+          .sessions[serverId]?.observedDeliveredQueueIds.get(agentId);
+        return useSessionStore.subscribe((state) => {
+          const current = state.sessions[serverId]?.observedDeliveredQueueIds.get(agentId);
+          if (current && current !== before) {
+            onDelivered();
+          }
+        });
+      };
+      sendQueuedMessageNow({
+        model,
+        messageId,
+        sendBehavior,
+        subscribeDelivered,
+        onMessageSent,
+      }).catch(onError);
     },
-    [model, sendBehavior, onError],
+    [agentId, model, onError, onMessageSent, sendBehavior, serverId],
   );
 
   const failedToLoad = queue.status === "error";

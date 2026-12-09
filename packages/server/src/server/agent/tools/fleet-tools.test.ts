@@ -169,6 +169,7 @@ describe("fleet_get_agent_activity tool", () => {
     const { client, peerManager } = createFakePeerHarness();
     const catalog = createCatalog(peerManager, {
       getAgent: () => null,
+      listAgents: () => [],
     } as unknown as AgentManager);
 
     // The local branch resolves through the catalog's own get_agent_activity,
@@ -187,7 +188,7 @@ describe("fleet_get_agent_activity tool", () => {
     const { client, peerManager } = createFakePeerHarness();
     const catalog = createCatalog(
       peerManager,
-      { getAgent: () => null } as unknown as AgentManager,
+      { getAgent: () => null, listAgents: () => [] } as unknown as AgentManager,
       { serverId: "srv__alpha", hostAlias: "alpha" },
     );
 
@@ -1671,6 +1672,7 @@ describe("list_agents stored roster (Mission Control caller)", () => {
       listAgents: () => [],
       getRegisteredProviderIds: () => ["claude", "omp"],
       getAgentBackgroundWorkSummary: () => undefined,
+      getAgentWaitingOn: () => undefined,
       effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
       getAgent: () => null,
       getTimeline: () => {
@@ -1688,6 +1690,12 @@ describe("list_agents stored roster (Mission Control caller)", () => {
     return createPaseoToolCatalog({
       agentManager,
       agentStorage,
+      // list_agents reads the agent directory, which places agents through the workspace registry.
+      workspaceRegistry: {
+        get: async () => null,
+        listAll: async () => [],
+        listActive: async () => [],
+      } as never,
       providerSnapshotManager: createProviderSnapshotManagerStub()
         .manager as unknown as ProviderSnapshotManager,
       callerAgentId: "commander-0000-0000-0000-000000000001",
@@ -1708,24 +1716,23 @@ describe("list_agents stored roster (Mission Control caller)", () => {
     expect(result.structuredContent).toMatchObject({
       agents: [
         {
-          id: "stored-finished-1",
+          agentId: "stored-finished-1",
           title: "Finished Worker",
-          provider: "claude",
+          provider: "claude/haiku",
           status: "closed",
           cwd: "/srv/fleet/worker-ws",
         },
       ],
     });
 
-    // fleet_list_agents routes through list_agents — the stored row must
-    // survive the enrichment pass too.
+    // The fleet roster lists the same stored row through its enrichment pass.
     const fleet = await catalog.executeTool("fleet_list_agents", {});
     const rows = fleet.structuredContent as { agents: Array<{ id: string; host: string }> };
     expect(rows.agents.map((row) => row.id)).toEqual(["stored-finished-1"]);
     expect(rows.agents[0]?.host).toBe("local");
   });
 
-  test("stored agent with a genuinely unregistered provider stays hidden unless includeArchived", async () => {
+  test("stored agent with a genuinely unregistered provider stays off the fleet roster unless includeArchived", async () => {
     const catalog = createCommanderStoredRosterCatalog({
       agentStorage: {
         listActive: async () => [
@@ -1734,13 +1741,17 @@ describe("list_agents stored roster (Mission Control caller)", () => {
       },
     });
 
-    const defaultResult = await catalog.executeTool("list_agents", {});
-    expect(defaultResult.structuredContent).toMatchObject({ agents: [] });
+    const listed = await catalog.executeTool("list_agents", {});
+    expect(listed.structuredContent).toMatchObject({ agents: [] });
 
-    const archivedResult = await catalog.executeTool("list_agents", { includeArchived: true });
-    expect(archivedResult.structuredContent).toMatchObject({
-      agents: [{ id: "stored-gone-provider" }],
-    });
+    const rosterIds = async (includeArchived: boolean) =>
+      (
+        (await catalog.executeTool("fleet_list_agents", { includeArchived })).structuredContent as {
+          agents: Array<{ id: string }>;
+        }
+      ).agents.map((row) => row.id);
+    expect(await rosterIds(false)).toEqual([]);
+    expect(await rosterIds(true)).toEqual(["stored-gone-provider"]);
   });
 
   test("explicit cwd still scopes a remote MCP caller list_agents", async () => {
@@ -1754,8 +1765,8 @@ describe("list_agents stored roster (Mission Control caller)", () => {
     });
 
     const result = await catalog.executeTool("list_agents", { cwd: "/srv/fleet" });
-    const rows = result.structuredContent as { agents: Array<{ id: string }> };
-    expect(rows.agents.map((row) => row.id)).toEqual(["in-ws"]);
+    const rows = result.structuredContent as { agents: Array<{ agentId: string }> };
+    expect(rows.agents.map((row) => row.agentId)).toEqual(["in-ws"]);
   });
 });
 

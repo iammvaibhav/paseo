@@ -270,6 +270,7 @@ export function EmbeddedAgentPane({
           attachments={agentDraft.attachments}
           onChangeAttachments={agentDraft.setAttachments}
           cwd={composerCwd}
+          getDraftRevision={agentDraft.getRevision}
           clearDraft={agentDraft.clear}
           submitButtonTestID={submitButtonTestID}
           onAttentionInputFocus={onComposerFocus}

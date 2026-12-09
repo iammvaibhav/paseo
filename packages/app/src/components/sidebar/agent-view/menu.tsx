@@ -1,7 +1,7 @@
 import { useCallback, useMemo, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import type { PressableStateCallbackType } from "react-native";
-import { Settings2 } from "lucide-react-native";
+import Settings2 from "lucide-react-native/icons/settings-2";
 import { withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
 import { isWeb } from "@/constants/platform";

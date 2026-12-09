@@ -4,7 +4,7 @@ import { AppearanceText as Text } from "@/appearance/text";
 import { useHardwareKeyboardPresent } from "@/keyboard";
 import { useAddHost } from "@/hosts/add-host";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { EditingTextInput as TextInput } from "@/components/ui/text-input";
+import { FormTextInput } from "@/components/ui/form-field";
 import type { ComponentType, ReactNode } from "react";
 import { Alert, Pressable, ScrollView, View, type PressableStateCallbackType } from "react-native";
 import { useNavigation, useRouter } from "expo-router";
@@ -13,32 +13,29 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { Buffer } from "buffer";
-import {
-  ArrowLeft,
-  Settings,
-  Palette,
-  Server,
-  Boxes,
-  Gauge,
-  Keyboard,
-  Info,
-  Bell,
-  Radar,
-  Plus,
-  FolderOpen,
-  FolderGit2,
-  SquareTerminal,
-  Smartphone,
-  Sparkles,
-  Mic,
-  Blocks,
-  PanelLeft,
-  MessageSquare,
-  ChevronRight,
-  Layers,
-  Laptop,
-} from "lucide-react-native";
+import ArrowLeft from "lucide-react-native/icons/arrow-left";
+import Bell from "lucide-react-native/icons/bell";
+import Blocks from "lucide-react-native/icons/blocks";
+import Boxes from "lucide-react-native/icons/boxes";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import FolderGit2 from "lucide-react-native/icons/folder-git-2";
+import FolderOpen from "lucide-react-native/icons/folder-open";
+import Gauge from "lucide-react-native/icons/gauge";
+import Info from "lucide-react-native/icons/info";
+import Keyboard from "lucide-react-native/icons/keyboard";
+import Laptop from "lucide-react-native/icons/laptop";
+import Layers from "lucide-react-native/icons/layers";
+import MessageSquare from "lucide-react-native/icons/message-square";
+import Mic from "lucide-react-native/icons/mic";
+import Palette from "lucide-react-native/icons/palette";
+import PanelLeft from "lucide-react-native/icons/panel-left";
+import Plus from "lucide-react-native/icons/plus";
+import Radar from "lucide-react-native/icons/radar";
+import Server from "lucide-react-native/icons/server";
+import Settings from "lucide-react-native/icons/settings";
+import Smartphone from "lucide-react-native/icons/smartphone";
+import Sparkles from "lucide-react-native/icons/sparkles";
+import SquareTerminal from "lucide-react-native/icons/square-terminal";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
 import { ComboboxTrigger, type ComboboxTriggerState } from "@/components/ui/combobox-trigger";
 import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
@@ -46,7 +43,7 @@ import { HostPicker as SharedHostPicker } from "@/components/hosts/host-picker";
 import { normalizeItsaplanOrigin } from "@/itsaplan/itsaplan-origin";
 import { HostStatusIcon } from "@/hosts/host-status-icon";
 import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
-import { SettingsSection } from "@/components/settings/headings/settings-section";
+import { SettingsCard, SettingsRow, SettingsSection, SettingsSwitch } from "@/components/settings";
 import { MissionControlSection } from "@/screens/settings/mission-control-section";
 import { AppearanceSection } from "@/screens/settings/appearance/appearance-section";
 import { OpenLocationSection } from "@/screens/settings/open-location/open-location-section";
@@ -66,7 +63,7 @@ import {
   resolveActiveHostServerId,
   type HostProfile,
 } from "@/types/host-connection";
-import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
+import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface";
 import { WindowChromeRegion, WindowChromeSafeArea } from "@/utils/desktop-window";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { BackHeader } from "@/components/headers/back-header";
@@ -74,13 +71,17 @@ import { PageLayout } from "@/components/page-layout";
 import { KeyboardShortcutsSection } from "@/screens/settings/keyboard-shortcuts-section";
 import { EditorSection } from "@/screens/settings/editor-section";
 import { FilesSection } from "@/screens/settings/files-section";
+import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
 import { CommunityLinks } from "@/components/community-links";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { DesktopPermissionsSection } from "@/desktop/components/desktop-permissions-section";
 import { NotificationsSection } from "@/components/settings/notifications-section";
 import { BrowserDataSection } from "@/desktop/browser/settings/browser-data-section";
+import { ExternalAppLinksRow } from "@/desktop/components/external-app-links-row";
+import { getExternalProtocolApprovalsHandle } from "@/external-protocol";
 import { IntegrationsSection } from "@/desktop/components/integrations-section";
 import { isElectronRuntime } from "@/desktop/host";
 import { useDesktopSettings, type DesktopUpdateMode } from "@/desktop/settings/desktop-settings";
@@ -90,7 +91,7 @@ import { resolveAppVersion } from "@/utils/app-version";
 import { openChangelog } from "@/changelog";
 import { useAppDiagnosticStore } from "@/diagnostics/store";
 import { settingsStyles } from "@/styles/settings";
-import { THINKING_TONE_NATIVE_PCM_BASE64 } from "@/utils/thinking-tone.native-pcm";
+import { loadThinkingCue } from "@/voice/thinking-cue";
 import { useVoiceAudioEngineOptional } from "@/contexts/voice-context";
 import {
   LANGUAGE_OPTIONS,
@@ -99,6 +100,7 @@ import {
   type AppLanguage,
   type SupportedLocale,
 } from "@/i18n/locales";
+import { retryLanguage } from "@/i18n/provider";
 import { PairDeviceHeaderAction } from "@/devices";
 import {
   HostDevicesPage,
@@ -111,6 +113,11 @@ import {
   HostTerminalsPage,
 } from "@/screens/settings/host-page";
 import { ClientHostDetailPage, ClientHostsSection } from "@/screens/settings/client-hosts-page";
+import {
+  pluginExecutionApprovals,
+  usePluginExecutionApprovalBypass,
+  usePluginExecutionBypassDisableUnsaved,
+} from "@/plugins/execution-approval";
 import {
   PluginGalleryMenu,
   PluginGalleryPage,
@@ -355,7 +362,7 @@ function GeneralSection({
 
   return (
     <SettingsSection title={t("settings.general.title")}>
-      <View style={settingsStyles.card}>
+      <SettingsCard>
         <View style={settingsStyles.row}>
           <View style={settingsStyles.rowContent}>
             <Text style={settingsStyles.rowTitle}>{t("settings.general.language.label")}</Text>
@@ -387,7 +394,7 @@ function GeneralSection({
               {t("settings.general.itsaplanOrigin.description")}
             </Text>
           </View>
-          <TextInput
+          <FormTextInput
             initialValue={itsaplanOriginValue}
             onChangeText={setItsaplanOriginValue}
             onBlur={commitItsaplanOrigin}
@@ -396,13 +403,15 @@ function GeneralSection({
             autoCorrect={false}
             keyboardType="url"
             selectTextOnFocus
-            style={styles.itsaplanOriginInput}
+            frameStyle={styles.itsaplanOriginInput}
             accessibilityLabel={t("settings.general.itsaplanOrigin.accessibilityLabel")}
             placeholder="https://host:8443"
           />
         </View>
         {isNative ? null : <ShowSetupAgainRow />}
-      </View>
+        <PluginExecutionBypassRow />
+        {getExternalProtocolApprovalsHandle() ? <ExternalAppLinksRow /> : null}
+      </SettingsCard>
     </SettingsSection>
   );
 }
@@ -411,7 +420,7 @@ function ShowSetupAgainRow() {
   const { t } = useTranslation();
   const openOnboarding = useOpenOnboarding();
   return (
-    <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
+    <View style={settingsStyles.row}>
       <View style={settingsStyles.rowContent}>
         <Text style={settingsStyles.rowTitle}>{t("settings.general.setup.label")}</Text>
         <Text style={settingsStyles.rowHint}>{t("settings.general.setup.description")}</Text>
@@ -420,6 +429,134 @@ function ShowSetupAgainRow() {
         {t("settings.general.setup.action")}
       </Button>
     </View>
+  );
+}
+
+function PluginExecutionBypassRow() {
+  const { t } = useTranslation();
+  const bypass = usePluginExecutionApprovalBypass();
+  const disableUnsaved = usePluginExecutionBypassDisableUnsaved();
+  const [confirming, setConfirming] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const persistBypass = useCallback(
+    async (enabled: boolean) => {
+      setSaving(true);
+      setSaveError(null);
+      try {
+        await pluginExecutionApprovals.setBypassEnabled(enabled);
+      } catch {
+        if (!mountedRef.current) return;
+        setSaveError(t("common.errors.unableToSave"));
+      } finally {
+        if (mountedRef.current) {
+          setSaving(false);
+        }
+      }
+    },
+    [t],
+  );
+
+  const handleChange = useCallback(
+    (enabled: boolean) => {
+      if (enabled) {
+        setConfirming(true);
+        return;
+      }
+      void persistBypass(false);
+    },
+    [persistBypass],
+  );
+
+  const handleCancel = useCallback(() => {
+    setConfirming(false);
+  }, []);
+
+  const handleConfirm = useCallback(() => {
+    setConfirming(false);
+    void persistBypass(true);
+  }, [persistBypass]);
+
+  const handleRetryDisable = useCallback(() => {
+    void persistBypass(false);
+  }, [persistBypass]);
+
+  const confirmHeader = useMemo<SheetHeader>(
+    () => ({ title: t("settings.general.pluginExecutionBypass.confirmTitle") }),
+    [t],
+  );
+
+  const label = t("settings.general.pluginExecutionBypass.label");
+  const hint = t("settings.general.pluginExecutionBypass.description");
+  const visibleError = saveError ?? (disableUnsaved ? t("common.errors.unableToSave") : undefined);
+
+  return (
+    <>
+      {disableUnsaved ? (
+        <SettingsRow
+          label={label}
+          hint={hint}
+          error={visibleError}
+          testID="settings-plugin-execution-bypass-row"
+        >
+          <View style={styles.bypassControls}>
+            <Button variant="outline" onPress={handleRetryDisable} disabled={saving}>
+              {t("common.actions.retry")}
+            </Button>
+            <Switch
+              value={bypass}
+              onValueChange={handleChange}
+              disabled={saving}
+              accessibilityLabel={label}
+            />
+          </View>
+        </SettingsRow>
+      ) : (
+        <SettingsSwitch
+          label={label}
+          hint={hint}
+          value={bypass}
+          onValueChange={handleChange}
+          disabled={saving}
+          error={visibleError}
+          testID="settings-plugin-execution-bypass-row"
+        />
+      )}
+      {confirming ? (
+        <AdaptiveModalSheet
+          header={confirmHeader}
+          visible
+          onClose={handleCancel}
+          testID="plugin-execution-bypass-confirm-modal"
+        >
+          <Text style={styles.confirmText}>
+            {t("settings.general.pluginExecutionBypass.confirmMessage")}
+          </Text>
+          <View style={styles.confirmActions}>
+            <Button variant="secondary" style={FLEX_1_STYLE} onPress={handleCancel}>
+              {t("common.actions.cancel")}
+            </Button>
+            <Button
+              variant="destructive"
+              style={FLEX_1_STYLE}
+              onPress={handleConfirm}
+              testID="plugin-execution-bypass-confirm"
+            >
+              {t("settings.general.pluginExecutionBypass.confirmAction")}
+            </Button>
+          </View>
+        </AdaptiveModalSheet>
+      ) : null}
+    </>
   );
 }
 
@@ -926,7 +1063,7 @@ function HostPicker({
     ({ hovered, pressed }: ComboboxTriggerState) => {
       let backdrop: SurfaceBackdrop;
       if (pressed) {
-        backdrop = "surface2";
+        backdrop = "surfaceSidebarSelected";
       } else if (hovered) {
         backdrop = "surfaceSidebarHover";
       } else {
@@ -1137,8 +1274,7 @@ function SettingsSidebar({
     >
       {isDesktop ? (
         <View style={innerContainerStyle}>
-          <View style={sidebarStyles.sidebarDragArea}>
-            <TitlebarDragRegion />
+          <TitlebarDragSurface style={sidebarStyles.sidebarDragArea}>
             <WindowChromeSafeArea placement="below" />
             <SidebarHeaderRow
               icon={ArrowLeft}
@@ -1146,7 +1282,7 @@ function SettingsSidebar({
               onPress={onBackToWorkspace}
               testID="settings-back-to-workspace"
             />
-          </View>
+          </TitlebarDragSurface>
           <ScrollView
             style={sidebarStyles.scrollBody}
             showsVerticalScrollIndicator={false}
@@ -1346,9 +1482,13 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
 
   const handleLanguageChange = useCallback(
     (language: AppLanguage) => {
+      if (language === settings.language) {
+        retryLanguage(language);
+        return;
+      }
       void updateSettings({ language });
     },
-    [updateSettings],
+    [settings.language, updateSettings],
   );
 
   const handleItsaplanOriginChange = useCallback(
@@ -1369,16 +1509,10 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
     setPlaybackTestResult(null);
 
     try {
-      const bytes = Buffer.from(THINKING_TONE_NATIVE_PCM_BASE64, "base64");
+      const { source } = await loadThinkingCue();
       await voiceAudioEngine.initialize();
       voiceAudioEngine.stop();
-      await voiceAudioEngine.play({
-        type: "audio/pcm;rate=16000;bits=16",
-        size: bytes.byteLength,
-        async arrayBuffer() {
-          return Uint8Array.from(bytes).buffer;
-        },
-      });
+      await voiceAudioEngine.play(source);
       setPlaybackTestResult(null);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -1727,15 +1861,6 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
 const styles = StyleSheet.create((theme) => ({
   itsaplanOriginInput: {
     width: 220,
-    minHeight: 36,
-    paddingVertical: theme.spacing[2],
-    paddingHorizontal: theme.spacing[3],
-    borderRadius: theme.borderRadius.md,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    backgroundColor: theme.colors.surface2,
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
   },
   loadingContainer: {
     flex: 1,
@@ -1794,7 +1919,24 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
   },
+  confirmText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.base,
+  },
+  confirmActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    marginTop: theme.spacing[4],
+  },
+  bypassControls: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
 }));
+
+const FLEX_1_STYLE = { flex: 1 } as const;
 
 const desktopStyles = StyleSheet.create({
   row: {
@@ -1863,11 +2005,11 @@ const sidebarStyles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surfaceSidebarHover,
   },
   itemSelected: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   // The workspace rows' pressed fill.
   itemPressed: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   label: {
     fontSize: { xs: theme.fontSize.lg, md: theme.fontSize.base },

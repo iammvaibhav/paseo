@@ -1,7 +1,7 @@
 import { useCallback, useMemo, type ReactElement } from "react";
 import { Pressable, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { ScrollText } from "lucide-react-native";
+import ScrollText from "lucide-react-native/icons/scroll-text";
 import { withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
 import { MarkdownRenderer } from "@/components/markdown/renderer";

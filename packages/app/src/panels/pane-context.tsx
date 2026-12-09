@@ -85,3 +85,8 @@ export function usePaneFocus(): PaneFocusContextValue {
   invariant(value, "PaneFocusContext is required");
   return value;
 }
+
+/** The focus of the pane around this component, or null on a screen with no panes. */
+export function useEnclosingPaneFocus(): PaneFocusContextValue | null {
+  return useContext(PaneFocusContext);
+}

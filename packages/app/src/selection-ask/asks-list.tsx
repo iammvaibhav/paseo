@@ -1,6 +1,6 @@
 import { useCallback, useRef, type ReactElement } from "react";
 import { Pressable, Text, View } from "react-native";
-import { Archive } from "lucide-react-native";
+import Archive from "lucide-react-native/icons/archive";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { isSelectionAskAgent } from "@getpaseo/protocol/agent-labels";

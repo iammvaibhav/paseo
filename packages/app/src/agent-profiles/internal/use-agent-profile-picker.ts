@@ -1,5 +1,6 @@
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import { applyLiveAgentConfig } from "@/composer/agent-mutations";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useSessionStore } from "@/stores/session-store";
 import { useToast } from "@/contexts/toast-context";
@@ -149,22 +150,22 @@ export function useAgentProfilePicker(
       if (!reconciled) {
         return;
       }
-      if (!client) {
+      if (!client || !serverId) {
         return;
       }
-      void client
-        .applyAgentConfig(
-          target.agentId,
-          toAgentConfigApply(reconciled),
-          target.currentProvider ? { expectedProvider: target.currentProvider } : undefined,
-        )
+      void applyLiveAgentConfig({
+        serverId,
+        agentId: target.agentId,
+        config: toAgentConfigApply(reconciled),
+        expectedProvider: target.currentProvider ?? undefined,
+      })
         .then((notice) => showProviderNoticeToast(toast, notice))
         .catch((error) => {
           console.warn("[useAgentProfilePicker] applyAgentConfig failed", error);
           toast.error(toErrorMessage(error));
         });
     },
-    [applicableProfiles, client, target, toast],
+    [applicableProfiles, client, serverId, target, toast],
   );
 
   return useMemo(

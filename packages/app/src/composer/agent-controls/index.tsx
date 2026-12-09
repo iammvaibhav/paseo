@@ -10,7 +10,7 @@ import {
 } from "react-native";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
-import { Settings2 } from "lucide-react-native";
+import Settings2 from "lucide-react-native/icons/settings-2";
 import { readSelectOption, type ComposerOptionControls } from "@/agent-controls/option-controls";
 import { formatThinkingOptionLabel } from "@/agent-controls/labels";
 import { CombinedModelSelector } from "@/components/combined-model-selector";
@@ -35,6 +35,11 @@ import {
   useStagedProviderSwitch,
   useStagedProviderSwitchStore,
 } from "@/composer/provider-switch";
+import {
+  setLiveAgentModel,
+  setLiveAgentOptions,
+  setLiveAgentThinkingOption,
+} from "@/composer/agent-mutations";
 import { resolveProviderDefinition } from "@/utils/provider-definitions";
 import {
   mergeProviderPreferencesWithScope,
@@ -81,7 +86,7 @@ import {
   useAgentControlCommandCenterActions,
   type AgentControlCommandCenterSource,
 } from "@/command-center/agent-control-registration";
-import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
+import { useShortcutKeys } from "@/keyboard";
 import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
 import {
   composerToolbarGeometry,
@@ -404,8 +409,6 @@ type AgentControlsSlice = {
   runtimeThinkingOptionId: string | null;
   resolvedThinkingOptionId: string | null;
   thinkingOptionId: string | null | undefined;
-  lastUsage: unknown;
-  metadata: Record<string, JsonValue> | undefined;
 } | null;
 
 function resolveAgentPreferenceScope(input: {
@@ -455,8 +458,6 @@ function selectAgentControlsSlice(
     runtimeThinkingOptionId: currentAgent.runtimeInfo?.thinkingOptionId ?? null,
     resolvedThinkingOptionId: currentAgent.runtimeInfo?.resolvedThinkingOptionId ?? null,
     thinkingOptionId: currentAgent.thinkingOptionId,
-    lastUsage: currentAgent.lastUsage,
-    metadata: currentAgent.metadata,
   };
 }
 
@@ -1391,30 +1392,39 @@ export const AgentControls = memo(function AgentControls({
   );
 
   const applyLiveModel = useCallback(
-    async (modelId: string) => {
+    (modelId: string) => {
       if (!client || !agentProvider) {
         return;
       }
-      try {
-        await client.setAgentModel(agentId, modelId, { expectedProvider: agentProvider });
+      // The model first; once it applies, the thinking option this model was last used with.
+      const applyModelAndThinking = async () => {
+        const applied = await setLiveAgentModel({
+          serverId,
+          agentId,
+          modelId,
+          expectedProvider: agentProvider,
+        });
         const preferredThinking =
           providerPreferences?.[agentProvider]?.thinkingByModel?.[modelId]?.trim() ?? "";
-        if (preferredThinking) {
-          const notice = await client.setAgentThinkingOption(agentId, preferredThinking, {
-            expectedProvider: agentProvider,
-          });
-          showProviderNoticeToast(toast, notice);
-        }
-      } catch (error) {
+        if (!applied || !preferredThinking) return;
+        const notice = await setLiveAgentThinkingOption({
+          serverId,
+          agentId,
+          thinkingOptionId: preferredThinking,
+          expectedProvider: agentProvider,
+        });
+        showProviderNoticeToast(toast, notice);
+      };
+      applyModelAndThinking().catch((error: unknown) => {
         console.warn("[AgentControls] setAgentModel failed", error);
         toast.error(toErrorMessage(error));
-      }
+      });
     },
-    [agentId, agentProvider, client, providerPreferences, toast],
+    [agentId, agentProvider, client, providerPreferences, serverId, toast],
   );
 
   const handleSelectModel = useCallback(
-    async (modelId: string) => {
+    (modelId: string) => {
       if (activeStagedSwitch) {
         const nextModel = models?.find((candidate) => candidate.id === modelId);
         const preferredThinking =
@@ -1431,7 +1441,7 @@ export const AgentControls = memo(function AgentControls({
         }));
         return;
       }
-      await applyLiveModel(modelId);
+      applyLiveModel(modelId);
     },
     [activeStagedSwitch, agentId, applyLiveModel, models, providerPreferences, serverId],
   );
@@ -1443,7 +1453,7 @@ export const AgentControls = memo(function AgentControls({
         clearStagedProviderSwitch(serverId, agentId);
         const liveModelId = agent?.runtimeModelId ?? agent?.model ?? null;
         if (modelId && modelId !== liveModelId) {
-          void applyLiveModel(modelId);
+          applyLiveModel(modelId);
         }
         return;
       }
@@ -1487,7 +1497,7 @@ export const AgentControls = memo(function AgentControls({
         handleSelectProviderAndModel(provider, modelId);
         return;
       }
-      void handleSelectModel(modelId);
+      handleSelectModel(modelId);
     },
     [handleSelectModel, handleSelectProviderAndModel, supportsProviderSwitching],
   );
@@ -1575,8 +1585,12 @@ export const AgentControls = memo(function AgentControls({
       if (!client || !agentProvider) {
         return;
       }
-      void client
-        .setAgentThinkingOption(agentId, thinkingOptionId, { expectedProvider: agentProvider })
+      void setLiveAgentThinkingOption({
+        serverId,
+        agentId,
+        thinkingOptionId,
+        expectedProvider: agentProvider,
+      })
         .then((notice) => showProviderNoticeToast(toast, notice))
         .catch((error) => {
           console.warn("[AgentControls] setAgentThinkingOption failed", error);
@@ -1613,8 +1627,13 @@ export const AgentControls = memo(function AgentControls({
       ).catch((error) => {
         console.warn("[AgentControls] persist option preference failed", error);
       });
-      void client
-        .setAgentOptions(agentId, { [key]: value }, { expectedProvider: agentProvider })
+      void setLiveAgentOptions({
+        serverId,
+        agentId,
+        patch: { [key]: value },
+        expectedProvider: agentProvider,
+      })
+        .then((notice) => showProviderNoticeToast(toast, notice))
         .catch((error) => {
           console.warn("[AgentControls] setAgentOptions failed", error);
           toast.error(toErrorMessage(error));

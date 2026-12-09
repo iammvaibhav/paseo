@@ -1,6 +1,6 @@
-import React, { Children, isValidElement, memo, useCallback, type ReactNode } from "react";
+import React, { memo, useCallback, type ReactNode, Children, isValidElement } from "react";
 import { View } from "react-native";
-import { ChevronRight } from "lucide-react-native";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { StyleSheet } from "react-native-unistyles";
 import { useDisclosureHold } from "@/agent-stream/disclosure";
 import { EXPANDABLE_BADGE_ICON_SLOT, ExpandableBadge } from "@/components/message";

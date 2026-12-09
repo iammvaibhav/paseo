@@ -1,7 +1,8 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Folder, X } from "lucide-react-native";
+import Folder from "lucide-react-native/icons/folder";
+import X from "lucide-react-native/icons/x";
 import type { AgentSessionConfig } from "@getpaseo/protocol/agent-types";
 import { Composer } from "@/composer";
 import {
@@ -542,6 +543,7 @@ export const AgentGridDraftTile = memo(function AgentGridDraftTile({
           attachments={chatDraft.attachments}
           onChangeAttachments={chatDraft.setAttachments}
           cwd={resolvedWorkingDir ?? ""}
+          getDraftRevision={chatDraft.getRevision}
           clearDraft={chatDraft.clear}
           autoFocus={true}
           autoFocusKey={draftId}

@@ -42,7 +42,6 @@ export interface OmpRuntimeLaunch {
   modeId?: string;
   session?: string;
   noSession?: boolean;
-  systemPrompt?: string;
   extraArgs?: string[];
 }
 
@@ -132,8 +131,7 @@ export function buildOmpLaunch(input: {
   const argv = [...command];
 
   const protocolMode = input.session.protocolMode ?? "rpc";
-  const systemPrompt = input.session.systemPrompt?.trim();
-  appendOmpLaunchArgs(argv, input.session, protocolMode, systemPrompt);
+  appendOmpLaunchArgs(argv, input.session, protocolMode);
 
   return {
     cwd: input.session.cwd,
@@ -152,7 +150,6 @@ export function buildOmpLaunch(input: {
     modeId: input.session.modeId,
     session: input.session.session,
     noSession: input.session.noSession,
-    systemPrompt,
     extraArgs: input.session.extraArgs,
   };
 }
@@ -161,7 +158,6 @@ function appendOmpLaunchArgs(
   argv: string[],
   session: OmpStartSessionInput,
   protocolMode: "rpc" | "rpc-ui",
-  systemPrompt: string | undefined,
 ): void {
   if (!hasModeFlag(argv)) {
     argv.push("--mode", protocolMode);
@@ -180,14 +176,12 @@ function appendOmpLaunchArgs(
   } else if (session.session) {
     argv.push("--session", session.session);
   }
-  if (systemPrompt) {
+  const systemPrompt = session.systemPrompt?.trim();
+  if (systemPrompt && session.systemPromptMode === "replace") {
     // `--system-prompt` replaces omp's coding harness entirely (renders
-    // custom-system-prompt.md); `--append-system-prompt` layers under it.
-    if (session.systemPromptMode === "replace") {
-      argv.push("--system-prompt", systemPrompt);
-    } else {
-      argv.push("--append-system-prompt", systemPrompt);
-    }
+    // custom-system-prompt.md). An appended prompt rides the integration
+    // extension instead (cli-runtime.ts), so OMP's own prompt files still apply.
+    argv.push("--system-prompt", systemPrompt);
   }
   if (session.toolAllowlist?.length) {
     // omp's `--tools` is the selective allowlist, but it only accepts builtin

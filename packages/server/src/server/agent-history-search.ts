@@ -33,8 +33,23 @@ const SEARCH_FIELDS = ["workspace", "title", "branch", "project"] as const;
 
 type SearchField = (typeof SEARCH_FIELDS)[number];
 
-function searchableFields(candidate: AgentHistorySearchCandidate): string[] {
+export interface AgentHistorySearchScope {
+  /**
+   * The results come from one workspace. Its name, branch and project are then the same on every
+   * row, so matching them would keep every row; only titles are searched.
+   */
+  oneWorkspace: boolean;
+}
+
+const ALL_WORKSPACES: AgentHistorySearchScope = { oneWorkspace: false };
+
+function searchableFields(
+  candidate: AgentHistorySearchCandidate,
+  scope: AgentHistorySearchScope,
+): string[] {
   const { agent, project } = candidate;
+  // Empty fields never match, and each field keeps its rank.
+  if (scope.oneWorkspace) return ["", agent.title ?? "", "", ""];
   return [
     project.workspaceName ?? "",
     agent.title ?? "",
@@ -100,19 +115,21 @@ function toSearchScore(matches: readonly FieldMatch[]): number {
 export function scoreAgentHistoryCandidate(
   query: string,
   candidate: AgentHistorySearchCandidate,
+  scope: AgentHistorySearchScope = ALL_WORKSPACES,
 ): number | null {
-  const matches = matchAgentHistoryCandidate(query, candidate);
+  const matches = matchAgentHistoryCandidate(query, candidate, scope);
   return matches ? toSearchScore(matches) : null;
 }
 
 function matchAgentHistoryCandidate(
   query: string,
   candidate: AgentHistorySearchCandidate,
+  scope: AgentHistorySearchScope,
 ): FieldMatch[] | null {
   const tokens = tokenizeQuery(query);
   if (tokens.length === 0) return null;
 
-  const fields = searchableFields(candidate);
+  const fields = searchableFields(candidate, scope);
   const matches: FieldMatch[] = [];
   for (const token of tokens) {
     const match = bestFieldMatch(token, fields);
@@ -131,11 +148,12 @@ function matchAgentHistoryCandidate(
 export function describeAgentHistoryMatches(
   query: string,
   candidate: AgentHistorySearchCandidate,
+  scope: AgentHistorySearchScope = ALL_WORKSPACES,
 ): AgentSearchMatch[] {
-  const matches = matchAgentHistoryCandidate(query, candidate);
+  const matches = matchAgentHistoryCandidate(query, candidate, scope);
   if (!matches) return [];
 
-  const fields = searchableFields(candidate);
+  const fields = searchableFields(candidate, scope);
   const rangesByField = new Map<SearchField, MatchRange[]>();
   for (const match of matches) {
     const field = SEARCH_FIELDS[match.fieldRank];
@@ -172,10 +190,11 @@ export function rankAgentHistoryCandidates<T extends AgentHistorySearchCandidate
   query: string,
   candidates: readonly T[],
   compareTies: (left: T, right: T) => number,
+  scope: AgentHistorySearchScope = ALL_WORKSPACES,
 ): RankedAgentHistoryCandidate<T>[] {
   const ranked: RankedAgentHistoryCandidate<T>[] = [];
   for (const candidate of candidates) {
-    const searchScore = scoreAgentHistoryCandidate(query, candidate);
+    const searchScore = scoreAgentHistoryCandidate(query, candidate, scope);
     if (searchScore === null) continue;
     ranked.push({ candidate, searchScore });
   }
@@ -213,8 +232,9 @@ export function rankAgentHistoryWithTranscripts<T extends AgentHistorySearchCand
   candidates: readonly T[],
   transcriptHits: readonly TranscriptHistoryHit[],
   compareTies: (left: T, right: T) => number,
+  scope: AgentHistorySearchScope = ALL_WORKSPACES,
 ): RankedAgentHistoryCandidateWithSnippet<T>[] {
-  const metadataRanked = rankAgentHistoryCandidates(query, candidates, compareTies);
+  const metadataRanked = rankAgentHistoryCandidates(query, candidates, compareTies, scope);
   const candidateById = new Map(candidates.map((candidate) => [candidate.agent.id, candidate]));
   const snippetById = new Map<string, TranscriptHistoryHit>();
   for (const hit of transcriptHits) {

@@ -1,6 +1,7 @@
 export {
   envelopeMessage,
   formatAgentMessage,
+  isNotificationOnlyPrompt,
   parseAgentMessage,
   parseAgentMessages,
   prepareAgentMessage,

@@ -27,24 +27,6 @@ const { mockTheme } = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("lucide-react-native", () => {
-  const StubIcon = () => null;
-  return {
-    ArrowLeftToLine: StubIcon,
-    ArrowRightToLine: StubIcon,
-    CircleCheck: StubIcon,
-    Copy: StubIcon,
-    CopyX: StubIcon,
-    Ellipsis: StubIcon,
-    ExternalLink: StubIcon,
-    FolderInput: StubIcon,
-    FolderPlus: StubIcon,
-    Pencil: StubIcon,
-    RotateCw: StubIcon,
-    X: StubIcon,
-  };
-});
-
 vi.mock("react-native-unistyles", () => ({
   StyleSheet: {
     create: (factory: unknown) =>

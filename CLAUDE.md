@@ -34,7 +34,7 @@ At the start of non-trivial work, list `docs/` and skim anything relevant to the
 | [docs/hover.md](docs/hover.md)                                             | Hover — the canonical pattern (plain View + onPointerEnter/Leave, separate inner Pressable) and the three ways agents break it                                                                           |
 | [docs/unistyles.md](docs/unistyles.md)                                     | Unistyles gotchas — `useUnistyles()` is forbidden, alternatives in order                                                                                                                                 |
 | [docs/floating-panels.md](docs/floating-panels.md)                         | Anchored popovers — Portal/Modal escape for Android, lifecycle gates, keyboard-shared-value, status-bar offset, the flash                                                                                |
-| [docs/keyboard-shortcuts.md](docs/keyboard-shortcuts.md)                   | The binding table, per-platform key sources, badges vs routing, iOS `UIKeyCommand` limits                                                                                                                |
+| [docs/keyboard-shortcuts.md](docs/keyboard-shortcuts.md)                   | Action and keybinding registries, action scopes, overlay covers, plugin actions, key sources, badges, iOS `UIKeyCommand` limits                                                                          |
 | [docs/menus.md](docs/menus.md)                                             | The menu engine — popover vs sheet, submenu pages, hover intent, when a decision earns a submenu                                                                                                         |
 | [docs/drag-reorder.md](docs/drag-reorder.md)                               | Drag to reorder — `DraggableList` and its handle, the scroll view that must host the drag, grip placement, testing on a phone                                                                            |
 | [docs/expo-router.md](docs/expo-router.md)                                 | Expo Router route ownership, startup restore, and native blank-screen gotchas                                                                                                                            |
@@ -197,7 +197,7 @@ The app runs on iOS, Android, web (browser), and web (Electron desktop). Code is
 | Use a native-only API (Haptics, push tokens, camera)           | `if (isNative)`                                                           |
 | Use an Electron bridge (file dialog, titlebar, updates)        | `if (getIsElectron())`                                                    |
 | Switch layout between phone and tablet/desktop                 | `useIsCompactFormFactor()`                                                |
-| Show something on hover, always-visible on native              | `isHovered \|\| isNative \|\| isCompact` (hover only works on web)        |
+| Show something on hover, always-visible on touch screens       | `isHovered \|\| revealsWithoutHover` (see [docs/hover.md](docs/hover.md)) |
 | Gate to iOS or Android specifically                            | `Platform.OS === "ios"` / `Platform.OS === "android"` (rare, keep inline) |
 
 ### Rules
@@ -219,8 +219,8 @@ The app runs on iOS, Android, web (browser), and web (Electron desktop). Code is
   ```
   Import as `@/desktop/browser/pane` — Electron desktop gets the `.electron.tsx` file, browser web gets `.web.tsx`, and native gets the native/base implementation.
 - **NEVER use raw DOM APIs without `isWeb` guard.** DOM APIs crash native. Casting a RN ref to `HTMLElement` is a red flag — ensure the block is web-only.
-- **NEVER use `onPointerEnter`/`onPointerLeave`.** They don't fire on native iOS.
-- **Hover only works on web.** React Native's `onHoverIn`/`onHoverOut` on `Pressable` does NOT fire on native iOS/iPad — the underlying W3C pointer events are behind disabled experimental flags. For hover-to-show UI (kebab menus, action buttons), use `isHovered || isNative || isCompact` so the controls are always visible on native and hover-to-show on web.
+- For hover tracking, use the plain `View` pattern in [the hover guide](docs/hover.md).
+- **Hover needs a mouse-like pointer.** React Native's `onHoverIn`/`onHoverOut` on `Pressable` does NOT fire on native iOS/iPad — the underlying W3C pointer events are behind disabled experimental flags. For hover-to-show UI (kebab menus, action buttons), call `useRevealsWithoutHover()` unconditionally, then use `isHovered || revealsWithoutHover` so the controls are always visible on touch screens and hover-to-show elsewhere. Don't use `isNative` for this: a native build is not the only touch-first surface, since a touch-first browser such as iPad Safari is `isWeb` but cannot hover.
 - **Don't use Platform.OS as a proxy for layout capabilities.** Use breakpoints for layout decisions, not platform checks.
 - **Import `isWeb`/`isNative` from `@/constants/platform`.** Never write `const isWeb = Platform.OS === "web"` locally.
 

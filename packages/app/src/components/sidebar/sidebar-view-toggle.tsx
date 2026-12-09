@@ -1,6 +1,7 @@
 import { useMemo, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
-import { Bot, FolderKanban } from "lucide-react-native";
+import Bot from "lucide-react-native/icons/bot";
+import FolderKanban from "lucide-react-native/icons/folder-kanban";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { useSidebarViewStore, type SidebarViewMode } from "@/stores/sidebar-view-store";
 

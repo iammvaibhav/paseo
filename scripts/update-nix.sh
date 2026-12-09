@@ -71,10 +71,14 @@ fi
 
 if $CHECK_MODE; then
   printf '%s\n' "$CURRENT_HASH" > "$HASH_FILE"
-  echo "ERROR: pnpmDepsHash is stale."
-  echo "  current: $CURRENT_HASH"
-  echo "  correct: $NEW_HASH"
-  echo "Run ./scripts/update-nix.sh to fix."
+  echo "ERROR: nix/pnpm-deps.hash is stale."
+  echo "  current (nix/pnpm-deps.hash): $CURRENT_HASH"
+  echo "  expected:                     $NEW_HASH"
+  echo ""
+  echo "To fix, run:"
+  echo "  printf '%s\n' '$NEW_HASH' > nix/pnpm-deps.hash"
+  echo "Or run:"
+  echo "  ./scripts/update-nix.sh"
   exit 1
 fi
 

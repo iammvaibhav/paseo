@@ -2525,7 +2525,8 @@ export class MissionControlService {
   ): "interrupted" | "silent" | "failed" {
     const agent = candidateAgent ?? this.agentManager.getAgent(agentId);
     const isReplace =
-      agent?.pendingReplacement === true || (agent?.pendingReplacementOrigin ?? null) !== null;
+      agent?.pendingTurnClaim === "replacement" ||
+      (agent?.pendingReplacementOrigin ?? null) !== null;
     const abortSignature = /Interrupted by user|stopReason=aborted/i.test(errorText ?? "");
     if (isReplace && agent?.pendingReplacementOrigin === "user") {
       return "silent";
@@ -2590,7 +2591,10 @@ export class MissionControlService {
         return;
       }
     }
-    if (agent.pendingReplacement === true || (agent.pendingReplacementOrigin ?? null) !== null) {
+    if (
+      agent.pendingTurnClaim === "replacement" ||
+      (agent.pendingReplacementOrigin ?? null) !== null
+    ) {
       return;
     }
     const runStartedAt = this.runStartedAtByAgent.get(agent.id);
@@ -2656,7 +2660,8 @@ export class MissionControlService {
     const agent = candidateAgent ?? this.agentManager.getAgent(agentId);
     if (
       agent &&
-      (agent.pendingReplacement === true || (agent.pendingReplacementOrigin ?? null) !== null)
+      (agent.pendingTurnClaim === "replacement" ||
+        (agent.pendingReplacementOrigin ?? null) !== null)
     ) {
       return;
     }

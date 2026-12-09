@@ -40,6 +40,20 @@ describe("deriveFaviconStatus", () => {
     ).toBe("running");
   });
 
+  it("stays quiet for an idle agent that only has background work", () => {
+    expect(
+      deriveFaviconStatus(
+        stateWith(
+          agent({
+            id: "a",
+            status: "idle",
+            backgroundWork: { count: 1, runningCount: 1 },
+          } as Partial<Agent> & { id: string }),
+        ),
+      ),
+    ).toBe("none");
+  });
+
   it("needs attention when an agent needs you or has pending permissions", () => {
     expect(deriveFaviconStatus(stateWith(agent({ id: "a", bucket: "needs_you" })))).toBe(
       "attention",

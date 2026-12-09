@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
-import { GitBranch, Undo2 } from "lucide-react-native";
+import GitBranch from "lucide-react-native/icons/git-branch";
+import Undo2 from "lucide-react-native/icons/undo-2";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import {

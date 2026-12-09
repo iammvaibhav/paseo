@@ -31,6 +31,7 @@ export interface DaemonBackgroundWorkInput extends DaemonBackgroundWorkKey {
 
 interface DaemonBackgroundWork {
   item: AgentBackgroundWorkItem;
+  namespace: DaemonBackgroundWorkKey["namespace"];
   countsAsRunning: boolean;
   stop: DaemonBackgroundWorkInput["stop"];
 }
@@ -94,7 +95,15 @@ export class AgentBackgroundWorkStore {
   }
 
   setDaemonBackgroundWork(input: DaemonBackgroundWorkInput): AgentBackgroundWorkItem[] | null {
-    const { agentId, kind, description, startedAt, countsAsRunning = true, stop } = input;
+    const {
+      agentId,
+      namespace,
+      kind,
+      description,
+      startedAt,
+      countsAsRunning = true,
+      stop,
+    } = input;
     const id = daemonItemId(input);
     const items = this.daemonItems.get(agentId) ?? new Map<string, DaemonBackgroundWork>();
     const previous = items.get(id);
@@ -106,7 +115,7 @@ export class AgentBackgroundWorkStore {
       canStop: true,
       stopToken: previous?.item.stopToken ?? randomUUID(),
     };
-    items.set(id, { item, countsAsRunning, stop });
+    items.set(id, { item, namespace, countsAsRunning, stop });
     this.daemonItems.set(agentId, items);
     return previous?.countsAsRunning === countsAsRunning && sameItems([previous.item], [item])
       ? null
@@ -155,7 +164,10 @@ export class AgentBackgroundWorkStore {
     for (const work of daemonItems?.values() ?? []) {
       if (work.countsAsRunning) runningCount++;
     }
-    return runningCount === count ? { count } : { count, runningCount };
+    return {
+      count,
+      ...(runningCount === count ? {} : { runningCount }),
+    };
   }
 
   clear(agentId: string): AgentBackgroundWorkItem[] | null {

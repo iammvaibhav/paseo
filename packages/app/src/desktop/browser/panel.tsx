@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { Image } from "react-native";
-import { Globe } from "lucide-react-native";
+import Globe from "lucide-react-native/icons/globe";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import invariant from "tiny-invariant";
 import { BrowserPane } from "@/desktop/browser/pane";

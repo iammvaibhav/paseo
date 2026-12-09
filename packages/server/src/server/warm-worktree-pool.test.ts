@@ -325,7 +325,8 @@ describe("WarmWorktreePoolManager", () => {
       stdio: "ignore",
     });
     execSync("git fetch -q origin", { cwd: repoDir, stdio: "ignore" });
-    // Landed locally, not pushed yet: a create naming `custom` resolves the local branch.
+    // Landed locally, not pushed yet: a create that names no base resolves the configured
+    // `custom` to the local branch (worktree-core resolveDefaultBaseRefForCreate).
     execSync(
       "git checkout -q custom && git commit -q --allow-empty -m landed && git checkout -q main",
       {
@@ -353,7 +354,7 @@ describe("WarmWorktreePoolManager", () => {
     const result = await manager.claim({
       repoRoot: repoDir,
       worktreeSlug: "from-custom",
-      source: { kind: "branch-off", branchName: "from-custom", baseBranch: "custom" },
+      source: { kind: "branch-off", branchName: "from-custom", baseBranch: "refs/heads/custom" },
       paseoHome,
       worktreesRoot,
     });

@@ -1,3 +1,4 @@
+import { getAgentWaitingOn } from "@getpaseo/protocol/agent-state-bucket";
 import type { AggregatedAgent } from "@/hooks/use-aggregated-agents";
 
 /**
@@ -264,13 +265,13 @@ const MAX_INACTIVE_PER_PROJECT = 5;
  */
 function isAgentTrulyActive(agent: AggregatedAgent): boolean {
   // `bucket` is the daemon's lifecycle classification; `turn.phase` is the
-  // client's live signal, which opens before a new bucket arrives. Background
-  // work keeps an agent active after its turn ends.
+  // client's live signal, which opens before a new bucket arrives. Work the agent waits on
+  // (background work, awaited agents) keeps it active after its turn ends.
   return (
-    agent.turn.phase === "open" ||
+    agent.turn.phase !== "idle" ||
     agent.bucket === "needs_you" ||
     agent.bucket === "running" ||
-    (agent.backgroundWork?.count ?? 0) > 0
+    getAgentWaitingOn(agent) > 0
   );
 }
 

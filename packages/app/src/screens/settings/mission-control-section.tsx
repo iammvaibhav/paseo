@@ -2,7 +2,7 @@ import { useCallback, useMemo, useRef, useState, type ReactElement } from "react
 import { useTranslation } from "react-i18next";
 import { Text, View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { ChevronDown } from "lucide-react-native";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
 import type { MissionControlCentralConfig } from "@getpaseo/protocol/mission-control/types";
 import { Button } from "@/components/ui/button";
 import { useClearViewPoint } from "@/mission-control/clear-view";

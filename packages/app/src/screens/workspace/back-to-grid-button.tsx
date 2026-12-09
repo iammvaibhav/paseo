@@ -4,7 +4,7 @@ import { withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
 import { useRouter } from "expo-router";
 import { useTranslation } from "react-i18next";
-import { ArrowLeft } from "lucide-react-native";
+import ArrowLeft from "lucide-react-native/icons/arrow-left";
 const ThemedArrowLeft = withUnistyles(ArrowLeft);
 const backIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 

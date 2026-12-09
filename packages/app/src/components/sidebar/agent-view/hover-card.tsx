@@ -1,7 +1,8 @@
 import { useMemo, type PropsWithChildren, type ReactElement, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
-import { Folder, FolderGit2 } from "lucide-react-native";
+import Folder from "lucide-react-native/icons/folder";
+import FolderGit2 from "lucide-react-native/icons/folder-git-2";
 import {
   HoverCardCopyableInfoRow,
   HoverCardHeading,

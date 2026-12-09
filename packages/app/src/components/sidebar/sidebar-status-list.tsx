@@ -1,5 +1,6 @@
 import { router } from "expo-router";
 import { useWorkspaceRowPress } from "../../../modules/paseo-press-feedback";
+import { SIDEBAR_CONTENT_END_INSET } from "@/components/sidebar/sidebar-metrics";
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
 import {
   memo,
@@ -12,8 +13,7 @@ import {
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { View, Text, ScrollView } from "react-native";
-import { NestableScrollContainer } from "react-native-draggable-flatlist";
+import { View, Text } from "react-native";
 import type { GestureType } from "react-native-gesture-handler";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
@@ -25,26 +25,23 @@ import { SidebarFilterEmptyState } from "@/components/sidebar/empty-states";
 import type { HostBadgeModel } from "@/hosts/appearance";
 import { isWeb as platformIsWeb, isNative as platformIsNative } from "@/constants/platform";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { showsSidebarServiceStatus } from "@/constants/presentation";
+import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { StyleSheet } from "react-native-unistyles";
 import { density, densityIconBox, densityIconProps } from "@/styles/density";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import { withUnistyles } from "react-native-unistyles";
-import {
-  ChevronDown,
-  ChevronRight,
-  CircleAlert,
-  CircleCheck,
-  CircleDot,
-  CircleX,
-} from "lucide-react-native";
+import CircleAlert from "lucide-react-native/icons/circle-alert";
+import CircleCheck from "lucide-react-native/icons/circle-check";
+import CircleX from "lucide-react-native/icons/circle-x";
 import { useToast } from "@/contexts/toast-context";
-import { SidebarToastClearance } from "@/components/sidebar/sidebar-toast-region";
+import { SidebarListScroll, useSidebarGroupReveal } from "@/components/sidebar/sidebar-list-scroll";
 import { useSidebarWorkspaceRename } from "@/workspace-rename";
 import { useWorkspaceClipboardActions } from "@/hooks/use-workspace-clipboard-actions";
 import { redirectIfArchivingActiveWorkspace } from "@/utils/sidebar-workspace-archive-redirect";
 import { useWorkspaceArchive } from "@/workspace/use-workspace-archive";
 import type { ShortcutKey } from "@/utils/format-shortcut";
-import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
+import { useShortcutKeys } from "@/keyboard";
 import { useWorkspaceReadState } from "@/hooks/use-workspace-read-state";
 import {
   SidebarWorkspaceRowFrame,
@@ -54,7 +51,6 @@ import {
   SidebarWorkspaceTrailingActionBase,
   SidebarWorkspaceTrailingActionOverlay,
   SidebarWorkspaceTrailingActionSlot,
-  sidebarWorkspaceRowStyles,
 } from "@/components/sidebar/sidebar-workspace-row-content";
 import { SidebarWorkspaceAgentDropIndicator } from "@/components/sidebar/sidebar-workspace-drop-indicator";
 import { useAgentTabDropRow } from "@/workspace-tabs/use-agent-tab-drop";
@@ -75,9 +71,15 @@ import {
   SidebarWorkspaceContextMenu,
   SidebarWorkspaceMenu,
 } from "@/components/sidebar/sidebar-workspace-menu";
+import { SidebarSectionBody } from "@/components/sidebar/sidebar-section-header";
+import { SidebarShowMoreLink } from "@/components/sidebar/sidebar-group-link";
+import { SidebarGroupChevron, sidebarGroupStyles } from "@/components/sidebar/sidebar-group-header";
+import { WorkspacesSectionHeader } from "@/components/sidebar/workspaces-section-header";
+import {
+  selectCollapsedRow,
+  selectSidebarGroupVisibility,
+} from "@/components/sidebar/sidebar-group-visibility";
 import { SidebarPinnedSection } from "@/components/sidebar/sidebar-pinned-section";
-import { SidebarGroupToggleRow } from "@/components/sidebar/sidebar-group-toggle-row";
-import { selectSidebarGroupVisibility } from "@/components/sidebar/sidebar-group-visibility";
 import { useLimitedSidebarGroup } from "@/components/sidebar/use-limited-sidebar-group";
 import {
   registerSidebarVisibleWorkspaceKeysReader,
@@ -88,6 +90,8 @@ import {
 } from "@/sidebar-selection";
 import type { ToggleSidebarWorkspacePin } from "@/hooks/use-sidebar-workspace-pin";
 import { DraggableList, type DraggableRenderItemInfo } from "@/components/draggable-list";
+import { PieCircleIcon } from "@/components/icons/pie-circle-icon";
+import { WaitingRingIcon } from "@/components/status-ring/waiting";
 import type { DraggableListDragHandleProps } from "@/components/draggable-list.types";
 import { useLongPressDragInteraction } from "@/components/sidebar/use-long-press-drag-interaction";
 import { SidebarPinnedAgentRows } from "@/components/sidebar/agent-view/pinned-rows";
@@ -111,12 +115,17 @@ const attentionGroupIconProps = densityIconProps("sm", (theme) => ({
 const runningGroupIconProps = densityIconProps("sm", (theme) => ({
   color: getStatusDotColor({ theme, bucket: "running" }) ?? undefined,
 }));
+const waitingGroupIconProps = densityIconProps("sm", (theme) => ({
+  color: getStatusDotColor({ theme, bucket: "waiting" }) ?? undefined,
+}));
 
-const ThemedChevronDown = withUnistyles(ChevronDown);
-const ThemedChevronRight = withUnistyles(ChevronRight);
 const ThemedCircleAlert = withUnistyles(CircleAlert);
 const ThemedCircleCheck = withUnistyles(CircleCheck);
-const ThemedCircleDot = withUnistyles(CircleDot);
+const ThemedWaitingRingIcon = withUnistyles(WaitingRingIcon);
+// Half full, like a CI run still going: the agent is mid-way through its work.
+const ThemedHalfCircle = withUnistyles(function HalfCircle(props: { size: number; color: string }) {
+  return <PieCircleIcon {...props} fraction={0.5} />;
+});
 const ThemedCircleX = withUnistyles(CircleX);
 const EMPTY_SHORTCUT_INDEX = new Map<string, number>();
 
@@ -137,7 +146,6 @@ interface StatusWorkspaceListProps {
   supportsPinningByServerId: ReadonlyMap<string, boolean>;
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
   onPinnedWorkspaceReorder: (workspaces: SidebarWorkspaceEntry[]) => void;
-  listHeaderComponent?: ReactNode;
   /** Swaps the group list for the label filter's empty state. Never the header above it. */
   sidebarFilterEmpty?: boolean;
   parentGestureRef?: MutableRefObject<GestureType | undefined>;
@@ -156,7 +164,6 @@ export function SidebarStatusWorkspaceList({
   supportsPinningByServerId,
   onToggleWorkspacePin,
   onPinnedWorkspaceReorder,
-  listHeaderComponent,
   sidebarFilterEmpty = false,
   parentGestureRef,
   dragGestureHostActive,
@@ -166,6 +173,9 @@ export function SidebarStatusWorkspaceList({
     (state) => state.collapsedWorkspaceGroupKeys,
   );
   const pinnedCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedPinned);
+  const workspacesCollapsed = useSidebarCollapsedSectionsStore(
+    (state) => state.collapsedWorkspaces,
+  );
   const [pinnedWorkspacesExpanded, setPinnedWorkspacesExpanded] = useState(false);
   const togglePinnedWorkspacesExpanded = useCallback(
     () => setPinnedWorkspacesExpanded((current) => !current),
@@ -183,14 +193,27 @@ export function SidebarStatusWorkspaceList({
     leadingItem: leadingPinnedWorkspace,
     visibleItems: visiblePinnedWorkspaces,
     canToggle: canTogglePinnedWorkspaces,
+    hiddenCount: hiddenPinnedWorkspaceCount,
   } = useLimitedSidebarGroup({
     items: pinnedWorkspaces,
     selection: activeWorkspaceSelection,
     expanded: pinnedWorkspacesExpanded,
+    collapsed: pinnedCollapsed,
   });
+  const workspacesPeek = useMemo(
+    () =>
+      workspacesCollapsed
+        ? selectCollapsedRow(
+            groups.flatMap((group) => group.rows),
+            activeWorkspaceSelection,
+          )
+        : null,
+    [activeWorkspaceSelection, groups, workspacesCollapsed],
+  );
 
   const visibleOrderInputRef = useRef({
-    pinnedCollapsed,
+    workspacesCollapsed,
+    workspacesPeek,
     leadingPinnedWorkspace,
     visiblePinnedWorkspaces,
     groups,
@@ -199,7 +222,8 @@ export function SidebarStatusWorkspaceList({
     activeWorkspaceSelection,
   });
   visibleOrderInputRef.current = {
-    pinnedCollapsed,
+    workspacesCollapsed,
+    workspacesPeek,
     leadingPinnedWorkspace,
     visiblePinnedWorkspaces,
     groups,
@@ -212,22 +236,24 @@ export function SidebarStatusWorkspaceList({
     return registerSidebarVisibleWorkspaceKeysReader(() => {
       const current = visibleOrderInputRef.current;
       const keys: string[] = [];
-      if (!current.pinnedCollapsed) {
-        if (current.leadingPinnedWorkspace) {
-          keys.push(current.leadingPinnedWorkspace.workspaceKey);
-        }
-        for (const item of current.visiblePinnedWorkspaces) {
-          keys.push(item.workspaceKey);
-        }
+      if (current.leadingPinnedWorkspace) {
+        keys.push(current.leadingPinnedWorkspace.workspaceKey);
       }
+      for (const item of current.visiblePinnedWorkspaces) {
+        keys.push(item.workspaceKey);
+      }
+      if (current.workspacesPeek) {
+        keys.push(current.workspacesPeek.workspaceKey);
+        return keys;
+      }
+      if (current.workspacesCollapsed) return keys;
       for (const group of current.groups) {
-        if (current.collapsedWorkspaceGroupKeys.has(group.key) || group.rows.length === 0) {
-          continue;
-        }
         const { leadingItem, visibleItems } = selectSidebarGroupVisibility({
           items: group.rows,
           selection: current.activeWorkspaceSelection,
           expanded: current.expandedGroupKeys.has(group.key),
+          // A group with no header has nothing to collapse it with.
+          collapsed: group.leading !== null && current.collapsedWorkspaceGroupKeys.has(group.key),
           policy: STATUS_GROUP_VISIBILITY,
         });
         if (leadingItem) keys.push(leadingItem.workspaceKey);
@@ -259,7 +285,6 @@ export function SidebarStatusWorkspaceList({
           projectIconByProjectViewKey,
           hostBadgeByServerId,
         })}
-        inStatusGroup={false}
         shortcutNumber={statusShortcutIndex.get(workspace.workspaceKey) ?? null}
         showShortcutBadge={showShortcutBadges}
         canPin={supportsPinningByServerId.get(workspace.serverId) === true}
@@ -294,10 +319,35 @@ export function SidebarStatusWorkspaceList({
       }),
     [renderPinnedWorkspaceRow],
   );
+  const groupList = sidebarFilterEmpty ? (
+    <SidebarFilterEmptyState />
+  ) : (
+    <StatusGroupList
+      groups={groups}
+      collapsedWorkspaceGroupKeys={collapsedWorkspaceGroupKeys}
+      expandedGroupKeys={expandedGroupKeys}
+      onToggleGroupWorkspacesExpanded={toggleGroupWorkspacesExpanded}
+      projectIconByProjectViewKey={projectIconByProjectViewKey}
+      shortcutIndex={statusShortcutIndex}
+      showShortcutBadges={showShortcutBadges}
+      onWorkspacePress={onWorkspacePress}
+      hostBadgeByServerId={hostBadgeByServerId}
+      supportsPinningByServerId={supportsPinningByServerId}
+      onToggleWorkspacePin={onToggleWorkspacePin}
+    />
+  );
+  const workspacesPeekBody = workspacesPeek ? (
+    <SidebarSectionBody first="row" last="row">
+      {renderPinnedWorkspaceRow(workspacesPeek)}
+    </SidebarSectionBody>
+  ) : null;
   const content = (
     <>
       {pinnedWorkspaces.length > 0 || pinnedAgentRows.length > 0 ? (
-        <SidebarPinnedSection>
+        <SidebarPinnedSection
+          last={canTogglePinnedWorkspaces ? "link" : "row"}
+          peek={leadingPinnedWorkspace ? renderPinnedWorkspaceRow(leadingPinnedWorkspace) : null}
+        >
           {pinnedAgentRows.length > 0 ? (
             <SidebarPinnedAgentRows
               rows={pinnedAgentRows}
@@ -321,57 +371,29 @@ export function SidebarStatusWorkspaceList({
             gestureHostPresented={dragGestureHostActive}
           />
           {canTogglePinnedWorkspaces ? (
-            <SidebarGroupToggleRow
+            <SidebarShowMoreLink
               expanded={pinnedWorkspacesExpanded}
+              hiddenCount={hiddenPinnedWorkspaceCount}
               onPress={togglePinnedWorkspacesExpanded}
               testID="sidebar-pinned-show-more"
             />
           ) : null}
         </SidebarPinnedSection>
       ) : null}
-      {listHeaderComponent}
-      {sidebarFilterEmpty ? (
-        <SidebarFilterEmptyState />
+      <WorkspacesSectionHeader ruled={pinnedWorkspaces.length > 0 || pinnedAgentRows.length > 0} />
+      {workspacesCollapsed ? (
+        workspacesPeekBody
       ) : (
-        <StatusGroupList
-          groups={groups}
-          collapsedWorkspaceGroupKeys={collapsedWorkspaceGroupKeys}
-          expandedGroupKeys={expandedGroupKeys}
-          onToggleGroupWorkspacesExpanded={toggleGroupWorkspacesExpanded}
-          projectIconByProjectViewKey={projectIconByProjectViewKey}
-          shortcutIndex={statusShortcutIndex}
-          showShortcutBadges={showShortcutBadges}
-          onWorkspacePress={onWorkspacePress}
-          hostBadgeByServerId={hostBadgeByServerId}
-          supportsPinningByServerId={supportsPinningByServerId}
-          onToggleWorkspacePin={onToggleWorkspacePin}
-        />
+        <SidebarSectionBody first={groups[0]?.leading ? "groupHeader" : "row"}>
+          {groupList}
+        </SidebarSectionBody>
       )}
-      <SidebarToastClearance />
     </>
   );
 
   return (
     <View style={styles.container}>
-      {platformIsNative ? (
-        <NestableScrollContainer
-          style={styles.list}
-          contentContainerStyle={styles.listContent}
-          showsVerticalScrollIndicator={false}
-          testID="sidebar-status-list-scroll"
-        >
-          {content}
-        </NestableScrollContainer>
-      ) : (
-        <ScrollView
-          style={styles.list}
-          contentContainerStyle={styles.listContent}
-          showsVerticalScrollIndicator={false}
-          testID="sidebar-status-list-scroll"
-        >
-          {content}
-        </ScrollView>
-      )}
+      <SidebarListScroll testID="sidebar-status-list-scroll">{content}</SidebarListScroll>
     </View>
   );
 }
@@ -430,7 +452,7 @@ const STATUS_GROUP_VISIBILITY = {
 
 function StatusGroupRows({
   group,
-  collapsed,
+  collapsed: collapsedByHeader,
   workspacesExpanded,
   onToggleWorkspacesExpanded,
   projectIconByProjectViewKey,
@@ -454,6 +476,10 @@ function StatusGroupRows({
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
 }) {
   const activeWorkspaceSelection = useActiveWorkspaceSelection();
+  // A group with no header has nothing to collapse it with.
+  const hasHeader = group.leading !== null;
+  const collapsed = hasHeader && collapsedByHeader;
+  const groupReveal = useSidebarGroupReveal();
   const toggleWorkspacesExpanded = useCallback(
     () => onToggleWorkspacesExpanded(group.key),
     [group.key, onToggleWorkspacesExpanded],
@@ -462,10 +488,12 @@ function StatusGroupRows({
     leadingItem: leadingWorkspace,
     visibleItems: visibleWorkspaces,
     canToggle: canToggleWorkspaces,
+    hiddenCount: hiddenWorkspaceCount,
   } = useLimitedSidebarGroup({
     items: group.rows,
     selection: activeWorkspaceSelection,
     expanded: workspacesExpanded,
+    collapsed,
     policy: STATUS_GROUP_VISIBILITY,
   });
 
@@ -489,9 +517,21 @@ function StatusGroupRows({
   }
 
   return (
-    <View style={collapsed ? undefined : styles.statusGroupBlockExpanded}>
-      <StatusGroupHeader group={group} collapsed={collapsed} />
-      {!collapsed ? (
+    <View
+      ref={groupReveal.ref}
+      onLayout={groupReveal.onLayout}
+      collapsable={false}
+      style={sidebarGroupStyles.block}
+    >
+      {group.leading ? (
+        <StatusGroupHeader
+          group={group}
+          leading={group.leading}
+          collapsed={collapsed}
+          onExpand={groupReveal.expanding}
+        />
+      ) : null}
+      {!collapsed || leadingWorkspace ? (
         <View
           style={styles.statusWorkspaceListContainer}
           testID={`sidebar-status-group-rows-${group.key}`}
@@ -499,10 +539,10 @@ function StatusGroupRows({
           {leadingWorkspace ? renderWorkspaceRow(leadingWorkspace) : null}
           {visibleWorkspaces.map(renderWorkspaceRow)}
           {canToggleWorkspaces ? (
-            <SidebarGroupToggleRow
+            <SidebarShowMoreLink
               expanded={workspacesExpanded}
+              hiddenCount={hiddenWorkspaceCount}
               onPress={toggleWorkspacesExpanded}
-              indented
               testID={`sidebar-status-group-show-more-${group.key}`}
             />
           ) : null}
@@ -536,10 +576,14 @@ function buildStatusRowProjectPresentation({
 
 function StatusGroupHeader({
   group,
+  leading,
   collapsed,
+  onExpand,
 }: {
   group: SidebarWorkspaceGroup;
+  leading: NonNullable<SidebarWorkspaceGroup["leading"]>;
   collapsed: boolean;
+  onExpand: () => void;
 }) {
   const { t } = useTranslation();
   const [isHovered, setIsHovered] = useState(false);
@@ -547,12 +591,13 @@ function StatusGroupHeader({
     (state) => state.toggleWorkspaceGroupCollapsed,
   );
   const handlePress = useCallback(() => {
+    if (collapsed) onExpand();
     toggleWorkspaceGroupCollapsed(group.key);
-  }, [group.key, toggleWorkspaceGroupCollapsed]);
+  }, [collapsed, group.key, onExpand, toggleWorkspaceGroupCollapsed]);
   const handleHoverIn = useCallback(() => setIsHovered(true), []);
   const handleHoverOut = useCallback(() => setIsHovered(false), []);
   const rowStyle = useMemo(
-    () => [styles.statusGroupRow, isHovered && styles.statusGroupRowHovered],
+    () => [sidebarGroupStyles.header, isHovered && sidebarGroupStyles.headerHovered],
     [isHovered],
   );
   const accessibilityState = useMemo(() => ({ expanded: !collapsed }), [collapsed]);
@@ -563,46 +608,22 @@ function StatusGroupHeader({
         accessibilityRole={platformIsWeb ? undefined : "button"}
         accessibilityLabel={t("sidebar.statusGroupAccessibility", { label: group.label })}
         accessibilityState={accessibilityState}
+        aria-expanded={!collapsed}
         style={rowStyle}
-        highlightStyle={styles.statusGroupRowPressed}
+        highlightStyle={sidebarGroupStyles.headerPressed}
         onPress={handlePress}
         testID={`sidebar-status-group-${group.key}`}
       >
-        <View style={styles.statusGroupRowLeft}>
-          <View style={styles.statusGroupLeadingVisualSlot}>
-            <StatusGroupLeadingVisual
-              leading={group.leading}
-              collapsed={collapsed}
-              showChevron={isHovered}
-            />
-          </View>
-          <View style={styles.statusGroupTitleGroup}>
-            <Text style={styles.statusGroupTitle} numberOfLines={1}>
-              {group.label}
-            </Text>
-          </View>
+        <View style={styles.statusGroupLeadingVisualSlot}>
+          <StatusGroupIcon bucket={leading.bucket} />
         </View>
+        <Text style={sidebarGroupStyles.name} numberOfLines={1}>
+          {group.label}
+        </Text>
+        <SidebarGroupChevron collapsed={collapsed} />
       </Pressable>
     </View>
   );
-}
-
-function StatusGroupLeadingVisual({
-  leading,
-  collapsed,
-  showChevron,
-}: {
-  leading: SidebarWorkspaceGroup["leading"];
-  collapsed: boolean;
-  showChevron: boolean;
-}) {
-  if (!showChevron) {
-    return <StatusGroupIcon bucket={leading.bucket} />;
-  }
-  if (collapsed) {
-    return <ThemedChevronRight uniProps={mutedGroupIconProps} />;
-  }
-  return <ThemedChevronDown uniProps={mutedGroupIconProps} />;
 }
 
 function StatusGroupIcon({ bucket }: { bucket: StatusBucket }) {
@@ -614,7 +635,10 @@ function StatusGroupIcon({ bucket }: { bucket: StatusBucket }) {
     case "attention":
       return <ThemedCircleCheck uniProps={attentionGroupIconProps} />;
     case "running":
-      return <ThemedCircleDot uniProps={runningGroupIconProps} />;
+      return <ThemedHalfCircle uniProps={runningGroupIconProps} />;
+    case "waiting":
+      // The ring a waiting row draws, at the header's icon size and the same stroke.
+      return <ThemedWaitingRingIcon uniProps={waitingGroupIconProps} />;
     case "done":
       return <ThemedCircleCheck uniProps={mutedGroupIconProps} />;
   }
@@ -630,7 +654,6 @@ const StatusWorkspaceRow = memo(function StatusWorkspaceRow({
   canPin,
   onToggleWorkspacePin,
   reserveIdleStatusIndicatorSpace = true,
-  inStatusGroup = true,
   drag,
   isDragging = false,
   dragHandleProps,
@@ -644,11 +667,6 @@ const StatusWorkspaceRow = memo(function StatusWorkspaceRow({
   canPin: boolean;
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
   reserveIdleStatusIndicatorSpace?: boolean;
-  /**
-   * Whether the row sits under a status header, which is what it indents from. Pinned rows
-   * are a flat list under their own header and sit flush.
-   */
-  inStatusGroup?: boolean;
   onWorkspacePress?: () => void;
   drag?: () => void;
   isDragging?: boolean;
@@ -676,7 +694,6 @@ const StatusWorkspaceRow = memo(function StatusWorkspaceRow({
       canPin={canPin}
       onToggleWorkspacePin={onToggleWorkspacePin}
       reserveIdleStatusIndicatorSpace={reserveIdleStatusIndicatorSpace}
-      inStatusGroup={inStatusGroup}
       onPress={handlePress}
       drag={drag}
       isDragging={isDragging}
@@ -696,7 +713,6 @@ function StatusWorkspaceRowWithMenu({
   canPin,
   onToggleWorkspacePin,
   reserveIdleStatusIndicatorSpace = true,
-  inStatusGroup = true,
   onPress,
   drag,
   isDragging = false,
@@ -712,11 +728,6 @@ function StatusWorkspaceRowWithMenu({
   canPin: boolean;
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
   reserveIdleStatusIndicatorSpace?: boolean;
-  /**
-   * Whether the row sits under a status header, which is what it indents from. Pinned rows
-   * are a flat list under their own header and sit flush.
-   */
-  inStatusGroup?: boolean;
   onPress: () => void;
   drag?: () => void;
   isDragging?: boolean;
@@ -802,7 +813,7 @@ function StatusWorkspaceRowWithMenu({
   }, [onToggleWorkspacePin, workspace]);
   const onTogglePin = canPin ? handleTogglePin : undefined;
 
-  const archiveShortcutKeys = useShortcutKeys("archive-workspace");
+  const archiveShortcutKeys = useShortcutKeys("paseo/workspace.archive");
   const { hasClearableAttention, canMarkUnread, clearAttention, markUnread } =
     useWorkspaceReadState({
       serverId: workspace.serverId,
@@ -848,7 +859,6 @@ function StatusWorkspaceRowWithMenu({
         isPinned={isPinned}
         onTogglePin={onTogglePin}
         reserveIdleStatusIndicatorSpace={reserveIdleStatusIndicatorSpace}
-        inStatusGroup={inStatusGroup}
         drag={drag}
         isDragging={isDragging}
         dragHandleProps={dragHandleProps}
@@ -886,8 +896,6 @@ interface StatusWorkspaceRowInnerProps {
   isPinned?: boolean;
   onTogglePin?: () => void;
   reserveIdleStatusIndicatorSpace?: boolean;
-  /** Pinned rows are flat under their own header; status-group rows indent from theirs. */
-  inStatusGroup?: boolean;
   drag?: () => void;
   isDragging?: boolean;
   dragHandleProps?: DraggableListDragHandleProps;
@@ -937,15 +945,16 @@ function StatusWorkspaceRowInnerContent({
   isPinned,
   onTogglePin,
   reserveIdleStatusIndicatorSpace = true,
-  inStatusGroup = true,
   isDragging = false,
   dragHandleProps,
   dragInteraction,
 }: StatusWorkspaceRowInnerProps & {
   dragInteraction?: ReturnType<typeof useLongPressDragInteraction>;
 }) {
+  const isTouchPlatform = useRevealsWithoutHover();
+  // Service status is row metadata, not a hover control: it follows the layout, not the pointer.
   const isCompact = useIsCompactFormFactor();
-  const isTouchPlatform = platformIsNative || isCompact;
+  const showsServiceStatus = showsSidebarServiceStatus && !isCompact;
   const [isHighlighted, setIsHighlighted] = useState(false);
   const isSelectionMode = useIsSidebarSelectionMode();
   const isBulkSelected = useIsWorkspaceBulkSelected(workspace.workspaceKey);
@@ -985,8 +994,9 @@ function StatusWorkspaceRowInnerContent({
     [dragHandleProps, dropRowRef],
   );
 
-  const isDesktop = !isTouchPlatform;
-  const serviceSummary = isDesktop ? selectWorkspaceServiceSummary(workspace.scripts) : null;
+  const serviceSummary = showsServiceStatus
+    ? selectWorkspaceServiceSummary(workspace.scripts)
+    : null;
 
   const rowSelected = isSelectionMode ? isBulkSelected : selected;
   const accessibilityState = useMemo(
@@ -999,7 +1009,12 @@ function StatusWorkspaceRowInnerContent({
   const startDragPress = dragInteraction?.handlePressIn;
   const moveDragPress = dragInteraction?.handleTouchMove;
   const endDragPress = dragInteraction?.handlePressOut;
-  const { onPress: handleNavigatePress, feedback } = useWorkspaceRowPress({
+  const {
+    onPress: handleNavigatePress,
+    onPressIn: handleNavigatePressIn,
+    delayPressIn,
+    feedback,
+  } = useWorkspaceRowPress({
     didLongPressRef,
     onPress,
     selected,
@@ -1008,6 +1023,7 @@ function StatusWorkspaceRowInnerContent({
   const { onPress: handleRowPress, onPressIn: handleRowPressIn } = useWorkspaceSelectionPress({
     workspaceKey: workspace.workspaceKey,
     onNavigate: handleNavigatePress,
+    onNavigatePressIn: handleNavigatePressIn,
     onPressIn: startDragPress,
   });
 
@@ -1043,7 +1059,6 @@ function StatusWorkspaceRowInnerContent({
           const workspaceRowStyle = getStatusWorkspaceRowStyle({
             selected: rowSelected,
             isHovered,
-            inStatusGroup,
             isDragging,
           });
           const backdrop = getSidebarRowBackdrop({
@@ -1092,6 +1107,7 @@ function StatusWorkspaceRowInnerContent({
                 style={workspaceRowStyle}
                 highlightStyle={isEditingTitle ? undefined : styles.workspaceRowPressed}
                 onHighlightChange={setIsHighlighted}
+                delayPressIn={delayPressIn}
                 onPressIn={isEditingTitle ? undefined : handleRowPressIn}
                 onTouchMove={disableDrag ? undefined : moveDragPress}
                 onPressOut={disableDrag ? undefined : endDragPress}
@@ -1257,17 +1273,14 @@ function StatusWorkspaceActionSlot({
 function getStatusWorkspaceRowStyle({
   selected,
   isHovered,
-  inStatusGroup,
   isDragging,
 }: {
   selected: boolean;
   isHovered: boolean;
-  inStatusGroup: boolean;
   isDragging: boolean;
 }) {
   return [
     styles.workspaceRow,
-    inStatusGroup && sidebarWorkspaceRowStyles.rowIndented,
     isHovered && styles.workspaceRowHovered,
     selected && styles.sidebarRowSelected,
     isDragging && styles.workspaceRowDragging,
@@ -1278,46 +1291,7 @@ const styles = StyleSheet.create((theme) => ({
   container: {
     flex: 1,
   },
-  list: {
-    flex: 1,
-  },
-  listContent: {
-    paddingHorizontal: theme.spacing[2],
-    // Keep status mode's Pinned/Workspaces boundary identical to project mode.
-    paddingTop: 2,
-    // Room for the sidebar toast comes from SidebarToastClearance at the end of the content.
-    paddingBottom: theme.spacing[4],
-  },
-  // Matches `projectBlockExpanded` in sidebar-workspace-list.tsx. See the note there.
-  statusGroupBlockExpanded: {
-    paddingBottom: theme.spacing[3],
-  },
   statusWorkspaceListContainer: {},
-  statusGroupRow: {
-    minHeight: density.rowHeight,
-    paddingVertical: theme.spacing[2],
-    paddingHorizontal: theme.spacing[2],
-    borderRadius: theme.borderRadius.lg,
-    marginBottom: theme.spacing[2],
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: theme.spacing[2],
-    userSelect: "none",
-  },
-  statusGroupRowHovered: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
-  },
-  statusGroupRowPressed: {
-    backgroundColor: theme.colors.surface2,
-  },
-  statusGroupRowLeft: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-    flex: 1,
-    minWidth: 0,
-  },
   statusGroupLeadingVisualSlot: {
     position: "relative",
     width: densityIconBox("md"),
@@ -1325,20 +1299,6 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 0,
     alignItems: "center",
     justifyContent: "center",
-  },
-  statusGroupTitleGroup: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[1],
-    flex: 1,
-    minWidth: 0,
-  },
-  statusGroupTitle: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
-    fontWeight: "400",
-    minWidth: 0,
-    flexShrink: 1,
   },
   workspaceRowContainer: {
     position: "relative",
@@ -1348,11 +1308,12 @@ const styles = StyleSheet.create((theme) => ({
     marginBottom: theme.spacing[0.5],
     paddingVertical: theme.spacing[2],
     paddingLeft: theme.spacing[2],
-    paddingRight: theme.spacing[3],
+    paddingRight: SIDEBAR_CONTENT_END_INSET,
     borderRadius: theme.borderRadius.lg,
     flexDirection: "column",
     alignItems: "stretch",
-    justifyContent: "flex-start",
+    // Centred like the project list's rows, so a touch row's title sits where theirs does.
+    justifyContent: "center",
     gap: theme.spacing[1],
     userSelect: "none",
   },
@@ -1360,10 +1321,10 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surfaceSidebarHover,
   },
   workspaceRowPressed: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   workspaceRowDragging: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
     borderWidth: 1,
     borderColor: theme.colors.border,
     transform: [{ scale: 1.02 }],

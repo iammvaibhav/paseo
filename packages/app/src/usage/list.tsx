@@ -3,8 +3,7 @@ import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { DraggableList } from "@/components/draggable-list";
 import type { DraggableRenderItemInfo } from "@/components/draggable-list.types";
-import { useIsCompactFormFactor } from "@/constants/layout";
-import { isNative } from "@/constants/platform";
+import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { settingsStyles } from "@/styles/settings";
 import { UsageCard } from "./card";
 import type { UsageDisplay } from "./display";
@@ -70,7 +69,7 @@ function UsageListCard({
   display: UsageDisplay;
   dragging: boolean;
 }) {
-  const isCompact = useIsCompactFormFactor();
+  const revealsWithoutHover = useRevealsWithoutHover();
   const [isHovered, setIsHovered] = useState(false);
   const handlePointerEnter = useCallback(() => setIsHovered(true), []);
   const handlePointerLeave = useCallback(() => setIsHovered(false), []);
@@ -80,9 +79,9 @@ function UsageListCard({
   const handleBlur = useCallback(() => setHasFocus(false), []);
   const arrangement = useMemo(
     () => ({
-      handleVisible: isHovered || hasFocus || dragging || isNative || isCompact,
+      handleVisible: isHovered || hasFocus || dragging || revealsWithoutHover,
     }),
-    [dragging, hasFocus, isCompact, isHovered],
+    [dragging, hasFocus, isHovered, revealsWithoutHover],
   );
   return (
     <View

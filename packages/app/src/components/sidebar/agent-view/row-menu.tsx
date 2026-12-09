@@ -1,16 +1,14 @@
 import { Fragment, memo, useCallback, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
-import {
-  Archive,
-  CircleCheck,
-  Copy,
-  ExternalLink,
-  FolderOpen,
-  Pin,
-  PinOff,
-  Square,
-} from "lucide-react-native";
+import Archive from "lucide-react-native/icons/archive";
+import CircleCheck from "lucide-react-native/icons/circle-check";
+import Copy from "lucide-react-native/icons/copy";
+import ExternalLink from "lucide-react-native/icons/external-link";
+import FolderOpen from "lucide-react-native/icons/folder-open";
+import Pin from "lucide-react-native/icons/pin";
+import PinOff from "lucide-react-native/icons/pin-off";
+import Square from "lucide-react-native/icons/square";
 import { getAgentPinnedAt } from "@getpaseo/protocol/agent-labels";
 import { ContextMenuContent, ContextMenuItem } from "@/components/ui/context-menu";
 import { useToast } from "@/contexts/toast-context";

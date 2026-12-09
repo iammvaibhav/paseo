@@ -51,7 +51,7 @@ export function summarizeToolCalls(calls: readonly GroupableItem[]): OverviewSum
     if (descriptor.status === "failed") {
       failedCount += 1;
     }
-    const action = getPaseoToolActionLabel(descriptor.name);
+    const action = getPaseoToolActionLabel(descriptor.name, descriptor.mcp);
     if (action) {
       paseoActions[action] = (paseoActions[action] ?? 0) + 1;
     } else if (descriptor.detail.type === "edit" || descriptor.detail.type === "write") {

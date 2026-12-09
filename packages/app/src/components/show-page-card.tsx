@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Modal, Pressable, Text, View } from "react-native";
-import { ExternalLink, Maximize2, X } from "lucide-react-native";
+import ExternalLink from "lucide-react-native/icons/external-link";
+import Maximize2 from "lucide-react-native/icons/maximize-2";
+import X from "lucide-react-native/icons/x";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -358,7 +360,7 @@ function PageFullSize({
     [onClose],
   );
   // Escape with focus in this document; with focus inside the page the frame reports it.
-  const setWebOverlayScope = useOverlayRegistration({
+  const webOverlay = useOverlayRegistration({
     keys: ["Escape"],
     active: isWeb,
     layer: modalLayer,
@@ -381,7 +383,7 @@ function PageFullSize({
       {/* Only the macOS traffic lights draw above this modal. The Windows and Linux window
           controls are app content, and the modal covers them. */}
       <WindowChromeRootRegion corners="top-left">
-        <View ref={setWebOverlayScope} style={styles.fullSizeRoot}>
+        <View ref={webOverlay.ref} style={styles.fullSizeRoot}>
           <View style={styles.fullSizeBackdrop} testID="show-page-full-size-backdrop" />
           <View style={layerStyle}>
             <WindowChromeSafeArea

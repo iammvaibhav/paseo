@@ -1,6 +1,8 @@
 import type { AgentLifecycleStatus } from "@getpaseo/protocol/agent-lifecycle";
+import type { AgentBackgroundWorkSummary } from "@getpaseo/protocol/messages";
 import {
   deriveLifecycleBucket,
+  getAgentWaitingOn,
   type AgentAttentionReason,
   type LifecycleBucket,
 } from "@getpaseo/protocol/agent-state-bucket";
@@ -12,7 +14,13 @@ export type SidebarAttentionReason = AgentAttentionReason;
  * Sidebar visual vocabulary, shared with workspace-status rendering
  * (workspace rows and project badges key off the same strings).
  */
-export type SidebarStateBucket = "needs_input" | "failed" | "running" | "attention" | "done";
+export type SidebarStateBucket =
+  | "needs_input"
+  | "failed"
+  | "running"
+  | "waiting"
+  | "attention"
+  | "done";
 
 export interface SidebarAgentBucketInput {
   /** Canonical daemon-owned bucket (spec 01); absent on older daemons. */
@@ -24,7 +32,9 @@ export interface SidebarAgentBucketInput {
   /** Stored review state when the caller can see it; otherwise derived. */
   reviewState?: "none" | "ready" | "done" | "cleared";
   /** Background work the agent still owns after its turn ended. */
-  backgroundWork?: { count: number } | null;
+  backgroundWork?: AgentBackgroundWorkSummary | null;
+  /** What the agent waits on in total; older daemons send only background work. */
+  waitingOn?: number | null;
 }
 
 /** Canonical bucket to the shared sidebar/workspace visual vocabulary. */
@@ -66,10 +76,10 @@ export function deriveSidebarLifecycleBucket(input: SidebarAgentBucketInput): Li
 
 export function deriveSidebarStateBucket(input: SidebarAgentBucketInput): SidebarStateBucket {
   const bucket = LIFECYCLE_TO_SIDEBAR[deriveSidebarLifecycleBucket(input)];
-  // Background work keeps the agent running after its turn ends, as in
-  // deriveAgentStateBucket; needs-input still outranks it.
-  if ((input.backgroundWork?.count ?? 0) > 0 && (bucket === "attention" || bucket === "done")) {
-    return "running";
+  // Work the agent started (background work, awaited agents) keeps it waiting after its turn
+  // ends, as in deriveAgentStateBucket; needs-input still outranks it.
+  if (getAgentWaitingOn(input) > 0 && (bucket === "attention" || bucket === "done")) {
+    return "waiting";
   }
   return bucket;
 }
@@ -77,12 +87,13 @@ export function deriveSidebarStateBucket(input: SidebarAgentBucketInput): Sideba
 // Most urgent first, for collapsing a project's workspaces into one badge. This is
 // deliberately NOT STATUS_BUCKET_ORDER below, which ranks "attention" above "running": on a
 // collapsed project row we want an actively-working project to keep showing the loader,
-// so "running" outranks "attention" here. needs_input and failed still win over both;
-// done stays last.
+// so "running" and "waiting" outrank "attention" here. needs_input and failed still win over
+// them; done stays last.
 const STATUS_BUCKET_PRIORITY: readonly SidebarStateBucket[] = [
   "needs_input",
   "failed",
   "running",
+  "waiting",
   "attention",
   "done",
 ];
@@ -95,13 +106,15 @@ export function getSidebarStateBucketPriority(bucket: SidebarStateBucket): numbe
 /**
  * The order states are listed in when all of them are shown side by side rather than collapsed
  * into one — the sidebar's status groups, and the subagent pill's segments. Anything the user has
- * to act on comes before anything that is still moving on its own.
+ * to act on comes before anything that is still moving on its own, and a turn that is running
+ * comes before one that is only waiting on background work.
  */
 export const STATUS_BUCKET_ORDER: readonly SidebarStateBucket[] = [
   "needs_input",
   "failed",
   "attention",
   "running",
+  "waiting",
   "done",
 ] as const;
 

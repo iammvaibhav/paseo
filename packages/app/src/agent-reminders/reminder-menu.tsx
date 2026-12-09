@@ -1,7 +1,9 @@
 import { useCallback, useMemo, type ReactElement } from "react";
 import { Text } from "react-native";
 import { useTranslation } from "react-i18next";
-import { AlarmClock, AlarmClockOff, CalendarClock } from "lucide-react-native";
+import AlarmClock from "lucide-react-native/icons/alarm-clock";
+import AlarmClockOff from "lucide-react-native/icons/alarm-clock-off";
+import CalendarClock from "lucide-react-native/icons/calendar-clock";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { AgentReminder, AgentReminderPreset } from "@getpaseo/protocol/agent-reminders";
 import {

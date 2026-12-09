@@ -6,7 +6,11 @@ import {
   expectCompactSidebarOpen,
 } from "../support/helpers/usage-sidebar-item";
 import { gotoAppShell } from "../support/helpers/app";
-import { SHOWCASE_PLUGIN_ID, installSidebarPlugins } from "../support/helpers/plugin-sidebar-items";
+import {
+  SHOWCASE_PLUGIN_ID,
+  approveSidebarPluginsInUi,
+  installSidebarPlugins,
+} from "../support/helpers/plugin-sidebar-items";
 import {
   expectFooterIconRow,
   expectFooterSeparator,
@@ -154,6 +158,7 @@ test.describe("Sidebar footer rows in Appearance settings", () => {
     await seedSidebarFooterPreferences(page, [{ key: "add-project", visible: false }]);
     await page.setViewportSize({ width: 1440, height: 900 });
     await gotoAppShell(page);
+    await approveSidebarPluginsInUi(page);
     await expect(syncRow(page)).toBeVisible({ timeout: 30_000 });
     await expectFooterIconRow(page);
     await expectFooterSeparator(page, true);
@@ -204,6 +209,7 @@ test.describe("Sidebar footer rows in Appearance settings", () => {
       { key: "import", visible: false },
     ]);
     await gotoAppShell(page);
+    await approveSidebarPluginsInUi(page);
     await expect(syncRow(page)).toBeVisible({ timeout: 30_000 });
 
     await test.step("the Footer card lists only the footer rows", async () => {

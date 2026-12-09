@@ -35,7 +35,10 @@ const state = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("@/runtime/host-runtime", () => ({
+// The settings heading's external link reaches the plugin host registry, which reads the
+// runtime store when it loads, so only the connection hook is replaced.
+vi.mock("@/runtime/host-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/runtime/host-runtime")>()),
   useHostRuntimeIsConnected: () => state.connected,
 }));
 

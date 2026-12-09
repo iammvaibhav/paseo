@@ -562,15 +562,17 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
     });
   }
 
-  lastAssistantMessage(scope: TimelineScope): string | null {
+  lastAssistantMessage(scope: TimelineScope, turnId?: string): string | null {
     return this.database.read((sql) => {
       const { id } = requireScope(sql, scope);
       // Live voice replies are not the agent's words; the newest other assistant row anchors it.
       let last: number | undefined;
       for (const record of sql.iterate<RowRecord>(
         `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
-          "AND item_type = 'assistant_message' ORDER BY seq_start DESC",
-        id,
+          "AND item_type = 'assistant_message' " +
+          (turnId === undefined ? "" : "AND turn_id = ? ") +
+          "ORDER BY seq_start DESC",
+        ...(turnId === undefined ? [id] : [id, turnId]),
       )) {
         if (!isVoiceMirrorItem(parseRow(record).item)) {
           last = record.seq_start;

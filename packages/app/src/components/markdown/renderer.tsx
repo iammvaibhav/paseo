@@ -1,6 +1,8 @@
-import { memo, useCallback, useId, useMemo, useRef, useState, type ComponentProps } from "react";
+import { memo, useId, useMemo, useRef, useState, type ComponentProps, useCallback } from "react";
+import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
-import { ChevronDown, ChevronRight } from "lucide-react-native";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { EnrichedMarkdownText, type LinkPressEvent } from "react-native-enriched-markdown";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
@@ -11,9 +13,10 @@ import {
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { matchCommandLink, useAgentCommandHints, type CommandHints } from "@/agent-commands";
 import { useForgeShorthand } from "@/git/forge-shorthand";
+import { classifyLink } from "@getpaseo/protocol/link-classification";
 import { pluginOverviewUrl } from "@getpaseo/protocol/plugin-overview";
-import { isHttpUrl } from "@/utils/http-url";
 import { openExternalUrl } from "@/utils/open-external-url";
+import { useOptionalToast } from "@/contexts/toast-context";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import type { Theme } from "@/styles/theme";
@@ -21,7 +24,6 @@ import { isWeb } from "@/constants/platform";
 import { density, resolveDensity } from "@/styles/density";
 import { MarkdownBlockStack } from "./block-stack";
 import { splitDetailsBlocks, type MarkdownDetailsSegment } from "./details";
-import { normalizeMathDelimiters } from "./math";
 import { LinkMenu, useLinkMenuLongPress, type LinkMenuSubject } from "./link-menu";
 import { WEB_RENDERERS } from "./renderers";
 import { createMarkdownStyles } from "./styles";
@@ -33,6 +35,7 @@ import {
 } from "./streaming";
 import { MarkdownStreamingContext } from "./streaming-context";
 import { useMarkdownSource, type MarkdownImageContext } from "./images";
+import { useMarkdownOccurrenceContext } from "./occurrence-context";
 
 import { MermaidFence, splitMermaidFences } from "./fence/mermaid";
 
@@ -42,7 +45,7 @@ export type MarkdownSoftBreaks = "break" | "join";
 const ThemedMarkdown = withUnistyles(EnrichedMarkdownText);
 const ThemedChevronDown = withUnistyles(ChevronDown);
 const ThemedChevronRight = withUnistyles(ChevronRight);
-const MD4C_FLAGS = { latexMath: false, hardSoftBreaks: true, admonitions: true };
+const MD4C_FLAGS = { latexMath: true, hardSoftBreaks: true, admonitions: true };
 const JOINED_SOFT_BREAKS_MD4C_FLAGS = { ...MD4C_FLAGS, hardSoftBreaks: false };
 
 const foregroundMutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -72,8 +75,6 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
   muted?: boolean;
   selectable?: boolean;
   streaming?: boolean;
-  /** Render TeX between `$…$`, `$$…$$`, `\(…\)` and `\[…\]`. Web only; native shows the source. */
-  math?: boolean;
   agentCommands?: boolean;
   /**
    * Which link and image destinations are allowed.
@@ -85,6 +86,8 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
   forgeShorthand?: boolean;
   /** Whether single newlines inside a paragraph break the line (`"break"`, default) or join into one line (`"join"`). */
   softBreaks?: MarkdownSoftBreaks;
+  /** Stable occurrence identity for workspace image acquisitions across virtualization remounts. */
+  occurrenceKey?: string;
 }
 
 /** All Markdown surfaces share the same engine and source adaptation. */
@@ -153,7 +156,9 @@ const MarkdownBody = memo(function MarkdownBody(props: MarkdownRendererProps) {
   const [split] = useState(createStreamingMarkdownSplitter);
   const [stabilizeTail] = useState(() => createStreamingMarkdownStabilizer().stabilize);
   // Head and tail are one message: an image keeps its acquisition when its block moves into the head.
-  const imageOccurrence = useId();
+  const ownOccurrence = useId();
+  const occurrenceContext = useMarkdownOccurrenceContext();
+  const imageOccurrence = props.occurrenceKey ?? occurrenceContext.occurrenceKey ?? ownOccurrence;
   const Part = props.agentCommands ? CommandMarkdownPart : MarkdownPart;
   const { head, tail } = props.streaming ? split(props.text) : { head: [], tail: "" };
   // Without a head, the whole message is the first part.
@@ -247,13 +252,13 @@ const MarkdownPart = memo(function MarkdownPart({
   muted = false,
   selectable = true,
   streaming = false,
-  math = false,
   preStabilized = false,
   agentCommands: _agentCommands,
   destinations = "host",
   forgeShorthand = true,
   softBreaks = "break",
   commandHints = null,
+  occurrenceKey: _occurrenceKey,
   imageOccurrence,
   ...imageContext
 }: MarkdownPartProps & { commandHints?: CommandHints | null }) {
@@ -267,19 +272,8 @@ const MarkdownPart = memo(function MarkdownPart({
     if (!streaming || preStabilized) return text;
     return (stabilizerRef.current ??= createStreamingMarkdownStabilizer()).stabilize(text);
   }, [streaming, preStabilized, text]);
-  const md4cFlags = useMemo(
-    () => ({
-      ...(softBreaks === "join" ? JOINED_SOFT_BREAKS_MD4C_FLAGS : MD4C_FLAGS),
-      latexMath: math,
-    }),
-    [softBreaks, math],
-  );
-  const mathSource = useMemo(
-    () => (math ? normalizeMathDelimiters(stabilizedText) : stabilizedText),
-    [math, stabilizedText],
-  );
   const { markdown, imageSources, linkRecognition, linkSource } = useMarkdownSource(
-    mathSource,
+    stabilizedText,
     resolveHostImageContext(destinations, imageContext, environment),
     {
       commandNames: commandHints?.names,
@@ -288,6 +282,8 @@ const MarkdownPart = memo(function MarkdownPart({
     },
     imageOccurrence,
   );
+  const { t } = useTranslation();
+  const toast = useOptionalToast();
   const [image, setImage] = useState<ImageLightboxSource | null>(null);
   // What a link is, for pressing it and for its menu alike.
   const readLink = useStableEvent(({ url, sourceType }: LinkPressEvent): ReadMarkdownLink => {
@@ -306,7 +302,10 @@ const MarkdownPart = memo(function MarkdownPart({
   const pressLink = useStableEvent((event: LinkPressEvent) => {
     const link = readLink(event);
     if (link.kind === "web") {
-      void openExternalUrl(link.url);
+      void openExternalUrl(link.url).catch((error) => {
+        console.warn("[MarkdownRenderer] Failed to open external URL", error);
+        toast?.error(t("workspace.linkActions.openFailed"));
+      });
     } else if (link.kind === "command") {
       commandHints?.insert(link.command);
     } else if (link.kind === "source") {
@@ -318,12 +317,15 @@ const MarkdownPart = memo(function MarkdownPart({
     const { serverId, workspaceId, workspaceRoot } = environment;
     const workspace =
       !httpsOnly && serverId && workspaceRoot ? { serverId, workspaceId, workspaceRoot } : null;
-    const web = (url: string) =>
-      isHttpUrl(url) ? ({ kind: "web", url, workspace } as const) : null;
-    if (link.kind === "web") return web(link.url);
+    const describeUrl = (url: string): LinkMenuSubject | null => {
+      const classified = classifyLink(url);
+      if (classified.kind === "block") return null;
+      return { kind: "link", linkKind: classified.kind, url: classified.url, workspace };
+    };
+    if (link.kind === "web") return describeUrl(link.url);
     if (link.kind !== "source") return null;
     const inspection = actions.inspect(link.source);
-    if (inspection?.kind === "url") return web(inspection.url);
+    if (inspection?.kind === "url") return describeUrl(inspection.url);
     if (!inspection || !workspace) return null;
     return { kind: "path", source: link.source, inspection, workspace };
   });
@@ -350,7 +352,7 @@ const MarkdownPart = memo(function MarkdownPart({
                 uniProps={pickMarkdownStyle(compact, muted)}
                 flavor="github"
                 selectable={selectable}
-                md4cFlags={md4cFlags}
+                md4cFlags={softBreaks === "join" ? JOINED_SOFT_BREAKS_MD4C_FLAGS : MD4C_FLAGS}
                 linkRecognition={linkRecognition}
                 enableTaskListItemToggle={false}
                 enableLinkPreview={false}

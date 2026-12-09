@@ -231,7 +231,9 @@ export const steps = [
       const page = ctx.page;
 
       // Click the workspace row in the sidebar
-      const row = page.locator(`[data-testid$=":${ctx.uiWorkspaceId}"]`);
+      const row = page.locator(
+        `[data-testid^="sidebar-workspace-row-"][data-testid$=":${ctx.uiWorkspaceId}"]`,
+      );
       await row.waitFor({ state: "visible", timeout: 15_000 });
       await row.click();
 
@@ -342,7 +344,9 @@ export const steps = [
       const page = ctx.page;
 
       // Click the second workspace row
-      const row = page.locator(`[data-testid$=":${ctx.basePickerWorkspaceId}"]`);
+      const row = page.locator(
+        `[data-testid^="sidebar-workspace-row-"][data-testid$=":${ctx.basePickerWorkspaceId}"]`,
+      );
       await row.waitFor({ state: "visible", timeout: 15_000 });
       await row.click();
 

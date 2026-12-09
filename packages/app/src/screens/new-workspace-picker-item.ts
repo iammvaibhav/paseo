@@ -139,7 +139,11 @@ export interface BaseRefCheckoutStatus {
   baseRef?: string | null;
   upstreamRef?: string | null;
   hasRemote?: boolean;
+  defaultBaseRef?: string | null;
 }
+
+/** A fresh workspace starts from the repository default; a fork continues the source agent's branch. */
+export type WorkspaceStart = "fresh" | "fork";
 
 // Display only. The exact ref is what every request carries; this is just how a ref reads in
 // a row label, so "refs/remotes/origin/other-name" shows as "other-name".
@@ -217,53 +221,67 @@ function resolveBareBranchRef(
   };
 }
 
+// A fresh workspace starts from the branch the user prefers for new workspaces when one is set,
+// else from the base the daemon creates worktrees from when none is named, whatever branch the
+// checkout happens to be on, so the app and MCP and CLI agree. A fork starts from the source
+// agent's local branch, so it keeps the agent's unpushed commits.
 export function defaultBasePickerItem(
   status: BaseRefCheckoutStatus,
+  start: WorkspaceStart,
   options?: {
     preferredBaseBranch?: string | null;
     branchDetails?: readonly BranchPickerDetail[];
   },
 ): PickerItem | null {
-  const preferred = options?.preferredBaseBranch?.trim();
-  const baseBranchName = preferred || status.baseRef || status.currentBranch;
-  if (!baseBranchName) return null;
-
-  if (
-    baseBranchName === status.currentBranch &&
-    status.upstreamRef &&
-    (!preferred || preferred === status.currentBranch)
-  ) {
-    const refName = status.upstreamRef;
-    const name = branchNameFromRef(refName);
-    return {
-      kind: "branch",
-      name,
-      refName,
-      accessibilityLabel: `${name}, upstream branch`,
-    };
+  if (start === "fork") {
+    if (!status.currentBranch) return null;
+    return branchPickerItem(`refs/heads/${status.currentBranch}`, "local branch");
   }
+  const preferred = options?.preferredBaseBranch?.trim();
+  if (preferred) return namedBasePickerItem(preferred, status, options?.branchDetails);
+  if (status.defaultBaseRef) {
+    return branchPickerItem(status.defaultBaseRef, "default branch");
+  }
+  return legacyDefaultBasePickerItem(status, options?.branchDetails);
+}
 
+function branchPickerItem(refName: string, description: string): PickerItem {
+  // The row reads the ref, which can name a different branch than the one checked out.
+  const name = branchNameFromRef(refName);
+  return { kind: "branch", name, refName, accessibilityLabel: `${name}, ${description}` };
+}
+
+// COMPAT(checkoutDefaultBaseRef): added in v0.19.2, remove after 2027-06-05 once the daemon floor
+// sends defaultBaseRef. Older daemons report no default, so the base follows the checkout's base
+// branch, else the current branch.
+function legacyDefaultBasePickerItem(
+  status: BaseRefCheckoutStatus,
+  branchDetails?: readonly BranchPickerDetail[],
+): PickerItem | null {
+  const baseBranchName = status.baseRef || status.currentBranch;
+  if (!baseBranchName) return null;
+  return namedBasePickerItem(baseBranchName, status, branchDetails);
+}
+
+/** A branch named by the user or the checkout, resolved to the ref the new workspace starts from. */
+function namedBasePickerItem(
+  baseBranchName: string,
+  status: BaseRefCheckoutStatus,
+  branchDetails?: readonly BranchPickerDetail[],
+): PickerItem {
+  if (baseBranchName === status.currentBranch && status.upstreamRef) {
+    return branchPickerItem(status.upstreamRef, "upstream branch");
+  }
   if (baseBranchName.startsWith("refs/") || baseBranchName.startsWith("origin/")) {
-    const name = branchNameFromRef(baseBranchName);
     const refName = baseBranchName.startsWith("origin/")
       ? `refs/remotes/${baseBranchName}`
       : baseBranchName;
-    const isRemote = refName.startsWith(REMOTE_TRACKING_PREFIX);
-    return {
-      kind: "branch",
-      name,
+    return branchPickerItem(
       refName,
-      accessibilityLabel: isRemote ? `${name}, origin branch` : `${name}, branch`,
-    };
+      refName.startsWith(REMOTE_TRACKING_PREFIX) ? "origin branch" : "branch",
+    );
   }
-
-  const resolved = resolveBareBranchRef(baseBranchName, status, options?.branchDetails);
-  return {
-    kind: "branch",
-    name: resolved.name,
-    refName: resolved.refName,
-    accessibilityLabel: resolved.accessibilityLabel,
-  };
+  return { kind: "branch", ...resolveBareBranchRef(baseBranchName, status, branchDetails) };
 }
 
 export function pickerItemToCheckoutRequest(

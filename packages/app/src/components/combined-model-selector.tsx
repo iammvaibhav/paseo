@@ -29,7 +29,11 @@ import {
   type ToolbarGlyph,
 } from "@/components/ui/control-geometry";
 
-import { useKeyboardToggle, type KeyboardToggleAction } from "@/hooks/use-keyboard-toggle";
+import {
+  KeyboardToggleClose,
+  useKeyboardToggle,
+  type KeyboardToggleAction,
+} from "@/hooks/use-keyboard-toggle";
 
 const DEFAULT_TRIGGER_DECORATION = { showCaret: true, tooltip: undefined };
 const SHEET_SNAP_POINTS = ["80%", "90%"];
@@ -188,6 +192,7 @@ function DesktopCombinedModelSelector({
         onEditProfile={onEditProfile ? actions.handleEditProfile : undefined}
         onRetryProvider={onRetryProvider}
         isRetryingProvider={isRetryingProvider}
+        toggleActionId={toggleAction?.id}
       />
     </>
   );
@@ -334,6 +339,7 @@ function CompactCombinedModelSelector({
         contentStyle={styles.sheetBody}
         testID="model-selector-sheet"
       >
+        <KeyboardToggleClose actionId={toggleAction?.id} onClose={handleClose} />
         <MobileModelPageView
           page={page}
           selectedProvider={selectedProvider}

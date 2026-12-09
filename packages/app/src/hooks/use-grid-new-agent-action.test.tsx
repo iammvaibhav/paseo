@@ -4,26 +4,16 @@
 import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type {
-  KeyboardActionDefinition,
-  KeyboardActionHandler,
-} from "@/keyboard/keyboard-action-dispatcher";
 import {
-  KeyboardActionDispatcherProvider,
-  useKeyboardActionDispatcher,
-} from "@/keyboard/keyboard-action-dispatcher-context";
+  ActionRegistryProvider,
+  createActionRegistry,
+  createActionScopeStore,
+  type ActionRegistry,
+  type ActionScopeStore,
+} from "@/actions";
 import { useAgentGridStore } from "@/screens/mission-control/agent-grid/store";
 import { MissionControlActiveContext } from "@/screens/mission-control/focus-context";
-import {
-  GRID_NEW_AGENT_HANDLER_ID,
-  GRID_NEW_AGENT_KEYBOARD_PRIORITY,
-  useGridNewAgentAction,
-} from "./use-grid-new-agent-action";
-
-interface Dispatcher {
-  dispatch: (action: KeyboardActionDefinition) => boolean;
-  registerHandler: (handler: KeyboardActionHandler) => () => void;
-}
+import { GRID_NEW_AGENT_ACTION_ID, useGridNewAgentAction } from "./use-grid-new-agent-action";
 
 let mockPathname = "/mission-control";
 
@@ -34,16 +24,36 @@ vi.mock("expo-router", () => ({
   },
 }));
 
-function createWrapper(isFocused = true) {
+interface Registries {
+  scopes: ActionScopeStore;
+  actions: ActionRegistry;
+}
+
+function createRegistries(): Registries {
+  const scopes = createActionScopeStore();
+  const actions = createActionRegistry({ scopes });
+  actions.registerAction({ id: GRID_NEW_AGENT_ACTION_ID, title: "New workspace" });
+  return { scopes, actions };
+}
+
+function createWrapper(registries: Registries, isFocused = true) {
   return function TestWrapper({ children }: { children: ReactNode }) {
     return (
-      <KeyboardActionDispatcherProvider>
+      <ActionRegistryProvider {...registries}>
         <MissionControlActiveContext.Provider value={isFocused}>
           {children}
         </MissionControlActiveContext.Provider>
-      </KeyboardActionDispatcherProvider>
+      </ActionRegistryProvider>
     );
   };
+}
+
+function dispatchNewWorkspace(registries: Registries): boolean {
+  let handled = false;
+  act(() => {
+    handled = registries.actions.dispatch(GRID_NEW_AGENT_ACTION_ID);
+  });
+  return handled;
 }
 
 describe("useGridNewAgentAction", () => {
@@ -54,25 +64,13 @@ describe("useGridNewAgentAction", () => {
     store.setView("grid");
   });
 
-  it("opens draft tile on workspace.new when MC is active and grid view is open", () => {
-    let dispatcher: Dispatcher | null = null;
-
-    renderHook(
-      () => {
-        dispatcher = useKeyboardActionDispatcher();
-        useGridNewAgentAction();
-      },
-      { wrapper: createWrapper(true) },
-    );
+  it("opens a draft tile on New workspace when MC is active and grid view is open", () => {
+    const registries = createRegistries();
+    renderHook(() => useGridNewAgentAction(), { wrapper: createWrapper(registries) });
 
     expect(useAgentGridStore.getState().draft).toBeNull();
+    expect(dispatchNewWorkspace(registries)).toBe(true);
 
-    let handled = false;
-    act(() => {
-      handled = dispatcher!.dispatch({ id: "workspace.new", scope: "sidebar" });
-    });
-
-    expect(handled).toBe(true);
     const draft = useAgentGridStore.getState().draft;
     expect(draft).not.toBeNull();
     expect(draft?.id).toBeTruthy();
@@ -81,163 +79,75 @@ describe("useGridNewAgentAction", () => {
     expect(draft?.projectKey).toBeNull();
   });
 
-  it("does not create duplicate draft if one is already open", () => {
-    let dispatcher: Dispatcher | null = null;
-
+  it("does not create a duplicate draft if one is already open", () => {
+    const registries = createRegistries();
     useAgentGridStore.getState().setDraft({
       id: "initial-draft-id",
       serverId: "srv-1",
       workspaceId: "ws-1",
       projectKey: "proj-1",
     });
+    renderHook(() => useGridNewAgentAction(), { wrapper: createWrapper(registries) });
 
-    renderHook(
-      () => {
-        dispatcher = useKeyboardActionDispatcher();
-        useGridNewAgentAction();
-      },
-      { wrapper: createWrapper(true) },
-    );
-
-    let handled = false;
-    act(() => {
-      handled = dispatcher!.dispatch({ id: "workspace.new", scope: "sidebar" });
-    });
-
-    // Consumed the event to prevent workspace navigation
-    expect(handled).toBe(true);
+    // Consumed the action to prevent workspace navigation
+    expect(dispatchNewWorkspace(registries)).toBe(true);
     // Draft was NOT overwritten
     const draft = useAgentGridStore.getState().draft;
     expect(draft?.id).toBe("initial-draft-id");
     expect(draft?.serverId).toBe("srv-1");
   });
 
-  it("does not intercept workspace.new when grid view is not open (commander view)", () => {
-    let dispatcher: Dispatcher | null = null;
+  it("does not intercept New workspace when grid view is not open (commander view)", () => {
+    const registries = createRegistries();
     useAgentGridStore.getState().setView("board");
+    renderHook(() => useGridNewAgentAction(), { wrapper: createWrapper(registries) });
 
-    renderHook(
-      () => {
-        dispatcher = useKeyboardActionDispatcher();
-        useGridNewAgentAction();
-      },
-      { wrapper: createWrapper(true) },
-    );
-
-    let handled = false;
-    act(() => {
-      handled = dispatcher!.dispatch({ id: "workspace.new", scope: "sidebar" });
-    });
-
-    expect(handled).toBe(false);
+    expect(dispatchNewWorkspace(registries)).toBe(false);
     expect(useAgentGridStore.getState().draft).toBeNull();
   });
 
-  it("does not intercept workspace.new when Mission Control is not active", () => {
-    let dispatcher: Dispatcher | null = null;
+  it("does not intercept New workspace when Mission Control is not active", () => {
+    const registries = createRegistries();
+    renderHook(() => useGridNewAgentAction(), { wrapper: createWrapper(registries, false) });
 
-    renderHook(
-      () => {
-        dispatcher = useKeyboardActionDispatcher();
-        useGridNewAgentAction();
-      },
-      { wrapper: createWrapper(false) },
-    );
-
-    let handled = false;
-    act(() => {
-      handled = dispatcher!.dispatch({ id: "workspace.new", scope: "sidebar" });
-    });
-
-    expect(handled).toBe(false);
+    expect(dispatchNewWorkspace(registries)).toBe(false);
     expect(useAgentGridStore.getState().draft).toBeNull();
   });
 
-  it("falls through to lower-priority global handler when grid is not active", () => {
-    let dispatcher: Dispatcher | null = null;
+  it("leaves New workspace to the global handler when grid view is not open", () => {
+    const registries = createRegistries();
     useAgentGridStore.getState().setView("board");
-    const globalHandler = vi.fn(() => true);
+    const globalHandler = vi.fn();
+    registries.actions.registerHandler(GRID_NEW_AGENT_ACTION_ID, globalHandler);
+    renderHook(() => useGridNewAgentAction(), { wrapper: createWrapper(registries) });
 
-    renderHook(
-      () => {
-        dispatcher = useKeyboardActionDispatcher();
-        useGridNewAgentAction();
-        // Register mock global workspace-new handler with priority 0
-        dispatcher.registerHandler({
-          handlerId: "workspace-new-global",
-          actions: ["workspace.new"],
-          enabled: true,
-          priority: 0,
-          handle: globalHandler,
-        });
-      },
-      { wrapper: createWrapper(true) },
-    );
+    dispatchNewWorkspace(registries);
 
-    act(() => {
-      dispatcher!.dispatch({ id: "workspace.new", scope: "sidebar" });
-    });
-
-    // Global handler was called because grid view is not open
     expect(globalHandler).toHaveBeenCalledTimes(1);
     expect(useAgentGridStore.getState().draft).toBeNull();
   });
 
-  it("supersedes lower-priority global handler when grid view is active", () => {
-    let dispatcher: Dispatcher | null = null;
-    useAgentGridStore.getState().setView("grid");
-    const globalHandler = vi.fn(() => true);
+  it("takes New workspace before the global handler while grid view is open", () => {
+    const registries = createRegistries();
+    const globalHandler = vi.fn();
+    registries.actions.registerHandler(GRID_NEW_AGENT_ACTION_ID, globalHandler);
+    renderHook(() => useGridNewAgentAction(), { wrapper: createWrapper(registries) });
 
-    renderHook(
-      () => {
-        dispatcher = useKeyboardActionDispatcher();
-        useGridNewAgentAction();
-        // Register mock global workspace-new handler with priority 0
-        dispatcher.registerHandler({
-          handlerId: "workspace-new-global",
-          actions: ["workspace.new"],
-          enabled: true,
-          priority: 0,
-          handle: globalHandler,
-        });
-      },
-      { wrapper: createWrapper(true) },
-    );
+    dispatchNewWorkspace(registries);
 
-    act(() => {
-      dispatcher!.dispatch({ id: "workspace.new", scope: "sidebar" });
-    });
-
-    // Global handler was NOT called because grid handler intercepted at priority 100
     expect(globalHandler).not.toHaveBeenCalled();
     expect(useAgentGridStore.getState().draft).not.toBeNull();
   });
 
   it("respects explicit isGridView and isFocused options", () => {
-    let dispatcher: Dispatcher | null = null;
-
-    renderHook(
-      () => {
-        dispatcher = useKeyboardActionDispatcher();
-        useGridNewAgentAction({
-          isGridView: true,
-          isFocused: true,
-        });
-      },
-      { wrapper: createWrapper(false) }, // Wrapper says false, but options say true
-    );
-
-    let handled = false;
-    act(() => {
-      handled = dispatcher!.dispatch({ id: "workspace.new", scope: "sidebar" });
+    const registries = createRegistries();
+    useAgentGridStore.getState().setView("board");
+    renderHook(() => useGridNewAgentAction({ isGridView: true, isFocused: true }), {
+      // The wrapper says Mission Control is inactive; the options say it is focused.
+      wrapper: createWrapper(registries, false),
     });
 
-    expect(handled).toBe(true);
+    expect(dispatchNewWorkspace(registries)).toBe(true);
     expect(useAgentGridStore.getState().draft).not.toBeNull();
-  });
-
-  it("uses expected handler ID and priority constants", () => {
-    expect(GRID_NEW_AGENT_HANDLER_ID).toBe("grid-new-agent");
-    expect(GRID_NEW_AGENT_KEYBOARD_PRIORITY).toBe(100);
   });
 });

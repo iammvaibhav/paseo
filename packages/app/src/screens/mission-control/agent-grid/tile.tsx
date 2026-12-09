@@ -1,15 +1,13 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { Pressable, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import {
-  Archive,
-  CircleCheck,
-  Copy,
-  ExternalLink,
-  Maximize2,
-  Plus,
-  Square,
-} from "lucide-react-native";
+import Archive from "lucide-react-native/icons/archive";
+import CircleCheck from "lucide-react-native/icons/circle-check";
+import Copy from "lucide-react-native/icons/copy";
+import ExternalLink from "lucide-react-native/icons/external-link";
+import Maximize2 from "lucide-react-native/icons/maximize-2";
+import Plus from "lucide-react-native/icons/plus";
+import Square from "lucide-react-native/icons/square";
 import { useTranslation } from "react-i18next";
 import type { Theme } from "@/styles/theme";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";

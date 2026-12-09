@@ -8,10 +8,17 @@ import type { Page } from "@playwright/test";
 export async function installLocalDesktopHost(
   page: Page,
   directory: string,
+  // `fileManager` adds the editor bridge: a file manager of that name, and the default-app opener.
+  // `launchFolder` is the folder the desktop app was launched with.
   {
     platform = "linux",
     fileManager = null,
-  }: { platform?: "linux" | "darwin"; fileManager?: string | null } = {},
+    launchFolder = null,
+  }: {
+    platform?: "linux" | "darwin";
+    fileManager?: string | null;
+    launchFolder?: string | null;
+  } = {},
 ): Promise<void> {
   const serverId = process.env.E2E_SERVER_ID;
   if (!serverId) {
@@ -23,6 +30,7 @@ export async function installLocalDesktopHost(
       directory: string;
       platform: string;
       fileManager: string | null;
+      launchFolder: string | null;
     }) => {
       const editor = localHost.fileManager
         ? {
@@ -42,7 +50,7 @@ export async function installLocalDesktopHost(
         platform: localHost.platform,
         editor,
         invoke: async (command: string) => {
-          if (command === "desktop_daemon_status") {
+          if (command === "desktop_daemon_status" || command === "start_desktop_daemon") {
             return {
               serverId: localHost.serverId,
               status: "running",
@@ -57,11 +65,11 @@ export async function installLocalDesktopHost(
           }
           return null;
         },
-        getPendingOpenProject: async () => null,
+        getPendingOpenProject: async () => localHost.launchFolder,
         events: { on: async () => () => undefined },
         webUtils: { getPathForFile: (file: File) => `${localHost.directory}/${file.name}` },
       };
     },
-    { serverId, directory, platform, fileManager },
+    { serverId, directory, platform, fileManager, launchFolder },
   );
 }

@@ -5,6 +5,7 @@ import { useProviderIcon } from "@/components/provider-icons";
 import { useMissionControlCentralConfig } from "@/mission-control/central-config";
 import type { PanelDescriptor } from "@/panels/panel-registry";
 import { useSessionStore, selectAgentTurnPresentation, type Agent } from "@/stores/session-store";
+import { countedBackgroundWork } from "@getpaseo/protocol/agent-state-bucket";
 import { resolveSessionAgent } from "@/utils/agent-snapshots";
 import { formatProviderLabel } from "@/utils/provider-label";
 import { deriveSidebarStateBucket } from "@/utils/sidebar-agent-state";
@@ -25,6 +26,7 @@ export function useAgentDescriptor(
         name: agent?.name ?? null,
         status: agent?.status ?? null,
         backgroundWork: agent?.backgroundWork,
+        waitingOn: agent?.waitingOn,
         pendingPermissionCount: agent?.pendingPermissions.length ?? 0,
         attentionReason: agent?.attentionReason ?? null,
         stoppedBy: agent?.stoppedBy ?? null,
@@ -38,12 +40,23 @@ export function useAgentDescriptor(
   return buildAgentDescriptor({ ...descriptorState, icon, hideAgentNames });
 }
 
+/**
+ * What a waiting agent waits on. It counts its own running background work plus the agents it
+ * awaits, so with none of the first running, it is waiting on agents.
+ */
+function describeWaiting(backgroundWork: Agent["backgroundWork"]): string {
+  return countedBackgroundWork(backgroundWork) > 0
+    ? i18n.t("message.backgroundWork.running")
+    : i18n.t("message.waitingOnAgents");
+}
+
 export function buildAgentDescriptor(input: {
   provider: Agent["provider"];
   title: string | null;
   name: string | null;
   status: Agent["status"] | null;
   backgroundWork?: Agent["backgroundWork"];
+  waitingOn?: Agent["waitingOn"];
   pendingPermissionCount: number;
   attentionReason: Agent["attentionReason"];
   stoppedBy: Agent["stoppedBy"];
@@ -59,6 +72,7 @@ export function buildAgentDescriptor(input: {
         bucket: input.bucket,
         status: input.isTurnActive ? "running" : input.status,
         backgroundWork: input.backgroundWork,
+        waitingOn: input.waitingOn,
         pendingPermissionCount: input.pendingPermissionCount,
         attentionReason: input.attentionReason,
         stoppedBy: input.stoppedBy,
@@ -67,10 +81,7 @@ export function buildAgentDescriptor(input: {
 
   return {
     label: label ?? "",
-    subtitle:
-      statusBucket === "running" && !input.isTurnActive && input.status !== "running"
-        ? i18n.t("message.backgroundWork.running")
-        : providerTooltip,
+    subtitle: statusBucket === "waiting" ? describeWaiting(input.backgroundWork) : providerTooltip,
     tooltip: resolveAgentTabTooltip({
       label,
       name: input.name,

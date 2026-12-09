@@ -1,6 +1,6 @@
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { density } from "@/styles/density";
+import { sidebarGroupStyles } from "@/components/sidebar/sidebar-group-header";
 
 /** A bucket heading of the agent view, also used for the search bar's Archived section. */
 export function SidebarAgentViewSectionHeader({
@@ -13,8 +13,8 @@ export function SidebarAgentViewSectionHeader({
   testID: string;
 }) {
   return (
-    <View style={styles.sectionHeader} testID={testID}>
-      <Text style={styles.sectionTitle} numberOfLines={1}>
+    <View style={[sidebarGroupStyles.header, styles.sectionHeader]} testID={testID}>
+      <Text style={sidebarGroupStyles.name} numberOfLines={1}>
         {title}
       </Text>
       <Text style={styles.sectionCount} numberOfLines={1}>
@@ -24,28 +24,11 @@ export function SidebarAgentViewSectionHeader({
   );
 }
 
-// Mirrors the project rows of the workspace view (`projectRow`, `projectTitle` in
-// sidebar-workspace-list.tsx), including their height: a project row's trailing action buttons
-// make it a full density row, so a bucket heading takes `density.rowHeight` too and the rows
-// under it start where a project's rows start.
+// A bucket heading is the agent view's group header: it takes the workspaces view's group header
+// shape (sidebarGroupStyles), so a bucket starts and ends where a project does.
 const styles = StyleSheet.create((theme) => ({
   sectionHeader: {
-    minHeight: density.rowHeight,
-    flexDirection: "row",
-    alignItems: "center",
     justifyContent: "space-between",
-    gap: theme.spacing[2],
-    paddingVertical: theme.spacing[1.5],
-    paddingHorizontal: theme.spacing[2],
-    marginBottom: theme.spacing[1],
-    userSelect: "none",
-  },
-  sectionTitle: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
-    fontWeight: "400",
-    flex: 1,
-    minWidth: 0,
   },
   sectionCount: {
     color: theme.colors.foregroundExtraMuted,

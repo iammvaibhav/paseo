@@ -1,4 +1,5 @@
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { View, Text } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
@@ -47,6 +48,8 @@ import {
 import { panelTargetSupportsHost } from "@/plugins/workspace-panels/locations";
 import { acceptsWorkspaceTabDrop } from "./workspace-tab-drag-policy";
 import { WorkspaceTabDragContext } from "./workspace-tab-drag-context";
+import { suspendBrowserSurfacePointerEvents } from "@/desktop/browser/resident-webviews";
+import { getOverlayRoot } from "@/lib/overlay-root";
 interface WorkspaceTabDragData {
   kind: "workspace-tab";
   paneId: string;
@@ -174,6 +177,8 @@ const dropCollisionDetection: CollisionDetection = (args) => {
 };
 
 const EMPTY_LAYOUT = createWorkspaceLayoutWithExplorerSidebar();
+// The overlay root ignores the pointer; the dragged tab keeps it so nothing under it hovers.
+const DRAG_OVERLAY_STYLE = { pointerEvents: "auto" } as const;
 
 interface WorkspaceTabDragScopeProps {
   children: ReactNode;
@@ -216,6 +221,12 @@ export function WorkspaceTabDragScope({
       coordinateGetter: sortableKeyboardCoordinates,
     }),
   );
+
+  const isDraggingTab = activeDragTabId !== null;
+  useEffect(() => {
+    if (!isDraggingTab) return undefined;
+    return suspendBrowserSurfacePointerEvents();
+  }, [isDraggingTab]);
 
   const panesById = useMemo(
     () => new Map(collectAllPanes((layout ?? EMPTY_LAYOUT).root).map((pane) => [pane.id, pane])),
@@ -481,16 +492,19 @@ export function WorkspaceTabDragScope({
       onDragEnd={handleDragEnd}
     >
       <WorkspaceTabDragContext value={context}>{children}</WorkspaceTabDragContext>
-      <DragOverlay dropAnimation={null}>
-        {activeDragTabId ? (
-          <DragOverlayTabChip
-            tabId={activeDragTabId}
-            uiTabs={uiTabs}
-            normalizedServerId={normalizedServerId}
-            normalizedWorkspaceId={normalizedWorkspaceId}
-          />
-        ) : null}
-      </DragOverlay>
+      {createPortal(
+        <DragOverlay dropAnimation={null} style={DRAG_OVERLAY_STYLE}>
+          {activeDragTabId ? (
+            <DragOverlayTabChip
+              tabId={activeDragTabId}
+              uiTabs={uiTabs}
+              normalizedServerId={normalizedServerId}
+              normalizedWorkspaceId={normalizedWorkspaceId}
+            />
+          ) : null}
+        </DragOverlay>,
+        getOverlayRoot(),
+      )}
     </DndContext>
   );
 }
@@ -551,7 +565,7 @@ function DragOverlayTabChipInner({
           presentation.titleState === "loading" ? t("common.states.loading") : presentation.label;
 
         return (
-          <View style={styles.dragOverlayChip}>
+          <View testID="workspace-tab-drag-ghost" style={styles.dragOverlayChip}>
             <WorkspaceTabIcon presentation={presentation} active size={14} backdrop="surface1" />
             <Text numberOfLines={1} style={styles.dragOverlayLabel}>
               {label}

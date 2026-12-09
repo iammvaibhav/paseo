@@ -1,6 +1,6 @@
 import { View } from "react-native";
 import { useTranslation } from "react-i18next";
-import { AlarmClock } from "lucide-react-native";
+import AlarmClock from "lucide-react-native/icons/alarm-clock";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { AgentReminder } from "@getpaseo/protocol/agent-reminders";
 import type { Theme } from "@/styles/theme";

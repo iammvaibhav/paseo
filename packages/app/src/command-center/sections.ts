@@ -1,4 +1,4 @@
-import type { CommandCenterContribution } from "./contributions";
+import type { CommandCenterContribution, CommandCenterSublist } from "./contributions";
 import {
   buildContributionSections,
   compareCommandCenterScores,
@@ -7,6 +7,7 @@ import {
   scoreSearchFields,
   type CommandCenterFileResult,
   type CommandCenterProjectResult,
+  type CommandCenterResult,
   type CommandCenterResultSection,
   type CommandCenterScore,
   type CommandCenterWorkspaceResult,
@@ -29,12 +30,17 @@ export interface CommandCenterSectionTitles {
 
 export interface CommandCenterSectionsInput {
   tab: CommandCenterTab;
+  /** Active drill-down sub-list, or null when viewing the root tabs. */
+  sublist?: CommandCenterSublist | null;
   query: string;
   rankWorkspaces: WorkspaceRanker;
   /** Every project, alphabetical. All finds them once something is typed. */
   projects: readonly CommandCenterProjectResult[];
   workspaces: readonly CommandCenterWorkspaceResult[];
-  /** Archived workspaces the host found for the query. Empty without a query. */
+  /**
+   * Archived workspaces the hosts found: for the query at root, where there are none without
+   * one, and for the archived sub-list, which lists the latest without a query.
+   */
   archivedWorkspaces: readonly CommandCenterWorkspaceResult[];
   /**
    * The host matched the archived workspaces for this exact query. Its search forgives typos,
@@ -42,6 +48,8 @@ export interface CommandCenterSectionsInput {
    * query must match on their own.
    */
   archivedMatchedByHost: boolean;
+  /** Closes the archived sub-list when the hosts hold more than it lists. */
+  archivedFootnote?: string;
   /**
    * The sidebar's Show background preference. Without a query, Workspaces lists background
    * workspaces only when the sidebar does; a query finds them either way.
@@ -51,6 +59,8 @@ export interface CommandCenterSectionsInput {
   currentWorkspaceId: string | null;
   contributions: readonly CommandCenterContribution[];
   files: readonly CommandCenterFileResult[];
+  /** The open workspace's archived agents, as its host matched them for the query. */
+  archivedAgents?: readonly CommandCenterResult[];
   titles: CommandCenterSectionTitles;
 }
 
@@ -112,7 +122,10 @@ function workspacesSection(input: CommandCenterSectionsInput): CommandCenterResu
   };
 }
 
-function filesSection(input: CommandCenterSectionsInput): CommandCenterResultSection {
+function filesSection(
+  input: CommandCenterSectionsInput,
+  options: { hideTitle?: boolean } = {},
+): CommandCenterResultSection {
   // File rows are matched by the daemon, so they carry no client-side score and cannot be
   // relevance-compared against the rows that do. Pinning them keeps the section comparator
   // total: band is decided before any score is read.
@@ -120,29 +133,74 @@ function filesSection(input: CommandCenterSectionsInput): CommandCenterResultSec
     id: "files",
     band: PINNED_SECTION_BAND,
     rank: 4,
-    title: input.titles.files,
+    title: options.hideTitle ? undefined : input.titles.files,
     results: input.files,
   };
 }
 
+function byLatestActivity(
+  left: CommandCenterWorkspaceResult,
+  right: CommandCenterWorkspaceResult,
+): number {
+  return (right.activityAt?.getTime() ?? 0) - (left.activityAt?.getTime() ?? 0);
+}
+
 /**
- * The sections a tab shows. All mixes every kind and leads with recent workspaces until
- * something is typed, then also finds projects; every other tab lists everything of its one
- * kind.
+ * The hosts already matched these. Ranking only names the agent a row matched through; the
+ * order stays latest archived first.
+ */
+function archivedListSection(input: CommandCenterSectionsInput): CommandCenterResultSection {
+  return {
+    id: "archived-workspaces",
+    band: PINNED_SECTION_BAND,
+    rank: 0,
+    // `Array.from` copies before sorting: Hermes has no `toSorted`.
+    results: Array.from(
+      input.rankWorkspaces(input.archivedWorkspaces, input.query, { keepUnmatched: true }),
+    ).sort(byLatestActivity),
+    footnote: input.archivedFootnote,
+  };
+}
+
+/**
+ * The sections the current Command Center view shows. When a sub-list is active it owns the
+ * whole list; otherwise All mixes top-level results and leads with recent workspaces until
+ * something is typed, then also finds projects, while Workspaces and Actions list their own kind.
  */
 export function buildCommandCenterSections(
   input: CommandCenterSectionsInput,
 ): CommandCenterResultSection[] {
+  if (input.sublist) {
+    if (input.sublist.kind === "workspace-files") {
+      return [filesSection(input, { hideTitle: true })];
+    }
+    if (input.sublist.kind === "archived-workspaces") {
+      return [archivedListSection(input)];
+    }
+    if (input.sublist.kind === "archived-agents") {
+      // The host matched these, typos forgiven, and they stay latest archived first.
+      return [
+        {
+          id: "archived-agents",
+          band: PINNED_SECTION_BAND,
+          rank: 0,
+          results: input.archivedAgents ?? [],
+        },
+      ];
+    }
+    return buildContributionSections(input.sublist.items, input.query, {
+      includeQueryOnly: true,
+      hideSectionTitle: true,
+    });
+  }
   switch (input.tab) {
     case "all": {
       const actions = buildContributionSections(input.contributions, input.query);
       if (!input.query.trim()) return [recentWorkspacesSection(input), ...actions];
-      return [...actions, projectsSection(input), workspacesSection(input), filesSection(input)];
+      return [...actions, projectsSection(input), workspacesSection(input)];
     }
     case "workspaces":
       return [workspacesSection(input)];
-    case "files":
-      return [filesSection(input)];
     case "actions":
       return buildContributionSections(input.contributions, input.query, {
         includeQueryOnly: true,

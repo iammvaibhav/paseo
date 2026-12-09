@@ -46,9 +46,14 @@ function summarizeTurn(
   getGroupedCalls: CollapseTurnsInput["getGroupedCalls"],
 ): OverviewSummary {
   const calls: (ToolCallItem | ThoughtItem)[] = [];
+  const countedSources = new Set<string>();
   for (const item of items) {
-    if ((item.kind === "tool_call" || item.kind === "thought") && !staysVisibleWhenCollapsed(item))
-      calls.push(...(getGroupedCalls(item.id) ?? [item]));
+    const source = item.kind === "plugin" ? item.source : item;
+    if (!source || (source.kind !== "tool_call" && source.kind !== "thought")) continue;
+    if (staysVisibleWhenCollapsed(source) || countedSources.has(source.id)) continue;
+    // One source tool call can render as several plugin cards.
+    countedSources.add(source.id);
+    calls.push(...(getGroupedCalls(source.id) ?? [source]));
   }
   return summarizeToolCalls(calls);
 }

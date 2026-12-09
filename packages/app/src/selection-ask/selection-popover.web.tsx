@@ -12,13 +12,11 @@ import { createPortal } from "react-dom";
 // oxlint-disable-next-line eslint(no-restricted-imports)
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import {
-  ChevronDown,
-  CornerDownLeft,
-  ExternalLink,
-  MessageSquareQuote,
-  X,
-} from "lucide-react-native";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import CornerDownLeft from "lucide-react-native/icons/corner-down-left";
+import ExternalLink from "lucide-react-native/icons/external-link";
+import MessageSquareQuote from "lucide-react-native/icons/message-square-quote";
+import X from "lucide-react-native/icons/x";
 import { usePathname } from "expo-router";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
 import { createAssistantSelectionClipboardContent } from "@/assistant-selection-copy/content.web";

@@ -126,8 +126,10 @@ export const steps = [
     async run(ctx) {
       const page = ctx.page;
 
-      // Click the workspace row in the sidebar
-      const row = page.locator(`[data-testid$=":${ctx.uiWorkspaceId}"]`);
+      // Click the workspace row in the sidebar (its title carries the same id suffix).
+      const row = page.locator(
+        `[data-testid^="sidebar-workspace-row-"][data-testid$=":${ctx.uiWorkspaceId}"]`,
+      );
       await row.waitFor({ state: "visible", timeout: 15_000 });
       await row.click();
       await page.waitForTimeout(2000);

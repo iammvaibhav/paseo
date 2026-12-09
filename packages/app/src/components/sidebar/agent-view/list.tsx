@@ -23,6 +23,10 @@ import {
 import { SidebarAgentViewRow } from "./row";
 import { SidebarAgentViewSectionHeader } from "./section-header";
 import { SidebarPinnedSection } from "@/components/sidebar/sidebar-pinned-section";
+import { WorkspacesSectionHeader } from "@/components/sidebar/workspaces-section-header";
+import { SidebarSectionBody } from "@/components/sidebar/sidebar-section-header";
+import { sidebarGroupStyles } from "@/components/sidebar/sidebar-group-header";
+import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import { useSidebarAgentView } from "./use-sidebar-agent-view";
 export const SECTION_LABEL_KEYS: Record<SidebarAgentViewSectionKey, string> = {
   pinned: "sidebar.pinned.title",
@@ -33,14 +37,12 @@ export const SECTION_LABEL_KEYS: Record<SidebarAgentViewSectionKey, string> = {
 
 export interface SidebarAgentViewListProps {
   active: boolean;
-  listHeaderComponent: ReactElement;
   onAgentPress?: () => void;
   parentGestureRef?: MutableRefObject<GestureType | undefined>;
 }
 
 export function SidebarAgentViewList({
   active,
-  listHeaderComponent,
   onAgentPress,
   parentGestureRef,
 }: SidebarAgentViewListProps): ReactElement {
@@ -52,6 +54,8 @@ export function SidebarAgentViewList({
   const searchActive = useSidebarSearchStore((state) => state.query.trim().length > 0);
   const hasArchivedMatches = useSidebarModel().search.archivedMatches.length > 0;
   const resolveProjectViewKey = useResolveAgentProjectViewKey();
+  // The Agents header folds the list like the Workspaces header it stands in for.
+  const listCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedWorkspaces);
 
   const nativeScrollGestureProps = useMemo(
     () =>
@@ -101,7 +105,7 @@ export function SidebarAgentViewList({
   if (isInitialLoad) {
     const skeletonContent = (
       <>
-        {listHeaderComponent}
+        <WorkspacesSectionHeader ruled={false} />
         <SidebarAgentListSkeleton />
       </>
     );
@@ -134,6 +138,7 @@ export function SidebarAgentViewList({
   const pinnedSection = sections.find((section) => section.key === "pinned") ?? null;
   const listSections = sections.filter((section) => section.key !== "pinned");
   const emptyBody = searchActive ? <SidebarSearchEmptyState /> : emptyComponent;
+  const showEmpty = listSections.length === 0 && !pinnedSection && !hasArchivedMatches;
   const content = (
     <>
       {pinnedSection ? (
@@ -149,11 +154,13 @@ export function SidebarAgentViewList({
           />
         </SidebarPinnedSection>
       ) : null}
-      {listHeaderComponent}
-      {listSections.length === 0 && !pinnedSection && !hasArchivedMatches
-        ? emptyBody
-        : listSections.map((section) => (
-            <View key={section.key} style={styles.section}>
+      <WorkspacesSectionHeader ruled={pinnedSection !== null} />
+      {!listCollapsed && showEmpty ? emptyBody : null}
+      {!listCollapsed && !showEmpty ? (
+        // Buckets sit under the header where the workspaces view's project groups do.
+        <SidebarSectionBody first="groupHeader">
+          {listSections.map((section) => (
+            <View key={section.key} style={sidebarGroupStyles.block}>
               <SidebarAgentViewSectionHeader
                 title={t(SECTION_LABEL_KEYS[section.key])}
                 count={section.rows.length}
@@ -162,6 +169,8 @@ export function SidebarAgentViewList({
               {section.rows.map(renderRow)}
             </View>
           ))}
+        </SidebarSectionBody>
+      ) : null}
       <SidebarSearchArchivedSection />
     </>
   );
@@ -198,13 +207,10 @@ const styles = StyleSheet.create((theme) => ({
   list: {
     flex: 1,
   },
+  // Matches the workspaces view's SidebarListScroll, so the Pinned section stays put across views.
   listContent: {
     paddingHorizontal: theme.spacing[2],
-    paddingTop: 2,
     paddingBottom: theme.spacing[4],
-  },
-  section: {
-    paddingBottom: theme.spacing[3],
   },
   emptyContainer: {
     marginHorizontal: theme.spacing[2],

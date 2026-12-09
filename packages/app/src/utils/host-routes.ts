@@ -1,5 +1,9 @@
 import { Buffer } from "buffer";
 import { buildAgentDeepLinkRoute } from "@getpaseo/protocol/agent-deep-link";
+import {
+  INTERNAL_SETTINGS_SECTION_SLUGS,
+  type InternalSettingsSectionSlug,
+} from "@getpaseo/protocol/internal-link";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 
 type NullableString = string | null | undefined;
@@ -611,19 +615,9 @@ export function resolveKnownHostRoute(input: {
   return { kind: "redirect", href: "/welcome" };
 }
 
-export const SETTINGS_SECTION_SLUGS = [
-  "general",
-  "mission-control",
-  "hosts",
-  "appearance",
-  "sidebar",
-  "chat",
-  "shortcuts",
-  "notifications",
-  "about",
-] as const;
+export const SETTINGS_SECTION_SLUGS = INTERNAL_SETTINGS_SECTION_SLUGS;
 
-export type SettingsSectionSlug = (typeof SETTINGS_SECTION_SLUGS)[number];
+export type SettingsSectionSlug = InternalSettingsSectionSlug;
 
 const LEGACY_SETTINGS_SECTION_SLUGS: Record<string, SettingsSectionSlug> = {
   terminal: "chat",

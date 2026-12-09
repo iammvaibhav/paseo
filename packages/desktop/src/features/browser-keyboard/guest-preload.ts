@@ -9,14 +9,18 @@ let browserId: string | null = null;
 let policy: BrowserShortcutPrefix[] = [];
 // Forwarded in the capture phase so a VS Code page never sees them.
 let editorPaseoPolicy: BrowserShortcutPrefix[] = [];
+let awaitingKeyUp = false;
 
 interface BrowserKeyboardPolicyPayload extends BrowserKeyboardPolicy {
   browserId: string;
 }
 
-function matchesPolicy(prefixes: BrowserShortcutPrefix[], event: KeyboardEvent): boolean {
+function matchPolicyPrefix(
+  prefixes: BrowserShortcutPrefix[],
+  event: KeyboardEvent,
+): BrowserShortcutPrefix | undefined {
   const editable = isEditableTarget(event.target);
-  return prefixes.some((prefix) => {
+  return prefixes.find((prefix) => {
     if (
       prefix.alt !== event.altKey ||
       prefix.control !== event.ctrlKey ||
@@ -77,13 +81,37 @@ function stageShortcutForward(event: KeyboardEvent): void {
   if (!event.isTrusted || event.defaultPrevented || !browserId) {
     return;
   }
-  if (matchesPolicy(editorPaseoPolicy, event)) {
+
+  if (awaitingKeyUp && (event.code === "Escape" || event.key === "Escape")) {
+    event.preventDefault();
+    event.stopPropagation();
+    awaitingKeyUp = false;
+    ipcRenderer.send(SHORTCUT_INPUT_CHANNEL, {
+      alt: event.altKey,
+      browserId,
+      code: "Escape",
+      control: event.ctrlKey,
+      key: "Escape",
+      meta: event.metaKey,
+      repeat: event.repeat,
+      shift: event.shiftKey,
+    });
+    return;
+  }
+
+  const editorPrefix = matchPolicyPrefix(editorPaseoPolicy, event);
+  if (editorPrefix) {
     event.preventDefault();
     event.stopImmediatePropagation();
+    if (editorPrefix.holdRelease === true && (event.ctrlKey || event.altKey || event.metaKey)) {
+      awaitingKeyUp = true;
+    }
     sendShortcut(browserId, event);
     return;
   }
-  if (!matchesPolicy(policy, event)) {
+
+  const matchedPrefix = matchPolicyPrefix(policy, event);
+  if (!matchedPrefix) {
     return;
   }
 
@@ -95,13 +123,43 @@ function stageShortcutForward(event: KeyboardEvent): void {
         return;
       }
       completedEvent.preventDefault();
+      if (
+        matchedPrefix.holdRelease === true &&
+        (completedEvent.ctrlKey || completedEvent.altKey || completedEvent.metaKey)
+      ) {
+        awaitingKeyUp = true;
+      }
       sendShortcut(shortcutBrowserId, completedEvent);
     },
     { once: true },
   );
 }
 
+function forwardPendingKeyUp(event: KeyboardEvent): void {
+  if (!event.isTrusted || !browserId || !awaitingKeyUp) {
+    return;
+  }
+  if (!event.ctrlKey && !event.altKey && !event.metaKey) {
+    awaitingKeyUp = false;
+  }
+  ipcRenderer.send(SHORTCUT_INPUT_CHANNEL, {
+    alt: event.altKey,
+    browserId,
+    code: event.code,
+    control: event.ctrlKey,
+    key: event.key,
+    meta: event.metaKey,
+    phase: "up",
+    repeat: event.repeat,
+    shift: event.shiftKey,
+  });
+}
+
 window.addEventListener("keydown", stageShortcutForward, { capture: true });
+window.addEventListener("keyup", forwardPendingKeyUp, { capture: true });
+window.addEventListener("blur", () => {
+  awaitingKeyUp = false;
+});
 
 ipcRenderer.on(POLICY_CHANNEL, (_event, value: BrowserKeyboardPolicyPayload) => {
   if (!value || typeof value.browserId !== "string" || !Array.isArray(value.prefixes)) {

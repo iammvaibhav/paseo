@@ -15,6 +15,7 @@ import {
   getHostRuntimeStore,
   useHostRuntimeClient,
   useHostRuntimeConnectionStatuses,
+  useHostsOnFirstConnection,
   useHostRuntimeIsConnected,
   useHosts,
 } from "@/runtime/host-runtime";
@@ -22,6 +23,7 @@ import { useSessionStore, type SessionState } from "@/stores/session-store";
 import { useUsageSetting } from "./setting";
 import { usageCopy } from "./copy";
 import {
+  acknowledgeDeferredRefresh,
   applyPushedReport,
   markUsageRefreshFailure,
   replaceReport,
@@ -92,12 +94,19 @@ async function streamReports(input: {
     { agentId, forceRefresh },
     (report) => {
       if (signal?.aborted) return;
-      queryClient.setQueryData<UsageReportEntry[]>(queryKey, (current) =>
-        upsertReport(current, report),
+      const entry = forceRefresh ? acknowledgeDeferredRefresh(report) : report;
+      // A streamed report is not a loaded list: `dataUpdatedAt` stays where the last finished list
+      // set it, 0 before the first, so the sidebar knows the first list is still loading.
+      const { dataUpdatedAt = 0 } = queryClient.getQueryState(queryKey) ?? {};
+      queryClient.setQueryData<UsageReportEntry[]>(
+        queryKey,
+        (current) => upsertReport(current, entry),
+        { updatedAt: dataUpdatedAt },
       );
     },
   );
-  return settleReports(queryClient.getQueryData<UsageReportEntry[]>(queryKey), reports);
+  const normalized = forceRefresh ? reports.map(acknowledgeDeferredRefresh) : reports;
+  return settleReports(queryClient.getQueryData<UsageReportEntry[]>(queryKey), normalized);
 }
 
 async function listReports(
@@ -285,18 +294,29 @@ export function useUsageHosts(): UsageHost[] {
   const hosts = useHosts();
   const serverIds = useMemo(() => hosts.map((host) => host.serverId), [hosts]);
   const connectionStatuses = useHostRuntimeConnectionStatuses(serverIds);
+  const firstConnecting = useHostsOnFirstConnection(serverIds);
   const supportedServerIds = useSessionStore(
     useShallow((state) => serverIds.filter((serverId) => supportsUsage(state.sessions[serverId]))),
   );
+  const informedServerIds = useSessionStore(
+    useShallow((state) => serverIds.filter((serverId) => state.sessions[serverId]?.serverInfo)),
+  );
   return useMemo(
     () =>
-      hosts.map((host) => ({
-        serverId: host.serverId,
-        label: host.label,
-        isConnected: connectionStatuses.get(host.serverId) === "online",
-        supportsUsage: supportedServerIds.includes(host.serverId),
-      })),
-    [connectionStatuses, hosts, supportedServerIds],
+      hosts.map((host) => {
+        const status = connectionStatuses.get(host.serverId);
+        const isConnected = status === "online";
+        return {
+          serverId: host.serverId,
+          label: host.label,
+          isConnected,
+          isConnecting:
+            firstConnecting.has(host.serverId) ||
+            (isConnected && !informedServerIds.includes(host.serverId)),
+          supportsUsage: supportedServerIds.includes(host.serverId),
+        };
+      }),
+    [connectionStatuses, firstConnecting, hosts, informedServerIds, supportedServerIds],
   );
 }
 
@@ -319,8 +339,9 @@ export function useReportRefresh(
     mutationKey: [...queryKey, "refresh", entry.id],
     mutationFn: (attempted: UsageReportEntry) => getReport(serverId, attempted.id, true, agentId),
     onSuccess: (report, attempted) => {
+      const next = report ? acknowledgeDeferredRefresh(report) : null;
       queryClient.setQueryData<UsageReportEntry[]>(queryKey, (reports) =>
-        reports ? replaceReport(reports, attempted.id, report) : reports,
+        reports ? replaceReport(reports, attempted.id, next) : reports,
       );
     },
     onError: (_error, attempted) => recordUsageRefreshFailure(queryClient, queryKey, [attempted]),

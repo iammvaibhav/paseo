@@ -76,10 +76,13 @@ export const steps = [
       // The sidebar row id is `sidebar-workspace-row-<serverId>:<workspaceId>`, so match on the
       // workspace id suffix and let the daemon own the server id.
       const page = ctx.page;
-      await page.waitForSelector(`[data-testid$=":${createdWorkspaceId}"]`, {
-        state: "attached",
-        timeout: 10_000,
-      });
+      await page.waitForSelector(
+        `[data-testid^="sidebar-workspace-row-"][data-testid$=":${createdWorkspaceId}"]`,
+        {
+          state: "attached",
+          timeout: 10_000,
+        },
+      );
 
       const afterShot = await ctx.shot("after");
       ctx.expect(Boolean(afterShot), "After shot captured");
@@ -93,7 +96,9 @@ export const steps = [
     async run(ctx) {
       const page = ctx.page;
 
-      const row = page.locator(`[data-testid$=":${createdWorkspaceId}"]`);
+      const row = page.locator(
+        `[data-testid^="sidebar-workspace-row-"][data-testid$=":${createdWorkspaceId}"]`,
+      );
       ctx.expect((await row.count()) === 1, `exactly one sidebar row for ${createdWorkspaceId}`);
 
       const testId = await row.first().getAttribute("data-testid");

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { AgentMode } from "./agent-types.js";
+import type { AgentMode, AgentModePermissionTier } from "./agent-types.js";
 
 export type AgentModeColorTier = "safe" | "moderate" | "dangerous" | "planning" | `#${string}`;
 // Open string by design: the client looks icons up in a registry and falls back
@@ -12,7 +12,10 @@ export interface AgentModeVisuals {
   colorTier: AgentModeColorTier;
 }
 
-export type AgentProviderModeDefinition = Omit<AgentMode, "icon" | "colorTier"> & AgentModeVisuals;
+export type AgentProviderModeDefinition = Omit<AgentMode, "icon" | "colorTier"> &
+  AgentModeVisuals & {
+    permissionTier?: AgentModePermissionTier;
+  };
 
 export type ProviderCatalogRefreshMode = "background" | "on_demand";
 
@@ -43,6 +46,7 @@ const CLAUDE_MODES: AgentProviderModeDefinition[] = [
     description: "Analyze the codebase without executing tools or edits",
     icon: "ShieldEllipsis",
     colorTier: "planning",
+    permissionTier: "planning",
   },
   {
     id: "default",
@@ -50,6 +54,7 @@ const CLAUDE_MODES: AgentProviderModeDefinition[] = [
     description: "Prompts for permission the first time a tool is used",
     icon: "Shield",
     colorTier: "safe",
+    permissionTier: "safe",
   },
   {
     id: "acceptEdits",
@@ -57,6 +62,7 @@ const CLAUDE_MODES: AgentProviderModeDefinition[] = [
     description: "Automatically approves edit-focused tools without prompting",
     icon: "ShieldPlus",
     colorTier: "moderate",
+    permissionTier: "moderate",
   },
   {
     id: "auto",
@@ -64,6 +70,7 @@ const CLAUDE_MODES: AgentProviderModeDefinition[] = [
     description: "Uses a model classifier to review permission prompts automatically",
     icon: "ShieldCheck",
     colorTier: "moderate",
+    permissionTier: "moderate",
   },
   {
     id: "bypassPermissions",
@@ -71,6 +78,7 @@ const CLAUDE_MODES: AgentProviderModeDefinition[] = [
     description: "Skip all permission prompts (use with caution)",
     icon: "ShieldOff",
     colorTier: "dangerous",
+    permissionTier: "dangerous",
     isUnattended: true,
   },
 ];
@@ -82,6 +90,7 @@ const CODEX_MODES: AgentProviderModeDefinition[] = [
     description: "Edit files and run commands with Codex's default approval flow.",
     icon: "Shield",
     colorTier: "moderate",
+    permissionTier: "moderate",
   },
   {
     id: "auto-review",
@@ -90,6 +99,7 @@ const CODEX_MODES: AgentProviderModeDefinition[] = [
       "Same workspace-write permissions as Default, but eligible `on-request` approvals are routed through the auto-reviewer subagent.",
     icon: "ShieldCheck",
     colorTier: "moderate",
+    permissionTier: "moderate",
   },
   {
     id: "full-access",
@@ -97,6 +107,7 @@ const CODEX_MODES: AgentProviderModeDefinition[] = [
     description: "Edit files, run commands, and access the network without additional prompts.",
     icon: "ShieldOff",
     colorTier: "dangerous",
+    permissionTier: "dangerous",
     isUnattended: true,
   },
 ];
@@ -108,6 +119,7 @@ const COPILOT_MODES: AgentProviderModeDefinition[] = [
     description: "Default agent mode for conversational interactions",
     icon: "Shield",
     colorTier: "moderate",
+    permissionTier: "moderate",
   },
   {
     id: "https://agentclientprotocol.com/protocol/session-modes#plan",
@@ -115,6 +127,7 @@ const COPILOT_MODES: AgentProviderModeDefinition[] = [
     description: "Plan mode for creating and executing multi-step plans",
     icon: "ShieldEllipsis",
     colorTier: "planning",
+    permissionTier: "planning",
   },
   {
     id: "allow-all",
@@ -122,6 +135,7 @@ const COPILOT_MODES: AgentProviderModeDefinition[] = [
     description: "Automatically approves all Copilot tool, path, and URL requests.",
     icon: "ShieldOff",
     colorTier: "dangerous",
+    permissionTier: "dangerous",
     isUnattended: true,
   },
 ];
@@ -133,6 +147,7 @@ const OPENCODE_MODES: AgentProviderModeDefinition[] = [
     description: "Allows edits and tool execution for implementation work",
     icon: "Shield",
     colorTier: "moderate",
+    permissionTier: "moderate",
   },
   {
     id: "plan",
@@ -140,6 +155,7 @@ const OPENCODE_MODES: AgentProviderModeDefinition[] = [
     description: "Read-only planning mode that avoids file edits",
     icon: "ShieldEllipsis",
     colorTier: "planning",
+    permissionTier: "planning",
   },
 ];
 
@@ -150,6 +166,7 @@ export const OMP_MODES: AgentProviderModeDefinition[] = [
     description: "Launches OMP with yolo approval mode so tools run without prompts.",
     icon: "ShieldOff",
     colorTier: "dangerous",
+    permissionTier: "dangerous",
     isUnattended: true,
   },
   {
@@ -158,6 +175,7 @@ export const OMP_MODES: AgentProviderModeDefinition[] = [
     description: "Launches OMP with write approval mode — reads are free, writes require approval.",
     icon: "ShieldAlert",
     colorTier: "moderate",
+    permissionTier: "moderate",
   },
   {
     id: "ask",
@@ -165,6 +183,7 @@ export const OMP_MODES: AgentProviderModeDefinition[] = [
     description: "Launches OMP with always-ask approval mode for write and exec tools.",
     icon: "ShieldCheck",
     colorTier: "safe",
+    permissionTier: "safe",
   },
 ];
 
@@ -175,6 +194,7 @@ const MOCK_LOAD_TEST_MODES: AgentProviderModeDefinition[] = [
     description: "Streams repeated markdown, reasoning, and tool calls for app stress testing",
     icon: "ShieldOff",
     colorTier: "dangerous",
+    permissionTier: "dangerous",
   },
   {
     id: "approval-test",
@@ -182,6 +202,7 @@ const MOCK_LOAD_TEST_MODES: AgentProviderModeDefinition[] = [
     description: "Alternate development-only permission mode for preference tests",
     icon: "ShieldCheck",
     colorTier: "safe",
+    permissionTier: "safe",
   },
 ];
 
@@ -192,6 +213,7 @@ const MOCK_SLOW_MODES: AgentProviderModeDefinition[] = [
     description: "Dev-only mode for the mock slow provider",
     icon: "ShieldOff",
     colorTier: "dangerous",
+    permissionTier: "dangerous",
   },
 ];
 

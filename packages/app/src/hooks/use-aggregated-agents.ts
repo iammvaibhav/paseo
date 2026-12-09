@@ -39,6 +39,7 @@ function toAggregatedAgent(agent: Agent, serverId: string, serverLabel: string):
     shortDescription: agent.shortDescription ?? null,
     status: agent.status,
     backgroundWork: agent.backgroundWork,
+    waitingOn: agent.waitingOn,
     turn: agent.turn,
     lastActivityAt: agent.lastActivityAt,
     lastUserMessageAt: agent.lastUserMessageAt,
@@ -163,8 +164,8 @@ export function useAggregatedAgents(options?: {
     // running agents changes. Non-running agents keep recency order, with the
     // same deterministic tiebreaks so the whole sort is a strict total order.
     allAgents.sort((left, right) => {
-      const leftRunning = left.turn.phase === "open";
-      const rightRunning = right.turn.phase === "open";
+      const leftRunning = left.turn.phase !== "idle";
+      const rightRunning = right.turn.phase !== "idle";
       if (leftRunning !== rightRunning) {
         return leftRunning ? -1 : 1;
       }

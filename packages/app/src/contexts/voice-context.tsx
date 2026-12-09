@@ -12,6 +12,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { useToast } from "@/contexts/toast-context";
 import { createAudioEngine } from "@/audio";
 import type { AudioEngine } from "@/audio";
+import { pluginAudioOutput } from "@/plugins/audio-output";
 import { useAppSettings } from "@/hooks/use-settings";
 import {
   createVoiceRuntime,
@@ -19,6 +20,7 @@ import {
   type VoiceRuntimeSnapshot,
   type VoiceRuntimeTelemetrySnapshot,
 } from "@/voice/voice-runtime";
+import { loadThinkingCue } from "@/voice/thinking-cue";
 
 interface VoiceContextValue extends VoiceRuntimeSnapshot {
   startVoice: VoiceRuntime["startVoice"];
@@ -170,6 +172,7 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
           console.error("[VoiceProvider] Failed to save the live voice mode", error);
         });
       },
+      loadThinkingCue,
     });
 
     engineRef.current = engine;
@@ -178,6 +181,8 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
 
   const engine = engineRef.current;
   const runtime = runtimeRef.current!;
+
+  useEffect(() => pluginAudioOutput.attach(engine), [engine]);
 
   useEffect(() => {
     return () => {

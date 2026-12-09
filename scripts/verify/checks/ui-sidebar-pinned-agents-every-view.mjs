@@ -151,7 +151,8 @@ export const steps = [
       agentsLayout = await stationaryLayout(page, '[data-testid="sidebar-agent-view-pinned"]');
       agentsHeadingBox = await firstGroupHeadingBox(
         page,
-        '[data-testid^="sidebar-agent-view-section-"]:not([data-testid="sidebar-agent-view-section-pinned"])',
+        // Section headers also tag their title and chevron (`…-title`, `…-chevron`).
+        '[data-testid^="sidebar-agent-view-section-"]:not([data-testid^="sidebar-agent-view-section-pinned"]):not([data-testid$="-title"]):not([data-testid$="-chevron"])',
       );
       await ctx.shot("before");
       return `agents view shows the pinned agent; layout ${JSON.stringify({ ...agentsLayout, pixels: undefined })}; first heading ${JSON.stringify(agentsHeadingBox)}`;

@@ -1,6 +1,7 @@
 import React, { act, useMemo } from "react";
 import { createRoot } from "react-dom/client";
 import { PortalProvider } from "@gorhom/portal";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
 import { Text } from "react-native";
@@ -84,6 +85,19 @@ const explorerState = { expanded: false };
 const noKeys: [] = [];
 const noop = () => {};
 
+function BarMenu() {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger accessibilityRole="button" accessibilityLabel="Bar menu">
+        <Text>Menu</Text>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent>
+        <DropdownMenuItem onSelect={noop}>Bar menu item</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 it("preserves circular explorer chrome and closes a portaled menu when actions become inactive", async () => {
   // The fork's floating surfaces read the glass settings, which live in React Query.
   const queryClient = new QueryClient();
@@ -91,32 +105,27 @@ it("preserves circular explorer chrome and closes a portaled menu when actions b
     await act(async () =>
       root.render(
         <QueryClientProvider client={queryClient}>
-          <PortalProvider>
-            <WindowLayoutContext.Provider value={geometry}>
-              <WindowLayoutActionsHost />
-              <WindowLayoutActions active={active}>
-                <HeaderToggleButton
-                  onPress={noop}
-                  accessibilityRole="button"
-                  accessibilityLabel="Explorer"
-                  tooltipLabel="Explorer"
-                  tooltipSide="left"
-                  tooltipKeys={noKeys}
-                  accessibilityState={explorerState}
-                >
-                  <Text>Explorer</Text>
-                </HeaderToggleButton>
-                <DropdownMenu>
-                  <DropdownMenuTrigger accessibilityRole="button" accessibilityLabel="Bar menu">
-                    <Text>Menu</Text>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent>
-                    <DropdownMenuItem onSelect={noop}>Bar menu item</DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </WindowLayoutActions>
-            </WindowLayoutContext.Provider>
-          </PortalProvider>
+          <CoreRegistriesProvider>
+            <PortalProvider>
+              <WindowLayoutContext.Provider value={geometry}>
+                <WindowLayoutActionsHost />
+                <WindowLayoutActions active={active}>
+                  <HeaderToggleButton
+                    onPress={noop}
+                    accessibilityRole="button"
+                    accessibilityLabel="Explorer"
+                    tooltipLabel="Explorer"
+                    tooltipSide="left"
+                    tooltipKeys={noKeys}
+                    accessibilityState={explorerState}
+                  >
+                    <Text>Explorer</Text>
+                  </HeaderToggleButton>
+                  <BarMenu />
+                </WindowLayoutActions>
+              </WindowLayoutContext.Provider>
+            </PortalProvider>
+          </CoreRegistriesProvider>
         </QueryClientProvider>,
       ),
     );

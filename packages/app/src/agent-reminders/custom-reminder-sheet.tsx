@@ -3,13 +3,9 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { zonedDateTimeToInstant } from "@getpaseo/protocol/agent-reminders";
-import {
-  AdaptiveModalSheet,
-  AdaptiveTextInput,
-  type SheetHeader,
-} from "@/components/adaptive-modal-sheet";
+import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
-import { Field } from "@/components/ui/form-field";
+import { Field, FormTextInput } from "@/components/ui/form-field";
 import { SelectField, type SelectFieldOption } from "@/components/ui/select-field";
 import { useToast } from "@/contexts/toast-context";
 import {
@@ -170,13 +166,12 @@ function CustomReminderSheet({
         </View>
         {remindAt ? <Text style={styles.summary}>{formatWhen(remindAt)}</Text> : null}
         <Field label={t("reminders.custom.note")}>
-          <AdaptiveTextInput
+          <FormTextInput
             initialValue={target.note ?? ""}
             onChangeText={setNote}
             placeholder={t("reminders.custom.notePlaceholder")}
             editable={!isPending}
             maxLength={2000}
-            style={styles.input}
             testID="custom-reminder-note"
           />
         </Field>
@@ -227,16 +222,6 @@ const styles = StyleSheet.create((theme) => ({
   summary: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
-  },
-  input: {
-    backgroundColor: theme.colors.surface0,
-    color: theme.colors.foreground,
-    paddingVertical: theme.spacing[3],
-    paddingHorizontal: theme.spacing[3],
-    borderRadius: theme.borderRadius.md,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    fontSize: theme.fontSize.base,
   },
   errorText: {
     color: theme.colors.palette.red[300],

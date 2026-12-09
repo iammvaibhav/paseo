@@ -1,8 +1,13 @@
 {
   "name": "@getpaseo/plugin",
-  "version": "0.19.0-beta.1",
+  "version": "0.20.3",
   "description": "Paseo plugin SDK package",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/getpaseo/paseo.git",
+    "directory": "packages/plugin"
+  },
   "files": [
     "dist",
     "!dist/**/*.map"
@@ -78,9 +83,9 @@
     "typecheck:examples": "sh ../../scripts/cpu-slot.sh typecheck tsgo -p tsconfig.examples.json --noEmit"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "^1.4.0",
-    "i18next": "^26.3.0",
-    "use-sync-external-store": "^1.6.0"
+    "@agentclientprotocol/sdk": "1.4.0",
+    "i18next": "26.4.1",
+    "use-sync-external-store": "1.6.0"
   },
   "devDependencies": {
     "@getpaseo/client": "workspace:*",
@@ -92,14 +97,14 @@
     "react-native": "0.86.3",
     "typescript": "^5.9.3",
     "vitest": "^4.1.6",
-    "zod": "^4.4.3"
+    "zod": "4.5.4"
   },
   "peerDependencies": {
     "@getpaseo/client": "workspace:*",
     "@getpaseo/protocol": "workspace:*",
     "react": ">=19.1.0 <20",
     "react-native": ">=0.81.5",
-    "zod": "^4.4.3"
+    "zod": "4.5.4"
   },
   "peerDependenciesMeta": {
     "react-native": {

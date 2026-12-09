@@ -1,7 +1,7 @@
 import { useMemo, type ReactElement } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { ChevronDown } from "lucide-react-native";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
 import { useShallow } from "zustand/react/shallow";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import {

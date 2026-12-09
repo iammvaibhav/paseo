@@ -1,4 +1,4 @@
-import { SquareTerminal } from "lucide-react-native";
+import SquareTerminal from "lucide-react-native/icons/square-terminal";
 import { useMemo } from "react";
 import { Image, type ImageSourcePropType } from "react-native";
 import { isKnownEditorTargetId, type EditorTargetId } from "@/workspace/editor-targets";

@@ -352,6 +352,7 @@ interface ActiveFollowOutputLayout<T> {
   activationKey: string;
   isActivationReady: boolean;
   renderLiveAuxiliary: StreamRenderInput<T>["renderers"]["renderLiveAuxiliary"];
+  pluginFooters: StreamRenderInput<T>["pluginFooters"];
   historyMounted: StreamRenderInput<T>["segments"]["historyMounted"];
   historyVirtualized: StreamRenderInput<T>["segments"]["historyVirtualized"];
   liveHead: StreamRenderInput<T>["segments"]["liveHead"];
@@ -369,6 +370,7 @@ function activeFollowOutputLayoutsEqual<T>(
     previous.activationKey === next.activationKey &&
     previous.isActivationReady === next.isActivationReady &&
     previous.renderLiveAuxiliary === next.renderLiveAuxiliary &&
+    previous.pluginFooters === next.pluginFooters &&
     previous.historyMounted === next.historyMounted &&
     previous.historyVirtualized === next.historyVirtualized &&
     previous.liveHead === next.liveHead &&
@@ -444,6 +446,7 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
     boundary,
     renderers,
     listEmptyComponent,
+    pluginFooters,
     viewportRef,
     routeBottomAnchorRequest,
     isAuthoritativeHistoryReady,
@@ -1357,6 +1360,7 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
       activationKey,
       isActivationReady,
       renderLiveAuxiliary,
+      pluginFooters,
       historyMounted: segments.historyMounted,
       historyVirtualized: segments.historyVirtualized,
       liveHead: segments.liveHead,
@@ -1387,6 +1391,7 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
     isActive,
     isActivationReady,
     reconcileProjectedRange,
+    pluginFooters,
     renderLiveAuxiliary,
     scrollMessagesToBottom,
     segments.historyMounted,
@@ -1841,7 +1846,7 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
     !liveAuxiliary;
 
   return (
-    <div style={viewportStyle} data-window-content>
+    <div style={viewportStyle}>
       <div
         ref={handleScrollContainerRef}
         // Let clicks focus the feed for browser keyboard scrolling without adding a Tab stop.
@@ -1883,10 +1888,11 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
               ...mountedRows,
             ]}
           </div>
+          {shouldRenderEmpty ? listEmptyComponent : null}
           <div ref={auxiliaryRef} style={streamRowStyle}>
+            {pluginFooters}
             {liveAuxiliary}
           </div>
-          {shouldRenderEmpty ? listEmptyComponent : null}
         </div>
       </div>
       {scrollEnabled && !isMobileBreakpoint ? (

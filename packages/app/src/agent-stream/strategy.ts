@@ -117,6 +117,7 @@ export interface StreamRenderInput<T = StreamItem> {
   boundary: StreamHistoryBoundary;
   renderers: StreamSegmentRenderers<T>;
   listEmptyComponent: ReactNode;
+  pluginFooters?: ReactNode;
   viewportRef: RefObject<StreamViewportHandle | null>;
   routeBottomAnchorRequest: BottomAnchorRouteRequest | null;
   isAuthoritativeHistoryReady: boolean;

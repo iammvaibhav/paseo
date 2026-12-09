@@ -1,6 +1,8 @@
 import { useCallback, useMemo, useState, memo, useRef } from "react";
 import { View, Text, Pressable, ScrollView, Modal } from "react-native";
-import { ChevronDown, FolderGit2, Circle } from "lucide-react-native";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import FolderGit2 from "lucide-react-native/icons/folder-git-2";
+import Circle from "lucide-react-native/icons/circle";
 import { StyleSheet } from "react-native-unistyles";
 import { isWeb } from "@/constants/platform";
 import { findSubmodule, type SubmoduleInfo } from "./use-submodules-query";

@@ -1,12 +1,11 @@
 import { promisify } from "util";
 import { constants as fsConstants, type Dirent, realpath } from "fs";
-import { copyFile, mkdir, readdir, rm, stat } from "fs/promises";
+import { copyFile, mkdir, readdir, rm, rmdir, stat } from "fs/promises";
 import { join, basename, dirname, isAbsolute, resolve, sep } from "path";
 import net from "node:net";
 import { createHash } from "node:crypto";
 import stripAnsi from "strip-ansi";
 import pLimit from "p-limit";
-import { execCommand } from "@getpaseo/plugin/server";
 import {
   buildStringCommandShellInvocation,
   createStringCommandShellEnv,
@@ -37,8 +36,15 @@ import {
 } from "./worktree-metadata.js";
 import { runWithRepositoryRoot } from "./git-repository-discovery.js";
 import { runGitCommand, type RunGitCommand } from "./run-git-command.js";
-import { getCurrentBranch, resolveRepositoryDefaultBranch } from "./checkout-git.js";
+import { getCurrentBranch } from "./checkout-git.js";
+import {
+  resolveBaseRefInput,
+  resolveRepositoryDefaultBaseRef,
+  refreshRemoteBaseRef,
+  resolveRemoteBranchBaseRef,
+} from "./worktree-base-ref.js";
 import { spawnProcess } from "./spawn.js";
+import { OutputTail } from "./output-tail.js";
 import { applyLaunchWrap } from "./launch-wrap.js";
 import { resolvePaseoHome } from "../server/paseo-home.js";
 import { createExternalProcessEnv } from "../server/paseo-env.js";
@@ -204,6 +210,10 @@ function lifecycleCommandInvocation(
   return { shell: launch.command, args: launch.args };
 }
 
+// A lifecycle command's output ends up in its result and, on failure, in the error message and
+// stack. The daemon logs all three, so each stream retains only this much.
+const MAX_LIFECYCLE_COMMAND_OUTPUT_CHARS_PER_STREAM = 64 * 1024;
+
 export class WorktreeSetupError extends Error {
   readonly results: WorktreeSetupCommandResult[];
 
@@ -221,7 +231,6 @@ export type WorktreeTeardownCommandResult = WorktreeSetupCommandResult;
 // (DEFAULT_SESSION_RPC_TIMEOUT_MS in the client). A teardown that runs to this limit, or to a longer
 // one, answers after the app has reported the archive as failed.
 const DEFAULT_WORKTREE_TEARDOWN_TIMEOUT_MS = 60_000;
-const MAX_WORKTREE_TEARDOWN_OUTPUT_CHARS_PER_STREAM = 1024 * 1024;
 
 export class WorktreeTeardownError extends Error {
   readonly results: WorktreeTeardownCommandResult[];
@@ -318,6 +327,7 @@ export interface CreateWorktreeOptions {
 }
 
 export class BranchAlreadyCheckedOutError extends Error {
+  readonly code = "branch_already_checked_out";
   readonly branchName: string;
 
   constructor(branchName: string) {
@@ -328,6 +338,7 @@ export class BranchAlreadyCheckedOutError extends Error {
 }
 
 export class UnknownBranchError extends Error {
+  readonly code = "unknown_branch";
   readonly branchName: string;
   readonly cwd: string;
 
@@ -528,41 +539,7 @@ export function processCarriageReturns(text: string): string {
   return output.join("");
 }
 
-async function execSetupCommand(
-  command: string,
-  options: { cwd: string; env: NodeJS.ProcessEnv; wrap: PreparedWorktreeLifecycleCommand["wrap"] },
-): Promise<WorktreeSetupCommandResult> {
-  const startedAt = Date.now();
-  const shellInvocation = lifecycleCommandInvocation(command, options.wrap);
-  try {
-    // execCommand starts a Windows `.cmd` or `.bat` wrap through cmd.exe; anything else has no shell.
-    const { stdout, stderr } = await execCommand(shellInvocation.shell, shellInvocation.args, {
-      cwd: options.cwd,
-      env: options.env,
-      shell: false,
-    });
-    return {
-      command,
-      cwd: options.cwd,
-      stdout: stdout ?? "",
-      stderr: stderr ?? "",
-      exitCode: 0,
-      durationMs: Date.now() - startedAt,
-    };
-  } catch (error) {
-    const execErr = error as { stdout?: string; stderr?: string; code?: unknown } | undefined;
-    return {
-      command,
-      cwd: options.cwd,
-      stdout: execErr?.stdout ?? "",
-      stderr: execErr?.stderr ?? (error instanceof Error ? error.message : String(error)),
-      exitCode: typeof execErr?.code === "number" ? execErr.code : null,
-      durationMs: Date.now() - startedAt,
-    };
-  }
-}
-
-async function execSetupCommandStreamed(options: {
+async function execLifecycleCommand(options: {
   command: string;
   wrap: PreparedWorktreeLifecycleCommand["wrap"];
   cwd: string;
@@ -570,14 +547,14 @@ async function execSetupCommandStreamed(options: {
   index: number;
   total: number;
   signal?: AbortSignal;
-  maxOutputCharsPerStream?: number;
   onEvent?: (event: WorktreeSetupCommandProgressEvent) => void;
 }): Promise<WorktreeSetupCommandResult> {
   return new Promise((resolvePromise) => {
     const startedAt = Date.now();
-    const outputChunks: Record<"stdout" | "stderr", string[]> = { stdout: [], stderr: [] };
-    const outputLimit = options.maxOutputCharsPerStream ?? Infinity;
-    const remainingOutputChars = { stdout: outputLimit, stderr: outputLimit };
+    const output = {
+      stdout: new OutputTail(MAX_LIFECYCLE_COMMAND_OUTPUT_CHARS_PER_STREAM),
+      stderr: new OutputTail(MAX_LIFECYCLE_COMMAND_OUTPUT_CHARS_PER_STREAM),
+    };
     let settled = false;
     let termination: Promise<unknown> | null = null;
 
@@ -586,11 +563,7 @@ async function execSetupCommandStreamed(options: {
       if (!text) {
         return;
       }
-      const retainedText = text.slice(0, remainingOutputChars[stream]);
-      if (retainedText) {
-        outputChunks[stream].push(retainedText);
-        remainingOutputChars[stream] -= retainedText.length;
-      }
+      output[stream].append(text);
       options.onEvent?.({
         type: "output",
         index: options.index,
@@ -617,8 +590,8 @@ async function execSetupCommandStreamed(options: {
       const result: WorktreeSetupCommandResult = {
         command: options.command,
         cwd: options.cwd,
-        stdout: outputChunks.stdout.join(""),
-        stderr: outputChunks.stderr.join(""),
+        stdout: output.stdout.toString(),
+        stderr: output.stderr.toString(),
         exitCode,
         durationMs: Date.now() - startedAt,
       };
@@ -805,22 +778,16 @@ export async function runWorktreeSetupCommands(options: {
     const setupEnv = createStringCommandShellEnv(
       createExternalProcessEnv(process.env, prepared.env),
     );
-    const result = options.onEvent
-      ? await execSetupCommandStreamed({
-          command: cmd,
-          wrap: prepared.wrap,
-          cwd: options.worktreePath,
-          env: setupEnv,
-          index: index + 1,
-          total: setupCommands.length,
-          signal: options.signal,
-          onEvent: options.onEvent,
-        })
-      : await execSetupCommand(cmd, {
-          cwd: options.worktreePath,
-          env: setupEnv,
-          wrap: prepared.wrap,
-        });
+    const result = await execLifecycleCommand({
+      command: cmd,
+      wrap: prepared.wrap,
+      cwd: options.worktreePath,
+      env: setupEnv,
+      index: index + 1,
+      total: setupCommands.length,
+      signal: options.signal,
+      onEvent: options.onEvent,
+    });
     results.push(result);
 
     if (result.exitCode !== 0) {
@@ -937,7 +904,7 @@ export async function runWorktreeTeardownCommands(options: {
         results,
       );
     }
-    const result = await execSetupCommandStreamed({
+    const result = await execLifecycleCommand({
       command: cmd,
       wrap: prepared.wrap,
       cwd: teardownCwd,
@@ -945,7 +912,6 @@ export async function runWorktreeTeardownCommands(options: {
       index: index + 1,
       total: teardownCommands.length,
       signal: deadline,
-      maxOutputCharsPerStream: MAX_WORKTREE_TEARDOWN_OUTPUT_CHARS_PER_STREAM,
     });
     results.push(result);
 
@@ -1688,7 +1654,16 @@ async function removeCleanWorktree(cwd: string | null, worktreePath: string): Pr
         "\nfatal: working trees containing submodules cannot be moved or removed",
       )
     ) {
-      throw error;
+      // Git can unregister the checkout even when removal fails. Only finish
+      // removing an empty directory so files left behind stay recoverable.
+      const registeredPaths = await listExactGitWorktreePaths(cwd).catch(() => null);
+      if (!registeredPaths || registeredPaths.has(normalizePathForIdentity(worktreePath))) {
+        throw error;
+      }
+      await removeDirectoryWithRetries(worktreePath, rmdir).catch(() => {
+        throw error;
+      });
+      return;
     }
     // Git refuses even a clean initialized submodule. Recheck the contents
     // before using Git's submodule removal path, without a recursive fallback.
@@ -1850,7 +1825,10 @@ async function pathExists(path: string): Promise<boolean> {
   }
 }
 
-async function removeDirectoryWithRetries(path: string): Promise<void> {
+async function removeDirectoryWithRetries(
+  path: string,
+  remove = (directory: string) => rm(directory, { recursive: true, force: true }),
+): Promise<void> {
   if (!(await pathExists(path))) {
     return;
   }
@@ -1862,11 +1840,11 @@ async function removeDirectoryWithRetries(path: string): Promise<void> {
       await new Promise((resolvePromise) => setTimeout(resolvePromise, delay));
     }
     try {
-      await rm(path, { recursive: true, force: true });
+      await remove(path);
       if (!(await pathExists(path))) {
         return;
       }
-      lastError = new Error(`Directory still present after rm: ${path}`);
+      lastError = new Error(`Directory still present after removal: ${path}`);
     } catch (error) {
       lastError = error;
     }
@@ -2046,6 +2024,7 @@ interface AdoptPluginWorktreeOptions {
   existingWorktreePaths?: ReadonlySet<string>;
   /** Remote head commit resolved before invoking the manager for change-request checkouts (`null` if unresolvable). */
   expectedChangeRequestHeadSha?: string | null;
+  changeRequestRemote?: string;
 }
 
 export interface RunPluginWorktreeManagerCheckoutOptions<
@@ -2110,11 +2089,12 @@ async function runPluginWorktreeManagerCheckoutAtRepositoryRoot(
   if (!existingWorktreePaths) {
     return null;
   }
-  const expectedChangeRequestHeadSha =
+  const changeRequestHead =
     operation === "create" &&
     (source.kind === "checkout-change-request" || source.kind === "checkout-github-pr")
       ? await fetchChangeRequestHeadSha(cwd, source)
       : undefined;
+  const expectedChangeRequestHeadSha = changeRequestHead?.sha;
   const managed = await run(
     expectedChangeRequestHeadSha ? { changeRequestHeadSha: expectedChangeRequestHeadSha } : {},
   );
@@ -2138,6 +2118,7 @@ async function runPluginWorktreeManagerCheckoutAtRepositoryRoot(
       worktreeManagerPluginId: managed.pluginId,
       existingWorktreePaths,
       expectedChangeRequestHeadSha,
+      changeRequestRemote: changeRequestHead?.remote,
     });
   } catch (error) {
     return cleanupFailedPluginWorktree(
@@ -2277,6 +2258,7 @@ async function adoptPluginWorktree(
     worktreeManagerPluginId,
     existingWorktreePaths,
     expectedChangeRequestHeadSha,
+    changeRequestRemote,
   } = options;
   const normalizedPath = await normalizePathForOwnership(worktreePath);
   const normalizedIdentity = normalizePathForIdentity(normalizedPath);
@@ -2342,7 +2324,15 @@ async function adoptPluginWorktree(
     await applyWorktreeRemotePlan(cwd, branchName, remotePlan);
   }
 
-  const metadata = await resolveWorktreeMetadata({ cwd, source, branchName });
+  const resolvedBaseRef =
+    changeRequestRemote &&
+    (source.kind === "checkout-change-request" || source.kind === "checkout-github-pr")
+      ? ((await resolveRemoteBranchBaseRef(cwd, {
+          remote: changeRequestRemote,
+          branch: source.baseRefName,
+        })) ?? undefined)
+      : undefined;
+  const metadata = await resolveWorktreeMetadata({ cwd, source, branchName, resolvedBaseRef });
   await writePaseoWorktreeMetadata(normalizedPath, {
     baseRefName: metadata.metadataBaseRefName,
     ...(metadata.metadataBaseRef ? { baseRef: metadata.metadataBaseRef } : {}),
@@ -2368,11 +2358,11 @@ async function adoptPluginWorktree(
 async function fetchChangeRequestHeadSha(
   cwd: string,
   source: Extract<WorktreeSource, { kind: "checkout-change-request" | "checkout-github-pr" }>,
-): Promise<string> {
+): Promise<{ sha: string; remote: string }> {
   const changeRequestNumber =
     source.kind === "checkout-github-pr" ? source.githubPrNumber : source.changeRequestNumber;
   const destination = `refs/paseo/change-requests/${changeRequestNumber}`;
-  await fetchFirstAvailableRef({
+  const remote = await fetchFirstAvailableRef({
     cwd,
     destination,
     sources: source.checkoutRefs ?? [
@@ -2382,7 +2372,7 @@ async function fetchChangeRequestHeadSha(
   const { stdout } = await runGitCommand(["rev-parse", "--verify", `${destination}^{commit}`], {
     cwd,
   });
-  return stdout.trim();
+  return { sha: stdout.trim(), remote };
 }
 
 async function verifyPluginChangeRequestHead(options: {
@@ -2395,7 +2385,7 @@ async function verifyPluginChangeRequestHead(options: {
   const { cwd, source, worktreePath, worktreeManagerPluginId, expectedChangeRequestHeadSha } =
     options;
   const expectedHead =
-    expectedChangeRequestHeadSha ?? (await fetchChangeRequestHeadSha(cwd, source));
+    expectedChangeRequestHeadSha ?? (await fetchChangeRequestHeadSha(cwd, source)).sha;
   const { stdout: headStdout } = await runGitCommand(["rev-parse", "--verify", "HEAD^{commit}"], {
     cwd: worktreePath,
   });
@@ -2443,7 +2433,7 @@ async function verifyPluginCheckoutTarget(options: {
     const target =
       source.kind === "restore-commit"
         ? source.commit
-        : await resolveBaseBranchForWorktree(cwd, source.baseRef);
+        : await resolveBaseRefInput(cwd, source.baseRef);
     const [head, expected] = await Promise.all([
       runGitCommand(["rev-parse", "--verify", "HEAD^{commit}"], { cwd: worktreePath }),
       runGitCommand(["rev-parse", "--verify", `${target}^{commit}`], { cwd }),
@@ -2462,7 +2452,7 @@ async function verifyPluginCheckoutTarget(options: {
 
 async function tryResolveExactBaseRef(cwd: string, ref: string): Promise<string | undefined> {
   try {
-    return await resolveBaseBranchForWorktree(cwd, ref);
+    return await resolveBaseRefInput(cwd, ref);
   } catch {
     return undefined;
   }
@@ -2515,13 +2505,18 @@ async function resolveWorktreeMetadata(options: {
 }): Promise<ResolvedWorktreeMetadata> {
   const { cwd, source, branchName, resolvedBaseRef } = options;
   if (source.kind === "checkout-change-request" || source.kind === "checkout-github-pr") {
-    return resolveChangeRequestMetadata(source, branchName);
+    const metadata = resolveChangeRequestMetadata(source, branchName);
+    return { ...metadata, ...(resolvedBaseRef ? { metadataBaseRef: resolvedBaseRef } : {}) };
   }
   if (source.kind === "checkout-branch") {
     const resolvedBranch = branchName ?? source.branchName;
-    const metadataBaseRefName =
+    const metadataBaseRef =
       resolvedBaseRef ?? (await resolveCheckoutBranchBaseRef(cwd, resolvedBranch));
-    return { metadataBaseRefName, ...branchChangeRequestHint(resolvedBranch) };
+    return {
+      metadataBaseRefName: normalizeRequiredBaseBranch(metadataBaseRef),
+      metadataBaseRef,
+      ...branchChangeRequestHint(resolvedBranch),
+    };
   }
   if (source.kind === "branch-off") {
     return resolveBranchOffMetadata({
@@ -2537,9 +2532,7 @@ async function resolveWorktreeMetadata(options: {
     );
     const metadataBaseRef =
       resolvedBaseRef ??
-      (source.baseRef && isQualifiedRef(source.baseRef)
-        ? await tryResolveExactBaseRef(cwd, source.baseRef)
-        : undefined);
+      (source.baseRef ? await tryResolveExactBaseRef(cwd, source.baseRef) : undefined);
     return {
       metadataBaseRefName,
       ...(metadataBaseRef ? { metadataBaseRef } : {}),
@@ -2627,7 +2620,14 @@ async function resolveRestoredCommitSourcePlan(
   cwd: string,
   source: Extract<WorktreeSource, { kind: "restore-commit" }>,
 ): Promise<WorktreeSourcePlan> {
-  const metadata = await resolveWorktreeMetadata({ cwd, source, branchName: null });
+  const baseRef = await resolveBaseRefInput(cwd, source.baseRef);
+  await refreshRemoteBaseRef(cwd, baseRef);
+  const metadata = await resolveWorktreeMetadata({
+    cwd,
+    source,
+    branchName: null,
+    resolvedBaseRef: baseRef,
+  });
   return {
     branchName: null,
     ...metadata,
@@ -2640,7 +2640,8 @@ async function resolveRestoredWorktreeFromBasePlan(
   source: Extract<WorktreeSource, { kind: "restore-from-base" }>,
 ): Promise<WorktreeSourcePlan> {
   await validateGitBranchName(cwd, source.branchName);
-  const baseRef = await resolveBaseBranchForWorktree(cwd, source.baseRef);
+  const baseRef = await resolveBaseRefInput(cwd, source.baseRef);
+  await refreshRemoteBaseRef(cwd, baseRef);
   const branchName = await resolveUniqueLocalBranchName(cwd, source.branchName);
   const metadata = await resolveWorktreeMetadata({
     cwd,
@@ -2666,18 +2667,33 @@ export function prepareWorktreeBranchOff(
   );
 }
 
+/**
+ * The ref a branch-off starts from. A direct primitive caller may omit the base; that resolves to
+ * the repository default branch.
+ */
+export async function resolveBranchOffBaseRef(
+  cwd: string,
+  baseBranch: string | undefined,
+): Promise<string> {
+  if (baseBranch !== undefined) return resolveBaseRefInput(cwd, baseBranch);
+  const defaultRef = await resolveRepositoryDefaultBaseRef(cwd);
+  if (!defaultRef) throw new Error("Base branch is required");
+  return defaultRef;
+}
+
 async function prepareWorktreeBranchOffAtRepositoryRoot(
   cwd: string,
   source: Extract<WorktreeSource, { kind: "branch-off" }>,
   previous: PreparedWorktreeBranchOff | undefined,
   options: { refreshRemoteBase?: boolean },
 ): Promise<PreparedWorktreeBranchOff> {
-  const baseRef = previous?.baseRef ?? (await resolveBaseBranchForWorktree(cwd, source.baseBranch));
+  const baseRef = previous?.baseRef ?? (await resolveBranchOffBaseRef(cwd, source.baseBranch));
   const branchExists = await localBranchExists(cwd, source.branchName);
   const checkoutRef = branchExists ? source.branchName : (source.startPoint ?? baseRef);
   // The warm-pool claim skips this fetch (ResolveWorktreeSourcePlanOptions.refreshRemoteBase).
-  if (options.refreshRemoteBase !== false && checkoutRef !== previous?.checkoutRef) {
-    await refreshRemoteTrackingBaseRef(cwd, checkoutRef);
+  if (options.refreshRemoteBase !== false && !previous) {
+    await refreshRemoteBaseRef(cwd, baseRef);
+    if (checkoutRef !== baseRef) await refreshRemoteBaseRef(cwd, checkoutRef);
   }
   return { baseRef, branchExists, checkoutRef };
 }
@@ -2769,26 +2785,38 @@ export async function resolveWorktreeSourcePlan({
       const localBranchName = await resolveUniqueLocalBranchName(cwd, localBranchCandidate);
       const changeRequestNumber =
         source.kind === "checkout-github-pr" ? source.githubPrNumber : source.changeRequestNumber;
-      await fetchFirstAvailableRef({
+      const servingRemote = await fetchFirstAvailableRef({
         cwd,
         destination: `refs/heads/${localBranchName}`,
         sources: source.checkoutRefs ?? [
           { remoteName: "origin", remoteRef: `refs/pull/${changeRequestNumber}/head` },
         ],
       });
-      const remotePlan = await resolveChangeRequestRemotePlan(cwd, source, localBranchName);
-
-      const metadata = await resolveWorktreeMetadata({
-        cwd,
-        source,
-        branchName: localBranchName,
-      });
-      return {
-        branchName: localBranchName,
-        ...metadata,
-        addArguments: [localBranchName],
-        ...remotePlan,
-      };
+      const fetchedTip = await readLocalBranchTip(cwd, localBranchName);
+      try {
+        const remotePlan = await resolveChangeRequestRemotePlan(cwd, source, localBranchName);
+        const metadata = await resolveWorktreeMetadata({
+          cwd,
+          source,
+          branchName: localBranchName,
+          resolvedBaseRef:
+            (await resolveRemoteBranchBaseRef(cwd, {
+              remote: servingRemote,
+              branch: source.baseRefName,
+            })) ?? undefined,
+        });
+        return {
+          branchName: localBranchName,
+          ...metadata,
+          addArguments: [localBranchName],
+          ...remotePlan,
+        };
+      } catch (error) {
+        if (fetchedTip && (await readLocalBranchTip(cwd, localBranchName)) === fetchedTip) {
+          await runGitCommand(["branch", "-D", localBranchName], { cwd }).catch(() => {});
+        }
+        throw error;
+      }
     }
   }
 }
@@ -3044,61 +3072,6 @@ function normalizeRequiredBaseBranch(baseBranch: string): string {
   return normalizedBaseBranch;
 }
 
-async function resolveRepositoryDefaultBranchForWorktree(cwd: string): Promise<string> {
-  try {
-    const { stdout } = await runGitCommand(
-      ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
-      {
-        cwd,
-        envOverlay: READ_ONLY_GIT_ENV,
-      },
-    );
-    const ref = stdout.trim();
-    if (ref) {
-      const remoteShort = ref.replace(/^refs\/remotes\//, "");
-      const localName = remoteShort.startsWith("origin/")
-        ? remoteShort.slice("origin/".length)
-        : remoteShort;
-      try {
-        await runGitCommand(["show-ref", "--verify", "--quiet", `refs/heads/${localName}`], {
-          cwd,
-          envOverlay: READ_ONLY_GIT_ENV,
-        });
-        return localName;
-      } catch {
-        return remoteShort;
-      }
-    }
-  } catch {
-    // ignore
-  }
-
-  const { stdout } = await runGitCommand(["branch", "--format=%(refname:short)"], {
-    cwd,
-    envOverlay: READ_ONLY_GIT_ENV,
-  });
-  const branches = new Set(
-    stdout
-      .split("\n")
-      .map((line) => line.trim())
-      .filter((line) => line.length > 0),
-  );
-
-  if (branches.has("main")) {
-    return "main";
-  }
-  if (branches.has("master")) {
-    return "master";
-  }
-
-  const firstBranch = branches.values().next().value;
-  if (firstBranch) {
-    return firstBranch;
-  }
-
-  throw new Error("Unable to resolve repository default branch");
-}
-
 // The checked-out branch itself isn't a base to diff against — resolve the
 // repository's default branch so the diff panel has a real comparison target.
 // If the default branch can't be determined (no origin/HEAD, no local
@@ -3106,85 +3079,12 @@ async function resolveRepositoryDefaultBranchForWorktree(cwd: string): Promise<s
 // whichever branch is currently checked out in the main repo, since that's
 // almost always the branch this one was intended to be compared against.
 async function resolveCheckoutBranchBaseRef(cwd: string, branchName: string): Promise<string> {
-  const defaultBranch = await resolveRepositoryDefaultBranch(cwd);
+  const defaultBranch = await resolveRepositoryDefaultBaseRef(cwd);
   if (defaultBranch) {
     return defaultBranch;
   }
   const currentBranch = await getCurrentBranch(cwd);
-  return currentBranch && currentBranch !== branchName ? currentBranch : branchName;
-}
-
-async function resolveBaseBranchForWorktree(
-  cwd: string,
-  requestedBaseBranch?: string,
-): Promise<string> {
-  const requested = requestedBaseBranch?.trim();
-  if (!requested) {
-    const defaultBranch = await resolveRepositoryDefaultBranchForWorktree(cwd);
-    return resolveBaseBranchForWorktree(cwd, defaultBranch);
-  }
-  const normalized = normalizeRequiredBaseBranch(requested);
-  let exactRef: string | null = null;
-  if (isQualifiedRef(requested)) {
-    exactRef = requested;
-  } else if (requested.startsWith("origin/")) {
-    exactRef = `refs/remotes/${requested}`;
-  }
-
-  if (exactRef) {
-    try {
-      await runGitCommand(["rev-parse", "--verify", exactRef], { cwd });
-      return exactRef;
-    } catch {
-      throw new Error(`Base branch not found: ${exactRef}`);
-    }
-  }
-
-  const candidates = [`refs/heads/${requested}`, `refs/remotes/origin/${requested}`, requested];
-  for (const candidate of candidates) {
-    try {
-      await runGitCommand(["rev-parse", "--verify", candidate], { cwd });
-      return candidate;
-    } catch {
-      // Try the next unambiguous local, remote, or legacy ref candidate.
-    }
-  }
-  throw new Error(`Base branch not found: ${normalized}`);
-}
-
-// Clients give up on a create request after 60s. A remote that accepts the connection and never
-// answers (a VPN-only host while off the VPN) must fall back to the cached ref well before that.
-const REMOTE_BASE_REFRESH_TIMEOUT_MS = 15_000;
-
-// A remote-tracking base is only as fresh as the last fetch, and the background fetch only runs
-// while a workspace of the repository is observed. Refresh the one base branch so the new branch
-// starts at the remote tip; when the fetch fails (offline, auth) the cached ref is still usable.
-async function refreshRemoteTrackingBaseRef(cwd: string, baseRef: string): Promise<void> {
-  if (!baseRef.startsWith("refs/remotes/")) {
-    return;
-  }
-  try {
-    // Remote names may contain slashes, so the owning remote is looked up rather than parsed.
-    const { stdout } = await runGitCommand(["remote"], { cwd });
-    const remoteName = stdout
-      .split("\n")
-      .map((name) => name.trim())
-      .find((name) => name.length > 0 && baseRef.startsWith(`refs/remotes/${name}/`));
-    if (!remoteName) {
-      return;
-    }
-    const remoteBranch = baseRef.slice(`refs/remotes/${remoteName}/`.length);
-    // No refspec is added to remote.<name>.fetch: one left behind breaks later fetches once the
-    // branch is deleted on the remote.
-    await runGitCommand(["fetch", remoteName, `+refs/heads/${remoteBranch}:${baseRef}`], {
-      cwd,
-      envOverlay: { GIT_TERMINAL_PROMPT: "0" },
-      timeout: REMOTE_BASE_REFRESH_TIMEOUT_MS,
-      acceptExitCodes: [0, 1, 128],
-    });
-  } catch {
-    // The fetch timed out; branch from the cached ref.
-  }
+  return `refs/heads/${currentBranch && currentBranch !== branchName ? currentBranch : branchName}`;
 }
 
 async function ensureLocalBranch(cwd: string, branchName: string): Promise<void> {

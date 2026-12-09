@@ -16,11 +16,12 @@ function buildArgs(session: Parameters<typeof buildOmpLaunch>[0]["session"]): st
   return buildOmpLaunch({ command: ["omp"], session }).argv;
 }
 
-test("append mode (default) layers the prompt under the harness", () => {
+test("append mode (default) leaves the command line to the harness", () => {
+  // The integration extension layers an appended prompt after OMP resolves its own prompt files.
   const argv = buildArgs({ cwd: "/tmp", systemPrompt: "Follow the plan" });
-  expect(argv).toContain("--append-system-prompt");
-  expect(argv).toContain("Follow the plan");
+  expect(argv).not.toContain("Follow the plan");
   expect(argv).not.toContain("--system-prompt");
+  expect(argv).not.toContain("--append-system-prompt");
 });
 
 test("replace mode swaps the harness out entirely", () => {

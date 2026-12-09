@@ -1,6 +1,7 @@
 import { getForgeDefinitionOrNeutral } from "@getpaseo/protocol/forge-manifest";
 import type {
   AgentAttachment,
+  FirstAgentContext,
   UploadedFileAttachment,
   UploadedImage,
 } from "@getpaseo/protocol/messages";
@@ -345,8 +346,12 @@ function padLineNumber(lineNumber: number | null): string {
   return (lineNumber?.toString() ?? "-").padStart(2);
 }
 
+export type WorkspaceNamingContext = FirstAgentContext & { imageCount?: number };
+
 export function buildAgentBranchNameSeed(
-  firstAgentContext: { prompt?: string; attachments?: readonly AgentAttachment[] } | undefined,
+  firstAgentContext:
+    | { prompt?: string; imageCount?: number; attachments?: readonly AgentAttachment[] }
+    | undefined,
 ): string | undefined {
   if (!firstAgentContext) {
     return undefined;
@@ -357,6 +362,12 @@ export function buildAgentBranchNameSeed(
     parts.push(["<user-prompt>", prompt, "</user-prompt>"].join("\n"));
   }
   const renderedAttachments: string[] = [];
+  const { imageCount } = firstAgentContext;
+  if (imageCount) {
+    renderedAttachments.push(
+      imageCount === 1 ? "1 image attachment" : String(imageCount) + " image attachments",
+    );
+  }
   for (const attachment of firstAgentContext.attachments ?? []) {
     const rendered = renderPromptAttachmentAsText(attachment).trim();
     if (rendered) {

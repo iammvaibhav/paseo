@@ -5,7 +5,7 @@ import { CombinedModelSelector } from "@/components/combined-model-selector";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
-import { SettingsTextArea } from "@/components/settings-textarea";
+import { FormTextInput } from "@/components/ui/form-field";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { buildSelectableProviderSelectorProviders } from "@/provider-selection/provider-selection";
@@ -149,10 +149,12 @@ export function AiReviewerSection({ serverId }: { serverId: string }) {
 
         <View style={[styles.policyRow, settingsStyles.rowBorder]}>
           <Text style={settingsStyles.rowTitle}>Policy</Text>
-          <SettingsTextArea
+          <FormTextInput
+            multiline
+            numberOfLines={4}
             key={policy}
             accessibilityLabel="AI reviewer policy"
-            value={currentPolicyText}
+            initialValue={currentPolicyText}
             onChangeText={setPolicyDraft}
             onBlur={handlePolicyBlur}
             placeholder="Escalate actions that could lose data or expose secrets."

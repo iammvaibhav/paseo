@@ -1,7 +1,9 @@
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { navigateToWorkspaceTab } from "@/stores/navigation-active-workspace-store";
-import type { TabHistoryMode } from "@/keyboard/route-shortcut";
 import { createTabHistory, type TabHistoryEntry } from "./tab-history";
+
+/** "history" steps back/forward through focused tabs; "recent" jumps by recency. */
+export type TabHistoryMode = "history" | "recent";
 
 // One history for the whole app session, across every workspace and host.
 const tabHistory = createTabHistory();

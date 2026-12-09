@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { FolderPlus } from "lucide-react-native";
+import FolderPlus from "lucide-react-native/icons/folder-plus";
 import type { Theme } from "@/styles/theme";
 
 const ThemedFolderPlus = withUnistyles(FolderPlus);

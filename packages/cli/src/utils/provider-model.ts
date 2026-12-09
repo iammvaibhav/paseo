@@ -12,12 +12,19 @@ export interface ResolvedProviderModel {
   model: string | undefined;
 }
 
+export function parseModelOption(value: string): string {
+  const model = value.trim();
+  if (!model) {
+    throw { code: "INVALID_MODEL", message: "--model cannot be empty" } satisfies CommandError;
+  }
+  return model;
+}
+
 export function resolveProviderAndModel(
   options: ResolveProviderAndModelOptions,
 ): ResolvedProviderModel {
   const rawProvider = options.provider?.trim() || options.defaultProvider;
   const providerInput = rawProvider ? canonicalProviderModel(rawProvider) : rawProvider;
-  const modelInput = options.model?.trim();
 
   if (!providerInput) {
     const error: CommandError = {
@@ -29,13 +36,7 @@ export function resolveProviderAndModel(
     throw error;
   }
 
-  if (options.model !== undefined && !modelInput) {
-    const error: CommandError = {
-      code: "INVALID_MODEL",
-      message: "--model cannot be empty",
-    };
-    throw error;
-  }
+  const modelInput = options.model === undefined ? undefined : parseModelOption(options.model);
 
   const slashIndex = providerInput.indexOf("/");
   if (slashIndex === -1) {

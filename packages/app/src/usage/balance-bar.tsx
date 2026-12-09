@@ -1,51 +1,12 @@
-import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import {
-  formatAmount,
-  formatProviderUsageLabel,
-  formatResetLabel,
-  formatResetTime,
-} from "./format";
+import { formatProviderUsageLabel, formatResetLabel, formatResetTime } from "./format";
 import { UsageMeter } from "./meter";
+import { resolveBalance } from "./model";
 import { UsageDatapointLine } from "./datapoint-line";
 import type { UsageBalance } from "./types";
 import { useRelativeTimeTick } from "./use-relative-time-tick";
-
-interface ResolvedBalance {
-  amountText: string;
-  usedPct: number | null;
-}
-
-function resolveBalance({
-  balance,
-  t,
-  locale,
-}: {
-  balance: UsageBalance;
-  t: TFunction;
-  locale?: string;
-}): ResolvedBalance {
-  const { used, remaining, limit, unit } = balance;
-  const format = (value: number) => formatAmount(value, unit, locale);
-  if (limit != null && limit > 0) {
-    const usedAmount = used ?? (remaining != null ? limit - remaining : null);
-    const usedPct = usedAmount != null ? (usedAmount / limit) * 100 : null;
-    const usedText = usedAmount != null ? format(usedAmount) : "—";
-    return { amountText: `${usedText} / ${format(limit)}`, usedPct };
-  }
-  if (remaining != null) {
-    return {
-      amountText: t("providerUsage.values.remaining", { amount: format(remaining) }),
-      usedPct: null,
-    };
-  }
-  if (used != null) {
-    return { amountText: format(used), usedPct: null };
-  }
-  return { amountText: "—", usedPct: null };
-}
 
 export function UsageBalanceBar({
   balance,
@@ -56,7 +17,7 @@ export function UsageBalanceBar({
 }) {
   const { t, i18n } = useTranslation();
   const now = useRelativeTimeTick({ enabled: balance.resetsAt != null });
-  const { amountText, usedPct } = resolveBalance({ balance, t, locale: i18n.resolvedLanguage });
+  const { amountText, usedPct } = resolveBalance(balance, t, i18n.resolvedLanguage);
   const tone = balance.tone ?? "default";
   const resetLabel = formatResetLabel(balance.resetsAt, retained, now, t);
   const resetTime = formatResetTime(balance.resetsAt, now, t);

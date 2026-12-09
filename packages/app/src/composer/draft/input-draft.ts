@@ -71,6 +71,7 @@ export interface AgentInputDraft {
   textReplacement: TextReplacement;
   attachments: UserComposerAttachment[];
   setAttachments: (updater: AttachmentUpdater) => void;
+  getRevision: () => number;
   clear: (lifecycle: "sent" | "abandoned") => void;
   isHydrated: boolean;
   attachmentFocusRequestId: number;
@@ -204,6 +205,11 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
   const setMetadata = useCallback(
     (patch: Record<string, JsonValue>) =>
       useDraftStore.getState().patchDraftMetadata({ draftKey, patch }),
+    [draftKey],
+  );
+
+  const getRevision = useCallback(
+    () => useDraftStore.getState().getDraftRevision(draftKey),
     [draftKey],
   );
 
@@ -434,6 +440,7 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     textReplacement,
     attachments,
     setAttachments,
+    getRevision,
     clear,
     isHydrated,
     attachmentFocusRequestId,

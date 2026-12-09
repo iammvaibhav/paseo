@@ -1,7 +1,9 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { Text, View, type KeyboardTypeOptions, type TextInputProps } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Check, LockKeyhole, X } from "lucide-react-native";
+import Check from "lucide-react-native/icons/check";
+import LockKeyhole from "lucide-react-native/icons/lock-keyhole";
+import X from "lucide-react-native/icons/x";
 import { useTranslation } from "react-i18next";
 import {
   SecureInputFormSchema,

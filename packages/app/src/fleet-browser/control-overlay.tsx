@@ -1,13 +1,13 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { Modal, Text, View } from "react-native";
-import { Minimize2 } from "lucide-react-native";
+import Minimize2 from "lucide-react-native/icons/minimize-2";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { FleetBrowserWindow } from "@getpaseo/protocol/fleet-browser/types";
 import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
 import { Button } from "@/components/ui/button";
-import { EditingTextInput } from "@/components/ui/text-input";
+import { FormTextInput } from "@/components/ui/form-field";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { StatusBadge, type StatusBadgeVariant } from "@/components/ui/status-badge";
 import { HEADER_INNER_HEIGHT, HEADER_INNER_HEIGHT_MOBILE } from "@/constants/layout";
@@ -28,9 +28,6 @@ import type { FleetBrowserActions } from "./use-fleet-browser-actions";
 
 const ThemedMinimize = withUnistyles(Minimize2, (theme: Theme) => ({
   color: theme.colors.foregroundMuted,
-}));
-const ThemedNoteInput = withUnistyles(EditingTextInput, (theme: Theme) => ({
-  placeholderTextColor: theme.colors.foregroundMuted,
 }));
 
 export function FleetBrowserControlOverlay({
@@ -64,7 +61,7 @@ export function FleetBrowserControlOverlay({
     [onClose],
   );
   // Escape with focus in Paseo; with focus in the live view, keys go to the remote browser.
-  const setOverlayScope = useOverlayRegistration({
+  const overlay = useOverlayRegistration({
     keys: ["Escape"],
     active: isWeb,
     layer: modalLayer,
@@ -125,7 +122,7 @@ export function FleetBrowserControlOverlay({
   return (
     <Modal transparent animationType="fade" statusBarTranslucent visible onRequestClose={onClose}>
       <WindowChromeRootRegion corners="top-left">
-        <View ref={setOverlayScope} style={styles.root} testID="fleet-browser-overlay">
+        <View ref={overlay.ref} style={styles.root} testID="fleet-browser-overlay">
           <View style={styles.backdrop} />
           <View style={layerStyle}>
             <OverlayHeader
@@ -153,8 +150,9 @@ export function FleetBrowserControlOverlay({
               </View>
               {mode === "control" ? (
                 <View style={styles.footer}>
-                  <ThemedNoteInput
-                    style={styles.noteInput}
+                  <FormTextInput
+                    size="sm"
+                    frameStyle={styles.noteInput}
                     placeholder={t("panels.fleetBrowser.notePlaceholder")}
                     onChangeText={updateNote}
                     testID="fleet-browser-overlay-note"
@@ -307,13 +305,5 @@ const styles = StyleSheet.create((theme) => ({
   noteInput: {
     flex: 1,
     minWidth: 0,
-    height: 32,
-    paddingHorizontal: theme.spacing[2],
-    borderRadius: theme.borderRadius.md,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    backgroundColor: theme.colors.surface1,
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.sm,
   },
 }));

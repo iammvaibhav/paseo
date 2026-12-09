@@ -278,6 +278,7 @@ const StoredAgentSnapshotSchema = z.strictObject({
   lastUserMessageAt: IsoDateSchema.nullable(),
   status: AgentStatusSchema,
   backgroundWork: AgentBackgroundWorkSummarySchema.optional(),
+  waitingOn: z.number().int().nonnegative().optional(),
   activeTurn: z
     .strictObject({
       turnId: z.string(),
@@ -373,8 +374,11 @@ const StoredWorkspaceSchema = z.strictObject({
   labels: z.array(z.string()).optional(),
   // Require metadata so older rows written before metadata was cached invalidate the workspace cursor.
   metadata: z.record(z.string(), z.unknown() as z.ZodType<JsonValue>),
-  status: z.enum(["needs_input", "failed", "running", "attention", "done"]),
+  status: z.enum(["needs_input", "failed", "running", "waiting", "attention", "done"]),
   statusEnteredAt: IsoDateSchema.nullable(),
+  // Required, with null for a daemon that does not send it: a row cached without the key would
+  // restore as "waiting on nothing" and the current cursor would never bring the count back.
+  waitingOn: z.number().int().nonnegative().nullable(),
   activityAt: z.null(),
   archivingAt: z.string().nullable(),
   diffStat: z.strictObject({ additions: z.number(), deletions: z.number() }).nullable(),
@@ -503,6 +507,7 @@ function serializeAgentToolCall(data: AgentToolCallData): StoredToolCall {
     callId: data.callId,
     name: data.name,
     detail: data.detail,
+    ...(data.mcp ? { mcp: data.mcp } : {}),
     ...(data.metadata ? { metadata: data.metadata } : {}),
     ...(data.agentMessage ? { agentMessage: data.agentMessage } : {}),
   };
@@ -735,37 +740,32 @@ function deserializeBuiltinTimelineItem(
     case "provider_switch":
       return deserializeProviderSwitchItem(base, item);
     case "tool_call":
-      return deserializeToolCallItem(base, item);
+      return {
+        ...base,
+        kind: item.kind,
+        ...(item.turnMetrics ? { turnMetrics: item.turnMetrics } : {}),
+        payload: { source: "agent", data: deserializeAgentToolCall(item) },
+      };
   }
 }
 
-type ToolCallStreamItem = Extract<StreamItem, { kind: "tool_call" }>;
-
-function deserializeToolCallItem(
-  base: Pick<ToolCallStreamItem, "id" | "timestamp" | "timelineCursor" | "turnId">,
-  item: Extract<StoredTimelineItem, { kind: "tool_call" }>,
-): ToolCallStreamItem {
-  const tool = item.item;
+function deserializeAgentToolCall(
+  stored: Extract<StoredTimelineItem, { kind: "tool_call" }>,
+): AgentToolCallData {
+  const tool = stored.item;
   if (tool.type !== "tool_call") {
     throw new Error("Stored tool call contains a non-tool timeline item");
   }
   return {
-    ...base,
-    kind: item.kind,
-    ...(item.turnMetrics ? { turnMetrics: item.turnMetrics } : {}),
-    payload: {
-      source: "agent",
-      data: {
-        provider: item.provider,
-        callId: tool.callId,
-        name: tool.name,
-        status: tool.status,
-        error: tool.error,
-        detail: tool.detail,
-        ...(tool.metadata ? { metadata: tool.metadata } : {}),
-        ...(tool.agentMessage ? { agentMessage: tool.agentMessage } : {}),
-      },
-    },
+    provider: stored.provider,
+    callId: tool.callId,
+    name: tool.name,
+    status: tool.status,
+    error: tool.error,
+    detail: tool.detail,
+    ...(tool.mcp ? { mcp: tool.mcp } : {}),
+    ...(tool.metadata ? { metadata: tool.metadata } : {}),
+    ...(tool.agentMessage ? { agentMessage: tool.agentMessage } : {}),
   };
 }
 
@@ -774,7 +774,7 @@ function serializeProjectPlacement(agent: Agent): StoredAgent["projectPlacement"
 }
 
 function serializeAgentTurn(agent: Agent): NonNullable<StoredAgent["turn"]> {
-  if (agent.turn.phase === "idle") return { phase: "idle" };
+  if (agent.turn.phase !== "open") return { phase: "idle" };
   return {
     phase: "open",
     turnId: agent.turn.turnId,
@@ -850,6 +850,7 @@ function serializeAgent(agent: Agent): StoredAgent {
     ...(agent.background ? { background: true } : {}),
     requiresAttention: agent.requiresAttention ?? false,
     backgroundWork: agent.backgroundWork,
+    waitingOn: agent.waitingOn,
     attentionReason: agent.attentionReason ?? null,
     attentionTimestamp: agent.attentionTimestamp?.toISOString() ?? null,
     archivedAt: agent.archivedAt?.toISOString() ?? null,
@@ -888,7 +889,11 @@ function deserializeAgent(serverId: string, stored: StoredAgent): Agent {
 }
 
 function restoreWorkspace(stored: StoredWorkspace): WorkspaceDescriptor {
-  return normalizeWorkspaceDescriptor({ ...stored, createdAt: stored.createdAt ?? undefined });
+  return normalizeWorkspaceDescriptor({
+    ...stored,
+    createdAt: stored.createdAt ?? undefined,
+    waitingOn: stored.waitingOn ?? undefined,
+  });
 }
 
 function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
@@ -914,6 +919,7 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
     metadata: workspace.metadata ?? {},
     status: workspace.status,
     statusEnteredAt: workspace.statusEnteredAt?.toISOString() ?? null,
+    waitingOn: workspace.waitingOn ?? null,
     // Replica cache deliberately drops activity timestamps — they churn and
     // blow the size budget without helping cold-start restore.
     activityAt: null,

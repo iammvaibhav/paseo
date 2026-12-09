@@ -8,7 +8,6 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ProjectIconSource } from "@getpaseo/protocol/messages";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { ProjectIconView } from "@/components/project-icon-view";
-import { SettingsTextArea } from "@/components/settings-textarea";
 import { Button } from "@/components/ui/button";
 import type { ControlSize } from "@/components/ui/control-geometry";
 import { Field, FormTextInput } from "@/components/ui/form-field";
@@ -147,9 +146,11 @@ export function ProjectEditSheet({
         label={t("settings.project.edit.description")}
         error={state.error?.scope === "description" ? state.error.message : null}
       >
-        <SettingsTextArea
+        <FormTextInput
+          multiline
+          numberOfLines={4}
           accessibilityLabel={t("settings.project.edit.descriptionLabel")}
-          value={state.description}
+          initialValue={state.description}
           onChangeText={form.setDescription}
           editable={!isSaving}
           placeholder={t("settings.project.edit.descriptionPlaceholder")}

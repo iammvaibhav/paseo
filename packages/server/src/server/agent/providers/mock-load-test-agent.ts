@@ -355,6 +355,17 @@ function parseHeldToolCallMs(prompt: AgentPromptInput): number | null {
   return Number.isSafeInteger(holdMs) ? Math.min(holdMs, MAX_HELD_TOOL_CALL_MS) : null;
 }
 
+// A turn that starts a shell command in the background and ends. The command stays in the
+// agent's background work for the given time, so the agent is waiting with no turn running.
+function parseBackgroundShellMs(prompt: AgentPromptInput): number | null {
+  const match = /start a background shell command for (\d+)ms/i.exec(promptToText(prompt));
+  if (!match) {
+    return null;
+  }
+  const durationMs = Number(match[1]);
+  return Number.isSafeInteger(durationMs) ? Math.min(durationMs, MAX_HELD_TOOL_CALL_MS) : null;
+}
+
 function parseSettledAssistantImageMarkdown(prompt: AgentPromptInput): string | null {
   const match = /^emit settled assistant image markdown:\s*(!\[[^\]\r\n]*\]\(.+\))\s*$/i.exec(
     promptToText(prompt),
@@ -1116,11 +1127,28 @@ export class MockLoadTestAgentSession implements AgentSession {
     const steeringReplayShape = parseSteeringReplayShape(prompt);
     const permissionRequestPrompt = parsePermissionRequestPrompt(prompt);
     const heldToolCallMs = parseHeldToolCallMs(prompt);
+    const backgroundShellMs = parseBackgroundShellMs(prompt);
+    // eslint-disable-next-line complexity -- one branch per scripted mock prompt, the fork's and upstream's
     const scheduleTurn = () => {
       if (shouldEmitTurnFailure(prompt)) {
         this.scheduleFailedTurn(turn);
+      } else if (promptToText(prompt) === "Stream separate Thinking paragraphs.") {
+        this.emitTurnStarted(turn);
+        this.emitTimeline(turn.turnId, { type: "reasoning", text: "Diagnostic first paragraph." });
+        turn.timer = setTimeout(() => {
+          this.emitTimeline(turn.turnId, { type: "reasoning", text: "\n\n" });
+          turn.timer = setTimeout(() => {
+            this.emitTimeline(turn.turnId, {
+              type: "reasoning",
+              text: "Diagnostic second paragraph.",
+            });
+            turn.timer = setTimeout(() => this.emitSettledAssistantTurn(turn, "Done."), 1500);
+          }, 1000);
+        }, 1000);
       } else if (heldToolCallMs !== null) {
         this.scheduleHeldToolCallTurn(turn, heldToolCallMs);
+      } else if (backgroundShellMs !== null) {
+        this.scheduleBackgroundShellTurn(turn, backgroundShellMs);
       } else if (steeringReplayShape) {
         this.scheduleSteeringReplayTurn(turn, steeringReplayShape);
       } else if (this.streamingAssistantResponse !== null) {
@@ -1542,6 +1570,32 @@ export class MockLoadTestAgentSession implements AgentSession {
         this.finishTurnWithText(turn, "Held command completed.");
       }, holdMs);
       turn.timer.unref?.();
+    }, 0);
+    turn.timer.unref?.();
+  }
+
+  private scheduleBackgroundShellTurn(turn: ActiveTurn, durationMs: number): void {
+    turn.timer = setTimeout(() => {
+      if (this.activeTurn !== turn) return;
+      this.clearTurnTimer(turn);
+      this.emitTurnStarted(turn);
+      this.emit({
+        type: "background_work",
+        provider: this.provider,
+        items: [
+          {
+            id: `${turn.turnId}:background-shell`,
+            kind: "shell",
+            description: `sleep ${Math.ceil(durationMs / 1000)}`,
+            command: `sleep ${Math.ceil(durationMs / 1000)}`,
+          },
+        ],
+      });
+      this.emitSettledAssistantTurn(turn, "Started a background shell command.");
+      const finish = setTimeout(() => {
+        this.emit({ type: "background_work", provider: this.provider, items: [] });
+      }, durationMs);
+      finish.unref?.();
     }, 0);
     turn.timer.unref?.();
   }

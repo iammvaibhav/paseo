@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Image, Text, View } from "react-native";
-import { ExternalLink, Globe, Maximize2, X } from "lucide-react-native";
+import ExternalLink from "lucide-react-native/icons/external-link";
+import Globe from "lucide-react-native/icons/globe";
+import Maximize2 from "lucide-react-native/icons/maximize-2";
+import X from "lucide-react-native/icons/x";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { FleetBrowserWindow } from "@getpaseo/protocol/fleet-browser/types";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { EditingTextInput } from "@/components/ui/text-input";
+import { FormTextInput } from "@/components/ui/form-field";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { PressHighlight } from "@/components/ui/press-highlight";
@@ -35,9 +38,6 @@ const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const ThemedMaximize = withUnistyles(Maximize2, mutedIcon);
 const ThemedExternalLink = withUnistyles(ExternalLink, mutedIcon);
 const ThemedClose = withUnistyles(X, mutedIcon);
-const ThemedNoteInput = withUnistyles(EditingTextInput, (theme: Theme) => ({
-  placeholderTextColor: theme.colors.foregroundMuted,
-}));
 
 const fleetBrowserPanelPresentation = {
   label: (t) => t("panels.fleetBrowser.label"),
@@ -389,11 +389,12 @@ function WindowDetail({
       {userHasControl ? (
         <View style={styles.controlBox} testID="fleet-browser-user-control">
           <Text style={styles.bodyText}>{t("panels.fleetBrowser.youHaveControl")}</Text>
-          <ThemedNoteInput
-            style={styles.noteInput}
+          <FormTextInput
+            size="sm"
             placeholder={t("panels.fleetBrowser.notePlaceholder")}
             onChangeText={updateNote}
             multiline
+            numberOfLines={2}
             testID="fleet-browser-note"
           />
           <View style={styles.actionsRow}>
@@ -572,18 +573,6 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.md,
     borderWidth: 1,
     borderColor: theme.colors.border,
-  },
-  noteInput: {
-    minHeight: 56,
-    paddingHorizontal: theme.spacing[2],
-    paddingVertical: theme.spacing[1],
-    borderRadius: theme.borderRadius.md,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    backgroundColor: theme.colors.surface1,
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.sm,
-    textAlignVertical: "top",
   },
   actionsRow: {
     flexDirection: "row",

@@ -1,15 +1,8 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { inputSchema } from "./shared/input.js";
-import { discover, fetchUsage } from "./server/usage.js";
+import { OmpUsageSource } from "./server/usage.js";
 
 export default function contribute(server: PluginServerContext) {
-  server.registerUsageSource({
-    id: "omp",
-    label: "OMP",
-    icon: "icon.svg",
-    input: inputSchema,
-    discover: (scope) => discover(scope),
-    fetch: (input) => fetchUsage(inputSchema.parse(input)),
-  });
+  const source = new OmpUsageSource();
+  server.registerUsageSource(source.registration());
   return () => {};
 }

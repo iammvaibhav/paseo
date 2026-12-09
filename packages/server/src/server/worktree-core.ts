@@ -1,3 +1,8 @@
+import {
+  resolveRemoteBranchBaseRef,
+  resolveRepositoryDefaultBaseRef,
+  resolveRepositoryDefaultBranch,
+} from "../utils/worktree-base-ref.js";
 import type {
   PluginWorktreeCreateInput,
   PluginWorktreeCreateRequest,
@@ -12,6 +17,7 @@ import {
   fetchFirstAvailableRef,
   prepareWorktreeBranchOff,
   type PreparedWorktreeBranchOff,
+  resolveBranchOffBaseRef,
   resolveDefaultWorktreePath,
   runPluginWorktreeManagerCheckout,
   slugify,
@@ -29,7 +35,7 @@ import type { ChangeRequestCheckoutSource, FirstAgentContext } from "@getpaseo/p
 import type { WorkspaceGitService } from "./workspace-git-service.js";
 import { runWithRepositoryRoot } from "../utils/git-repository-discovery.js";
 import { runGitCommand, runWithGitCommandPriority } from "../utils/run-git-command.js";
-import { branchNameFromRef, setPaseoWorktreeUntrustedSource } from "../utils/worktree-metadata.js";
+import { setPaseoWorktreeUntrustedSource } from "../utils/worktree-metadata.js";
 import { createPhaseTimer, type PhaseTimer } from "../utils/phase-timer.js";
 import type { WarmWorktreePool } from "./warm-worktree-pool.js";
 
@@ -39,6 +45,11 @@ export interface CreateWorktreeCoreInput {
   worktreeSlug?: string;
   branchName?: string;
   refName?: string;
+  /**
+   * Where a new branch starts when the request names no `refName`. Only a branch-off without a
+   * change request reads it: a checkout or a change request names its own target.
+   */
+  baseBranch?: string;
   action?: "branch-off" | "checkout";
   checkoutSource?: ChangeRequestCheckoutSource;
   githubPrNumber?: number;
@@ -54,10 +65,12 @@ export interface CreateWorktreeCoreDeps {
     "hasWorktreeManager" | "createWorktree" | "removeWorktree"
   >;
   github: ForgeService;
-  workspaceGitService?: Pick<
-    WorkspaceGitService,
-    "resolveRepoRoot" | "resolveDefaultBranch" | "resolveForge" | "hasOriginTrackingBranch"
-  >;
+  workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot" | "resolveForge">;
+  /**
+   * The base a new worktree starts from when the request names none. The daemon wires the
+   * configured warm pool base, then the remembered base, then the origin default
+   * (worktree-default-branch.ts). Unset, the repository default base ref.
+   */
   resolveDefaultBranch?: (repoRoot: string) => Promise<string>;
   warmWorktreePool?: Pick<WarmWorktreePool, "claim">;
   /** Fire-and-forget hint that a fresh session is about to open at this cwd,
@@ -76,7 +89,7 @@ export interface CreateWorktreeCoreResult {
   setupPrepared?: true;
   /**
    * Milliseconds per phase: repoRootMs, intentMs, placementMs, then either warm
-   * claim phases (prefixed `claim.`) or fetchMs + createMs for a cold create.
+   * claim phases (prefixed `claim.`) or createMs for a cold create.
    */
   timing: Record<string, number>;
 }
@@ -86,41 +99,6 @@ export async function createWorktreeCore(
   deps: CreateWorktreeCoreDeps,
 ): Promise<CreateWorktreeCoreResult> {
   return runWithGitCommandPriority("high", () => createWorktreeCoreWithPriority(input, deps));
-}
-
-function buildWorktreeCreationIntentInput(
-  input: CreateWorktreeCoreInput,
-  requestedWorktreeSlug: string | undefined,
-): ResolveWorktreeCreationIntentInput {
-  if (input.action === "checkout") {
-    return {
-      action: "checkout",
-      refName: input.refName,
-      checkoutSource: input.checkoutSource,
-      githubPrNumber: input.githubPrNumber,
-      worktreeSlug: requestedWorktreeSlug,
-    };
-  }
-  if (
-    input.action !== "branch-off" &&
-    (input.checkoutSource !== undefined || input.githubPrNumber !== undefined)
-  ) {
-    // A change request with no action is checked out, as clients did before `action` existed.
-    return {
-      checkoutSource: input.checkoutSource,
-      githubPrNumber: input.githubPrNumber,
-      refName: input.refName,
-      worktreeSlug: requestedWorktreeSlug,
-    };
-  }
-  return {
-    action: "branch-off",
-    refName: input.refName,
-    checkoutSource: input.checkoutSource,
-    githubPrNumber: input.githubPrNumber,
-    branchName: input.branchName?.trim(),
-    worktreeSlug: requestedWorktreeSlug ?? normalizeWorktreeSlug(createNameId()),
-  };
 }
 
 async function createWorktreeCoreWithPriority(
@@ -144,16 +122,19 @@ async function createWorktreeAtRepositoryRoot(
   const requestedWorktreeSlug = input.worktreeSlug
     ? normalizeWorktreeSlug(input.worktreeSlug)
     : undefined;
-  const intentInput = buildWorktreeCreationIntentInput(input, requestedWorktreeSlug);
+  const intentInput = toIntentInput(input, requestedWorktreeSlug, input.branchName?.trim());
 
   const forge = await resolveForgeForWorktreeCreate(input, repoRoot, deps, intentInput);
   let intent = await resolveWorktreeCreationIntent(intentInput, repoRoot, {
     forge: forge.forge,
     forgeService: forge.service,
-    resolveDefaultBranch: (root) => resolveDefaultBranch(root, deps),
+    resolveDefaultBaseRef: (root) => resolveDefaultBaseRefForCreate(root, deps),
+    resolveDefaultBranch: resolveRepositoryDefaultBranch,
     fetchRef: ({ repoRoot: cwd, sources, destination }) =>
       fetchFirstAvailableRef({ cwd, sources, destination }),
+    resolveRemoteBranchBaseRef,
   });
+  intent = await normalizeIntentBase(repoRoot, intent);
   let normalizedSlug: string;
 
   switch (intent.kind) {
@@ -218,10 +199,10 @@ async function createWorktreeAtRepositoryRoot(
     });
   }
 
-  // Claim before the origin fetch. A warm worktree is already checked out at a
-  // recent SHA; waiting up to DISPATCH_BASE_BRANCH_FETCH_TIMEOUT_MS here made
-  // every "instant" create pay a 1–3s git fetch even when the pool hit.
-  // ADR 0001's fetch still runs on the cold path so a miss branches from origin.
+  // Claim before any origin fetch. A warm worktree is already checked out at a
+  // recent SHA; the claim skips the remote base refresh, so an "instant" create
+  // pays no git fetch when the pool hits. A cold create refreshes a remote base
+  // (createWorktree) so a miss branches from origin.
   // Warm trees keep their pool path, so a plugin-chosen path always creates cold.
   if (deps.warmWorktreePool && transformed.path === defaultPath) {
     const warmClaimResult = await deps.warmWorktreePool.claim({
@@ -250,10 +231,6 @@ async function createWorktreeAtRepositoryRoot(
       });
     }
     timer.mark("claimMissMs");
-  }
-  if (intent.kind === "branch-off" && intent.baseBranch) {
-    await fetchDispatchBaseBranch(repoRoot, intent.baseBranch);
-    timer.mark("fetchMs");
   }
 
   const worktree = await createWorktree({
@@ -310,6 +287,49 @@ async function resolveForgeForWorktreeCreate(
     return { forge: "github", service: deps.github };
   }
   return resolveForge(repoRoot, deps, intentInput);
+}
+
+function toIntentInput(
+  input: CreateWorktreeCoreInput,
+  requestedWorktreeSlug: string | undefined,
+  requestedBranchName: string | undefined,
+): ResolveWorktreeCreationIntentInput {
+  const changeRequest = input.checkoutSource !== undefined || input.githubPrNumber !== undefined;
+  if (input.action === "checkout") {
+    return {
+      action: "checkout",
+      refName: input.refName,
+      checkoutSource: input.checkoutSource,
+      githubPrNumber: input.githubPrNumber,
+      worktreeSlug: requestedWorktreeSlug,
+    };
+  }
+  if (input.action !== "branch-off" && changeRequest) {
+    // A change request with no action is checked out, as clients did before `action` existed.
+    return {
+      checkoutSource: input.checkoutSource,
+      githubPrNumber: input.githubPrNumber,
+      refName: input.refName,
+      worktreeSlug: requestedWorktreeSlug,
+    };
+  }
+  return {
+    action: "branch-off",
+    refName: input.refName ?? (changeRequest ? undefined : input.baseBranch),
+    checkoutSource: input.checkoutSource,
+    githubPrNumber: input.githubPrNumber,
+    branchName: requestedBranchName,
+    worktreeSlug: requestedWorktreeSlug ?? normalizeWorktreeSlug(createNameId()),
+  };
+}
+
+async function normalizeIntentBase(
+  repoRoot: string,
+  intent: WorktreeCreationIntent,
+): Promise<WorktreeCreationIntent> {
+  return intent.kind === "branch-off"
+    ? { ...intent, baseBranch: await resolveBranchOffBaseRef(repoRoot, intent.baseBranch) }
+    : intent;
 }
 
 async function tryCreateWithWorktreeManager(options: {
@@ -426,31 +446,8 @@ async function resolveForge(
   return { forge: resolution.forge, service: resolution.service };
 }
 
-/** ADR 0001: dispatch's unconditional, short-budget fetch before a branch-off worktree cut. */
-const DISPATCH_BASE_BRANCH_FETCH_TIMEOUT_MS = 3_000;
-
-// ADR 0001: dispatch cuts a worktree from the base branch under time pressure, so it gets one
-// short, budgeted chance to pull origin's tip before the branch-off resolves its source ref
-// (utils/worktree.ts resolveBaseBranchForWorktree / resolveWorktreeSourcePlan). Soft-fail: a
-// slow or unreachable remote must never block dispatch — worst case it branches from a
-// slightly stale local view, and the periodic base-checkout-sync service catches up later.
-async function fetchDispatchBaseBranch(repoRoot: string, baseBranch: string): Promise<void> {
-  const refName = branchNameFromRef(baseBranch);
-  if (!refName || refName === "HEAD") {
-    return;
-  }
-  await runGitCommand(["fetch", "origin", refName], {
-    cwd: repoRoot,
-    timeout: DISPATCH_BASE_BRANCH_FETCH_TIMEOUT_MS,
-    acceptExitCodes: [0, 1, 128],
-  }).catch(() => undefined);
-}
-
-// ADR 0001: `resolveBaseBranchForWorktree` (utils/worktree.ts) resolves bare branch names
-// local-first, so a stale local branch sharing the default branch's name silently wins over
-// origin's current tip — correct for manual flows, stale for dispatch. When nothing else named
-// the base branch (this function only runs for that fallback), prefer the `origin/<name>`
-// remote-tracking ref whenever it exists so dispatch always cuts from what origin advertises.
+// ADR 0001: `resolveBaseRefInput` resolves a bare default branch name remote-first already; this
+// keeps the bare `origin/<name>` spelling the configured-base resolver and the warm pool share.
 export async function preferOriginDefaultBranch(
   repoRoot: string,
   baseBranch: string,
@@ -465,23 +462,37 @@ export async function preferOriginDefaultBranch(
   return hasOriginBranch ? `origin/${baseBranch}` : baseBranch;
 }
 
-async function resolveDefaultBranch(
+/**
+ * The ref a new worktree starts from when the request names no base. A daemon-wired
+ * `resolveDefaultBranch` (configured warm pool base, remembered base, origin default) wins. A bare
+ * name it returns resolves local branch first, then `origin/<name>`, the way the warm pool cuts its
+ * trees, so a claimed tree is already at the create's base. Without one, the repository default.
+ */
+async function resolveDefaultBaseRefForCreate(
   repoRoot: string,
   deps: CreateWorktreeCoreDeps,
-): Promise<string> {
-  if (deps.resolveDefaultBranch) {
-    const baseBranch = await deps.resolveDefaultBranch(repoRoot);
-    if (!baseBranch) {
-      throw new Error("Unable to resolve repository default branch");
+): Promise<string | null> {
+  const configured = (await deps.resolveDefaultBranch?.(repoRoot))?.trim();
+  if (!configured) {
+    return resolveRepositoryDefaultBaseRef(repoRoot);
+  }
+  if (configured.startsWith("refs/")) {
+    return configured;
+  }
+  const candidates = configured.startsWith("origin/")
+    ? [`refs/remotes/${configured}`]
+    : [`refs/heads/${configured}`, `refs/remotes/origin/${configured}`];
+  for (const ref of candidates) {
+    const { exitCode } = await runGitCommand(["rev-parse", "--verify", "--quiet", ref], {
+      cwd: repoRoot,
+      acceptExitCodes: [0, 1, 128],
+    });
+    if (exitCode === 0) {
+      return ref;
     }
-    return baseBranch;
   }
-  const workspaceGitService = deps.workspaceGitService;
-  const baseBranch = await workspaceGitService?.resolveDefaultBranch(repoRoot);
-  if (!baseBranch || !workspaceGitService) {
-    throw new Error("Unable to resolve repository default branch");
-  }
-  return preferOriginDefaultBranch(repoRoot, baseBranch, workspaceGitService);
+  // Neither spelling exists; the base resolver reports it as not found.
+  return configured;
 }
 
 export async function resolveWorktreeRepoRoot(

@@ -5,11 +5,16 @@ import {
   parseBrowserShortcutInput,
   shouldPublishBrowserShortcutPolicy,
 } from "./electron-browser";
-import { buildEffectiveBindings, resolveKeyboardShortcut } from "../../keyboard-shortcuts";
+import { createRecordingCoreRegistries } from "@/core-actions/testing";
+import type { ShortcutOverrides } from "../../shortcut-override-store";
+
+function effectiveBindings(overrides: ShortcutOverrides) {
+  return createRecordingCoreRegistries(overrides).keybindings.getBindings();
+}
 
 describe("buildBrowserKeyboardPolicy", () => {
   it("publishes only chord starts while no browser chord is pending", () => {
-    const bindings = buildEffectiveBindings({
+    const bindings = effectiveBindings({
       "workspace-tab-new-ctrl-t-non-mac": "Ctrl+Y",
       "workspace-terminal-new-ctrl-shift-t-non-mac": "Ctrl+F12 Ctrl+F11",
     });
@@ -45,16 +50,13 @@ describe("buildBrowserKeyboardPolicy", () => {
   });
 
   it("publishes a chord continuation only after its browser start crosses the boundary", () => {
-    const bindings = buildEffectiveBindings({
-      "workspace-terminal-new-ctrl-shift-t-non-mac": "Ctrl+F12 Ctrl+F11",
-    });
-    const chordIndex = bindings.findIndex(
-      (binding) => binding.id === "workspace-terminal-new-ctrl-shift-t-non-mac",
-    );
+    const overrides = { "workspace-terminal-new-ctrl-shift-t-non-mac": "Ctrl+F12 Ctrl+F11" };
+    const core = createRecordingCoreRegistries(overrides);
+    const bindings = core.keybindings.getBindings();
 
     const policy = buildBrowserKeyboardPolicy({
       bindings,
-      chordState: { candidateIndices: [chordIndex], step: 1, timeoutId: null },
+      chordState: { candidateIds: ["workspace-terminal-new-ctrl-shift-t-non-mac"], step: 1 },
       isMac: false,
       usesDesktopBindings: true,
     });
@@ -77,32 +79,30 @@ describe("buildBrowserKeyboardPolicy", () => {
       shift: false,
     });
 
-    const result = resolveKeyboardShortcut({
-      event: {
-        altKey: false,
-        code: "F11",
-        ctrlKey: true,
-        key: "F11",
-        metaKey: false,
-        repeat: false,
-        shiftKey: false,
-      },
-      context: {
-        commandCenterOpen: false,
-        focusScope: "browser",
-        usesDesktopBindings: true,
-        isMac: false,
-      },
-      chordState: { candidateIndices: [chordIndex], step: 1, timeoutId: null },
-      onChordReset: () => undefined,
-      bindings,
+    const browserContext = {
+      commandCenterOpen: false,
+      focusScope: "browser" as const,
+      usesDesktopBindings: true,
+      isMac: false,
+    };
+    const ctrlKey = (key: string) => ({
+      altKey: false,
+      code: key,
+      ctrlKey: true,
+      key,
+      metaKey: false,
+      repeat: false,
+      shiftKey: false,
     });
+    core.keybindings.dispatchKeyDown(ctrlKey("F12"), browserContext);
+    core.keybindings.dispatchKeyDown(ctrlKey("F11"), browserContext);
 
-    expect(result.match?.action).toBe("workspace.terminal.new");
+    expect(core.ranIds()).toEqual(["paseo/workspace.terminal.new"]);
+    core.keybindings.dispose();
   });
 
   it("rejects an entire chord when a continuation cannot cross the browser boundary", () => {
-    const bindings = buildEffectiveBindings({
+    const bindings = effectiveBindings({
       "settings-toggle-ctrl-comma-non-mac": "Ctrl+F10 F9",
     });
 
@@ -129,7 +129,7 @@ describe("buildBrowserKeyboardPolicy", () => {
   });
 
   it("publishes Mod bindings for the current shortcut platform", () => {
-    const bindings = buildEffectiveBindings({
+    const bindings = effectiveBindings({
       "workspace-tab-new-cmd-t-mac": "Mod+Y",
     });
 
@@ -146,7 +146,7 @@ describe("buildBrowserKeyboardPolicy", () => {
   });
 
   it("keeps Ctrl+W out of the window menu after the tab-close shortcut is remapped", () => {
-    const bindings = buildEffectiveBindings({
+    const bindings = effectiveBindings({
       "workspace-tab-close-current-ctrl-w-non-mac": "Ctrl+Y",
     });
 
@@ -175,7 +175,7 @@ describe("buildBrowserKeyboardPolicy", () => {
   });
 
   it("sends macOS Cmd+[ and Cmd+] from the guest to Paseo's tab history", () => {
-    const bindings = buildEffectiveBindings({});
+    const bindings = effectiveBindings({});
 
     const policy = buildBrowserKeyboardPolicy({ bindings, isMac: true, usesDesktopBindings: true });
 
@@ -193,7 +193,7 @@ describe("buildBrowserKeyboardPolicy", () => {
   });
 
   it("marks editable-only exclusions for enforcement inside the guest", () => {
-    const bindings = buildEffectiveBindings({});
+    const bindings = effectiveBindings({});
     const policy = buildBrowserKeyboardPolicy({ bindings, isMac: true, usesDesktopBindings: true });
 
     expect(policy.prefixes).toContainEqual({
@@ -216,7 +216,7 @@ describe("buildBrowserKeyboardPolicy", () => {
     }) =>
       `${prefix.meta ? "Meta+" : ""}${prefix.control ? "Ctrl+" : ""}${prefix.alt ? "Alt+" : ""}${prefix.shift ? "Shift+" : ""}${prefix.code}`;
     const defaults = buildBrowserKeyboardPolicy({
-      bindings: buildEffectiveBindings({}),
+      bindings: effectiveBindings({}),
       isMac: true,
       usesDesktopBindings: true,
       editorOrigins: ["http://dev.netbird.cloud:8765"],
@@ -230,7 +230,8 @@ describe("buildBrowserKeyboardPolicy", () => {
       "Meta+Shift+BracketLeft",
       "Meta+Shift+BracketRight",
     ]);
-    // Paseo takes the command center, tab history, and recent tab before VS Code sees them.
+    // Paseo takes the command center, tab history, and the workspace switcher before VS Code sees
+    // them.
     expect(defaults.editorPaseoPrefixes.map(keyOf).sort()).toEqual([
       "Ctrl+Shift+Tab",
       "Ctrl+Tab",
@@ -241,7 +242,7 @@ describe("buildBrowserKeyboardPolicy", () => {
     ]);
 
     const rebound = buildBrowserKeyboardPolicy({
-      bindings: buildEffectiveBindings({
+      bindings: effectiveBindings({
         "workspace-project-pick-cmd-p-mac": "Cmd+Shift+F",
         "tab-history-back-cmd-left-bracket-mac": "Cmd+Alt+ArrowLeft",
       }),
@@ -255,7 +256,7 @@ describe("buildBrowserKeyboardPolicy", () => {
   });
 
   it("does not publish plain browser keys", () => {
-    const bindings = buildEffectiveBindings({});
+    const bindings = effectiveBindings({});
     const policy = buildBrowserKeyboardPolicy({
       bindings,
       isMac: false,
@@ -279,7 +280,7 @@ describe("buildBrowserKeyboardPolicy", () => {
   });
 
   it("publishes Cmd+B with its logical key for non-QWERTY layouts", () => {
-    const bindings = buildEffectiveBindings({});
+    const bindings = effectiveBindings({});
     const policy = buildBrowserKeyboardPolicy({ bindings, isMac: true, usesDesktopBindings: true });
 
     expect(policy.prefixes).toContainEqual({
@@ -293,7 +294,7 @@ describe("buildBrowserKeyboardPolicy", () => {
   });
 
   it("publishes the physical code needed for macOS Option shortcuts", () => {
-    const bindings = buildEffectiveBindings({});
+    const bindings = effectiveBindings({});
     const policy = buildBrowserKeyboardPolicy({ bindings, isMac: true, usesDesktopBindings: true });
 
     expect(policy.prefixes).toContainEqual({
@@ -312,8 +313,8 @@ describe("shouldPublishBrowserShortcutPolicy", () => {
     expect(
       shouldPublishBrowserShortcutPolicy({
         isBrowserInput: false,
-        previousChordState: { candidateIndices: [1], step: 1, timeoutId: null },
-        nextChordState: { candidateIndices: [], step: 0, timeoutId: null },
+        previousChordState: { candidateIds: ["agent-interrupt"], step: 1 },
+        nextChordState: { candidateIds: [], step: 0 },
       }),
     ).toBe(true);
   });
@@ -391,19 +392,15 @@ describe("Electron guest source through shared resolution", () => {
   it("replays guest input through user rebinds and preserves focus restoration", async () => {
     const { createKeyboardPipeline } = await import("../pipeline");
     const { createOverlayRegistry } = await import("../overlays");
-    const actions: string[] = [];
+    const core = createRecordingCoreRegistries({ "command-center-toggle-cmd-k-mac": "Cmd+J" });
     const restored: string[] = [];
     let receive: (payload: unknown) => void = () => {};
     const pipeline = createKeyboardPipeline({
       getContext: () => ({ isMac: true, usesDesktopBindings: true, commandCenterOpen: false }),
-      getBindings: () => buildEffectiveBindings({ "command-center-toggle-cmd-k-mac": "Cmd+J" }),
+      keybindings: core.keybindings,
       isCapturing: () => false,
       overlays: createOverlayRegistry(),
-      dispatch: (match, input) => {
-        actions.push(match.action);
-        input.captureFocusRestore();
-        return true;
-      },
+      handled: (_result, input) => input.captureFocusRestore(),
     });
     const detach = attachElectronBrowserSource(
       {
@@ -421,6 +418,8 @@ describe("Electron guest source through shared resolution", () => {
         blur() {},
         commandCenterOpen: () => false,
         subscribeCommandCenter: () => () => {},
+        activeScopes: () => [],
+        subscribeScopes: () => () => {},
       },
     );
     receive({
@@ -432,9 +431,74 @@ describe("Electron guest source through shared resolution", () => {
       meta: true,
       shift: false,
     });
-    expect(actions).toEqual(["command-center.toggle"]);
+    expect(core.ranIds()).toEqual(["paseo/command-center.toggle"]);
     expect(restored).toEqual(["tab-1"]);
     detach();
     pipeline.dispose();
+  });
+
+  it("publishes Ctrl+Tab and Ctrl+Shift+Tab and forwards guest keyUp payloads", () => {
+    const bindings = effectiveBindings({});
+    const policy = buildBrowserKeyboardPolicy({ bindings, isMac: true, usesDesktopBindings: true });
+
+    expect(policy.prefixes).toContainEqual({
+      alt: false,
+      code: "Tab",
+      control: true,
+      holdRelease: true,
+      meta: false,
+      shift: false,
+    });
+    expect(policy.prefixes).toContainEqual({
+      alt: false,
+      code: "Tab",
+      control: true,
+      holdRelease: true,
+      meta: false,
+      shift: true,
+    });
+    // Unrelated shortcuts must not request hold-release / pending-Escape capture.
+    const unrelatedWithHoldRelease = policy.prefixes.filter(
+      (prefix) => prefix.holdRelease === true && prefix.code !== "Tab",
+    );
+    expect(unrelatedWithHoldRelease).toEqual([]);
+
+    const keyUps: Array<{ key: string; code: string; ctrlKey: boolean }> = [];
+    let receive: (payload: unknown) => void = () => {};
+    const detach = attachElectronBrowserSource(
+      {
+        subscribe(handler) {
+          receive = handler;
+          return () => {
+            receive = () => {};
+          };
+        },
+        captureFocusRestore() {},
+      },
+      {
+        keyDown() {},
+        keyUp(event) {
+          keyUps.push({ key: event.key, code: event.code, ctrlKey: event.ctrlKey });
+        },
+        blur() {},
+        commandCenterOpen: () => false,
+        subscribeCommandCenter: () => () => {},
+        activeScopes: () => [],
+        subscribeScopes: () => () => {},
+      },
+    );
+
+    receive({
+      browserId: "tab-1",
+      key: "Control",
+      code: "ControlLeft",
+      alt: false,
+      control: false,
+      meta: false,
+      phase: "up",
+      shift: false,
+    });
+    expect(keyUps).toEqual([{ key: "Control", code: "ControlLeft", ctrlKey: false }]);
+    detach();
   });
 });

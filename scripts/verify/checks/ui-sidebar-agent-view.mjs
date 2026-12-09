@@ -41,7 +41,10 @@ async function sectionsOf(page) {
   const ids = [running.id, needsYou.id, older.id, newer.id];
   return page.evaluate((fixtureIds) => {
     const out = {};
-    const headers = [...document.querySelectorAll('[data-testid^="sidebar-agent-view-section-"]')];
+    // A section header also tags its title and chevron (`…-title`, `…-chevron`).
+    const headers = [
+      ...document.querySelectorAll('[data-testid^="sidebar-agent-view-section-"]'),
+    ].filter((node) => !/-(title|chevron)$/.test(node.getAttribute("data-testid")));
     const rows = [...document.querySelectorAll('[data-testid^="sidebar-agent-view-row-"]')].filter(
       (node) =>
         !/^sidebar-agent-view-row-(time|reminder|menu|open|copy|stop|mark|clear|archive|pin)-/.test(

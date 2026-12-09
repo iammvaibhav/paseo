@@ -278,7 +278,12 @@ export class WorkspaceReconciliationService {
   // only starts after call N's write has fully committed, so it always
   // observes N's result and no-ops.
   private ensureBaseWorkspace(project: PersistedProjectRecord): Promise<void> {
-    if (!this.workspaceProvisioning || project.archivedAt || project.baseWorkspaceId) {
+    if (
+      this.disposed ||
+      !this.workspaceProvisioning ||
+      project.archivedAt ||
+      project.baseWorkspaceId
+    ) {
       return Promise.resolve();
     }
     const projectId = project.projectId;
@@ -295,7 +300,7 @@ export class WorkspaceReconciliationService {
 
   private async ensureBaseWorkspaceNow(projectId: string): Promise<void> {
     const workspaceProvisioning = this.workspaceProvisioning;
-    if (!workspaceProvisioning) return;
+    if (!workspaceProvisioning || this.disposed) return;
     try {
       // Re-read: a concurrent ensure (or the mutation that triggered this
       // one) may have already set the pointer while we were queued.
@@ -310,6 +315,15 @@ export class WorkspaceReconciliationService {
     } catch (error) {
       this.logger.warn({ err: error, projectId }, "Failed to ensure base workspace for project");
     }
+  }
+
+  /**
+   * Stops reconciling, then waits for the base-workspace ensures already writing to the
+   * registries, so nothing writes into the daemon home once the daemon has stopped.
+   */
+  async stop(): Promise<void> {
+    this.dispose();
+    await Promise.allSettled(this.baseWorkspaceEnsures.values());
   }
 
   dispose(): void {

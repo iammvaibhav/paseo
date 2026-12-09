@@ -9,7 +9,8 @@ import {
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { useLocalSearchParams } from "expo-router";
-import { RefreshCw, SquareKanban } from "lucide-react-native";
+import RefreshCw from "lucide-react-native/icons/refresh-cw";
+import SquareKanban from "lucide-react-native/icons/square-kanban";
 import { StyleSheet } from "react-native-unistyles";
 import { MenuHeader } from "@/components/headers/menu-header";
 import { Button } from "@/components/ui/button";

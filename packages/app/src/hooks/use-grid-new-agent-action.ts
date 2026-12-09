@@ -1,27 +1,17 @@
 import { useCallback } from "react";
 import { usePathname } from "expo-router";
-import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
-import type { KeyboardActionId } from "@/keyboard/keyboard-action-dispatcher";
+import { useActionHandler, useActionScope } from "@/actions";
 import { useAgentGridStore } from "@/screens/mission-control/agent-grid/store";
 import { useMissionControlActive } from "@/screens/mission-control/focus-context";
 
-/**
- * Keyboard action IDs routed to grid draft creation.
- * Listens to "workspace.new" (Cmd+N on Mac, Ctrl+N on Linux/Windows)
- * and "workspace.agent.new" (palette / action dispatcher).
- */
-const GRID_NEW_AGENT_ACTIONS: readonly KeyboardActionId[] = [
-  "workspace.new",
-  "workspace.agent.new",
-];
-
-export const GRID_NEW_AGENT_HANDLER_ID = "grid-new-agent";
+/** New workspace (Cmd+N on Mac, Ctrl+N elsewhere), which the grid turns into a draft tile. */
+export const GRID_NEW_AGENT_ACTION_ID = "paseo/workspace.new";
 
 /**
- * Higher priority than global workspace.new (priority 0) so the grid
- * consumes the shortcut when Mission Control grid view is active.
+ * The grid's action scope. A scoped handler runs before the app's unscoped New workspace
+ * handler, so the grid takes the shortcut while its view is open.
  */
-export const GRID_NEW_AGENT_KEYBOARD_PRIORITY = 100;
+export const GRID_NEW_AGENT_SCOPE = "paseo/mission-control.grid";
 
 export interface UseGridNewAgentActionOptions {
   /**
@@ -39,10 +29,6 @@ export interface UseGridNewAgentActionOptions {
    */
   enabled?: boolean;
   /**
-   * Priority in the keyboard action dispatcher (default: 100, above global workspace.new at 0).
-   */
-  priority?: number;
-  /**
    * Optional custom handler to run when creating a draft.
    */
   onNewAgent?: () => void;
@@ -54,10 +40,10 @@ export interface UseGridNewAgentActionOptions {
  * the new workspace screen.
  *
  * If a draft tile is already open, prevents duplicate draft creation and
- * still consumes the event to prevent workspace navigation.
+ * still consumes the action to prevent workspace navigation.
  *
- * Outside grid view or when Mission Control is inactive, leaves the event
- * unhandled so global workspace-new navigation runs as usual.
+ * Outside grid view or when Mission Control is inactive, leaves the action
+ * to the global New workspace handler.
  */
 export function useGridNewAgentAction(options?: UseGridNewAgentActionOptions): void {
   const contextActive = useMissionControlActive();
@@ -80,14 +66,14 @@ export function useGridNewAgentAction(options?: UseGridNewAgentActionOptions): v
   const handle = useCallback(() => {
     const store = useAgentGridStore.getState();
 
-    // No duplicate draft if one is already open: consume event without overwriting
+    // No duplicate draft if one is already open: consume the action without overwriting
     if (store.draft !== null) {
-      return true;
+      return;
     }
 
     if (options?.onNewAgent) {
       options.onNewAgent();
-      return true;
+      return;
     }
 
     const id =
@@ -101,7 +87,6 @@ export function useGridNewAgentAction(options?: UseGridNewAgentActionOptions): v
       workspaceId: null,
       projectKey: null,
     });
-    return true;
   }, [options]);
 
   const isActive = useCallback(() => {
@@ -112,16 +97,9 @@ export function useGridNewAgentAction(options?: UseGridNewAgentActionOptions): v
     if (!focused) {
       return false;
     }
-    const gridOpen = options?.isGridView ?? useAgentGridStore.getState().view === "grid";
-    return gridOpen;
+    return options?.isGridView ?? useAgentGridStore.getState().view === "grid";
   }, [contextActive, isMissionControlRoute, options, pathname]);
 
-  useKeyboardActionHandler({
-    handlerId: GRID_NEW_AGENT_HANDLER_ID,
-    actions: GRID_NEW_AGENT_ACTIONS,
-    enabled: isEnabled,
-    priority: options?.priority ?? GRID_NEW_AGENT_KEYBOARD_PRIORITY,
-    isActive,
-    handle,
-  });
+  const scope = useActionScope(GRID_NEW_AGENT_SCOPE, { active: isEnabled });
+  useActionHandler(GRID_NEW_AGENT_ACTION_ID, handle, { enabled: isActive, scope });
 }

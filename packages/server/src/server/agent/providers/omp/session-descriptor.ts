@@ -19,6 +19,7 @@ import type {
   ImportableProviderSession,
   ListImportableSessionsOptions,
 } from "../../agent-sdk-types.js";
+import { resolveOmpProfile } from "./provider-config.js";
 import type { ProviderRuntimeSettings } from "../../provider-launch-config.js";
 import { createRealpathAwarePathMatcher } from "../../../../utils/path.js";
 
@@ -40,6 +41,7 @@ export interface OmpSessionDescriptorOptions extends ListImportableSessionsOptio
   runtimeSettings?: ProviderRuntimeSettings;
   env?: NodeJS.ProcessEnv;
   homeDir?: string;
+  reader?: OmpSessionFileReader;
 }
 
 interface OmpSessionHeader {
@@ -77,6 +79,19 @@ interface RankedSessionFile {
   mtime: Date;
 }
 
+interface OmpSessionFileReader {
+  readHead(filePath: string): Promise<string | null>;
+  readTail(filePath: string): Promise<string>;
+}
+
+interface OmpSessionDescriptorReadOptions {
+  filePath: string;
+  reader?: OmpSessionFileReader;
+  matchesCwd?: ((cwd: string) => boolean) | null;
+}
+
+const sessionFileReader: OmpSessionFileReader = { readHead: readHeadChunk, readTail };
+
 export interface OmpImportSessionConfig {
   model?: string;
   thinkingOptionId?: string;
@@ -99,9 +114,12 @@ export async function listOmpImportableSessions(
   const sessions: ImportableProviderSession[] = [];
 
   for (const entry of candidates) {
-    const session = await readOmpImportableSession(entry.file);
+    const session = await readOmpImportableSession({
+      filePath: entry.file,
+      reader: options.reader,
+      matchesCwd,
+    });
     if (!session) continue;
-    if (matchesCwd && !matchesCwd(session.cwd)) continue;
     sessions.push(session);
     if (sessions.length >= limit) {
       break;
@@ -127,7 +145,7 @@ export async function readOmpImportSessionConfig(
 ): Promise<OmpImportSessionConfig> {
   const filePath = await resolveOmpSessionFile(handle, options);
   if (!filePath) return {};
-  const descriptor = await readOmpSessionDescriptor(filePath);
+  const descriptor = await readOmpSessionDescriptor({ filePath });
   if (!descriptor) return {};
   return toOmpImportSessionConfig(descriptor);
 }
@@ -235,21 +253,6 @@ function resolveOmpAgentDir(input: { env: NodeJS.ProcessEnv; homeDir: string }):
   return path.join(profileRoot, "agent");
 }
 
-function resolveOmpProfile(env: NodeJS.ProcessEnv): string | undefined {
-  const profile = (env.OMP_PROFILE !== undefined ? env.OMP_PROFILE : env.PI_PROFILE)?.trim();
-  if (!profile || profile === "default") return undefined;
-  if (
-    profile === "." ||
-    profile === ".." ||
-    profile.endsWith(".") ||
-    !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(profile) ||
-    /^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\..*)?$/i.test(profile)
-  ) {
-    throw new Error(`Invalid OMP profile "${profile}"`);
-  }
-  return profile;
-}
-
 async function readConfiguredSessionDir(input: {
   agentDir: string;
   cwd: string | undefined;
@@ -319,13 +322,13 @@ async function rankSessionFilesByMtime(files: string[]): Promise<RankedSessionFi
 }
 
 async function readOmpImportableSession(
-  filePath: string,
+  options: OmpSessionDescriptorReadOptions,
 ): Promise<ImportableProviderSession | null> {
-  const descriptor = await readOmpSessionDescriptor(filePath);
+  const descriptor = await readOmpSessionDescriptor(options);
   if (!descriptor) return null;
 
   return {
-    providerHandleId: filePath,
+    providerHandleId: options.filePath,
     cwd: descriptor.cwd,
     title: descriptor.title,
     firstPromptPreview: normalizePromptPreview(descriptor.firstUserMessage),
@@ -336,14 +339,20 @@ async function readOmpImportableSession(
   };
 }
 
-async function readOmpSessionDescriptor(filePath: string): Promise<OmpSessionDescriptor | null> {
+async function readOmpSessionDescriptor({
+  filePath,
+  reader = sessionFileReader,
+  matchesCwd,
+}: OmpSessionDescriptorReadOptions): Promise<OmpSessionDescriptor | null> {
   // OMP may emit title/session_info lines before the session header.
-  const headChunk = await readHeadChunk(filePath);
+  const headChunk = await reader.readHead(filePath);
   if (!headChunk) return null;
   const header = parseSessionHeaderFromChunk(headChunk);
   if (!header) return null;
+  // Workspace misses need only the header, even when the match is an older file.
+  if (matchesCwd && !matchesCwd(header.cwd)) return null;
 
-  const tail = await readTail(filePath).catch(() => "");
+  const tail = await reader.readTail(filePath).catch(() => "");
   const tailInfo = parseSessionTail(tail);
   const headInfo = parseSessionHeadFromChunk(headChunk);
   const title =
@@ -439,9 +448,7 @@ function parseSessionHeadFromChunk(headChunk: string): OmpSessionHead {
       title = readNonEmptyString(record.title) ?? title;
     }
 
-    if (record.type === "model_change") {
-      model = readNonEmptyString(record.model) ?? model;
-    }
+    model = extractModel(record) ?? model;
     if (record.type === "thinking_level_change") {
       thinkingOptionId = readNonEmptyString(record.thinkingLevel) ?? thinkingOptionId;
     }
@@ -486,9 +493,7 @@ function parseSessionTail(tailContent: string): OmpSessionTail {
       title = readNonEmptyString(record.title) ?? title;
     }
 
-    if (record.type === "model_change") {
-      model = readNonEmptyString(record.model) ?? model;
-    }
+    model = extractModel(record) ?? model;
     if (record.type === "thinking_level_change") {
       thinkingOptionId = readNonEmptyString(record.thinkingLevel) ?? thinkingOptionId;
     }
@@ -505,6 +510,23 @@ function parseSessionTail(tailContent: string): OmpSessionTail {
   }
 
   return { title, lastActivityAt, lastUserMessage, model, thinkingOptionId };
+}
+
+function extractModel(entry: Record<string, unknown>): string | null {
+  if (entry.type === "model_change") {
+    // Pi records provider + modelId; OMP records a combined model string.
+    return buildModelId(entry.provider, entry.modelId) ?? readNonEmptyString(entry.model);
+  }
+  if (entry.type === "message" && isRecord(entry.message)) {
+    return buildModelId(entry.message.provider, entry.message.model);
+  }
+  return null;
+}
+
+function buildModelId(provider: unknown, modelId: unknown): string | null {
+  const providerName = readNonEmptyString(provider);
+  const modelName = readNonEmptyString(modelId);
+  return providerName && modelName ? `${providerName}/${modelName}` : null;
 }
 
 function readNonEmptyString(value: unknown): string | null {

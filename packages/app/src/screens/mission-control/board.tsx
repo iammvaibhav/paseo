@@ -22,18 +22,16 @@ import {
 } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { FadeIn, FadeOut } from "react-native-reanimated";
-import {
-  Archive,
-  CircleAlert,
-  CircleCheck,
-  CircleDot,
-  CircleX,
-  ChevronDown,
-  ChevronRight,
-  Copy,
-  ExternalLink,
-  Square,
-} from "lucide-react-native";
+import Archive from "lucide-react-native/icons/archive";
+import CircleAlert from "lucide-react-native/icons/circle-alert";
+import CircleCheck from "lucide-react-native/icons/circle-check";
+import CircleDot from "lucide-react-native/icons/circle-dot";
+import CircleX from "lucide-react-native/icons/circle-x";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import Copy from "lucide-react-native/icons/copy";
+import ExternalLink from "lucide-react-native/icons/external-link";
+import Square from "lucide-react-native/icons/square";
 import type { Theme } from "@/styles/theme";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";

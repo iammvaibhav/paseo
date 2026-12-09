@@ -465,6 +465,30 @@ async function setupPlaywright(
   const context = await browser.newContext(contextOptions);
   const page = await context.newPage();
 
+  // Headless Chromium has no pointing device and reports a coarse pointer, so the app would hide
+  // hover cards and show hover-revealed controls as on a touch screen. Checks run as on a desktop
+  // with a mouse, like packages/app/vitest.browser.setup.ts. A check about touch layouts can still
+  // override matchMedia in its own init script.
+  await page.addInitScript(() => {
+    const desktopPointer = {
+      "(hover: hover) and (pointer: fine)": true,
+      "(any-pointer: coarse)": false,
+      "(pointer: coarse)": false,
+    };
+    const realMatchMedia = window.matchMedia.bind(window);
+    window.matchMedia = (query) => {
+      const list = realMatchMedia(query);
+      if (!(query in desktopPointer)) return list;
+      return new Proxy(list, {
+        get(target, property) {
+          if (property === "matches") return desktopPointer[query];
+          const value = Reflect.get(target, property, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    };
+  });
+
   // Playwright (ui tier): seed localStorage["@paseo:daemon-registry"] with a directTcp entry
   // carrying password via page.addInitScript, mirroring packages/app/e2e/support/fixtures.ts:150-185
   // and the schema in packages/app/src/types/host-connection.ts:365-420, and set @paseo:e2e="1"
