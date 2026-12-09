@@ -9,20 +9,28 @@ import {
 } from "react";
 import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
 import { useSessionStore } from "@/stores/session-store";
-import { createAudioEngine } from "@/voice/audio-engine";
-import type { AudioEngine } from "@/voice/audio-engine-types";
+import { useToast } from "@/contexts/toast-context";
+import { createAudioEngine } from "@/audio";
+import type { AudioEngine } from "@/audio";
+import { pluginAudioOutput } from "@/plugins/audio-output";
+import { useAppSettings } from "@/hooks/use-settings";
 import {
   createVoiceRuntime,
   type VoiceRuntime,
   type VoiceRuntimeSnapshot,
   type VoiceRuntimeTelemetrySnapshot,
 } from "@/voice/voice-runtime";
+import { loadThinkingCue } from "@/voice/thinking-cue";
 
 interface VoiceContextValue extends VoiceRuntimeSnapshot {
-  startVoice: (serverId: string, agentId: string) => Promise<void>;
+  startVoice: VoiceRuntime["startVoice"];
   stopVoice: () => Promise<void>;
   isVoiceModeForAgent: (serverId: string, agentId: string) => boolean;
   toggleMute: () => void;
+  setSendBehavior: (sendBehavior: VoiceRuntimeSnapshot["sendBehavior"]) => Promise<void>;
+  setLiveMode: VoiceRuntime["setLiveMode"];
+  pressRelayHoldKey: VoiceRuntime["pressRelayHoldKey"];
+  releaseRelayHoldKey: VoiceRuntime["releaseRelayHoldKey"];
 }
 
 const EMPTY_SNAPSHOT: VoiceRuntimeSnapshot = {
@@ -30,8 +38,12 @@ const EMPTY_SNAPSHOT: VoiceRuntimeSnapshot = {
   isVoiceMode: false,
   isVoiceSwitching: false,
   isMuted: false,
+  sendBehavior: "interrupt",
+  liveMode: "assistant",
+  relayHold: "off",
   activeServerId: null,
   activeAgentId: null,
+  liveStatus: null,
 };
 
 const EMPTY_TELEMETRY: VoiceRuntimeTelemetrySnapshot = {
@@ -77,6 +89,10 @@ export function useVoiceOptional(): VoiceContextValue | null {
       stopVoice: runtime.stopVoice,
       isVoiceModeForAgent: runtime.isVoiceModeForAgent,
       toggleMute: runtime.toggleMute,
+      setSendBehavior: runtime.setSendBehavior,
+      setLiveMode: runtime.setLiveMode,
+      pressRelayHoldKey: runtime.pressRelayHoldKey,
+      releaseRelayHoldKey: runtime.releaseRelayHoldKey,
     };
   }, [snapshot, runtime]);
 }
@@ -115,6 +131,12 @@ interface VoiceProviderProps {
 export function VoiceProvider({ children }: VoiceProviderProps) {
   const engineRef = useRef<AudioEngine | null>(null);
   const runtimeRef = useRef<VoiceRuntime | null>(null);
+  const toast = useToast();
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
+  const { settings, isLoading: isSettingsLoading, updateSettings } = useAppSettings();
+  const updateSettingsRef = useRef(updateSettings);
+  updateSettingsRef.current = updateSettings;
 
   if (!engineRef.current) {
     let runtime: VoiceRuntime | null = null;
@@ -130,9 +152,6 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
           console.error("[VoiceEngine] Failed to stop after audio interruption:", error);
         });
       },
-      onError: (error) => {
-        console.error("[VoiceEngine] Capture error:", error);
-      },
     });
 
     runtime = createVoiceRuntime({
@@ -145,6 +164,15 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
       deactivateKeepAwake: async (tag) => {
         await deactivateKeepAwake(tag);
       },
+      reportLiveVoiceError: (message) => {
+        toastRef.current.error(message);
+      },
+      onLiveModeSelected: (liveVoiceMode) => {
+        void updateSettingsRef.current({ liveVoiceMode }).catch((error: unknown) => {
+          console.error("[VoiceProvider] Failed to save the live voice mode", error);
+        });
+      },
+      loadThinkingCue,
     });
 
     engineRef.current = engine;
@@ -154,6 +182,8 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
   const engine = engineRef.current;
   const runtime = runtimeRef.current!;
 
+  useEffect(() => pluginAudioOutput.attach(engine), [engine]);
+
   useEffect(() => {
     return () => {
       void runtime.destroy().catch((error) => {
@@ -161,6 +191,15 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
       });
     };
   }, [runtime]);
+
+  // The voice button starts in the mode used last, on this device.
+  const storedLiveMode = settings.liveVoiceMode;
+  useEffect(() => {
+    if (isSettingsLoading) return;
+    void runtime.setLiveMode(storedLiveMode).catch((error: unknown) => {
+      console.error("[VoiceProvider] Failed to apply the live voice mode", error);
+    });
+  }, [isSettingsLoading, runtime, storedLiveMode]);
 
   return (
     <VoiceAudioEngineContext.Provider value={engine}>

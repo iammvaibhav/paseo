@@ -1,14 +1,19 @@
-import { Fragment, useCallback, useState, type ReactNode } from "react";
+import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
+import { useCallback, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Pressable, Text, View, type GestureResponderEvent } from "react-native";
+import { Text, View, type GestureResponderEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { ExternalLink, Folder, GitBranch, Globe } from "lucide-react-native";
+import ExternalLink from "lucide-react-native/icons/external-link";
+import Folder from "lucide-react-native/icons/folder";
+import GitBranch from "lucide-react-native/icons/git-branch";
+import Globe from "lucide-react-native/icons/globe";
 import {
   workspaceLabelKey,
   type WorkspaceLabelDefinition,
 } from "@getpaseo/protocol/workspace-labels";
 import type { HostBadgeModel } from "@/hosts/appearance";
-import { HostBadge, HOST_BADGE_ICON_SIZE } from "@/hosts/host-badge";
+import { HOST_BADGE_ICON_SIZE } from "@/hosts/host-badge";
+import { HostGlyph } from "@/components/host-glyph";
 import { WorkspaceLabelChip, WORKSPACE_LABEL_CHIP_INSET } from "@/workspace-labels/chip";
 import type { PrHint } from "@/git/pr-hint";
 import { getForgePresentation, normalizeForge } from "@/git/forge";
@@ -16,6 +21,10 @@ import { openExternalUrl } from "@/utils/open-external-url";
 import { useSidebarMetaPreferences } from "@/components/sidebar/display-preferences/model";
 import type { Theme } from "@/styles/theme";
 import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
+import {
+  PluginWorkspaceRowBadgeItems,
+  usePluginWorkspaceRowBadgeItems,
+} from "@/plugins/workspace-row-badge-items";
 import { CheckIndicator } from "./check-indicator";
 import type { CheckSummary, CheckSummaryState } from "./check-summary";
 import { selectMetaRowItems, type MetaRowItem } from "./meta-items";
@@ -29,8 +38,9 @@ export {
 
 /**
  * One size for every glyph on the line. The items are peers — host, change request, CI,
- * running service — so a glyph that differs in size reads as a different rank. The host badge
- * owns the size because it is the one item that also appears off this line.
+ * running service — so a glyph that differs in size reads as a different rank. The host
+ * glyph draws at the same size as the row's other leading glyphs (the shared HostGlyph
+ * "small variant" contract: size variants live in the shared component).
  */
 const META_ICON_SIZE = HOST_BADGE_ICON_SIZE;
 
@@ -51,14 +61,18 @@ const dangerMapping = (theme: Theme) => ({ color: theme.colors.statusDanger });
  * change request's CI, any running service, and the labels someone put on it. Everything the
  * row knows about a workspace that isn't its name.
  *
- * Items are peers separated by a dot rather than ranked by chrome. The host used to be a
- * tinted pill on the title line, which made it the loudest thing in a row whose subject is
- * the title; flattening it lets the line read as one piece of secondary text.
+ * Items are peers set apart by space alone rather than ranked by chrome. The row's one `gap`
+ * spaces its own items and plugin items alike. The host used to be a tinted pill on the title
+ * line, which made it the loudest thing in a row whose subject is the title; flattening it lets
+ * the line read as one piece of secondary text.
  *
  * Labels are the one exception, and a deliberate one. Everything else here reports state, and
  * state has its own colors — a label is a name a person chose, so it carries its own identity
  * color on a tint instead (see `WorkspaceLabelChip`). It sits last so the reported facts are
  * read first, and it stays the same height as the rest of the line.
+ *
+ * Plugin items follow everything the row knows itself. They are direct children of the line, so
+ * one that renders nothing takes no space.
  */
 export function WorkspaceMetaRow({
   currentBranch,
@@ -67,6 +81,7 @@ export function WorkspaceMetaRow({
   prHint,
   serviceSummary,
   labels = EMPTY_LABELS,
+  workspace = null,
 }: {
   currentBranch: string | null;
   projectName: string | null;
@@ -74,6 +89,8 @@ export function WorkspaceMetaRow({
   prHint: PrHint | null;
   serviceSummary: WorkspaceServiceSummary | null;
   labels?: readonly WorkspaceLabelDefinition[];
+  /** The real workspace behind the row; previews leave it out and get no plugin items. */
+  workspace?: { serverId: string; workspaceId: string } | null;
 }) {
   const { rowItems, checksDisplay } = useSidebarMetaPreferences();
   const items = selectMetaRowItems({
@@ -86,17 +103,18 @@ export function WorkspaceMetaRow({
     visible: rowItems,
     checksDisplay,
   });
+  const pluginItems = usePluginWorkspaceRowBadgeItems(workspace?.serverId ?? null);
 
-  if (items.length === 0) return null;
+  if (items.length === 0 && (!workspace || pluginItems.length === 0)) return null;
 
   return (
     <View style={styles.row}>
       {items.map((item, index) => (
-        <Fragment key={item.kind}>
-          {index > 0 ? <Text style={styles.separator}>·</Text> : null}
-          <MetaItemNode item={item} hostBadge={hostBadge} leading={index === 0} />
-        </Fragment>
+        <MetaItemNode key={item.kind} item={item} hostBadge={hostBadge} leading={index === 0} />
       ))}
+      {workspace ? (
+        <PluginWorkspaceRowBadgeItems targets={pluginItems} workspaceId={workspace.workspaceId} />
+      ) : null}
     </View>
   );
 }
@@ -118,7 +136,7 @@ function MetaItemNode({
     return <IdentityItem kind="project" name={item.name} />;
   }
   if (item.kind === "host") {
-    return hostBadge ? <HostBadge badge={hostBadge} /> : null;
+    return hostBadge ? <HostMetaItem badge={hostBadge} /> : null;
   }
   if (item.kind === "changeRequest") {
     return <PullRequestItem hint={item.hint} />;
@@ -147,17 +165,39 @@ function IdentityItem({ kind, name }: { kind: "branch" | "project"; name: string
 }
 
 /**
- * Every label on the workspace, in one run. The chips sit closer to each other than the line's
- * items do to each other, so several labels still read as one item rather than as new peers,
- * and they take no separator between them — each chip's ground already ends it.
+ * The host on the workspace's line, drawn as the shared HostGlyph chip (spec:
+ * "one identity everywhere" — the same chip board rows and the host picker
+ * draw) with the host's name beside it when the user chose to show it. The
+ * chip carries the identity color + connection status; the tooltip carries
+ * the full host name, matching how board rows read.
+ */
+function HostMetaItem({ badge }: { badge: HostBadgeModel }): ReactNode {
+  return (
+    <View
+      style={styles.item}
+      testID={`host-badge-${badge.serverId}`}
+      accessibilityLabel={badge.label}
+    >
+      <HostGlyph serverId={badge.serverId} label={badge.label} size={META_ICON_SIZE} />
+      {badge.showLabel ? (
+        <Text style={styles.hostLabel} numberOfLines={1}>
+          {badge.label}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+/**
+ * Every label on the workspace, in one run, spaced like the line's other items.
  *
  * The run shrinks and clips, the way the host badge does. A `+N` counter would be a second
  * thing to read on a line that exists to be skimmed.
  *
  * A workspace whose only meta item is its labels puts a chip where every other row puts a glyph,
  * and a chip's ground is chrome — so it hangs left by its own padding and the label's first
- * letter lands on the rail the title above it uses. Mid-line the ground stays in the flow: there
- * is a separator to its left, and pulling the tint up against that dot buys nothing.
+ * letter lands on the rail the title above it uses. Mid-line the ground stays in the flow: it is
+ * the chip's visible edge, so it is what the gap is measured to.
  */
 function LabelsItem({
   labels,
@@ -313,7 +353,7 @@ const styles = StyleSheet.create((theme) => ({
   row: {
     flexDirection: "row",
     alignItems: "center",
-    gap: theme.spacing[1.5],
+    gap: theme.spacing[2],
     minWidth: 0,
   },
   item: {
@@ -342,20 +382,13 @@ const styles = StyleSheet.create((theme) => ({
   itemPressed: {
     opacity: 0.82,
   },
-  separator: {
-    color: theme.colors.foregroundExtraMuted,
-    fontSize: theme.fontSize.sm,
-    lineHeight: 16,
-    flexShrink: 0,
-  },
-  // Tighter than the line's own gap so a run of chips reads as one item — see `LabelsItem`.
   // Shrinks at the same weight as the service name: both are arbitrary text somebody chose, so
   // a crowded line takes from the two of them in proportion rather than emptying one of them.
   // The host badge still gives up its space before either — see `flexShrink` in host-badge.tsx.
   labels: {
     flexDirection: "row",
     alignItems: "center",
-    gap: theme.spacing[1],
+    gap: theme.spacing[2],
     minWidth: 0,
     flexShrink: 1,
   },
@@ -385,6 +418,15 @@ const styles = StyleSheet.create((theme) => ({
   prText: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
+    lineHeight: 16,
+    flexShrink: 0,
+  },
+  // The host name beside the glyph chip (HostBadgeModel.showLabel). Same
+  // secondary-text token as the line's other labels, and it yields before the
+  // service item when the line runs out of room.
+  hostLabel: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.xs,
     lineHeight: 16,
     flexShrink: 0,
   },

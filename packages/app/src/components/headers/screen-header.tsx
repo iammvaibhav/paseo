@@ -11,7 +11,7 @@ import {
   useIsCompactFormFactor,
 } from "@/constants/layout";
 import { WindowChromeSafeArea } from "@/utils/desktop-window";
-import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
+import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface";
 
 interface ScreenHeaderProps {
   left?: ReactNode;
@@ -52,16 +52,17 @@ export function ScreenHeader({
   return (
     <ComposerDockBackground style={styles.header} testID="composer-dock-header">
       <View style={innerStyle}>
-        <WindowChromeSafeArea
-          placement="inline"
-          horizontalPadding={baseHorizontalPadding}
-          onLayout={onRowLayout}
-          style={rowStyle}
-        >
-          <TitlebarDragRegion />
-          <View style={leftCombinedStyle}>{left}</View>
-          <View style={rightCombinedStyle}>{right}</View>
-        </WindowChromeSafeArea>
+        <TitlebarDragSurface style={styles.dragSurface}>
+          <WindowChromeSafeArea
+            placement="inline"
+            horizontalPadding={baseHorizontalPadding}
+            onLayout={onRowLayout}
+            style={rowStyle}
+          >
+            <View style={leftCombinedStyle}>{left}</View>
+            <View style={rightCombinedStyle}>{right}</View>
+          </WindowChromeSafeArea>
+        </TitlebarDragSurface>
       </View>
     </ComposerDockBackground>
   );
@@ -69,9 +70,12 @@ export function ScreenHeader({
 
 const styles = StyleSheet.create((theme) => ({
   header: {
-    backgroundColor: theme.colors.surface0,
+    backgroundColor: theme.colors.surfacePane,
   },
   inner: {},
+  dragSurface: {
+    position: "relative",
+  },
   row: {
     position: "relative",
     height: {
@@ -85,7 +89,11 @@ const styles = StyleSheet.create((theme) => ({
     borderBottomColor: theme.colors.border,
     userSelect: "none",
   },
+  // Stack above the absolute TitlebarDragRegion overlay so Electron
+  // doesn't intercept clicks on the buttons in these containers.
   left: {
+    position: "relative",
+    zIndex: 1,
     flex: 1,
     flexDirection: "row",
     alignItems: "center",
@@ -93,6 +101,8 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
   },
   right: {
+    position: "relative",
+    zIndex: 1,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],

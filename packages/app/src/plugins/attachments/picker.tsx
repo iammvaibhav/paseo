@@ -1,26 +1,28 @@
 import { useCallback, useMemo, useState, type ReactElement, type RefObject } from "react";
+import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import type { PluginAttachmentItem, PluginAttachmentSourceContribution } from "@getpaseo/plugin";
+import type { PluginAttachmentItem, PluginSerializableIcon } from "@getpaseo/plugin";
+import type { PluginAttachmentSourceContribution } from "../types";
 import { searchPluginAttachments } from "@getpaseo/plugin/client/host";
-import type { LucideIcon } from "lucide-react-native";
 import type { UserComposerAttachment } from "@/attachments/types";
 import type { AttachmentMenuItem } from "@/composer/input/input";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import { useFetchQuery } from "@/data/query";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
-import { resolvePluginIcon } from "../icons";
+import { PluginIconView } from "../icons";
 import { useInstalledPlugins } from "../registry";
 import type { InstalledPlugin } from "../types";
 import { createPluginResourceAttachment, togglePluginResourceAttachment } from "./model";
+import { attachmentSearchEmptyText, attachmentSourceMenuLabel } from "./presentation";
 
 const SEARCH_STALE_TIME_MS = 30_000;
 const EMPTY_ATTACHMENT_ITEMS: PluginAttachmentItem[] = [];
 const iconColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
-function SourceIcon({ Icon, color = "" }: { Icon: LucideIcon; color?: string }) {
-  return <Icon size={ICON_SIZE.md} color={color} />;
+function SourceIcon({ icon, color = "" }: { icon: PluginSerializableIcon; color?: string }) {
+  return <PluginIconView icon={icon} size={ICON_SIZE.md} color={color} />;
 }
 
 const ThemedSourceIcon = withUnistyles(SourceIcon);
@@ -43,12 +45,6 @@ interface PluginAttachmentPickerInput {
 interface PluginAttachmentPickerBinding {
   menuItems: AttachmentMenuItem[];
   picker: ReactElement | null;
-}
-
-function searchEmptyText(error: unknown, isFetching: boolean): string {
-  if (error instanceof Error) return error.message;
-  if (error) return String(error);
-  return isFetching ? "Searching..." : "No results";
 }
 
 function installedAttachmentSources(
@@ -77,6 +73,7 @@ function attachmentOptions(items: PluginAttachmentItem[]): ComboboxOption[] {
 export function usePluginAttachmentPicker(
   input: PluginAttachmentPickerInput,
 ): PluginAttachmentPickerBinding {
+  const { t } = useTranslation();
   const plugins = useInstalledPlugins();
   const sources = useMemo(
     () => installedAttachmentSources(plugins, input.serverId),
@@ -133,7 +130,7 @@ export function usePluginAttachmentPicker(
         {
           pluginId: active.plugin.id,
           sourceId: active.source.id,
-          sourceTitle: active.source.title,
+          sourceTitle: active.plugin.i18n.resolve(active.source.title, active.plugin.locale),
           sourceIcon: active.source.icon,
         },
         item,
@@ -145,16 +142,13 @@ export function usePluginAttachmentPicker(
   );
   const menuItems = useMemo(
     () =>
-      sources.map(({ key, source }) => {
-        const Icon = resolvePluginIcon(source.icon);
-        return {
-          id: `plugin:${key}`,
-          label: `Attach ${source.title}`,
-          icon: <ThemedSourceIcon Icon={Icon} uniProps={iconColorMapping} />,
-          onSelect: () => setActiveKey(key),
-        };
-      }),
-    [sources],
+      sources.map(({ key, source, plugin }) => ({
+        id: `plugin:${key}`,
+        label: attachmentSourceMenuLabel(t, plugin.i18n.resolve(source.title, plugin.locale)),
+        icon: <ThemedSourceIcon icon={source.icon} uniProps={iconColorMapping} />,
+        onSelect: () => setActiveKey(key),
+      })),
+    [sources, t],
   );
   if (!active) return { menuItems, picker: null };
   return {
@@ -165,14 +159,17 @@ export function usePluginAttachmentPicker(
         value=""
         onSelect={handleSelect}
         searchable
-        searchPlaceholder={active.source.searchPlaceholder}
-        title={active.source.pickerTitle}
+        searchPlaceholder={active.plugin.i18n.resolve(
+          active.source.searchPlaceholder,
+          active.plugin.locale,
+        )}
+        title={active.plugin.i18n.resolve(active.source.pickerTitle, active.plugin.locale)}
         open
         onOpenChange={handleOpenChange}
         onSearchQueryChange={setQuery}
         desktopPlacement="top-start"
         anchorRef={input.anchorRef}
-        emptyText={searchEmptyText(search.error, search.isFetching)}
+        emptyText={attachmentSearchEmptyText(t, search)}
       />
     ),
   };

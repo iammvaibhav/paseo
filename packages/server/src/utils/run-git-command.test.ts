@@ -12,11 +12,11 @@ interface FakeSpawnBehavior {
   spawnError?: Error;
   stderrData?: Buffer | string;
   stdoutData?: Buffer | string;
+  stdoutDelayMs?: number;
 }
 
 interface FakeSpawnController {
   activeCount: number;
-  nextPid: number;
   peakActiveCount: number;
   processes: FakeChildProcess[];
   queue: FakeSpawnBehavior[];
@@ -25,7 +25,6 @@ interface FakeSpawnController {
 
 const fakeSpawnController = vi.hoisted<FakeSpawnController>(() => ({
   activeCount: 0,
-  nextPid: 1000,
   peakActiveCount: 0,
   processes: [],
   queue: [],
@@ -35,17 +34,34 @@ const fakeSpawnController = vi.hoisted<FakeSpawnController>(() => ({
     }
 
     this.activeCount = 0;
-    this.nextPid = 1000;
     this.peakActiveCount = 0;
     this.processes = [];
     this.queue = [];
   },
 }));
 
+class FakeWritableStdin extends EventEmitter {
+  public chunks: string[] = [];
+  public ended = false;
+
+  public write(chunk: string): boolean {
+    this.chunks.push(chunk);
+    return true;
+  }
+
+  public end(chunk?: string): void {
+    if (chunk !== undefined) this.chunks.push(chunk);
+    this.ended = true;
+  }
+}
+
 class FakeChildProcess extends EventEmitter {
-  public readonly pid: number;
+  public readonly pid = undefined;
   public readonly stderr = new EventEmitter();
   public readonly stdout = new EventEmitter();
+  public readonly stdin = new FakeWritableStdin();
+  public exitCode: number | null = null;
+  public signalCode: NodeJS.Signals | null = null;
   public killed = false;
   public killSignals: NodeJS.Signals[] = [];
   public closed = false;
@@ -57,8 +73,6 @@ class FakeChildProcess extends EventEmitter {
   public constructor(behavior: FakeSpawnBehavior) {
     super();
     this.behavior = behavior;
-    this.pid = fakeSpawnController.nextPid;
-    fakeSpawnController.nextPid += 1;
 
     fakeSpawnController.activeCount += 1;
     fakeSpawnController.peakActiveCount = Math.max(
@@ -109,7 +123,7 @@ class FakeChildProcess extends EventEmitter {
       this.schedule(() => {
         if (this.closed) return;
         this.stdout.emit("data", stdoutData);
-      }, 0);
+      }, this.behavior.stdoutDelayMs ?? 0);
     }
 
     const stderrData = this.behavior.stderrData;
@@ -171,6 +185,8 @@ class FakeChildProcess extends EventEmitter {
     if (this.exited) return;
 
     this.exited = true;
+    this.exitCode = exitCode;
+    this.signalCode = signal;
     fakeSpawnController.activeCount -= 1;
     this.emit("exit", exitCode, signal);
   }
@@ -443,6 +459,35 @@ describe("runGitCommand", () => {
     expect(fakeSpawnController.processes[0]?.killSignals).toEqual(["SIGKILL"]);
   });
 
+  it("keeps truncated output when cleanup finishes after the deadline and pipes already closed", async () => {
+    const { createRunGitCommand } = await loadRunGitCommand(1);
+    enqueueSpawnBehaviors({ delayMs: 5000, stdoutData: "too much" });
+    const run = createRunGitCommand("test", {
+      terminate: async (child) => {
+        child.kill("SIGKILL");
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        return "killed";
+      },
+    });
+    await expect(
+      run(["status"], { cwd: process.cwd(), timeout: 100, maxOutputBytes: 1 }),
+    ).resolves.toMatchObject({ truncated: true, stdout: "t" });
+  });
+
+  it("times out if a descendant holds stdout open after the launcher exits", async () => {
+    const { runGitCommand } = await loadRunGitCommand(1);
+    enqueueSpawnBehaviors({
+      exitDelayMs: 0,
+      closeDelayMs: 5000,
+      stdoutDelayMs: 20,
+      stdoutData: "too much",
+    });
+
+    await expect(
+      runGitCommand(["status"], { cwd: process.cwd(), timeout: 100, maxOutputBytes: 1 }),
+    ).rejects.toThrow("Git command timed out after 100ms");
+  });
+
   it("rejects process errors and frees the limiter for the next command", async () => {
     const { runGitCommand } = await loadRunGitCommand(1);
 
@@ -507,7 +552,6 @@ describe("runGitCommand", () => {
         command: "git",
         args: ["status", "--short"],
         cwd: process.cwd(),
-        cwdExists: true,
         timeout: 30_000,
         maxOutputBytes: 20 * 1024 * 1024,
         acceptExitCodes: [0, 1],
@@ -520,7 +564,6 @@ describe("runGitCommand", () => {
         command: "git",
         args: ["status", "--short"],
         cwd: process.cwd(),
-        cwdExists: true,
         durationMs: expect.any(Number),
         exitCode: 0,
         signal: null,
@@ -530,6 +573,9 @@ describe("runGitCommand", () => {
       }),
       "Git command closed",
     );
+    for (const [record] of trace.mock.calls) {
+      expect(record).not.toHaveProperty("cwdExists");
+    }
   });
 
   it("rejects non-zero exit codes that are not accepted and frees the slot", async () => {
@@ -655,5 +701,32 @@ describe("runGitCommand", () => {
       expect.objectContaining({ exitCode: 0, stdout: "third", truncated: false }),
       expect.objectContaining({ exitCode: 0, stdout: "fourth", truncated: false }),
     ]);
+  });
+
+  it("pipes options.input to the process stdin and closes it", async () => {
+    const { runGitCommand } = await loadRunGitCommand(4);
+
+    enqueueSpawnBehaviors({ delayMs: 0, stdoutData: "" });
+
+    await runGitCommand(["cat-file", "--batch"], {
+      cwd: process.cwd(),
+      input: "HEAD:foo.txt\nHEAD:bar.txt\n",
+    });
+
+    const child = fakeSpawnController.processes[0];
+    expect(child?.stdin.chunks.join("")).toBe("HEAD:foo.txt\nHEAD:bar.txt\n");
+    expect(child?.stdin.ended).toBe(true);
+  });
+
+  it("does not write to stdin when options.input is omitted", async () => {
+    const { runGitCommand } = await loadRunGitCommand(4);
+
+    enqueueSpawnBehaviors({ delayMs: 0, stdoutData: "ok" });
+
+    await runGitCommand(["status"], { cwd: process.cwd() });
+
+    const child = fakeSpawnController.processes[0];
+    expect(child?.stdin.chunks).toEqual([]);
+    expect(child?.stdin.ended).toBe(false);
   });
 });

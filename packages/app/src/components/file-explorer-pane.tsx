@@ -12,6 +12,8 @@ import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
   FlatList,
+  Keyboard,
+  type LayoutChangeEvent,
   ListRenderItemInfo,
   Pressable,
   Text,
@@ -26,11 +28,25 @@ import { EditingTextInput as TextInput } from "@/components/ui/text-input";
 import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
-import * as Clipboard from "expo-clipboard";
-import { ChevronDown, Eye, EyeOff, FilePlus, FolderPlus, RotateCw } from "lucide-react-native";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import Eye from "lucide-react-native/icons/eye";
+import EyeOff from "lucide-react-native/icons/eye-off";
+import FilePlus from "lucide-react-native/icons/file-plus";
+import Folder from "lucide-react-native/icons/folder";
+import FolderPlus from "lucide-react-native/icons/folder-plus";
+import FolderTree from "lucide-react-native/icons/folder-tree";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { MaterialFileIcon } from "@/components/material-file-icon";
 import {
   TreeChevron,
+  TreeIndentGuides,
   treeRowPaddingLeft,
   workspaceTreeRowStyles,
   WORKSPACE_TREE_ICON_LABEL_GAP,
@@ -56,18 +72,39 @@ import type {
   ExplorerEntry,
 } from "@/stores/session-store";
 import { useSessionStore } from "@/stores/session-store";
+import { useHostRuntimeClient, useHostRuntimeConnectionStatus } from "@/runtime/host-runtime";
 import { FileActionsContextMenuContent } from "@/components/file-actions-menu";
 import { ContextMenu, ContextMenuTrigger, useContextMenu } from "@/components/ui/context-menu";
-import { useFileDownload } from "@/hooks/use-file-download";
+import { FileDropZone } from "@/components/file-drop/file-drop-zone";
+import { useFileDrop } from "@/components/file-drop/use-file-drop";
+import type { DroppedItem } from "@/components/file-drop/types";
 import { useFileExplorerActions } from "@/hooks/use-file-explorer-actions";
-import { useIsLocalDaemon } from "@/hooks/use-is-local-daemon";
 import { buildWorkspaceExplorerStateKey } from "@/hooks/use-file-explorer-actions";
+import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
+import {
+  clearFileFilter,
+  FileFilterField,
+  FileFilterResults,
+  useFileFilterQuery,
+  useRefreshFileFilterResults,
+  type FileFilterMatch,
+} from "@/file-explorer/filter";
 import { usePanelStore, type ExpandedPathsUpdate, type SortOption } from "@/stores/panel-store";
-import { buildAbsoluteExplorerPath } from "@/utils/explorer-paths";
+import {
+  DIRECTORY_LISTING_INVALIDATED,
+  type DirectoryListingResult,
+} from "@/file-explorer/directory-listings";
 import { isHiddenExplorerPath } from "@/file-explorer/visibility";
+import {
+  droppedItemsToExplorerFiles,
+  resolveExplorerDropDirectoryPath,
+} from "@/file-explorer/drop-upload";
+import { useToast } from "@/contexts/toast-context";
+import { toErrorMessage } from "@/utils/error-messages";
 import {
   flattenExplorerTree,
   reconcileRestoredExpandedPaths,
+  refreshExplorerDirectories,
   restoreExpandedDirectories,
   setExpandedDirectoryPath,
   showHiddenFilesAndRestoreExpandedDirectories,
@@ -75,9 +112,11 @@ import {
 } from "@/file-explorer/tree";
 import { useWorkspaceFileDragSource } from "@/attachments/use-workspace-file-drag-source";
 import { confirmDialog } from "@/utils/confirm-dialog";
-import { useToast } from "@/contexts/toast-context";
-import { openDesktopTarget, useDesktopOpenTargets } from "@/workspace/desktop-open-targets";
+
+import { useWorkspaceFields } from "@/stores/session-store-hooks";
 import { useOpenDirectoryInEditor } from "@/workspace/open-in-editor/directory";
+import { useWorkspaceFileActions } from "@/workspace/file-actions";
+import { useScrollToRevealedEntry } from "@/file-explorer/use-scroll-to-revealed-entry";
 
 const SORT_OPTIONS: { value: SortOption }[] = [
   { value: "name" },
@@ -86,6 +125,7 @@ const SORT_OPTIONS: { value: SortOption }[] = [
 ];
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
+const ThemedFolder = withUnistyles(Folder);
 const foregroundMutedColorMapping = (theme: Theme) => ({
   color: theme.colors.foregroundMuted,
 });
@@ -102,31 +142,62 @@ function DirectoryChevronIcon({ loading, expanded }: { loading: boolean; expande
   return <TreeChevron expanded={expanded} />;
 }
 
-interface TreeRowItemProps {
+/** What a row needs to know about its entry; tree entries and filter matches both have it. */
+type ExplorerEntryRef = Pick<ExplorerEntry, "kind" | "name" | "path">;
+
+/** What every row can do with its entry, whether the tree or the filter lists it. */
+interface EntryRowActions {
+  onEntryPress: (entry: ExplorerEntryRef) => void;
+  onSelectEntry: (entry: ExplorerEntryRef) => void;
+  onCopyPath: (path: string) => void;
+  onCopyRelativePath: (path: string) => void;
+  onOpenInEditor?: (entry: ExplorerEntryRef) => void;
+  editorTargetName?: string;
+  onRevealEntry?: (entry: ExplorerEntryRef) => void;
+  revealTargetName?: string;
+  onDownloadEntry: (entry: ExplorerEntryRef) => void;
+  onAddToChat?: (path: string) => void;
+  onOpenFileToSide?: (path: string) => void;
+  onNewEntry?: (parentPath: string, kind: "file" | "directory") => void;
+  onRenameEntry?: (entry: ExplorerEntryRef) => void;
+  onDuplicateEntry?: (entry: ExplorerEntryRef) => void;
+  onDeleteEntry?: (entry: ExplorerEntryRef) => void;
+}
+
+interface TreeRowItemProps extends EntryRowActions {
   serverId: string;
   workspaceId?: string | null;
-  entry: ExplorerEntry;
+  entry: ExplorerEntryRef;
   depth: number;
   isExpanded: boolean;
   isSelected: boolean;
   loading: boolean;
-  onEntryPress: (entry: ExplorerEntry) => void;
-  onSelectEntry: (entry: ExplorerEntry) => void;
-  onCopyPath: (path: string) => void;
-  onCopyRelativePath: (path: string) => void;
-  onOpenInEditor?: (entry: ExplorerEntry) => void;
-  editorTargetName?: string;
-  onRevealEntry?: (entry: ExplorerEntry) => void;
-  revealTargetName?: string;
-  onDownloadEntry: (entry: ExplorerEntry) => void;
-  onAddToChat?: (path: string) => void;
-  onOpenFileToSide?: (path: string) => void;
-  onNewEntry?: (parentPath: string, kind: "file" | "directory") => void;
+  /** Set on a filter match, which names the folder it is in instead of sitting under it. */
+  parentDirectory?: string;
+  onRevealInFiles?: (path: string) => void;
   onCollapseDirectory?: (path: string) => void;
-  onRenameEntry?: (entry: ExplorerEntry) => void;
-  onDuplicateEntry?: (entry: ExplorerEntry) => void;
-  onDeleteEntry?: (entry: ExplorerEntry) => void;
   testID?: string;
+}
+
+function EntryIcon({
+  entry,
+  loading,
+  isExpanded,
+  isMatch,
+}: {
+  entry: ExplorerEntryRef;
+  loading: boolean;
+  isExpanded: boolean;
+  isMatch: boolean;
+}) {
+  if (entry.kind === "file") {
+    return <MaterialFileIcon fileName={entry.name} size={WORKSPACE_TREE_ICON_SIZE} />;
+  }
+  // A match does not expand in place, so it carries no disclosure chevron.
+  if (isMatch) {
+    return <ThemedFolder size={WORKSPACE_TREE_ICON_SIZE} uniProps={foregroundMutedColorMapping} />;
+  }
+  return <DirectoryChevronIcon loading={loading} expanded={isExpanded} />;
 }
 
 function sortTriggerStyle({
@@ -139,11 +210,16 @@ function sortTriggerStyle({
 type ExplorerListRow =
   | { type: "entry"; row: ExplorerTreeRow }
   | { type: "draft"; parentPath: string; kind: "file" | "directory"; depth: number }
-  | { type: "rename"; entry: ExplorerEntry; depth: number };
+  | { type: "rename"; entry: ExplorerEntryRef; depth: number };
 
 type ExplorerPendingEdit =
   | { type: "create"; parentPath: string; kind: "file" | "directory" }
-  | { type: "rename"; entry: ExplorerEntry };
+  | { type: "rename"; entry: ExplorerEntryRef };
+
+function listRowPath(row: ExplorerListRow): string | null {
+  if (row.type === "entry") return row.row.entry.path;
+  return row.type === "rename" ? row.entry.path : null;
+}
 
 function listRowKeyExtractor(row: ExplorerListRow) {
   if (row.type === "entry") {
@@ -196,7 +272,8 @@ function EntryNameInputRow({
 
   return (
     <View style={[workspaceTreeRowStyles.row, { paddingLeft: treeRowPaddingLeft(depth) }]}>
-      <View style={styles.entryInfo}>
+      <TreeIndentGuides depth={depth} />
+      <View style={styles.entryInfo} testID="file-explorer-draft-row">
         <View style={styles.entryIcon}>
           {kind === "directory" ? (
             <TreeChevron expanded={false} />
@@ -216,9 +293,9 @@ function EntryNameInputRow({
               ? t("workspace.fileExplorer.draft.folderPlaceholder")
               : t("workspace.fileExplorer.draft.filePlaceholder")
           }
+          placeholderTone="extraMuted"
           autoCapitalize="none"
           autoCorrect={false}
-          placeholderTextColor={styles.draftPlaceholder.color}
           style={styles.draftInput}
           selectTextOnFocus={Boolean(initialName)}
           testID="file-explorer-name-input"
@@ -236,6 +313,8 @@ function TreeRowItem({
   isExpanded,
   isSelected,
   loading,
+  parentDirectory,
+  onRevealInFiles,
   onEntryPress,
   onSelectEntry,
   onCopyPath,
@@ -258,6 +337,7 @@ function TreeRowItem({
   const showNameHover = useCallback(() => setIsHovered(true), []);
   const hideNameHover = useCallback(() => setIsHovered(false), []);
   const isDirectory = entry.kind === "directory";
+  const isMatch = parentDirectory !== undefined;
   const dragSourceRef = useWorkspaceFileDragSource({
     enabled: !isDirectory,
     serverId,
@@ -311,6 +391,10 @@ function TreeRowItem({
     onAddToChat?.(entry.path);
   }, [onAddToChat, entry.path]);
 
+  const handleRevealInFiles = useCallback(() => {
+    onRevealInFiles?.(entry.path);
+  }, [entry.path, onRevealInFiles]);
+
   const handleOpenToSide = useCallback(() => {
     onOpenFileToSide?.(entry.path);
   }, [entry.path, onOpenFileToSide]);
@@ -352,17 +436,14 @@ function TreeRowItem({
         aria-selected={isSelected}
         testID={testID}
       >
+        <TreeIndentGuides depth={depth} />
         <View ref={dragSourceRef} style={styles.entryInfo}>
           <View style={styles.entryIcon}>
-            {isDirectory ? (
-              <DirectoryChevronIcon loading={loading} expanded={isExpanded} />
-            ) : (
-              <MaterialFileIcon fileName={entry.name} size={WORKSPACE_TREE_ICON_SIZE} />
-            )}
+            <EntryIcon entry={entry} loading={loading} isExpanded={isExpanded} isMatch={isMatch} />
           </View>
           <Text
             style={[
-              styles.entryName,
+              isMatch ? styles.matchName : styles.entryName,
               workspaceTreeRowStyles.name,
               isHovered && workspaceTreeRowStyles.nameHovered,
             ]}
@@ -371,6 +452,11 @@ function TreeRowItem({
           >
             {entry.name}
           </Text>
+          {parentDirectory ? (
+            <Text style={styles.matchDirectory} numberOfLines={1} ellipsizeMode="head">
+              {parentDirectory}
+            </Text>
+          ) : null}
         </View>
       </ContextMenuTrigger>
       <FileActionsContextMenuContent
@@ -384,6 +470,7 @@ function TreeRowItem({
         onDownload={handleDownload}
         onAddToChat={onAddToChat ? handleAddToChat : undefined}
         onOpenToSide={!isDirectory && onOpenFileToSide ? handleOpenToSide : undefined}
+        onRevealInFiles={onRevealInFiles ? handleRevealInFiles : undefined}
         onNewFile={onNewEntry ? handleNewFile : undefined}
         onNewFolder={onNewEntry ? handleNewFolder : undefined}
         onCollapseFolder={isDirectory && isExpanded ? handleCollapseDirectory : undefined}
@@ -393,6 +480,138 @@ function TreeRowItem({
         testIDPrefix={testID}
       />
     </ContextMenu>
+  );
+}
+
+interface HierarchySegment {
+  path: string;
+  label: string;
+  isRoot: boolean;
+  isWorkspace: boolean;
+  isCurrent: boolean;
+}
+
+function computeDirectoryHierarchy(currentPath: string, workspaceRoot: string): HierarchySegment[] {
+  const normCurrent = currentPath.replace(/\\/g, "/").replace(/\/+$/, "") || "/";
+  const normWorkspace = workspaceRoot.replace(/\\/g, "/").replace(/\/+$/, "") || "/";
+  // A folder opened from a `~/…` chat link: only the host can expand `~`, so the
+  // chain starts at `~` instead of `/`.
+  const rootPath = normCurrent === "~" || normCurrent.startsWith("~/") ? "~" : "/";
+
+  const hierarchy: HierarchySegment[] = [
+    {
+      path: rootPath,
+      label: rootPath,
+      isRoot: true,
+      isWorkspace: normWorkspace === rootPath,
+      isCurrent: normCurrent === rootPath,
+    },
+  ];
+
+  if (normCurrent !== rootPath) {
+    const parts = normCurrent.slice(rootPath.length).split("/").filter(Boolean);
+    let cumulative = rootPath === "/" ? "" : rootPath;
+    for (const part of parts) {
+      cumulative = `${cumulative}/${part}`;
+      hierarchy.push({
+        path: cumulative,
+        label: part,
+        isRoot: false,
+        isWorkspace: cumulative === normWorkspace,
+        isCurrent: cumulative === normCurrent,
+      });
+    }
+  }
+
+  return hierarchy;
+}
+
+function HierarchyMenu({
+  effectiveRoot,
+  workspaceRoot,
+  hierarchy,
+  currentFolderLabel,
+  onSelectRoot,
+}: {
+  effectiveRoot: string;
+  workspaceRoot: string;
+  hierarchy: HierarchySegment[];
+  currentFolderLabel: string;
+  onSelectRoot: (path: string | null) => void;
+}) {
+  const { t } = useTranslation();
+  const { theme } = useUnistyles();
+  const isCustomRoot =
+    effectiveRoot !== (workspaceRoot.replace(/\\/g, "/").replace(/\/+$/, "") || "/");
+  const handleResetWorkspace = useCallback(() => onSelectRoot(null), [onSelectRoot]);
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        accessibilityLabel={t("workspace.fileExplorer.hierarchy", {
+          defaultValue: "Directory hierarchy",
+        })}
+        style={styles.hierarchyTrigger}
+        testID="files-hierarchy-trigger"
+      >
+        <FolderTree size={12} color={theme.colors.foregroundMuted} />
+        <Text
+          style={styles.sortTriggerText}
+          numberOfLines={1}
+          testID="files-hierarchy-current-label"
+        >
+          {currentFolderLabel}
+        </Text>
+        <ChevronDown size={10} color={theme.colors.foregroundMuted} />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" width={260} testID="files-hierarchy-menu">
+        {isCustomRoot ? (
+          <>
+            <DropdownMenuItem
+              onSelect={handleResetWorkspace}
+              testID="files-hierarchy-reset-workspace"
+            >
+              {t("workspace.fileExplorer.resetWorkspace", { defaultValue: "Reset to workspace" })}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </>
+        ) : null}
+        {hierarchy.map((item) => (
+          <HierarchyMenuItem key={item.path} item={item} onSelect={onSelectRoot} />
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function formatHierarchyItemLabel(item: HierarchySegment): string {
+  if (item.isWorkspace) {
+    return `${item.label} (workspace)`;
+  }
+  if (item.isRoot) {
+    return `${item.label} (root)`;
+  }
+  return item.label;
+}
+
+interface HierarchyMenuItemProps {
+  item: HierarchySegment;
+  onSelect: (path: string | null) => void;
+}
+
+function HierarchyMenuItem({ item, onSelect }: HierarchyMenuItemProps) {
+  const handleSelect = useCallback(() => {
+    onSelect(item.isWorkspace ? null : item.path);
+  }, [item.isWorkspace, item.path, onSelect]);
+
+  return (
+    <DropdownMenuItem
+      onSelect={handleSelect}
+      selected={item.isCurrent}
+      testID={`files-hierarchy-item-${item.path === "/" ? "root" : item.label}`}
+    >
+      {formatHierarchyItemLabel(item)}
+    </DropdownMenuItem>
   );
 }
 
@@ -415,15 +634,38 @@ export function FileExplorerPane({
 }: FileExplorerPaneProps) {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
+  const browseRootKey =
+    (workspaceId ? buildWorkspaceTabPersistenceKey({ serverId, workspaceId }) : null) ??
+    `${serverId}:${workspaceRoot}`;
+  const browseRoot = usePanelStore(
+    (state) => state.explorerBrowseRootByWorkspace[browseRootKey] ?? null,
+  );
+  const setExplorerBrowseRoot = usePanelStore((state) => state.setExplorerBrowseRoot);
+  const setBrowseRoot = useCallback(
+    (root: string | null) => setExplorerBrowseRoot(browseRootKey, root),
+    [browseRootKey, setExplorerBrowseRoot],
+  );
+  const effectiveRoot = useMemo(() => {
+    return (browseRoot?.trim() || workspaceRoot.trim()).replace(/\\/g, "/");
+  }, [browseRoot, workspaceRoot]);
 
-  const normalizedWorkspaceRoot = useMemo(() => workspaceRoot.trim(), [workspaceRoot]);
+  const normalizedWorkspaceRoot = effectiveRoot;
+  const isBrowsingCustomRoot = effectiveRoot !== workspaceRoot.trim().replace(/\\/g, "/");
+  const hierarchy = useMemo(
+    () => computeDirectoryHierarchy(effectiveRoot, workspaceRoot),
+    [effectiveRoot, workspaceRoot],
+  );
+  // Outside the workspace root the explorer state is keyed by the folder, not by
+  // the workspace. Every reader and writer must use the same scope, or listings
+  // land under one key while the tree reads the other and shows nothing.
+  const explorerScopeWorkspaceId = isBrowsingCustomRoot ? null : workspaceId;
   const workspaceStateKey = useMemo(
     () =>
       buildWorkspaceExplorerStateKey({
-        workspaceId,
+        workspaceId: explorerScopeWorkspaceId,
         workspaceRoot: normalizedWorkspaceRoot,
       }),
-    [normalizedWorkspaceRoot, workspaceId],
+    [explorerScopeWorkspaceId, normalizedWorkspaceRoot],
   );
   const hasWorkspaceScope = Boolean(workspaceStateKey && normalizedWorkspaceRoot);
   const explorerState = useSessionStore((state) =>
@@ -433,7 +675,9 @@ export function FileExplorerPane({
   );
 
   const {
+    revealDirectory,
     requestDirectoryListing,
+    invalidateDirectoryListings,
     createEntry,
     renameEntry,
     duplicateEntry,
@@ -441,18 +685,24 @@ export function FileExplorerPane({
     selectExplorerEntry,
   } = useFileExplorerActions({
     serverId,
-    workspaceId,
+    workspaceId: explorerScopeWorkspaceId,
     workspaceRoot: normalizedWorkspaceRoot,
   });
   const toast = useToast();
-  const isLocalDaemon = useIsLocalDaemon(serverId);
-  const { targets: desktopOpenTargets } = useDesktopOpenTargets({
-    isLocalExecution: isLocalDaemon,
+  const fileActions = useWorkspaceFileActions({
+    serverId,
+    workspaceId: explorerScopeWorkspaceId,
+    workspaceRoot: normalizedWorkspaceRoot,
   });
-  const fileManagerTarget = desktopOpenTargets.find((target) => target.kind === "file-manager");
+  const projectId = useWorkspaceFields(
+    serverId,
+    workspaceId ?? null,
+    (workspace) => workspace.projectId,
+  );
   const openDirectoryInEditor = useOpenDirectoryInEditor({
     serverId,
     workspaceDirectory: normalizedWorkspaceRoot,
+    projectId,
   });
   // COMPAT(fsEntryOps): added in v0.3.0, remove gate after 2027-02-08.
   const fsEntryOpsEnabled = useSessionStore(
@@ -463,11 +713,8 @@ export function FileExplorerPane({
     (state) => state.sessions[serverId]?.serverInfo?.features?.fsEntryDuplicate === true,
   );
   const [pendingEdit, setPendingEdit] = useState<ExplorerPendingEdit | null>(null);
-  const downloadFile = useFileDownload({
-    serverId,
-    workspaceId,
-    workspaceRoot: normalizedWorkspaceRoot,
-  });
+  const filterQuery = useFileFilterQuery(workspaceStateKey);
+  const refreshFilterResults = useRefreshFileFilterResults(serverId);
   const sortOption = usePanelStore((state) => state.explorerSortOption);
   const showHiddenFiles = usePanelStore((state) => state.explorerShowHiddenFiles);
   const setSortOption = usePanelStore((state) => state.setExplorerSortOption);
@@ -495,13 +742,33 @@ export function FileExplorerPane({
   const treeListRef = useRef<FlatList<ExplorerListRow>>(null);
   const scrollbar = useOverlayFlatListScrollbar(treeListRef, { enabled: !isCompact });
 
+  const client = useHostRuntimeClient(serverId);
+  const connectionStatus = useHostRuntimeConnectionStatus(serverId);
+  const canFetch = Boolean(client && connectionStatus === "online");
+  const isHostConnecting = connectionStatus === "connecting" || connectionStatus === "idle";
+  const isHostUnavailable = connectionStatus === "offline" || connectionStatus === "error";
+
   const hasInitializedRef = useRef(false);
+  const wasCanFetchRef = useRef(canFetch);
 
   useEffect(() => {
     hasInitializedRef.current = false;
+    wasCanFetchRef.current = false;
   }, [workspaceStateKey]);
 
   useEffect(() => {
+    const reconnected = !wasCanFetchRef.current && canFetch;
+    wasCanFetchRef.current = canFetch;
+    if (!canFetch) {
+      return;
+    }
+    if (
+      reconnected &&
+      workspaceStateKey &&
+      useSessionStore.getState().sessions[serverId]?.fileExplorer.get(workspaceStateKey)?.lastError
+    ) {
+      hasInitializedRef.current = false;
+    }
     void initializeExplorer({
       hasWorkspaceScope,
       hasInitializedRef,
@@ -512,16 +779,19 @@ export function FileExplorerPane({
       setExpandedPathsForWorkspace,
     });
   }, [
+    canFetch,
+    client,
     expandedPaths,
     hasWorkspaceScope,
     requestDirectoryListing,
+    serverId,
     setExpandedPathsForWorkspace,
     showHiddenFiles,
     workspaceStateKey,
   ]);
 
   const handleToggleDirectory = useCallback(
-    (entry: ExplorerEntry) =>
+    (entry: ExplorerEntryRef) =>
       toggleDirectory({
         entry,
         workspaceStateKey,
@@ -542,7 +812,7 @@ export function FileExplorerPane({
   // Selection is intentionally separate from opening/expansion so future keyboard actions
   // (for example, pressing R to rename) have one stable file-or-folder target.
   const handleSelectEntry = useCallback(
-    (entry: ExplorerEntry) => {
+    (entry: ExplorerEntryRef) => {
       if (hasWorkspaceScope) {
         selectExplorerEntry(entry.path);
       }
@@ -551,17 +821,25 @@ export function FileExplorerPane({
   );
 
   const handleOpenFile = useCallback(
-    (entry: ExplorerEntry) => {
+    (entry: ExplorerEntryRef) => {
       if (!hasWorkspaceScope) {
         return;
       }
-      onOpenFile?.(entry.path);
+      // The preview opens over this pane, so the filter must give up the keyboard.
+      Keyboard.dismiss();
+      // Outside the workspace the tree is rooted at the browsed folder, so the tab needs the
+      // absolute path.
+      let fullPath = entry.path;
+      if (!entry.path.startsWith("/")) {
+        fullPath = effectiveRoot === "/" ? `/${entry.path}` : `${effectiveRoot}/${entry.path}`;
+      }
+      onOpenFile?.(fullPath);
     },
-    [hasWorkspaceScope, onOpenFile],
+    [effectiveRoot, hasWorkspaceScope, onOpenFile],
   );
 
   const handleEntryPress = useCallback(
-    (entry: ExplorerEntry) => {
+    (entry: ExplorerEntryRef) => {
       handleSelectEntry(entry);
       if (entry.kind === "directory") {
         handleToggleDirectory(entry);
@@ -584,58 +862,37 @@ export function FileExplorerPane({
     [setExpandedPathsForWorkspace, workspaceStateKey],
   );
 
-  const handleCopyPath = useCallback(
-    async (path: string) => {
-      await Clipboard.setStringAsync(
-        buildAbsoluteExplorerPath({
-          workspaceRoot: normalizedWorkspaceRoot,
-          entryPath: path,
-        }),
-      );
-    },
-    [normalizedWorkspaceRoot],
-  );
-
-  const handleCopyRelativePath = useCallback(async (path: string) => {
-    await Clipboard.setStringAsync(path);
-  }, []);
-
-  const handleRevealEntry = useCallback(
-    async (entry: ExplorerEntry) => {
-      if (!fileManagerTarget) {
+  const handleMatchPress = useCallback(
+    async (entry: ExplorerEntryRef) => {
+      handleSelectEntry(entry);
+      if (entry.kind === "file") {
+        handleOpenFile(entry);
         return;
       }
-      try {
-        await openDesktopTarget({
-          editorId: fileManagerTarget.id,
-          workspacePath: normalizedWorkspaceRoot,
-          filePath: buildAbsoluteExplorerPath({
-            workspaceRoot: normalizedWorkspaceRoot,
-            entryPath: entry.path,
-          }),
-        });
-      } catch (cause) {
-        toast.error(
-          cause instanceof Error ? cause.message : t("workspace.fileExplorer.errors.revealFailed"),
-        );
-      }
+      // A folder has no tab to open: show it, expanded, in the tree.
+      await revealDirectory(entry.path, { select: true });
     },
-    [fileManagerTarget, normalizedWorkspaceRoot, t, toast],
+    [handleOpenFile, handleSelectEntry, revealDirectory],
+  );
+
+  const handleRevealEntry = useCallback(
+    (entry: ExplorerEntryRef) => void fileActions.revealInFileManager(entry.path),
+    [fileActions],
   );
 
   const handleOpenDirectoryInEditor = useCallback(
-    (entry: ExplorerEntry) => openDirectoryInEditor?.open(entry.path),
+    (entry: ExplorerEntryRef) => openDirectoryInEditor?.open(entry.path),
     [openDirectoryInEditor],
   );
 
   const handleDownloadEntry = useCallback(
-    (entry: ExplorerEntry) => {
+    (entry: ExplorerEntryRef) => {
       if (entry.kind !== "file") {
         return;
       }
-      downloadFile({ fileName: entry.name, path: entry.path });
+      fileActions.download(entry.path);
     },
-    [downloadFile],
+    [fileActions],
   );
 
   const handleNewEntry = useCallback(
@@ -643,6 +900,8 @@ export function FileExplorerPane({
       if (!workspaceStateKey) {
         return;
       }
+      // The name is typed into a draft row in the tree.
+      clearFileFilter(workspaceStateKey);
       if (parentPath !== ".") {
         setExpandedPathsForWorkspace(workspaceStateKey, (currentPaths) =>
           setExpandedDirectoryPath({
@@ -667,7 +926,7 @@ export function FileExplorerPane({
     setPendingEdit(null);
   }, []);
 
-  const handleRenameEntry = useCallback((entry: ExplorerEntry) => {
+  const handleRenameEntry = useCallback((entry: ExplorerEntryRef) => {
     setPendingEdit({ type: "rename", entry });
   }, []);
 
@@ -724,6 +983,7 @@ export function FileExplorerPane({
         }
 
         const renamedPath = payload.renamedPath;
+        void refreshFilterResults();
         if (workspaceStateKey && entry.kind === "directory") {
           const expandedRenamedPaths = Array.from(expandedPaths)
             .filter((expandedPath) => isExplorerPathWithin(expandedPath, entry.path))
@@ -765,6 +1025,7 @@ export function FileExplorerPane({
       expandedPaths,
       onOpenFile,
       pendingEdit,
+      refreshFilterResults,
       requestDirectoryListing,
       renameEntry,
       selectExplorerEntry,
@@ -777,7 +1038,7 @@ export function FileExplorerPane({
   );
 
   const handleDuplicateEntry = useCallback(
-    async (entry: ExplorerEntry) => {
+    async (entry: ExplorerEntryRef) => {
       try {
         const payload = await duplicateEntry(entry.path);
         if (!payload) {
@@ -788,15 +1049,16 @@ export function FileExplorerPane({
           return;
         }
         selectExplorerEntry(payload.duplicatedPath);
+        void refreshFilterResults();
       } catch (cause) {
         toast.error(cause instanceof Error ? cause.message : String(cause));
       }
     },
-    [duplicateEntry, selectExplorerEntry, t, toast],
+    [duplicateEntry, refreshFilterResults, selectExplorerEntry, t, toast],
   );
 
   const handleDeleteEntry = useCallback(
-    async (entry: ExplorerEntry) => {
+    async (entry: ExplorerEntryRef) => {
       const confirmed = await confirmDialog({
         title:
           entry.kind === "directory"
@@ -822,11 +1084,12 @@ export function FileExplorerPane({
         if (selectedEntryPath === entry.path) {
           selectExplorerEntry(null);
         }
+        void refreshFilterResults();
       } catch (cause) {
         toast.error(cause instanceof Error ? cause.message : String(cause));
       }
     },
-    [deleteEntry, selectExplorerEntry, selectedEntryPath, t, toast],
+    [deleteEntry, refreshFilterResults, selectExplorerEntry, selectedEntryPath, t, toast],
   );
 
   const handleSortCycle = useCallback(() => {
@@ -879,9 +1142,11 @@ export function FileExplorerPane({
       refreshExplorerDirectories({
         hasWorkspaceScope,
         expandedPaths,
+        showHiddenFiles: usePanelStore.getState().explorerShowHiddenFiles,
         requestDirectoryListing,
+        invalidateDirectoryListings,
       }),
-    [expandedPaths, hasWorkspaceScope, requestDirectoryListing],
+    [invalidateDirectoryListings, expandedPaths, hasWorkspaceScope, requestDirectoryListing],
   );
   const { refetch: refetchExplorer, isFetching: isRefreshFetching } = useQuery({
     queryKey: ["fileExplorerRefresh", serverId, workspaceStateKey],
@@ -891,7 +1156,13 @@ export function FileExplorerPane({
 
   const handleRefresh = useCallback(() => {
     void refetchExplorer();
-  }, [refetchExplorer]);
+    void refreshFilterResults();
+  }, [refetchExplorer, refreshFilterResults]);
+
+  const handleDropUploaded = useCallback(() => {
+    void refetchExplorer();
+    void refreshFilterResults();
+  }, [refetchExplorer, refreshFilterResults]);
 
   const sortLabels = useMemo(
     () => ({
@@ -935,13 +1206,61 @@ export function FileExplorerPane({
     return rows;
   }, [pendingEdit, treeRows]);
 
+  const revealScroll = useScrollToRevealedEntry({
+    stateKey: workspaceStateKey,
+    listRef: treeListRef,
+    rowPaths: useMemo(() => listRows.map(listRowPath), [listRows]),
+    onLayout: scrollbar.onLayout,
+  });
+
+  const displayedError =
+    error ??
+    (!directories.has(".") && isHostUnavailable ? t("workspace.terminal.hostDisconnected") : null);
   const showInitialLoading = resolveShowInitialLoading({
     directories,
     isExplorerLoading,
     pendingRequest,
+    isHostConnecting,
   });
-  const showBackFromError = Boolean(error && selectedEntryPath);
+  const showBackFromError = Boolean(displayedError && selectedEntryPath);
   const errorRecoveryPath = useMemo(() => getErrorRecoveryPath(explorerState), [explorerState]);
+
+  const rowActions = useMemo<EntryRowActions>(
+    () => ({
+      onEntryPress: handleEntryPress,
+      onSelectEntry: handleSelectEntry,
+      onCopyPath: fileActions.copyPath,
+      onCopyRelativePath: fileActions.copyRelativePath,
+      onOpenInEditor: openDirectoryInEditor ? handleOpenDirectoryInEditor : undefined,
+      editorTargetName: openDirectoryInEditor?.targetName,
+      onRevealEntry: fileActions.revealTargetName ? handleRevealEntry : undefined,
+      revealTargetName: fileActions.revealTargetName ?? undefined,
+      onDownloadEntry: handleDownloadEntry,
+      onAddToChat,
+      onOpenFileToSide,
+      onNewEntry: fsEntryOpsEnabled ? handleNewEntry : undefined,
+      onRenameEntry: fsEntryOpsEnabled ? handleRenameEntry : undefined,
+      onDuplicateEntry: fsEntryDuplicateEnabled ? handleDuplicateEntry : undefined,
+      onDeleteEntry: fsEntryOpsEnabled ? handleDeleteEntry : undefined,
+    }),
+    [
+      fileActions,
+      fsEntryDuplicateEnabled,
+      fsEntryOpsEnabled,
+      handleDeleteEntry,
+      handleDownloadEntry,
+      handleDuplicateEntry,
+      handleEntryPress,
+      handleNewEntry,
+      handleOpenDirectoryInEditor,
+      handleRenameEntry,
+      handleRevealEntry,
+      handleSelectEntry,
+      onAddToChat,
+      onOpenFileToSide,
+      openDirectoryInEditor,
+    ],
+  );
 
   const renderTreeRow = useCallback(
     (info: ListRenderItemInfo<ExplorerListRow>) => {
@@ -975,50 +1294,67 @@ export function FileExplorerPane({
           expandedPaths={expandedPaths}
           selectedEntryPath={selectedEntryPath}
           isDirectoryLoading={isDirectoryLoading}
-          onEntryPress={handleEntryPress}
-          onSelectEntry={handleSelectEntry}
-          onCopyPath={handleCopyPath}
-          onCopyRelativePath={handleCopyRelativePath}
-          onOpenInEditor={openDirectoryInEditor ? handleOpenDirectoryInEditor : undefined}
-          editorTargetName={openDirectoryInEditor?.targetName}
-          onRevealEntry={fileManagerTarget ? handleRevealEntry : undefined}
-          revealTargetName={fileManagerTarget?.label}
-          onDownloadEntry={handleDownloadEntry}
-          onAddToChat={onAddToChat}
-          onOpenFileToSide={onOpenFileToSide}
-          onNewEntry={fsEntryOpsEnabled ? handleNewEntry : undefined}
+          actions={rowActions}
           onCollapseDirectory={handleCollapseDirectory}
-          onRenameEntry={fsEntryOpsEnabled ? handleRenameEntry : undefined}
-          onDuplicateEntry={fsEntryDuplicateEnabled ? handleDuplicateEntry : undefined}
-          onDeleteEntry={fsEntryOpsEnabled ? handleDeleteEntry : undefined}
         />
       );
     },
     [
       expandedPaths,
-      fsEntryDuplicateEnabled,
-      fsEntryOpsEnabled,
       handleCollapseDirectory,
-      handleCopyPath,
-      handleCopyRelativePath,
-      handleOpenDirectoryInEditor,
-      handleDeleteEntry,
-      handleDownloadEntry,
       handleDraftCommit,
-      handleDuplicateEntry,
       handleEditCancel,
-      handleEntryPress,
-      handleNewEntry,
       handleRenameCommit,
-      handleRenameEntry,
-      handleRevealEntry,
-      handleSelectEntry,
       isDirectoryLoading,
-      fileManagerTarget,
-      openDirectoryInEditor,
+      rowActions,
       selectedEntryPath,
-      onAddToChat,
-      onOpenFileToSide,
+      serverId,
+      workspaceId,
+    ],
+  );
+
+  const matchActions = useMemo<EntryRowActions>(
+    // Creating inside a hit would put the draft row somewhere the user cannot see.
+    () => ({ ...rowActions, onEntryPress: handleMatchPress, onNewEntry: undefined }),
+    [handleMatchPress, rowActions],
+  );
+
+  const renderMatch = useCallback(
+    (match: FileFilterMatch, index: number) => {
+      if (pendingEdit?.type === "rename" && pendingEdit.entry.path === match.path) {
+        return (
+          <EntryNameInputRow
+            depth={0}
+            kind={match.kind}
+            initialName={match.name}
+            onCommit={handleRenameCommit}
+            onCancel={handleEditCancel}
+          />
+        );
+      }
+      return (
+        <TreeRowItem
+          {...matchActions}
+          serverId={serverId}
+          workspaceId={workspaceId}
+          entry={match}
+          parentDirectory={match.directory}
+          onRevealInFiles={fileActions.revealInFiles}
+          depth={0}
+          isExpanded={false}
+          isSelected={selectedEntryPath === match.path}
+          loading={false}
+          testID={`file-filter-row-${index}`}
+        />
+      );
+    },
+    [
+      fileActions,
+      handleEditCancel,
+      handleRenameCommit,
+      matchActions,
+      pendingEdit,
+      selectedEntryPath,
       serverId,
       workspaceId,
     ],
@@ -1042,7 +1378,7 @@ export function FileExplorerPane({
     });
   }, [requestDirectoryListing]);
 
-  if (!hasWorkspaceScope) {
+  if (!workspaceStateKey || !hasWorkspaceScope) {
     return (
       <View style={styles.centerState}>
         <Text style={styles.errorText}>{t("workspace.fileExplorer.states.unavailable")}</Text>
@@ -1057,27 +1393,151 @@ export function FileExplorerPane({
       }}
       style={styles.container}
     >
-      <FileExplorerPaneContent
-        error={error}
-        isCompact={isCompact}
-        showInitialLoading={showInitialLoading}
-        showBackFromError={showBackFromError}
-        listRows={listRows}
-        onNewEntryAtRoot={fsEntryOpsEnabled ? handleNewEntry : undefined}
-        currentSortLabel={currentSortLabel}
-        isRefreshFetching={isRefreshFetching}
-        treeListRef={treeListRef}
-        scrollbar={scrollbar}
-        renderTreeRow={renderTreeRow}
-        handleSortCycle={handleSortCycle}
-        handleToggleHiddenFiles={handleToggleHiddenFiles}
-        handleRefresh={handleRefresh}
-        handleBackFromError={handleBackFromError}
-        handleRetry={handleRetry}
-        sortTriggerStyle={sortTriggerStyle}
-      />
+      <FileDropZone style={styles.treePaneFill}>
+        <FileExplorerDropTarget
+          disabled={!client}
+          client={client}
+          cwd={normalizedWorkspaceRoot}
+          directories={directories}
+          selectedEntryPath={selectedEntryPath}
+          onUploaded={handleDropUploaded}
+        />
+        <FileExplorerPaneContent
+          error={displayedError}
+          isCompact={isCompact}
+          serverId={serverId}
+          workspaceRoot={normalizedWorkspaceRoot}
+          baseWorkspaceRoot={workspaceRoot}
+          filterStateKey={workspaceStateKey}
+          filterQuery={filterQuery}
+          renderMatch={renderMatch}
+          showInitialLoading={showInitialLoading}
+          showBackFromError={showBackFromError}
+          listRows={listRows}
+          onNewEntryAtRoot={fsEntryOpsEnabled ? handleNewEntry : undefined}
+          currentSortLabel={currentSortLabel}
+          isRefreshFetching={isRefreshFetching}
+          treeListRef={treeListRef}
+          scrollbar={scrollbar}
+          onListLayout={revealScroll.onLayout}
+          onScrollToIndexFailed={revealScroll.onScrollToIndexFailed}
+          renderTreeRow={renderTreeRow}
+          handleSortCycle={handleSortCycle}
+          handleToggleHiddenFiles={handleToggleHiddenFiles}
+          handleRefresh={handleRefresh}
+          handleBackFromError={handleBackFromError}
+          handleRetry={handleRetry}
+          sortTriggerStyle={sortTriggerStyle}
+          hierarchy={hierarchy}
+          currentFolderLabel={hierarchy.at(-1)?.label || "files"}
+          onSelectRoot={setBrowseRoot}
+        />
+      </FileDropZone>
     </View>
   );
+}
+
+interface FileExplorerDropClient {
+  writeExplorerFile: (input: {
+    cwd: string;
+    directoryPath?: string;
+    fileName: string;
+    mimeType: string;
+    bytes: Uint8Array;
+  }) => Promise<{ error: string | null }>;
+}
+
+function FileExplorerDropTarget({
+  disabled,
+  client,
+  cwd,
+  directories,
+  selectedEntryPath,
+  onUploaded,
+}: {
+  disabled: boolean;
+  client: FileExplorerDropClient | null;
+  cwd: string;
+  directories: Map<string, { entries: ExplorerEntry[] }>;
+  selectedEntryPath: string | null;
+  onUploaded: () => void;
+}) {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const isUploadingDropRef = useRef(false);
+
+  const handleExplorerDrop = useCallback(
+    async (items: DroppedItem[]) => {
+      if (disabled || isUploadingDropRef.current) {
+        return;
+      }
+      if (!client) {
+        toast.error(t("workspace.fileExplorer.drop.hostDisconnected"));
+        return;
+      }
+
+      let files;
+      try {
+        files = await droppedItemsToExplorerFiles(items);
+      } catch (error) {
+        toast.error(toErrorMessage(error));
+        return;
+      }
+      if (files.length === 0) {
+        return;
+      }
+
+      const directoryPath = resolveExplorerDropDirectoryPath({
+        selectedEntryPath,
+        directories,
+      });
+
+      isUploadingDropRef.current = true;
+      toast.show(
+        t("workspace.fileExplorer.drop.uploading", {
+          count: files.length,
+        }),
+      );
+      try {
+        for (const file of files) {
+          const response = await client.writeExplorerFile({
+            cwd,
+            directoryPath,
+            fileName: file.fileName,
+            mimeType: file.mimeType,
+            bytes: await file.readBytes(),
+          });
+          if (response.error) {
+            throw new Error(response.error);
+          }
+        }
+        toast.show(
+          t("workspace.fileExplorer.drop.uploaded", {
+            count: files.length,
+          }),
+          { variant: "success" },
+        );
+        onUploaded();
+      } catch (error) {
+        toast.error(toErrorMessage(error));
+      } finally {
+        isUploadingDropRef.current = false;
+      }
+    },
+    [client, cwd, directories, disabled, onUploaded, selectedEntryPath, t, toast],
+  );
+
+  useFileDrop(
+    {
+      onFiles: () => undefined,
+      onGenericFiles: (items) => {
+        void handleExplorerDrop(items);
+      },
+    },
+    { disabled },
+  );
+
+  return null;
 }
 
 interface WebContextMenuEvent {
@@ -1134,6 +1594,12 @@ function RootCreationContextTarget({
 interface FileExplorerPaneContentProps {
   error: string | null;
   isCompact: boolean;
+  serverId: string;
+  workspaceRoot: string;
+  filterStateKey: string;
+  /** While this is not empty, matches show in place of the tree. */
+  filterQuery: string;
+  renderMatch: (match: FileFilterMatch, index: number) => ReactElement;
   showInitialLoading: boolean;
   showBackFromError: boolean;
   listRows: ExplorerListRow[];
@@ -1142,6 +1608,8 @@ interface FileExplorerPaneContentProps {
   isRefreshFetching: boolean;
   treeListRef: RefObject<FlatList<ExplorerListRow> | null>;
   scrollbar: OverlayFlatListScrollbar;
+  onListLayout: (event: LayoutChangeEvent) => void;
+  onScrollToIndexFailed: (info: { index: number; averageItemLength: number }) => void;
   renderTreeRow: (info: ListRenderItemInfo<ExplorerListRow>) => ReactElement;
   handleSortCycle: () => void;
   handleToggleHiddenFiles: () => void;
@@ -1149,6 +1617,10 @@ interface FileExplorerPaneContentProps {
   handleBackFromError: () => void;
   handleRetry: () => void;
   sortTriggerStyle: (state: PressableStateCallbackType) => StyleProp<ViewStyle>;
+  baseWorkspaceRoot: string;
+  hierarchy: HierarchySegment[];
+  currentFolderLabel: string;
+  onSelectRoot: (path: string | null) => void;
 }
 
 function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
@@ -1157,6 +1629,11 @@ function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
   const {
     error,
     isCompact,
+    serverId,
+    workspaceRoot,
+    filterStateKey,
+    filterQuery,
+    renderMatch,
     showInitialLoading,
     showBackFromError,
     listRows,
@@ -1165,6 +1642,8 @@ function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
     isRefreshFetching,
     treeListRef,
     scrollbar,
+    onListLayout,
+    onScrollToIndexFailed,
     renderTreeRow,
     handleSortCycle,
     handleToggleHiddenFiles,
@@ -1172,6 +1651,10 @@ function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
     handleBackFromError,
     handleRetry,
     sortTriggerStyle: sortTriggerStyleProp,
+    baseWorkspaceRoot,
+    hierarchy,
+    currentFolderLabel,
+    onSelectRoot,
   } = props;
 
   const showHiddenFiles = usePanelStore((state) => state.explorerShowHiddenFiles);
@@ -1226,16 +1709,25 @@ function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
         ]}
         testID="files-pane-header"
       >
-        <Pressable
-          onPress={handleSortCycle}
-          style={sortTriggerStyleProp}
-          testID="files-sort-trigger"
-        >
-          <Text style={styles.sortTriggerText} testID="files-sort-label">
-            {currentSortLabel}
-          </Text>
-          <ChevronDown size={12} color={theme.colors.foregroundMuted} />
-        </Pressable>
+        <View style={styles.headerLeading}>
+          <HierarchyMenu
+            effectiveRoot={workspaceRoot}
+            workspaceRoot={baseWorkspaceRoot}
+            hierarchy={hierarchy}
+            currentFolderLabel={currentFolderLabel}
+            onSelectRoot={onSelectRoot}
+          />
+          <Pressable
+            onPress={handleSortCycle}
+            style={sortTriggerStyleProp}
+            testID="files-sort-trigger"
+          >
+            <Text style={styles.sortTriggerText} testID="files-sort-label">
+              {currentSortLabel}
+            </Text>
+            <ChevronDown size={12} color={theme.colors.foregroundMuted} />
+          </Pressable>
+        </View>
         <ToolbarControls style={styles.headerActions}>
           {onNewEntryAtRoot ? (
             <>
@@ -1313,44 +1805,65 @@ function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
           </ToolbarButton>
         </ToolbarControls>
       </PaneContentToolbar>
-      <ContextMenu>
-        <RootCreationContextTarget enabled={Boolean(onNewEntryAtRoot)}>
-          {listRows.length === 0 ? (
-            <View style={styles.centerState}>
-              <Text style={styles.emptyText}>{emptyLabel}</Text>
-            </View>
-          ) : (
-            <FlatList
-              ref={treeListRef}
-              style={styles.treeList}
-              data={listRows}
-              renderItem={renderTreeRow}
-              keyExtractor={listRowKeyExtractor}
-              testID="file-explorer-tree-scroll"
-              contentContainerStyle={styles.entriesContent}
-              onLayout={scrollbar.onLayout}
-              onScroll={scrollbar.onScroll}
-              onContentSizeChange={scrollbar.onContentSizeChange}
-              scrollEventThrottle={16}
-              showsVerticalScrollIndicator={!scrollbar.enabled}
-              initialNumToRender={24}
-              maxToRenderPerBatch={40}
-              windowSize={12}
+      <View {...{ onContextMenu: keepBrowserContextMenu }} style={styles.filterRow}>
+        <FileFilterField key={filterStateKey} stateKey={filterStateKey} />
+      </View>
+      {filterQuery ? (
+        <FileFilterResults
+          key={filterStateKey}
+          serverId={serverId}
+          workspaceRoot={workspaceRoot}
+          query={filterQuery}
+          showHiddenFiles={showHiddenFiles}
+          isCompact={isCompact}
+          renderMatch={renderMatch}
+        />
+      ) : (
+        <ContextMenu>
+          <RootCreationContextTarget enabled={Boolean(onNewEntryAtRoot)}>
+            {listRows.length === 0 ? (
+              <View style={styles.centerState}>
+                <Text style={styles.emptyText}>{emptyLabel}</Text>
+              </View>
+            ) : (
+              <FlatList
+                ref={treeListRef}
+                style={styles.treeList}
+                data={listRows}
+                renderItem={renderTreeRow}
+                keyExtractor={listRowKeyExtractor}
+                testID="file-explorer-tree-scroll"
+                contentContainerStyle={styles.entriesContent}
+                onLayout={onListLayout}
+                onScrollToIndexFailed={onScrollToIndexFailed}
+                onScroll={scrollbar.onScroll}
+                onContentSizeChange={scrollbar.onContentSizeChange}
+                scrollEventThrottle={16}
+                showsVerticalScrollIndicator={!scrollbar.enabled}
+                initialNumToRender={24}
+                maxToRenderPerBatch={40}
+                windowSize={12}
+              />
+            )}
+            {listRows.length > 0 ? scrollbar.overlay : null}
+          </RootCreationContextTarget>
+          {onNewEntryAtRoot ? (
+            <FileActionsContextMenuContent
+              fileKind="directory"
+              onNewFile={handleNewFileAtRoot}
+              onNewFolder={handleNewFolderAtRoot}
+              testIDPrefix="files-empty-area"
             />
-          )}
-          {listRows.length > 0 ? scrollbar.overlay : null}
-        </RootCreationContextTarget>
-        {onNewEntryAtRoot ? (
-          <FileActionsContextMenuContent
-            fileKind="directory"
-            onNewFile={handleNewFileAtRoot}
-            onNewFolder={handleNewFolderAtRoot}
-            testIDPrefix="files-empty-area"
-          />
-        ) : null}
-      </ContextMenu>
+          ) : null}
+        </ContextMenu>
+      )}
     </View>
   );
+}
+
+// The pane suppresses the browser menu; the filter input wants it back for paste.
+function keepBrowserContextMenu(event: { stopPropagation: () => void }) {
+  event.stopPropagation();
 }
 
 function deriveExplorerFields(state: AgentFileExplorerState | undefined) {
@@ -1382,13 +1895,18 @@ function resolveShowInitialLoading({
   directories,
   isExplorerLoading,
   pendingRequest,
+  isHostConnecting,
 }: {
   directories: Map<string, unknown>;
   isExplorerLoading: boolean;
   pendingRequest: AgentFileExplorerState["pendingRequest"] | null;
+  isHostConnecting: boolean;
 }): boolean {
   if (directories.has(".")) {
     return false;
+  }
+  if (isHostConnecting) {
+    return true;
   }
   return Boolean(
     isExplorerLoading && pendingRequest?.mode === "list" && pendingRequest?.path === ".",
@@ -1410,14 +1928,14 @@ function toggleDirectory({
   requestDirectoryListing,
   setExpandedPathsForWorkspace,
 }: {
-  entry: ExplorerEntry;
+  entry: ExplorerEntryRef;
   workspaceStateKey: string | null;
   expandedPaths: Set<string>;
   directories: Map<string, ExplorerDirectory>;
   requestDirectoryListing: (
     path: string,
     opts?: { recordHistory?: boolean; setCurrentPath?: boolean },
-  ) => Promise<ExplorerDirectory | null>;
+  ) => Promise<DirectoryListingResult>;
   setExpandedPathsForWorkspace: (workspaceStateKey: string, paths: ExpandedPathsUpdate) => void;
 }): void {
   if (!workspaceStateKey) {
@@ -1447,22 +1965,8 @@ function TreeRowDispatcher({
   expandedPaths,
   selectedEntryPath,
   isDirectoryLoading,
-  onEntryPress,
-  onSelectEntry,
-  onCopyPath,
-  onCopyRelativePath,
-  onOpenInEditor,
-  editorTargetName,
-  onRevealEntry,
-  revealTargetName,
-  onDownloadEntry,
-  onAddToChat,
-  onOpenFileToSide,
-  onNewEntry,
+  actions,
   onCollapseDirectory,
-  onRenameEntry,
-  onDuplicateEntry,
-  onDeleteEntry,
 }: {
   serverId: string;
   workspaceId?: string | null;
@@ -1471,55 +1975,23 @@ function TreeRowDispatcher({
   expandedPaths: Set<string>;
   selectedEntryPath: string | null;
   isDirectoryLoading: (path: string) => boolean;
-  onEntryPress: (entry: ExplorerEntry) => void;
-  onSelectEntry: (entry: ExplorerEntry) => void;
-  onCopyPath: (path: string) => void | Promise<void>;
-  onCopyRelativePath: (path: string) => void | Promise<void>;
-  onOpenInEditor?: (entry: ExplorerEntry) => void;
-  editorTargetName?: string;
-  onRevealEntry?: (entry: ExplorerEntry) => void;
-  revealTargetName?: string;
-  onDownloadEntry: (entry: ExplorerEntry) => void;
-  onAddToChat?: (path: string) => void;
-  onOpenFileToSide?: (path: string) => void;
-  onNewEntry?: (parentPath: string, kind: "file" | "directory") => void;
-  onCollapseDirectory?: (path: string) => void;
-  onRenameEntry?: (entry: ExplorerEntry) => void;
-  onDuplicateEntry?: (entry: ExplorerEntry) => void;
-  onDeleteEntry?: (entry: ExplorerEntry) => void;
+  actions: EntryRowActions;
+  onCollapseDirectory: (path: string) => void;
 }) {
   const entry = row.entry;
-  const depth = row.depth;
   const isDirectory = entry.kind === "directory";
-  const isExpanded = isDirectory && expandedPaths.has(entry.path);
-  const isSelected = selectedEntryPath === entry.path;
-  const loading = isDirectory && isDirectoryLoading(entry.path);
 
   return (
     <TreeRowItem
+      {...actions}
       serverId={serverId}
       workspaceId={workspaceId}
       entry={entry}
-      depth={depth}
-      isExpanded={isExpanded}
-      isSelected={isSelected}
-      loading={loading}
-      onEntryPress={onEntryPress}
-      onSelectEntry={onSelectEntry}
-      onCopyPath={onCopyPath}
-      onCopyRelativePath={onCopyRelativePath}
-      onOpenInEditor={onOpenInEditor}
-      editorTargetName={editorTargetName}
-      onRevealEntry={onRevealEntry}
-      revealTargetName={revealTargetName}
-      onDownloadEntry={onDownloadEntry}
-      onAddToChat={onAddToChat}
-      onOpenFileToSide={onOpenFileToSide}
-      onNewEntry={onNewEntry}
+      depth={row.depth}
+      isExpanded={isDirectory && expandedPaths.has(entry.path)}
+      isSelected={selectedEntryPath === entry.path}
+      loading={isDirectory && isDirectoryLoading(entry.path)}
       onCollapseDirectory={onCollapseDirectory}
-      onRenameEntry={onRenameEntry}
-      onDuplicateEntry={onDuplicateEntry}
-      onDeleteEntry={onDeleteEntry}
       testID={`file-explorer-row-${index}`}
     />
   );
@@ -1554,7 +2026,7 @@ async function initializeExplorer({
   requestDirectoryListing: (
     path: string,
     opts?: { recordHistory?: boolean; setCurrentPath?: boolean },
-  ) => Promise<ExplorerDirectory | null>;
+  ) => Promise<DirectoryListingResult>;
   setExpandedPathsForWorkspace: (workspaceStateKey: string, paths: ExpandedPathsUpdate) => void;
 }): Promise<void> {
   if (!hasWorkspaceScope || hasInitializedRef.current) {
@@ -1565,6 +2037,7 @@ async function initializeExplorer({
     recordHistory: false,
     setCurrentPath: false,
   });
+  if (rootDirectory === DIRECTORY_LISTING_INVALIDATED) return;
   if (!rootDirectory) {
     hasInitializedRef.current = false;
     return;
@@ -1586,7 +2059,10 @@ async function initializeExplorer({
   const hiddenPersistedPaths = showHiddenFiles
     ? []
     : Array.from(persistedExpandedPaths).filter(isHiddenExplorerPath);
-  const restoredPathsWithHidden = [...restoredPaths, ...hiddenPersistedPaths];
+  const restoredPathsWithHidden =
+    restoredPaths === DIRECTORY_LISTING_INVALIDATED
+      ? DIRECTORY_LISTING_INVALIDATED
+      : [...restoredPaths, ...hiddenPersistedPaths];
   setExpandedPathsForWorkspace(workspaceStateKey, (currentPaths) =>
     reconcileRestoredExpandedPaths({
       persistedExpandedPaths,
@@ -1594,39 +2070,6 @@ async function initializeExplorer({
       restoredExpandedPaths: restoredPathsWithHidden,
     }),
   );
-}
-
-async function refreshExplorerDirectories({
-  hasWorkspaceScope,
-  expandedPaths,
-  requestDirectoryListing,
-}: {
-  hasWorkspaceScope: boolean;
-  expandedPaths: Set<string>;
-  requestDirectoryListing: (
-    path: string,
-    opts?: { recordHistory?: boolean; setCurrentPath?: boolean },
-  ) => Promise<ExplorerDirectory | null>;
-}): Promise<null> {
-  if (!hasWorkspaceScope) {
-    return null;
-  }
-  const showHiddenFiles = usePanelStore.getState().explorerShowHiddenFiles;
-  const directoryPaths = Array.from(expandedPaths).filter(
-    (path) => showHiddenFiles || !isHiddenExplorerPath(path),
-  );
-  if (!directoryPaths.includes(".")) {
-    directoryPaths.unshift(".");
-  }
-  await Promise.all(
-    directoryPaths.map((path) =>
-      requestDirectoryListing(path, {
-        recordHistory: false,
-        setCurrentPath: false,
-      }),
-    ),
-  );
-  return null;
 }
 
 function getErrorRecoveryPath(state: AgentFileExplorerState | undefined): string {
@@ -1685,12 +2128,28 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "space-between",
     backgroundColor: theme.colors.surfaceSidebar,
   },
+  headerLeading: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+    minWidth: 0,
+    flexShrink: 1,
+  },
+  hierarchyTrigger: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+    marginLeft: theme.spacing[3] - theme.spacing[1],
+    paddingHorizontal: theme.spacing[1],
+    height: 24,
+    borderRadius: theme.borderRadius.base,
+    maxWidth: 160,
+  },
   sortTrigger: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: theme.spacing[1],
-    marginLeft: theme.spacing[3] - theme.spacing[1],
     paddingHorizontal: theme.spacing[1],
     height: 24,
     borderRadius: theme.borderRadius.base,
@@ -1781,15 +2240,38 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
     userSelect: "none",
   },
-  draftInput: {
-    flex: 1,
+  matchName: {
+    flexShrink: 1,
+    minWidth: 0,
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
-    paddingVertical: 0,
-    paddingHorizontal: 0,
+    userSelect: "none",
   },
-  draftPlaceholder: {
-    color: theme.colors.foregroundExtraMuted,
+  matchDirectory: {
+    flex: 1,
+    minWidth: 0,
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    userSelect: "none",
+  },
+  filterRow: {
+    flexDirection: "row",
+    paddingHorizontal: theme.spacing[1.5],
+    paddingTop: theme.spacing[2],
+  },
+  draftInput: {
+    flex: 1,
+    minWidth: 0,
+    color: theme.colors.foreground,
+    backgroundColor: theme.colors.surface2,
+    borderRadius: theme.borderRadius.sm,
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.borderAccent,
+    fontSize: theme.fontSize.base,
+    paddingVertical: 0,
+    paddingHorizontal: theme.spacing[1.5],
+    outlineWidth: 0,
+    outlineColor: "transparent",
   },
   previewHeaderText: {
     flex: 1,

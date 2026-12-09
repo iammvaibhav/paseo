@@ -35,7 +35,7 @@ describe.skipIf(isPlatform("win32"))("service POSIX-only", () => {
     }
   });
 
-  it("rejects symlinked files that resolve outside the workspace", async () => {
+  it("allows symlinked files that resolve outside the workspace", async () => {
     const root = await createTempDir("paseo-file-explorer-");
     const outsideRoot = await createTempDir("paseo-file-explorer-outside-");
 
@@ -44,19 +44,18 @@ describe.skipIf(isPlatform("win32"))("service POSIX-only", () => {
       await writeFile(externalFile, "top secret\n", "utf-8");
       await symlink(externalFile, path.join(root, "secret-link.txt"));
 
-      await expect(
-        readExplorerFile({
-          root,
-          relativePath: "secret-link.txt",
-        }),
-      ).rejects.toThrow("Access outside of workspace is not allowed");
+      const file = await readExplorerFile({
+        root,
+        relativePath: "secret-link.txt",
+      });
+      expect(file.content).toBe("top secret\n");
     } finally {
       await rm(root, { recursive: true, force: true });
       await rm(outsideRoot, { recursive: true, force: true });
     }
   });
 
-  it("skips listed symlink entries that resolve outside the workspace", async () => {
+  it("includes listed symlink entries that resolve outside the workspace", async () => {
     const root = await createTempDir("paseo-file-explorer-");
     const outsideRoot = await createTempDir("paseo-file-explorer-outside-");
 
@@ -70,10 +69,34 @@ describe.skipIf(isPlatform("win32"))("service POSIX-only", () => {
 
       const names = result.entries.map((entry) => entry.name);
       expect(names).toContain("visible.txt");
-      expect(names).not.toContain("secret-link.txt");
+      expect(names).toContain("secret-link.txt");
     } finally {
       await rm(root, { recursive: true, force: true });
       await rm(outsideRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("lists symlinks to directories as directories", async () => {
+    const root = await createTempDir("paseo-file-explorer-");
+
+    try {
+      await mkdir(path.join(root, "private", "tmp"), { recursive: true });
+      await writeFile(path.join(root, "private", "tmp", "inside.txt"), "inside\n", "utf-8");
+      await writeFile(path.join(root, "notes.txt"), "notes\n", "utf-8");
+      await symlink("private/tmp", path.join(root, "tmp"));
+      await symlink("notes.txt", path.join(root, "notes-link.txt"));
+
+      const result = await listDirectoryEntries({ root });
+      const kinds = Object.fromEntries(result.entries.map((entry) => [entry.name, entry.kind]));
+
+      expect(kinds.tmp).toBe("directory");
+      expect(kinds["notes-link.txt"]).toBe("file");
+      expect(kinds.private).toBe("directory");
+
+      const nested = await listDirectoryEntries({ root, relativePath: "tmp" });
+      expect(nested.entries.map((entry) => entry.name)).toEqual(["inside.txt"]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
   });
 

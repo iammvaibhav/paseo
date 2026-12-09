@@ -1,12 +1,15 @@
-import { existsSync } from "node:fs";
+import { constants, existsSync } from "node:fs";
+import { open, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { parseEnv } from "node:util";
 import { OMP_MODES } from "@getpaseo/protocol/provider-manifest";
+import YAML from "yaml";
 import { z } from "zod";
 
 import type { ProviderRuntimeSettings } from "../../provider-launch-config.js";
+import { OmpThinkingLevelSchema, type OmpThinkingLevel } from "./rpc-types.js";
 
-const OMP_SESSION_DIR = "~/.omp/agent/sessions";
 const DEFAULT_OMP_MODE_ID = "full";
 const DEFAULT_OMP_READY_TIMEOUT_MS = 20_000;
 const DEFAULT_OMP_RPC_TIMEOUT_MS = 60_000;
@@ -14,8 +17,10 @@ const DEFAULT_OMP_RPC_TIMEOUT_MS = 60_000;
 export const MIN_SUPPORTED_OMP_VERSION = "16.3.9";
 export { OMP_MODES };
 
-export const OmpProviderParamsSchema = z
+export const OmpProviderOptionsSchema = z
   .object({
+    // Composer control, not a runtime option: the session reads it and asks OMP to match.
+    fast_mode: z.boolean().optional(),
     sessionDir: z.string().min(1).optional(),
     rpcTimeoutMs: z.number().int().positive().optional(),
     smolModel: z.string().min(1).optional(),
@@ -24,13 +29,13 @@ export const OmpProviderParamsSchema = z
   })
   .strict();
 
-export interface OmpRuntimeProviderParams {
-  sessionDir: string;
+export interface OmpRuntimeOptions {
+  sessionDir?: string;
   readyTimeoutMs: number;
   rpcTimeoutMs: number;
 }
 
-export interface OmpModelRoleParams {
+export interface OmpModelRoles {
   smolModel?: string;
   slowModel?: string;
   planModel?: string;
@@ -38,9 +43,9 @@ export interface OmpModelRoleParams {
 
 export function resolveOmpLaunchMode(
   modeId: string | undefined,
-  modelRoleParams: OmpModelRoleParams = {},
+  modelRoles: OmpModelRoles = {},
 ): { modeId: string; extraArgs: string[] } {
-  const modelRoleArgs = resolveOmpModelRoleArgs(modelRoleParams);
+  const modelRoleArgs = resolveOmpModelRoleArgs(modelRoles);
   switch (modeId ?? DEFAULT_OMP_MODE_ID) {
     case "full":
       return { modeId: "full", extraArgs: ["--approval-mode", "yolo", ...modelRoleArgs] };
@@ -59,12 +64,47 @@ export function resolveOmpLaunchMode(
   }
 }
 
-function resolveOmpModelRoleArgs(modelRoleParams: OmpModelRoleParams): string[] {
+function resolveOmpModelRoleArgs(modelRoles: OmpModelRoles): string[] {
   const args: string[] = [];
-  if (modelRoleParams.smolModel) args.push("--smol", modelRoleParams.smolModel);
-  if (modelRoleParams.slowModel) args.push("--slow", modelRoleParams.slowModel);
-  if (modelRoleParams.planModel) args.push("--plan", modelRoleParams.planModel);
+  if (modelRoles.smolModel) args.push("--smol", modelRoles.smolModel);
+  if (modelRoles.slowModel) args.push("--slow", modelRoles.slowModel);
+  if (modelRoles.planModel) args.push("--plan", modelRoles.planModel);
   return args;
+}
+
+export function readOmpCommandProfile(
+  command: ProviderRuntimeSettings["command"],
+): string | undefined {
+  if (command?.mode !== "replace") return undefined;
+  let profile: string | undefined;
+  for (let index = 1; index < command.argv.length; index += 1) {
+    const arg = command.argv[index]!;
+    if (arg === "--") break;
+    if (arg === "--profile") {
+      const value = command.argv[++index];
+      if (!value || value.startsWith("-")) throw new Error("--profile requires a profile name");
+      profile = value;
+    } else if (arg.startsWith("--profile=")) {
+      profile = arg.slice("--profile=".length);
+      if (!profile) throw new Error("--profile requires a profile name");
+    }
+  }
+  return profile;
+}
+
+export function resolveOmpProfile(env: NodeJS.ProcessEnv): string | undefined {
+  const profile = (env.OMP_PROFILE ?? env.PI_PROFILE)?.trim();
+  if (!profile || profile === "default") return undefined;
+  if (
+    profile === "." ||
+    profile === ".." ||
+    profile.endsWith(".") ||
+    !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(profile) ||
+    /^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\..*)?$/i.test(profile)
+  ) {
+    throw new Error(`Invalid OMP profile "${profile}"`);
+  }
+  return profile;
 }
 
 export interface OmpDiagnosticPaths {
@@ -82,9 +122,7 @@ export function resolveOmpDiagnosticPaths(
   home: string = homedir(),
   platform: NodeJS.Platform = process.platform,
 ): OmpDiagnosticPaths {
-  const normalizedProfile = (env.OMP_PROFILE ?? env.PI_PROFILE)?.trim();
-  const profile =
-    normalizedProfile && normalizedProfile !== "default" ? normalizedProfile : "default";
+  const profile = resolveOmpProfile(env) ?? "default";
   const baseConfigRoot = join(home, env.PI_CONFIG_DIR || ".omp");
   const configRoot =
     profile === "default" ? baseConfigRoot : join(baseConfigRoot, "profiles", profile);
@@ -116,6 +154,41 @@ export function resolveOmpDiagnosticPaths(
   };
 }
 
+export async function resolveOmpBlobDirectory(options: {
+  env: NodeJS.ProcessEnv;
+  cwd: string;
+  commandProfile?: string;
+}): Promise<string> {
+  const { cwd, commandProfile } = options;
+  const env = { ...options.env };
+  if (commandProfile !== undefined) env.OMP_PROFILE = commandProfile;
+  const home = homedir();
+  const { agentDir, configRoot } = resolveOmpDiagnosticPaths(env, home);
+  // OMP fills empty launch variables from these files before resolving storage paths.
+  for (const directory of new Set([cwd, agentDir, configRoot, home])) {
+    const fileEnv = await readOmpDotenv(join(directory, ".env"));
+    env.XDG_DATA_HOME ||= fileEnv.XDG_DATA_HOME;
+    env.PI_CODING_AGENT_DIR ||= fileEnv.OMP_CODING_AGENT_DIR ?? fileEnv.PI_CODING_AGENT_DIR;
+    env.PI_CONFIG_DIR ||= fileEnv.OMP_CONFIG_DIR ?? fileEnv.PI_CONFIG_DIR;
+  }
+  return join(dirname(resolveOmpDiagnosticPaths(env, home).agentDb), "blobs");
+}
+
+async function readOmpDotenv(file: string): Promise<NodeJS.ProcessEnv> {
+  try {
+    const handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      if (!(await handle.stat()).isFile()) return {};
+      return parseEnv(await handle.readFile("utf8"));
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    // OMP ignores missing and unreadable dotenv files.
+    return {};
+  }
+}
+
 export function formatOmpVersionSupport(versionOutput: string): string {
   const match = versionOutput.match(/(\d+)\.(\d+)\.(\d+)\b/);
   if (!match) return `unknown (minimum ${MIN_SUPPORTED_OMP_VERSION})`;
@@ -129,22 +202,22 @@ export function formatOmpVersionSupport(versionOutput: string): string {
   return `${match[1]}.${match[2]}.${match[3]} (${supported ? "supported" : "unsupported"}; minimum ${MIN_SUPPORTED_OMP_VERSION})`;
 }
 
-export function resolveOmpProviderParams(providerParams: unknown): {
-  runtimeProviderParams: OmpRuntimeProviderParams;
-  modelRoleParams: OmpModelRoleParams;
+export function resolveOmpProviderOptions(providerOptions: unknown): {
+  runtimeOptions: OmpRuntimeOptions;
+  modelRoles: OmpModelRoles;
 } {
-  const params = OmpProviderParamsSchema.parse(providerParams ?? {});
-  const configuredRpcTimeoutMs = params.rpcTimeoutMs;
+  const options = OmpProviderOptionsSchema.parse(providerOptions ?? {});
+  const configuredRpcTimeoutMs = options.rpcTimeoutMs;
   return {
-    runtimeProviderParams: {
-      sessionDir: params.sessionDir ?? OMP_SESSION_DIR,
+    runtimeOptions: {
+      sessionDir: options.sessionDir,
       readyTimeoutMs: configuredRpcTimeoutMs ?? DEFAULT_OMP_READY_TIMEOUT_MS,
       rpcTimeoutMs: configuredRpcTimeoutMs ?? DEFAULT_OMP_RPC_TIMEOUT_MS,
     },
-    modelRoleParams: {
-      ...(params.smolModel ? { smolModel: params.smolModel } : {}),
-      ...(params.slowModel ? { slowModel: params.slowModel } : {}),
-      ...(params.planModel ? { planModel: params.planModel } : {}),
+    modelRoles: {
+      ...(options.smolModel ? { smolModel: options.smolModel } : {}),
+      ...(options.slowModel ? { slowModel: options.slowModel } : {}),
+      ...(options.planModel ? { planModel: options.planModel } : {}),
     },
   };
 }
@@ -162,4 +235,37 @@ export function mergeOmpRuntimeSettings(
         ? [...(base?.disallowedTools ?? []), ...(override?.disallowedTools ?? [])]
         : undefined,
   };
+}
+
+/**
+ * omp's global `defaultThinkingLevel` from `<agentDir>/config.yml` (or
+ * `config.yaml`); null when the file is missing, unparsable, or the key is
+ * absent or invalid, so the caller can tell "unset" from a chosen level.
+ */
+export async function readOmpDefaultThinkingLevel(
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): Promise<OmpThinkingLevel | null> {
+  const { agentDir } = resolveOmpDiagnosticPaths(env, home);
+  for (const fileName of ["config.yml", "config.yaml"]) {
+    let content: string;
+    try {
+      content = await readFile(join(agentDir, fileName), "utf8");
+    } catch {
+      continue;
+    }
+    try {
+      const parsed: unknown = YAML.parse(content);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        return null;
+      }
+      const validated = OmpThinkingLevelSchema.safeParse(
+        (parsed as Record<string, unknown>)["defaultThinkingLevel"],
+      );
+      return validated.success ? validated.data : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }

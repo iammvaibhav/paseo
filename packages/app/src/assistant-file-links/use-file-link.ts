@@ -3,8 +3,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import type { OpenFileDisposition } from "@/workspace/file-open";
+import { shouldRouteWorkspaceUrlToProxiedBrowser } from "@/desktop/browser/proxy";
 import { openExternalUrl } from "@/utils/open-external-url";
-import type { InlinePathTarget } from "./parse";
+import { parseHistoryAskAgentOpenUrl } from "@/history-ask/open-agent-link-parse";
+import { formatFileLinkTooltipPath } from "./tooltip-path";
+import { normalizeInlinePathTarget, type InlinePathTarget } from "./parse";
+import { resolveInlinePathDestination } from "./path-open";
 import {
   useAssistantFileLinkResolverContext,
   type AssistantFileLinkResolverContextValue,
@@ -14,10 +18,12 @@ import {
   fetchDaemonResolution,
   type AssistantFileLinkResolution,
   type AssistantFileLinkSource,
+  type AssistantFileLinkContext,
 } from "./resolver";
 
 export interface UseFileLinkResult {
   target: InlinePathTarget | null;
+  tooltipPath: string | null;
   onHoverIn: () => void;
   onPress: () => void;
   open: (source: AssistantFileLinkSource, disposition: OpenFileDisposition) => void;
@@ -27,16 +33,43 @@ export interface AssistantFileLinkActions {
   open(source: AssistantFileLinkSource, disposition: OpenFileDisposition): void;
   canOpen(source: AssistantFileLinkSource): boolean;
   canResolveFile(source: AssistantFileLinkSource): boolean;
+  /** What a link names, for offering actions on it. Null when Paseo does nothing with it. */
+  inspect(source: AssistantFileLinkSource): AssistantFileLinkInspection | null;
+}
+
+export interface AssistantFileLinkPath {
+  /** Workspace-relative inside the workspace, absolute or `~/` outside it. */
+  path: string;
+  kind: "file" | "directory";
+}
+
+export type AssistantFileLinkInspection =
+  | { kind: "url"; url: string }
+  | {
+      kind: "path";
+      /** What the link says, before the host has been asked. */
+      written: AssistantFileLinkPath;
+      /** Where it actually leads, or null when nothing matches. */
+      lookup(): Promise<AssistantFileLinkPath | null>;
+      /** Tells the user `lookup` found nothing. */
+      reportNotFound(): void;
+    };
+
+interface AssistantFileLinkLookupKey {
+  query: string;
+  path: string;
+  lineStart: number | null;
+  lineEnd: number | null;
 }
 
 type AssistantFileLinkQueryKey = readonly [
   "assistantFileLink",
   string | null,
   string | null,
-  string,
+  AssistantFileLinkLookupKey | null,
 ];
 
-const DISABLED_QUERY_KEY = ["assistantFileLink", null, null, ""] as const;
+const DISABLED_QUERY_KEY = ["assistantFileLink", null, null, null] as const;
 
 export function useFileLink(source: AssistantFileLinkSource): UseFileLinkResult {
   const { t } = useTranslation();
@@ -45,13 +78,15 @@ export function useFileLink(source: AssistantFileLinkSource): UseFileLinkResult 
   const stableSource = useStableSource(source);
   const activeConfig = context.configRef.current;
   const workspaceRoot = activeConfig.workspaceRoot;
+  const relativePathBase = activeConfig.relativePathBase;
   const serverId = activeConfig.serverId;
   const resolution = useMemo(
     () =>
       classifyForResolution(stableSource, {
         workspaceRoot,
+        relativePathBase,
       }),
-    [stableSource, workspaceRoot],
+    [stableSource, workspaceRoot, relativePathBase],
   );
   const queryKey = useMemo(
     () =>
@@ -59,7 +94,7 @@ export function useFileLink(source: AssistantFileLinkSource): UseFileLinkResult 
         ? assistantFileLinkQueryKey({
             serverId,
             workspaceRoot,
-            ambiguousQuery: resolution.ambiguousQuery,
+            resolution,
           })
         : DISABLED_QUERY_KEY,
     [resolution, serverId, workspaceRoot],
@@ -92,6 +127,7 @@ export function useFileLink(source: AssistantFileLinkSource): UseFileLinkResult 
         context,
         queryClient,
         formatNoFileFoundMessage: (token) => t("common.errors.noFileFound", { token }),
+        openFailedMessage: t("workspace.linkActions.openFailed"),
       });
     },
   );
@@ -124,10 +160,15 @@ export function useFileLink(source: AssistantFileLinkSource): UseFileLinkResult 
     if (resolution.kind === "resolved") {
       return resolution.value.kind === "file" ? resolution.value.target : null;
     }
-    return query.data ?? null;
+    // Several matches have no single path to show until the picker narrows them.
+    return query.data?.length === 1 ? (query.data[0] ?? null) : null;
   }, [query.data, resolution]);
 
-  return useMemo(() => ({ target, onHoverIn, onPress, open }), [target, onHoverIn, onPress, open]);
+  const tooltipPath = target ? formatFileLinkTooltipPath({ target, workspaceRoot }) : null;
+  return useMemo(
+    () => ({ target, tooltipPath, onHoverIn, onPress, open }),
+    [target, tooltipPath, onHoverIn, onPress, open],
+  );
 }
 
 export function useAssistantFileLinkActions(): AssistantFileLinkActions {
@@ -141,16 +182,128 @@ export function useAssistantFileLinkActions(): AssistantFileLinkActions {
   );
   const canOpen = useCallback(
     (source: AssistantFileLinkSource) =>
-      canOpenAssistantFileLink(source, context.configRef.current.workspaceRoot),
+      canOpenAssistantFileLink(source, context.configRef.current),
     [context.configRef],
   );
   const canResolveFile = useCallback(
     (source: AssistantFileLinkSource) =>
-      canResolveAssistantFileLinkToFile(source, context.configRef.current.workspaceRoot),
+      canResolveAssistantFileLinkToFile(source, context.configRef.current),
     [context.configRef],
   );
 
-  return useMemo(() => ({ open, canOpen, canResolveFile }), [open, canOpen, canResolveFile]);
+  const queryClient = useQueryClient();
+  const { t } = useTranslation();
+  const inspect = useStableEvent((source: AssistantFileLinkSource) =>
+    inspectAssistantFileLink({
+      source,
+      context,
+      queryClient,
+      formatNoFileFoundMessage: (token) => t("common.errors.noFileFound", { token }),
+    }),
+  );
+
+  return useMemo(
+    () => ({ open, canOpen, canResolveFile, inspect }),
+    [open, canOpen, canResolveFile, inspect],
+  );
+}
+
+function inspectAssistantFileLink(input: {
+  source: AssistantFileLinkSource;
+  context: AssistantFileLinkResolverContextValue;
+  queryClient: ReturnType<typeof useQueryClient>;
+  formatNoFileFoundMessage: (token: string) => string;
+}): AssistantFileLinkInspection | null {
+  const { serverId, workspaceRoot, relativePathBase, client } = input.context.configRef.current;
+  const resolution = classifyForResolution(input.source, { workspaceRoot, relativePathBase });
+  if (resolution.kind === "resolved" && resolution.value.kind !== "file") {
+    return resolution.value.kind === "external" ? { kind: "url", url: resolution.value.url } : null;
+  }
+  const target =
+    resolution.kind === "needsLookup"
+      ? resolution.target
+      : (resolution.value as { kind: "file"; target: InlinePathTarget }).target;
+  const written = normalizeInlinePathTarget(target.path, workspaceRoot);
+  if (!written) return null;
+
+  const lookup = async (): Promise<AssistantFileLinkPath | null> => {
+    try {
+      // With several matches, the best-ranked one is where the link most plausibly leads.
+      const found =
+        resolution.kind === "needsLookup"
+          ? ((
+              await fetchLookup({
+                resolution,
+                serverId,
+                workspaceRoot,
+                context: input.context,
+                queryClient: input.queryClient,
+              })
+            )[0] ?? target)
+          : target;
+      const destination = await resolveInlinePathDestination({
+        target: found,
+        workspaceRoot: workspaceRoot ?? "",
+        resolveRelativeFiles: true,
+        client: client?.listDirectory
+          ? {
+              listDirectory: client.listDirectory.bind(client),
+              getDirectorySuggestions: input.context.getDirectorySuggestions,
+            }
+          : null,
+      });
+      if (!destination) return null;
+      return destination.kind === "file"
+        ? { path: destination.location.path, kind: "file" }
+        : { path: destination.path, kind: "directory" };
+    } catch {
+      return null;
+    }
+  };
+
+  return {
+    kind: "path",
+    // Parsing drops a trailing slash from the path; the link as written still has it.
+    written: {
+      path: written.file ?? written.directory,
+      kind: written.file && !target.raw.endsWith("/") ? "file" : "directory",
+    },
+    lookup,
+    reportNotFound: () => {
+      void dispatchUnresolvedError({
+        error: null,
+        noFileFoundMessage: input.formatNoFileFoundMessage(
+          resolution.kind === "needsLookup" ? resolution.token : target.raw,
+        ),
+        capturedServerId: serverId,
+        capturedWorkspaceRoot: workspaceRoot,
+        context: input.context,
+      });
+    },
+  };
+}
+
+function fetchLookup(input: {
+  resolution: Extract<AssistantFileLinkResolution, { kind: "needsLookup" }>;
+  serverId?: string;
+  workspaceRoot?: string;
+  context: AssistantFileLinkResolverContextValue;
+  queryClient: ReturnType<typeof useQueryClient>;
+}): Promise<InlinePathTarget[]> {
+  const { resolution, serverId, workspaceRoot } = input;
+  return input.queryClient.fetchQuery({
+    queryKey: assistantFileLinkQueryKey({ serverId, workspaceRoot, resolution }),
+    queryFn: () =>
+      fetchDaemonResolution({
+        ambiguousQuery: resolution.ambiguousQuery,
+        token: resolution.token,
+        target: resolution.target,
+        workspaceRoot,
+        getDirectorySuggestions: input.context.getDirectorySuggestions,
+      }),
+    retry: 0,
+    staleTime: Infinity,
+  });
 }
 
 function openAssistantFileLink(input: {
@@ -159,10 +312,28 @@ function openAssistantFileLink(input: {
   context: AssistantFileLinkResolverContextValue;
   queryClient: ReturnType<typeof useQueryClient>;
   formatNoFileFoundMessage: (token: string) => string;
+  openFailedMessage: string;
 }): void {
+  // History Ask citations: [Title](paseo://h/{serverId}/agent/{agentId}).
+  // Must not go through openExternalUrl (http/https only) — open like History rows.
+  // Dynamic import keeps this module free of expo-router for unit tests.
+  const href = input.source.href?.trim() ?? "";
+  const text = input.source.text?.trim() ?? "";
+  if (parseHistoryAskAgentOpenUrl(href) || (text.length > 0 && parseHistoryAskAgentOpenUrl(text))) {
+    const openUrl = parseHistoryAskAgentOpenUrl(href) ? href : text;
+    void import("@/history-ask/open-agent-link")
+      .then(({ openHistoryAskAgentLink }) => {
+        openHistoryAskAgentLink(openUrl);
+        return undefined;
+      })
+      .catch(() => undefined);
+    return;
+  }
+
   const capturedConfig = input.context.configRef.current;
   const capturedResolution = classifyForResolution(input.source, {
     workspaceRoot: capturedConfig.workspaceRoot,
+    relativePathBase: capturedConfig.relativePathBase,
   });
 
   if (capturedResolution.kind === "resolved") {
@@ -172,37 +343,37 @@ function openAssistantFileLink(input: {
       capturedServerId: capturedConfig.serverId,
       capturedWorkspaceRoot: capturedConfig.workspaceRoot,
       context: input.context,
+      openFailedMessage: input.openFailedMessage,
     });
     return;
   }
 
-  const capturedQueryKey = assistantFileLinkQueryKey({
-    serverId: capturedConfig.serverId,
-    workspaceRoot: capturedConfig.workspaceRoot,
-    ambiguousQuery: capturedResolution.ambiguousQuery,
-  });
-
   const run = async () => {
     try {
-      const target = await input.queryClient.fetchQuery({
-        queryKey: capturedQueryKey,
-        queryFn: () =>
-          fetchDaemonResolution({
-            ambiguousQuery: capturedResolution.ambiguousQuery,
-            token: capturedResolution.token,
-            target: capturedResolution.target,
-            workspaceRoot: capturedConfig.workspaceRoot,
-            getDirectorySuggestions: input.context.getDirectorySuggestions,
-          }),
-        retry: 0,
-        staleTime: Infinity,
-      });
-      await dispatchFileTarget({
-        target,
-        disposition: input.disposition,
-        capturedServerId: capturedConfig.serverId,
-        capturedWorkspaceRoot: capturedConfig.workspaceRoot,
+      const candidates = await fetchLookup({
+        resolution: capturedResolution,
+        serverId: capturedConfig.serverId,
+        workspaceRoot: capturedConfig.workspaceRoot,
         context: input.context,
+        queryClient: input.queryClient,
+      });
+      const dispatchCandidate = (target: InlinePathTarget) =>
+        dispatchFileTarget({
+          target,
+          disposition: input.disposition,
+          capturedServerId: capturedConfig.serverId,
+          capturedWorkspaceRoot: capturedConfig.workspaceRoot,
+          context: input.context,
+        });
+      const [onlyCandidate] = candidates;
+      if (candidates.length === 1 && onlyCandidate) {
+        await dispatchCandidate(onlyCandidate);
+        return;
+      }
+      input.context.showPicker({
+        token: capturedResolution.token,
+        candidates,
+        onSelect: (target) => void dispatchCandidate(target),
       });
     } catch (error) {
       await dispatchUnresolvedError({
@@ -220,17 +391,20 @@ function openAssistantFileLink(input: {
 
 function canOpenAssistantFileLink(
   source: AssistantFileLinkSource,
-  workspaceRoot: string | undefined,
+  context: AssistantFileLinkContext,
 ): boolean {
-  const resolution = classifyForResolution(source, { workspaceRoot });
+  if (parseHistoryAskAgentOpenUrl(source.href) || parseHistoryAskAgentOpenUrl(source.text ?? "")) {
+    return true;
+  }
+  const resolution = classifyForResolution(source, context);
   return resolution.kind === "needsLookup" || resolution.value.kind !== "ignored";
 }
 
 function canResolveAssistantFileLinkToFile(
   source: AssistantFileLinkSource,
-  workspaceRoot: string | undefined,
+  context: AssistantFileLinkContext,
 ): boolean {
-  const resolution = classifyForResolution(source, { workspaceRoot });
+  const resolution = classifyForResolution(source, context);
   return resolution.kind === "needsLookup" || resolution.value.kind === "file";
 }
 
@@ -245,13 +419,18 @@ function useStableSource(source: AssistantFileLinkSource): AssistantFileLinkSour
 function assistantFileLinkQueryKey(input: {
   serverId?: string;
   workspaceRoot?: string;
-  ambiguousQuery: string;
+  resolution: Extract<AssistantFileLinkResolution, { kind: "needsLookup" }>;
 }): AssistantFileLinkQueryKey {
   return [
     "assistantFileLink",
     input.serverId ?? null,
     input.workspaceRoot ?? null,
-    input.ambiguousQuery,
+    {
+      query: input.resolution.ambiguousQuery,
+      path: input.resolution.target.path,
+      lineStart: input.resolution.target.lineStart ?? null,
+      lineEnd: input.resolution.target.lineEnd ?? null,
+    },
   ];
 }
 
@@ -261,6 +440,7 @@ async function dispatchResolvedLink(input: {
   capturedServerId?: string;
   capturedWorkspaceRoot?: string;
   context: AssistantFileLinkResolverContextValue;
+  openFailedMessage: string;
 }) {
   const { value } = input.resolution;
   if (value.kind === "file") {
@@ -279,6 +459,7 @@ async function dispatchResolvedLink(input: {
       capturedServerId: input.capturedServerId,
       capturedWorkspaceRoot: input.capturedWorkspaceRoot,
       context: input.context,
+      openFailedMessage: input.openFailedMessage,
     });
   }
 }
@@ -305,6 +486,7 @@ async function dispatchExternalUrl(input: {
   capturedServerId?: string;
   capturedWorkspaceRoot?: string;
   context: AssistantFileLinkResolverContextValue;
+  openFailedMessage: string;
 }) {
   const current = input.context.configRef.current;
   if (
@@ -313,7 +495,20 @@ async function dispatchExternalUrl(input: {
   ) {
     return;
   }
-  await openExternalUrl(input.url);
+  if (
+    current.onOpenBrowserUrl &&
+    current.serverId &&
+    shouldRouteWorkspaceUrlToProxiedBrowser({ serverId: current.serverId, url: input.url })
+  ) {
+    current.onOpenBrowserUrl(input.url);
+    return;
+  }
+  try {
+    await openExternalUrl(input.url);
+  } catch (error) {
+    console.warn("[AssistantFileLink] Failed to open external URL", error);
+    current.toast?.show(input.openFailedMessage, { variant: "error" });
+  }
 }
 
 async function dispatchUnresolvedError(input: {

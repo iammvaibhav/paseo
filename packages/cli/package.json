@@ -1,7 +1,13 @@
 {
   "name": "@getpaseo/cli",
-  "version": "0.9.0",
+  "version": "0.20.3",
   "description": "Paseo CLI - control your AI coding agents from the command line",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/getpaseo/paseo.git",
+    "directory": "packages/cli"
+  },
   "bin": {
     "paseo": "bin/paseo"
   },
@@ -16,35 +22,40 @@
   },
   "scripts": {
     "clean": "node ../../scripts/clean-package-dist.mjs",
-    "build": "tsc -p tsconfig.json --incremental false",
-    "build:clean": "npm run clean && npm run build",
-    "prepack": "npm run build:clean",
-    "typecheck": "tsgo --noEmit",
-    "test": "npm run test:unit && npm run test:local",
+    "build": "sh ../../scripts/cpu-slot.sh build node scripts/build.mjs",
+    "build:clean": "pnpm run clean && pnpm run build",
+    "prepack": "pnpm run build:clean",
+    "typecheck": "sh ../../scripts/cpu-slot.sh typecheck tsgo --noEmit",
+    "test": "pnpm run test:unit && pnpm run test:local",
     "test:unit": "vitest run src",
     "test:local": "tsx tests/run-all.ts",
-    "test:e2e": "npm run test:local",
+    "test:e2e": "pnpm run test:local",
     "test:e2e:lifecycle": "npx tsx tests/e2e/agent-lifecycle.test.ts"
   },
   "dependencies": {
-    "@clack/prompts": "^1.0.0",
-    "@getpaseo/client": "0.9.0",
-    "@getpaseo/protocol": "0.9.0",
-    "@getpaseo/server": "0.9.0",
-    "chalk": "^5.3.0",
-    "commander": "^12.0.0",
-    "mime-types": "^2.1.35",
-    "tree-kill": "^1.2.2",
-    "ws": "^8.14.2",
-    "yaml": "^2.8.4",
-    "zod": "^4.4.3"
+    "@clack/prompts": "1.1.0",
+    "@getpaseo/client": "workspace:*",
+    "@getpaseo/protocol": "workspace:*",
+    "@getpaseo/server": "workspace:*",
+    "chalk": "5.6.2",
+    "commander": "12.1.0",
+    "mime-types": "2.1.35",
+    "tree-kill": "1.2.2",
+    "ws": "8.21.3",
+    "yaml": "2.9.1",
+    "zod": "4.5.4"
   },
   "devDependencies": {
     "@types/mime-types": "^3.0.1",
+    "@types/node": "^20.9.0",
     "@types/ws": "^8.5.8",
+    "esbuild": "0.28.1",
     "tsx": "^4.6.0",
     "typescript": "^5.2.2",
     "vitest": "^4.1.6",
     "zx": "^8.8.5"
+  },
+  "engines": {
+    "node": ">=22.16.0"
   }
 }

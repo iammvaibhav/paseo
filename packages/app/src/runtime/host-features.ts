@@ -38,6 +38,27 @@ export function useHostFeature(
   return useSessionStore((state) => selectHostFeature(state, normalizedServerId, feature));
 }
 
+export function useHostFeatures(
+  serverId: string | null | undefined,
+  ...features: readonly HostFeatureName[]
+): boolean {
+  const normalizedServerId = serverId?.trim() ?? "";
+  return useSessionStore((state) =>
+    features.every((feature) => selectHostFeature(state, normalizedServerId, feature)),
+  );
+}
+
+export function useHostFeatureAvailability(
+  serverId: string | null | undefined,
+  feature: HostFeatureName,
+): boolean | null {
+  const normalizedServerId = serverId?.trim() ?? "";
+  return useSessionStore((state) => {
+    const serverInfo = state.sessions[normalizedServerId]?.serverInfo;
+    return serverInfo ? hostSupportsFeature(serverInfo, feature) : null;
+  });
+}
+
 export function useHostFeatureMap(
   serverIds: readonly string[],
   feature: HostFeatureName,

@@ -1,16 +1,21 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   applyInactiveBrowserWebviewViewport,
   type BrowserWebviewProfileHost,
   clearResidentBrowserWebviewsForTests,
+  ensurePersistentBrowserWebview,
   ensureResidentBrowserWebview,
   getResidentBrowserWebview,
+  hidePersistentBrowserWebview,
+  isBrowserWebviewDomReady,
   prepareBrowserWebview,
   presentBrowserWebview,
   rememberBrowserWebviewSize,
   releaseResidentBrowserWebview,
   removeResidentBrowserWebview,
   resizeResidentBrowserWebview,
+  showPersistentBrowserWebview,
+  suspendBrowserSurfacePointerEvents,
   takeResidentBrowserWebview,
 } from "./resident-webviews";
 import {
@@ -21,11 +26,12 @@ import {
 const RESIDENT_HOST_ID = "paseo-browser-resident-webviews";
 const attachedBrowsers: Array<{
   browserId: string;
+  serverId: string;
   workspaceId: string;
+  partition: string;
   webContentsId: number;
 }> = [];
 const profileHost: BrowserWebviewProfileHost = {
-  profilePartition: "persist:paseo-browser",
   registerAttachedBrowser: async (input) => {
     attachedBrowsers.push(input);
   },
@@ -33,17 +39,47 @@ const profileHost: BrowserWebviewProfileHost = {
 
 function ensureTestBrowser(input: {
   browserId: string;
+  serverId?: string;
   workspaceId: string;
   url: string;
 }): HTMLElement | null {
-  return ensureResidentBrowserWebview({ ...input, profileHost });
+  return ensureResidentBrowserWebview({
+    partition: "persist:paseo-browser",
+    serverId: "server-a",
+    ...input,
+    profileHost,
+  });
 }
 
 function prepareTestBrowser(
   webview: HTMLElement,
-  input: { browserId: string; workspaceId: string; initialUrl?: string | null },
+  input: { browserId: string; serverId?: string; workspaceId: string; initialUrl?: string | null },
 ): void {
-  prepareBrowserWebview(webview, { ...input, profileHost });
+  prepareBrowserWebview(webview, {
+    partition: "persist:paseo-browser",
+    serverId: "server-a",
+    ...input,
+    profileHost,
+  });
+}
+
+function presentTestBrowser(browserId: string): { surface: HTMLElement; present: () => void } {
+  const webview = ensureTestBrowser({
+    browserId,
+    workspaceId: "workspace-drag",
+    url: "https://example.com",
+  });
+  const anchor = document.createElement("div");
+  Object.defineProperty(anchor, "getBoundingClientRect", {
+    value: () => ({ left: 40, top: 60, width: 640, height: 480 }),
+  });
+  if (!webview?.parentElement) {
+    throw new Error("Expected resident browser surface");
+  }
+  const present = () =>
+    presentBrowserWebview(browserId, webview, anchor, anchor, { mode: "responsive" });
+  present();
+  return { surface: webview.parentElement, present };
 }
 
 function residentHost(): HTMLElement {
@@ -69,6 +105,8 @@ function expectPermanentHostParking(host: HTMLElement): void {
 
 function expectParkedSurface(surface: HTMLElement): void {
   expect(surface.getAttribute("aria-hidden")).toBe("true");
+  expect(surface.hasAttribute("inert")).toBe(true);
+  expect(surface.getAttribute("tabindex")).toBe("-1");
   expect(surface.style.position).toBe("fixed");
   expect(surface.style.left).toBe("0px");
   expect(surface.style.top).toBe("0px");
@@ -149,6 +187,8 @@ describe("resident browser webviews", () => {
     expect(permanentParent.style.height).toBe("480px");
     expect(permanentParent.style.pointerEvents).toBe("auto");
     expect(permanentParent.getAttribute("aria-hidden")).toBe("false");
+    expect(permanentParent.hasAttribute("inert")).toBe(false);
+    expect(permanentParent.hasAttribute("tabindex")).toBe(false);
     expect(webview.style.flex).toBe("0 0 auto");
     expect(webview.style.width).toBe("640px");
     expect(webview.style.height).toBe("480px");
@@ -222,7 +262,26 @@ describe("resident browser webviews", () => {
     expectResidentWebviewParking(webview as HTMLElement);
   });
 
-  it("shares one profile and registers attached guests with explicit identity", () => {
+  it("reuses a resident browser on the same partition and replaces it when the partition changes", () => {
+    const input = {
+      browserId: "first",
+      serverId: "server-a",
+      workspaceId: "workspace",
+      url: "about:blank",
+      profileHost,
+    };
+    const first = ensureTestBrowser(input);
+    expect(ensureResidentBrowserWebview({ ...input, partition: "persist:paseo-browser" })).toBe(
+      first,
+    );
+    const partition = "persist:paseo-profile-work";
+    const replaced = ensureResidentBrowserWebview({ ...input, partition });
+    expect(replaced).not.toBe(first);
+    expect(first?.isConnected).toBe(false);
+    expect(replaced?.getAttribute("partition")).toBe(partition);
+  });
+
+  it("registers each attached guest when its ID becomes readable before DOM readiness", async () => {
     const firstWebview = ensureTestBrowser({
       browserId: "browser-first",
       workspaceId: "workspace-a",
@@ -237,16 +296,36 @@ describe("resident browser webviews", () => {
       throw new Error("Expected resident webviews");
     }
     Object.assign(firstWebview, { getWebContentsId: () => 101 });
-    Object.assign(secondWebview, { getWebContentsId: () => 202 });
+    const readSecondId = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        throw new Error("Guest ID pending");
+      })
+      .mockReturnValue(202);
+    Object.assign(secondWebview, { getWebContentsId: readSecondId });
 
     firstWebview.dispatchEvent(new Event("did-attach"));
     secondWebview.dispatchEvent(new Event("did-attach"));
+    expect(attachedBrowsers).toHaveLength(1);
+    await vi.waitFor(() => expect(attachedBrowsers).toHaveLength(2));
 
     expect(firstWebview.getAttribute("partition")).toBe("persist:paseo-browser");
     expect(secondWebview.getAttribute("partition")).toBe("persist:paseo-browser");
     expect(attachedBrowsers).toEqual([
-      { browserId: "browser-first", workspaceId: "workspace-a", webContentsId: 101 },
-      { browserId: "browser-second", workspaceId: "workspace-b", webContentsId: 202 },
+      {
+        browserId: "browser-first",
+        serverId: "server-a",
+        workspaceId: "workspace-a",
+        partition: "persist:paseo-browser",
+        webContentsId: 101,
+      },
+      {
+        browserId: "browser-second",
+        serverId: "server-a",
+        workspaceId: "workspace-b",
+        partition: "persist:paseo-browser",
+        webContentsId: 202,
+      },
     ]);
   });
 
@@ -448,5 +527,174 @@ describe("resident browser webviews", () => {
 
     expect(webview?.isConnected).toBe(false);
     expect(takeResidentBrowserWebview("browser-closed")).toBeNull();
+  });
+
+  it("shows and hides a persistent webview without ever reparenting it", () => {
+    const webview = ensurePersistentBrowserWebview({
+      browserId: "browser-persistent",
+      url: "https://example.com",
+      profileHost,
+    });
+    const wrapper = webview?.parentElement ?? null;
+    const target = document.createElement("div");
+    target.getBoundingClientRect = () =>
+      ({
+        left: 20,
+        top: 30,
+        width: 900,
+        height: 700,
+        right: 920,
+        bottom: 730,
+        x: 20,
+        y: 30,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    document.body.appendChild(target);
+
+    expect(isBrowserWebviewDomReady(webview as HTMLElement)).toBe(false);
+    webview?.dispatchEvent(new Event("dom-ready"));
+    expect(isBrowserWebviewDomReady(webview as HTMLElement)).toBe(true);
+    expect(showPersistentBrowserWebview("browser-persistent", target)).toBe(true);
+    expect(webview?.parentElement).toBe(wrapper);
+    expect(wrapper?.style.left).toBe("20px");
+    expect(wrapper?.style.top).toBe("30px");
+    expect(wrapper?.style.width).toBe("900px");
+    expect(wrapper?.style.height).toBe("700px");
+    expect(wrapper?.style.zIndex).toBe("0");
+
+    expect(hidePersistentBrowserWebview("browser-persistent")).toBe(true);
+    expect(webview?.parentElement).toBe(wrapper);
+    expect(wrapper?.style.width).toBe("1px");
+    expect(wrapper?.style.height).toBe("1px");
+    expect(wrapper?.style.zIndex).toBe("0");
+    expect(isBrowserWebviewDomReady(webview as HTMLElement)).toBe(true);
+  });
+
+  it("keeps the webview shown when a pane that no longer shows it cleans up", () => {
+    const webview = ensurePersistentBrowserWebview({
+      browserId: "browser-shared",
+      url: "https://example.com",
+      profileHost,
+    });
+    const wrapper = webview?.parentElement ?? null;
+    const pane = (left: number) => {
+      const element = document.createElement("div");
+      element.getBoundingClientRect = () =>
+        ({
+          left,
+          top: 0,
+          width: 800,
+          height: 600,
+          right: left + 800,
+          bottom: 600,
+          x: left,
+          y: 0,
+          toJSON: () => ({}),
+        }) as DOMRect;
+      document.body.appendChild(element);
+      return element;
+    };
+    // Two workspaces each hold a tab for the one VS Code webview.
+    const outgoing = pane(10);
+    const incoming = pane(20);
+    showPersistentBrowserWebview("browser-shared", outgoing);
+
+    // The incoming workspace shows it before the outgoing pane's cleanup runs.
+    showPersistentBrowserWebview("browser-shared", incoming);
+    expect(hidePersistentBrowserWebview("browser-shared", outgoing)).toBe(false);
+    expect(wrapper?.style.width).toBe("800px");
+    expect(wrapper?.style.left).toBe("20px");
+
+    // The pane that shows it can still park it.
+    expect(hidePersistentBrowserWebview("browser-shared", incoming)).toBe(true);
+    expect(wrapper?.style.width).toBe("1px");
+  });
+
+  it("reloads a persistent webview whose page failed to load, backing off until it loads", () => {
+    vi.useFakeTimers();
+    try {
+      const url = "http://iammvaibhav:8765/?folder=%2Frepo";
+      const webview = ensurePersistentBrowserWebview({
+        browserId: "browser-persistent-retry",
+        url,
+        profileHost,
+      }) as HTMLElement & { src: string; getURL?: () => string };
+      const fail = (errorCode: number, isMainFrame = true) =>
+        webview.dispatchEvent(
+          Object.assign(new Event("did-fail-load"), { errorCode, isMainFrame, validatedURL: url }),
+        );
+
+      // A navigation the page replaced, or a failed subframe, is no failure.
+      webview.src = "chrome-error://chromewebdata/";
+      fail(-3);
+      fail(-118, false);
+      vi.advanceTimersByTime(60_000);
+      expect(webview.src).toBe("chrome-error://chromewebdata/");
+
+      fail(-21); // ERR_NETWORK_CHANGED
+      vi.advanceTimersByTime(1_999);
+      expect(webview.src).toBe("chrome-error://chromewebdata/");
+      vi.advanceTimersByTime(1);
+      expect(webview.src).toBe(url);
+
+      webview.src = "chrome-error://chromewebdata/";
+      fail(-118); // ERR_CONNECTION_TIMED_OUT: second failure waits longer
+      vi.advanceTimersByTime(4_999);
+      expect(webview.src).toBe("chrome-error://chromewebdata/");
+      vi.advanceTimersByTime(1);
+      expect(webview.src).toBe(url);
+
+      // Loaded: the next failure starts from the shortest delay again.
+      webview.getURL = () => url;
+      webview.dispatchEvent(new Event("did-finish-load"));
+      webview.src = "chrome-error://chromewebdata/";
+      fail(-118);
+      vi.advanceTimersByTime(2_000);
+      expect(webview.src).toBe(url);
+
+      // The network coming back retries at once.
+      webview.src = "chrome-error://chromewebdata/";
+      fail(-106); // ERR_INTERNET_DISCONNECTED
+      window.dispatchEvent(new Event("online"));
+      expect(webview.src).toBe(url);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps browsers presented during a drag from taking the pointer", () => {
+    const presented = presentTestBrowser("browser-before-drag");
+    const parked = ensureTestBrowser({
+      browserId: "browser-parked",
+      workspaceId: "workspace-drag",
+      url: "https://example.com",
+    });
+
+    const release = suspendBrowserSurfacePointerEvents();
+    expect(presented.surface.style.pointerEvents).toBe("none");
+
+    // A layout update, and a browser that first appears, both happen mid-drag.
+    presented.present();
+    const arrived = presentTestBrowser("browser-during-drag");
+    expect(presented.surface.style.pointerEvents).toBe("none");
+    expect(arrived.surface.style.pointerEvents).toBe("none");
+
+    release();
+    expect(presented.surface.style.pointerEvents).toBe("auto");
+    expect(arrived.surface.style.pointerEvents).toBe("auto");
+    expect(parked?.parentElement?.style.pointerEvents).toBe("none");
+  });
+
+  it("returns the pointer only after every holder releases it", () => {
+    const { surface } = presentTestBrowser("browser-two-holders");
+    const releaseFirst = suspendBrowserSurfacePointerEvents();
+    const releaseSecond = suspendBrowserSurfacePointerEvents();
+
+    releaseFirst();
+    releaseFirst();
+    expect(surface.style.pointerEvents).toBe("none");
+
+    releaseSecond();
+    expect(surface.style.pointerEvents).toBe("auto");
   });
 });

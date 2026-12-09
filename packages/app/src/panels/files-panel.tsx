@@ -1,5 +1,5 @@
 import { Text, View } from "react-native";
-import { Files } from "lucide-react-native";
+import Files from "lucide-react-native/icons/files";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
@@ -20,13 +20,18 @@ const filesPanelPresentation = {
 
 function FilesPanel() {
   const { t } = useTranslation();
-  const { serverId, workspaceId, target, openPreferredTarget, openTargetToSide } = usePaneContext();
+  const { serverId, workspaceId, target, openTargetToSide, openFileInWorkspace } = usePaneContext();
   const workspaceRoot = useWorkspaceDirectory(serverId, workspaceId);
   const { addFile, canAddToChat } = useAddFileToChat({ serverId, workspaceId });
   invariant(target.kind === "files", "FilesPanel requires files target");
   const onOpenFile = useCallback(
-    (path: string) => openPreferredTarget({ kind: "file", path }, "explorerFiles"),
-    [openPreferredTarget],
+    (path: string) => {
+      openFileInWorkspace({
+        location: { path },
+        disposition: "preferred",
+      });
+    },
+    [openFileInWorkspace],
   );
   const onOpenFileToSide = useCallback(
     (path: string) => openTargetToSide?.({ kind: "file", path }),

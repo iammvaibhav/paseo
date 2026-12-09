@@ -31,15 +31,23 @@ export function createWorkspaceCommand(): Command {
       )
       .option("--worktree-slug <slug>", "Managed worktree path slug")
       .option("--new-branch <name>", "New branch name (--mode branch-off)")
-      .option("--base <ref>", "Base ref (--mode branch-off)")
+      .option(
+        "--base <ref>",
+        "Base ref (--mode branch-off). A bare branch resolves remote-first; use refs/heads/<name> for local commits",
+      )
       .option("--branch <name>", "Existing branch (--mode checkout-branch)")
       .option("--pr-number <n>", "Pull request or change request number (--mode checkout-pr)")
-      .option("--forge <forge>", "Forge for --mode checkout-pr (default: source checkout)"),
+      .option("--forge <forge>", "Forge for --mode checkout-pr (default: source checkout)")
+      .option("--background", "Create a background workspace")
+      .option("--no-background", "Create a visible workspace instead of inheriting background"),
   ).action(withOutput(runCreateCommand));
 
-  addJsonAndDaemonHostOptions(workspace.command("ls").description("List active workspaces")).action(
-    withOutput(runLsCommand),
-  );
+  addJsonAndDaemonHostOptions(
+    workspace
+      .command("ls")
+      .description("List active workspaces")
+      .option("--background", "Include background workspaces"),
+  ).action(withOutput(runLsCommand));
 
   addJsonAndDaemonHostOptions(
     workspace
@@ -56,8 +64,9 @@ export function createWorkspaceCommand(): Command {
   addJsonAndDaemonHostOptions(
     workspace
       .command("archive")
-      .description("Archive a workspace and everything it owns")
-      .argument("<workspace-id>", "Workspace id"),
+      .description("Archive a workspace and keep any worktree with uncommitted changes")
+      .argument("<workspace-id>", "Workspace id")
+      .option("--force", "Remove the worktree even if it has uncommitted changes"),
   ).action(withOutput(runArchiveCommand));
 
   return workspace;

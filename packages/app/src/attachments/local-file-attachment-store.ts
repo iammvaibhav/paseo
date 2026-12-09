@@ -13,6 +13,7 @@ import {
   parseDataUrl,
   pathToFileUri,
 } from "@/attachments/utils";
+import { decodeBase64OrThrow } from "@/utils/base64";
 
 const IMAGE_EXTENSION_BY_MIME_TYPE: Record<string, string> = {
   "image/png": ".png",
@@ -47,7 +48,7 @@ async function ensureDirectory(fileSystem: AttachmentFileSystem, uri: string): P
 function dataUrlToBytes(dataUrl: string): Uint8Array {
   // React Native's fetch cannot read data URLs. Decode the embedded bytes locally.
   const { base64 } = parseDataUrl(dataUrl);
-  return Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
+  return decodeBase64OrThrow(base64, "Attachment data URL payload");
 }
 
 async function blobToBytes(blob: Blob): Promise<Uint8Array> {
@@ -142,15 +143,31 @@ export function createLocalFileAttachmentStore(params: {
 
     async save(input): Promise<AttachmentMetadata> {
       const target = await resolveTarget(input);
-      await writeFromSource({
-        fileSystem,
-        source: input.source,
-        targetUri: target.targetUri,
-        mimeType: target.mimeType,
-      });
-
-      const info = await fileSystem.getInfo(target.targetUri);
-      const byteSize = info.exists ? info.size : null;
+      let byteSize: number | null = null;
+      if (
+        input.id !== undefined &&
+        input.source.kind === "bytes" &&
+        input.source.bytes.byteLength > 0
+      ) {
+        const existing = await fileSystem.getInfo(target.targetUri);
+        if (
+          existing.exists &&
+          !existing.isDirectory &&
+          existing.size === input.source.bytes.byteLength
+        ) {
+          byteSize = existing.size;
+        }
+      }
+      if (byteSize === null) {
+        await writeFromSource({
+          fileSystem,
+          source: input.source,
+          targetUri: target.targetUri,
+          mimeType: target.mimeType,
+        });
+        const info = await fileSystem.getInfo(target.targetUri);
+        byteSize = info.exists ? info.size : null;
+      }
       return {
         id: target.id,
         mimeType: target.mimeType,
@@ -164,6 +181,10 @@ export function createLocalFileAttachmentStore(params: {
 
     async encodeBase64({ attachment }): Promise<string> {
       return await fileSystem.readAsBase64(attachmentUri(attachment));
+    },
+
+    async readBytes({ attachment }): Promise<Uint8Array> {
+      return await fileSystem.readBytes(attachmentUri(attachment));
     },
 
     async resolvePreviewUrl({ attachment }): Promise<string> {

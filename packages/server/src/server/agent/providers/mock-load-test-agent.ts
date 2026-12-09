@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
 import type { Logger } from "pino";
 import type {
   AgentCapabilityFlags,
   AgentClient,
-  AgentFeature,
+  AgentOptionControl,
   AgentLaunchContext,
   AgentMode,
   AgentModelDefinition,
@@ -18,6 +21,7 @@ import type {
   AgentRuntimeInfo,
   AgentSession,
   AgentSessionConfig,
+  AgentSlashCommand,
   AgentStreamEvent,
   AgentTimelineItem,
   FetchCatalogOptions,
@@ -29,13 +33,22 @@ import type {
   SteerResult,
   ToolCallDetail,
   ToolCallTimelineItem,
+  ImportedTimelineEntry,
+  ConversationRewindCut,
 } from "../agent-sdk-types.js";
+import { RewindNotAppliedError } from "../agent-sdk-types.js";
 import { importSessionFromPersistence } from "../provider-session-import.js";
 import { getAgentProviderDefinition } from "@getpaseo/protocol/provider-manifest";
 
 export const MOCK_LOAD_TEST_PROVIDER_ID = "mock";
 export const MOCK_LOAD_TEST_DEFAULT_MODEL_ID = "five-minute-stream";
-export const MOCK_LOAD_TEST_HANDLED_COMMAND = "/mock handled-command";
+const MOCK_LOAD_TEST_COMMAND: AgentSlashCommand = {
+  name: "mock",
+  description: "Reply without starting a turn",
+  argumentHint: "handled-command",
+  kind: "command",
+};
+export const MOCK_LOAD_TEST_HANDLED_COMMAND = `/${MOCK_LOAD_TEST_COMMAND.name} ${MOCK_LOAD_TEST_COMMAND.argumentHint}`;
 const MOCK_LOAD_TEST_MODE_ID = "load-test";
 const MOCK_LOAD_TEST_DURATION_MS = 5 * 60 * 1000;
 const MOCK_LOAD_TEST_INTERVAL_MS = 40;
@@ -45,6 +58,63 @@ function getPositiveFeatureInteger(value: unknown): number {
 }
 const ONE_PIXEL_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl4Kj8AAAAASUVORK5CYII=";
+
+export function resolveMockSessionFile(sessionId: string): string {
+  const base = process.env.PASEO_HOME
+    ? path.join(process.env.PASEO_HOME, "mock-sessions")
+    : path.join(os.tmpdir(), "paseo-mock-sessions");
+  return path.join(base, `${sessionId}.jsonl`);
+}
+
+export function readMockTimelineFromDisk(input: {
+  sessionId: string;
+}): ImportedTimelineEntry[] | null {
+  const file = resolveMockSessionFile(input.sessionId);
+  if (!fs.existsSync(file)) {
+    return null;
+  }
+  try {
+    const content = fs.readFileSync(file, "utf8");
+    const items: ImportedTimelineEntry[] = [];
+    for (const line of content.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      const event = JSON.parse(trimmed);
+      if (event.type === "timeline") {
+        items.push({
+          item: event.item,
+          ...(event.timestamp ? { timestamp: event.timestamp } : {}),
+        });
+      }
+    }
+    return items.length > 0 ? items : null;
+  } catch {
+    return null;
+  }
+}
+
+// A 480x200 line plot, so the eval detail renderer has a real image to lay out.
+const EVAL_PLOT_PNG_BASE64 =
+  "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";
 
 const CAPABILITIES: AgentCapabilityFlags = {
   supportsStreaming: true,
@@ -223,6 +293,7 @@ interface LargeAgentStreamPayloadRequest {
 }
 
 interface AgentStreamStressRequest {
+  tools: boolean;
   count: number;
   coalesced: boolean;
 }
@@ -232,6 +303,7 @@ type SteeringReplayShape = "claude" | "codex";
 interface MockQuestionOption {
   label: string;
   description?: string;
+  preview?: string;
 }
 
 interface MockQuestionPromptQuestion {
@@ -252,6 +324,12 @@ interface MockQuestionPromptRequest {
 function shouldEmitPlanApprovalPrompt(prompt: AgentPromptInput): boolean {
   return /emit\s+(?:a\s+)?synthetic\s+plan\s+approval/i.test(promptToText(prompt));
 }
+function parsePermissionRequestPrompt(prompt: AgentPromptInput): { command: string } | null {
+  const text = promptToText(prompt);
+  const match = /emit\s+(?:a\s+)?permission\s+request(?:\s+for\s+(.*))?/i.exec(text);
+  if (!match) return null;
+  return { command: match[1]?.trim() || "echo test" };
+}
 
 function shouldEmitTurnFailure(prompt: AgentPromptInput): boolean {
   return /emit\s+(?:a\s+)?synthetic\s+turn\s+failure/i.test(promptToText(prompt));
@@ -264,6 +342,30 @@ function parseSteeringReplayShape(prompt: AgentPromptInput): SteeringReplayShape
   return match?.[1] === "claude" || match?.[1] === "codex" ? match[1] : null;
 }
 
+const MAX_HELD_TOOL_CALL_MS = 30 * 60 * 1000;
+
+// A turn whose only activity is one running tool call. Nothing streams while it holds, so a
+// client shows its running indicators over an otherwise idle conversation.
+function parseHeldToolCallMs(prompt: AgentPromptInput): number | null {
+  const match = /hold a running shell tool call for (\d+)ms/i.exec(promptToText(prompt));
+  if (!match) {
+    return null;
+  }
+  const holdMs = Number(match[1]);
+  return Number.isSafeInteger(holdMs) ? Math.min(holdMs, MAX_HELD_TOOL_CALL_MS) : null;
+}
+
+// A turn that starts a shell command in the background and ends. The command stays in the
+// agent's background work for the given time, so the agent is waiting with no turn running.
+function parseBackgroundShellMs(prompt: AgentPromptInput): number | null {
+  const match = /start a background shell command for (\d+)ms/i.exec(promptToText(prompt));
+  if (!match) {
+    return null;
+  }
+  const durationMs = Number(match[1]);
+  return Number.isSafeInteger(durationMs) ? Math.min(durationMs, MAX_HELD_TOOL_CALL_MS) : null;
+}
+
 function parseSettledAssistantImageMarkdown(prompt: AgentPromptInput): string | null {
   const match = /^emit settled assistant image markdown:\s*(!\[[^\]\r\n]*\]\(.+\))\s*$/i.exec(
     promptToText(prompt),
@@ -271,10 +373,49 @@ function parseSettledAssistantImageMarkdown(prompt: AgentPromptInput): string | 
   return match?.[1] ?? null;
 }
 
+const ROLLOUT_FLAG_PREVIEW = [
+  "Ship it dark behind the new-surface flag, then turn it on for internal users before everyone else.",
+  "",
+  'if (flags.enabled("new-surface")) {',
+  "  render(<NewSurface />);",
+  "}",
+  ...Array.from({ length: 40 }, (_, i) => `// rollout step ${i + 1}`),
+  "// LAST PREVIEW LINE",
+].join("\n");
+
 function parseMockQuestionPrompt(prompt: AgentPromptInput): MockQuestionPromptRequest | null {
   const text = promptToText(prompt);
   if (!/emit\s+(?:a\s+)?synthetic\s+questions?/i.test(text)) {
     return null;
+  }
+
+  if (/with\s+links/i.test(text)) {
+    return {
+      questions: [
+        {
+          question:
+            "Sign in at https://example.com/login, then follow [the setup guide](https://example.com/setup). Done?",
+          header: "signIn",
+          options: [
+            {
+              label: "Done",
+              description: "Logs are at https://example.com/logs if sign-in fails.",
+            },
+            { label: "Not yet, see [status](https://example.com/status)" },
+          ],
+          multiSelect: false,
+        },
+        {
+          question: "Which checks should run?",
+          header: "checks",
+          options: [
+            { label: "Lint", description: "Rules: https://example.com/lint" },
+            { label: "Typecheck" },
+          ],
+          multiSelect: true,
+        },
+      ],
+    };
   }
 
   if (/free[-\s]?write|freeform|text[-\s]?only/i.test(text)) {
@@ -309,7 +450,10 @@ function parseMockQuestionPrompt(prompt: AgentPromptInput): MockQuestionPromptRe
       {
         question: "Which rollout should we use?",
         header: "rollout",
-        options: [{ label: "Immediately" }, { label: "Behind feature flag" }],
+        options: [
+          { label: "Immediately" },
+          { label: "Behind feature flag", preview: ROLLOUT_FLAG_PREVIEW },
+        ],
         multiSelect: false,
       },
       {
@@ -409,9 +553,91 @@ function parseLargeAgentStreamPayloadPrompt(
   };
 }
 
+function shouldEmitEvalToolCall(prompt: AgentPromptInput): boolean {
+  return /emit an eval tool call/i.test(promptToText(prompt));
+}
+function shouldEmitHubToolCall(prompt: AgentPromptInput): boolean {
+  return /emit (?:a )?hub tool call/i.test(promptToText(prompt));
+}
+
+/**
+ * A realistic Oh My Pi `eval` result. The tool has no canonical detail type, so
+ * the daemon forwards the provider envelope inside `unknown`; the app
+ * recognizes the notebook shape and renders a cell per entry. Covers the three
+ * things only this payload carries: `display()` values that never reach the
+ * text output, an inline image, and a failed cell.
+ */
+function buildEvalToolCallDetails(): Record<string, unknown> {
+  return {
+    language: "python",
+    languages: ["python"],
+    jsonOutputs: [["@getpaseo/app", "@getpaseo/protocol"]],
+    images: [{ type: "image", data: EVAL_PLOT_PNG_BASE64, mimeType: "image/png" }],
+    notice: "Ruby backend is disabled; ran the python kernel instead.",
+    cells: [
+      {
+        index: 0,
+        title: "load config",
+        language: "python",
+        code: [
+          "import json",
+          "from pathlib import Path",
+          "",
+          'data = json.loads(Path("package.json").read_text())',
+          'display(sorted(data["dependencies"])[:2])',
+          "print(f\"{len(data['dependencies'])} dependencies\")",
+        ].join("\n"),
+        output: "2 dependencies",
+        status: "complete",
+        exitCode: 0,
+        durationMs: 128,
+      },
+      {
+        index: 1,
+        title: "plot latency",
+        language: "python",
+        code: "plt.plot(latencies)\nplt.show()",
+        output: "(displayed 1 image; no text output)",
+        status: "complete",
+        exitCode: 0,
+        durationMs: 1840,
+      },
+      {
+        index: 2,
+        language: "python",
+        code: 'raise RuntimeError("kernel is busy")',
+        output:
+          'Traceback (most recent call last):\n  File "<cell>", line 1\nRuntimeError: kernel is busy',
+        status: "error",
+        exitCode: 1,
+        durationMs: 12,
+      },
+    ],
+  };
+}
+
+/**
+ * A reply whose code blocks close in two arrivals: one backtick, a pause, then
+ * the other two. Providers and the daemon's coalescing window can end a delta
+ * anywhere, so this is the deterministic version of a closing fence that is
+ * still being typed when a frame paints.
+ */
+const SPLIT_CLOSING_FENCE_PAUSE_MS = 800;
+const SPLIT_CLOSING_FENCE_CHUNKS: ReadonlyArray<{ text: string; pauseMs?: number }> = [
+  { text: "Here is the first snippet:\n\n```ts\nconst answer = 42;\nconsole.log(answer);\n" },
+  { text: "`", pauseMs: SPLIT_CLOSING_FENCE_PAUSE_MS },
+  { text: "``\n\nAnd a second one:\n\n```sh\necho done\n" },
+  { text: "`", pauseMs: SPLIT_CLOSING_FENCE_PAUSE_MS },
+  { text: "``\n\nBoth blocks are closed." },
+];
+
+function isSplitClosingFencePrompt(prompt: AgentPromptInput): boolean {
+  return /stream a code block with a split closing fence/i.test(promptToText(prompt));
+}
+
 function parseAgentStreamStressPrompt(prompt: AgentPromptInput): AgentStreamStressRequest | null {
   const text = promptToText(prompt);
-  const match = /emit\s+(\d+)\s+(coalesced\s+)?agent stream updates/i.exec(text);
+  const match = /emit\s+(\d+)\s+(coalesced\s+|tool\s+)?agent stream updates/i.exec(text);
   if (!match) {
     return null;
   }
@@ -421,7 +647,8 @@ function parseAgentStreamStressPrompt(prompt: AgentPromptInput): AgentStreamStre
   }
   return {
     count: Math.min(count, 5_000),
-    coalesced: Boolean(match[2]),
+    coalesced: match[2]?.trim() === "coalesced",
+    tools: match[2]?.trim() === "tool",
   };
 }
 
@@ -663,6 +890,7 @@ function createToolCall(input: {
 export class MockLoadTestAgentClient implements AgentClient {
   readonly provider: AgentProvider = MOCK_LOAD_TEST_PROVIDER_ID;
   readonly capabilities = CAPABILITIES;
+  private readonly sessionHistories = new Map<string, AgentStreamEvent[]>();
 
   constructor(private readonly logger?: Logger) {}
 
@@ -670,9 +898,13 @@ export class MockLoadTestAgentClient implements AgentClient {
     config: AgentSessionConfig,
     _launchContext?: AgentLaunchContext,
   ): Promise<AgentSession> {
+    const sessionId = randomUUID();
+    const history: AgentStreamEvent[] = [];
+    this.sessionHistories.set(sessionId, history);
     return new MockLoadTestAgentSession({
       config,
-      sessionId: randomUUID(),
+      sessionId,
+      history,
       logger: this.logger,
     });
   }
@@ -683,6 +915,11 @@ export class MockLoadTestAgentClient implements AgentClient {
     _launchContext?: AgentLaunchContext,
   ): Promise<AgentSession> {
     const metadata = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
+    let history = this.sessionHistories.get(handle.sessionId);
+    if (!history) {
+      history = [];
+      this.sessionHistories.set(handle.sessionId, history);
+    }
     return new MockLoadTestAgentSession({
       config: {
         cwd: metadata.cwd ?? overrides?.cwd ?? process.cwd(),
@@ -691,6 +928,7 @@ export class MockLoadTestAgentClient implements AgentClient {
         provider: MOCK_LOAD_TEST_PROVIDER_ID,
       },
       sessionId: handle.sessionId,
+      history,
       logger: this.logger,
     });
   }
@@ -726,40 +964,82 @@ export class MockLoadTestAgentClient implements AgentClient {
   }
 }
 
+function getConfiguredAssistantResponses(value: unknown): string[] {
+  return Array.isArray(value) && value.every((response) => typeof response === "string")
+    ? [...value]
+    : [];
+}
+
+function isTimelineItemLike(value: unknown): value is AgentTimelineItem {
+  return (
+    Boolean(value) &&
+    typeof value === "object" &&
+    typeof (value as Record<string, unknown>).type === "string"
+  );
+}
+
+/**
+ * `mockTimelineTurns`: one array of timeline items per prompt, emitted as written. Lets a
+ * check put exact tool calls and replies in a transcript without a model.
+ */
+function getConfiguredTimelineTurns(value: unknown): AgentTimelineItem[][] {
+  if (!Array.isArray(value)) return [];
+  return value.every((turn) => Array.isArray(turn) && turn.every(isTimelineItemLike))
+    ? value.map((turn: AgentTimelineItem[]) => [...turn])
+    : [];
+}
+
 export class MockLoadTestAgentSession implements AgentSession {
   readonly provider: AgentProvider = MOCK_LOAD_TEST_PROVIDER_ID;
   readonly capabilities = CAPABILITIES;
-  readonly features: AgentFeature[] = [];
+  readonly controls: AgentOptionControl[] = [];
   readonly id: string;
+  private readonly usageSessionKey = randomUUID();
+
   private readonly listeners = new Set<(event: AgentStreamEvent) => void>();
-  private readonly history: AgentStreamEvent[] = [];
+  private readonly history: AgentStreamEvent[];
   private readonly logger?: Logger;
   private activeTurn: ActiveTurn | null = null;
   private pendingPermissions = new Map<string, AgentPermissionRequest>();
   private modeId: string | null;
   private modelId: string | null;
   private readonly assistantResponse: string | null;
+  private readonly assistantResponses: string[];
+  private readonly timelineTurns: AgentTimelineItem[][];
   private readonly streamingAssistantResponse: string | null;
   private readonly streamingAssistantIntervalMs: number;
   private readonly rewindError: string | null;
   private remainingPromptRejections: number;
   private remainingSteerFailures: number;
 
-  constructor(options: { config: AgentSessionConfig; sessionId: string; logger?: Logger }) {
+  // eslint-disable-next-line complexity -- one default per test knob, the fork's and upstream's
+  constructor(options: {
+    config: AgentSessionConfig;
+    sessionId: string;
+    history?: AgentStreamEvent[];
+    logger?: Logger;
+  }) {
     this.id = options.sessionId;
+    this.history = options.history ?? [];
     this.logger = options.logger;
     this.modeId = options.config.modeId ?? MOCK_LOAD_TEST_MODE_ID;
     this.modelId = options.config.model ?? MOCK_LOAD_TEST_DEFAULT_MODEL_ID;
     this.assistantResponse =
-      typeof options.config.featureValues?.mockAssistantResponse === "string"
-        ? options.config.featureValues.mockAssistantResponse
+      typeof options.config.providerOptions?.mockAssistantResponse === "string"
+        ? options.config.providerOptions.mockAssistantResponse
         : null;
+    this.timelineTurns = getConfiguredTimelineTurns(
+      options.config.providerOptions?.mockTimelineTurns,
+    );
+    this.assistantResponses = getConfiguredAssistantResponses(
+      options.config.providerOptions?.mockAssistantResponses,
+    );
     this.streamingAssistantResponse =
-      typeof options.config.featureValues?.mockStreamingAssistantResponse === "string"
-        ? options.config.featureValues.mockStreamingAssistantResponse
+      typeof options.config.providerOptions?.mockStreamingAssistantResponse === "string"
+        ? options.config.providerOptions.mockStreamingAssistantResponse
         : null;
     const requestedStreamingInterval =
-      options.config.featureValues?.mockStreamingAssistantIntervalMs;
+      options.config.providerOptions?.mockStreamingAssistantIntervalMs;
     this.streamingAssistantIntervalMs =
       typeof requestedStreamingInterval === "number" &&
       Number.isFinite(requestedStreamingInterval) &&
@@ -767,10 +1047,10 @@ export class MockLoadTestAgentSession implements AgentSession {
         ? Math.min(requestedStreamingInterval, 1_000)
         : MOCK_LOAD_TEST_INTERVAL_MS;
     this.rewindError =
-      typeof options.config.featureValues?.mockRewindError === "string"
-        ? options.config.featureValues.mockRewindError
+      typeof options.config.providerOptions?.mockRewindError === "string"
+        ? options.config.providerOptions.mockRewindError
         : null;
-    const requestedPromptRejections = options.config.featureValues?.mockPromptRejections;
+    const requestedPromptRejections = options.config.providerOptions?.mockPromptRejections;
     this.remainingPromptRejections =
       typeof requestedPromptRejections === "number" &&
       Number.isSafeInteger(requestedPromptRejections) &&
@@ -778,8 +1058,18 @@ export class MockLoadTestAgentSession implements AgentSession {
         ? requestedPromptRejections
         : 0;
     this.remainingSteerFailures = getPositiveFeatureInteger(
-      options.config.featureValues?.mockSteerAmbiguousFailures,
+      options.config.providerOptions?.mockSteerAmbiguousFailures,
     );
+    this.loadHistoryFromDisk();
+  }
+
+  usageSession() {
+    return {
+      provider: this.provider,
+      model: this.modelId ?? undefined,
+      env: {},
+      sessionKey: this.usageSessionKey,
+    };
   }
 
   async run(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<AgentRunResult> {
@@ -830,31 +1120,66 @@ export class MockLoadTestAgentSession implements AgentSession {
     this.activeTurn = turn;
     const largePayload = parseLargeAgentStreamPayloadPrompt(prompt);
     const stress = parseAgentStreamStressPrompt(prompt);
+    const splitClosingFence = isSplitClosingFencePrompt(prompt);
     const questionPrompt = parseMockQuestionPrompt(prompt);
     const structuredBranchName = parseStructuredBranchNamePrompt(prompt);
     const settledAssistantImageMarkdown = parseSettledAssistantImageMarkdown(prompt);
     const steeringReplayShape = parseSteeringReplayShape(prompt);
+    const permissionRequestPrompt = parsePermissionRequestPrompt(prompt);
+    const heldToolCallMs = parseHeldToolCallMs(prompt);
+    const backgroundShellMs = parseBackgroundShellMs(prompt);
+    // eslint-disable-next-line complexity -- one branch per scripted mock prompt, the fork's and upstream's
     const scheduleTurn = () => {
       if (shouldEmitTurnFailure(prompt)) {
         this.scheduleFailedTurn(turn);
+      } else if (promptToText(prompt) === "Stream separate Thinking paragraphs.") {
+        this.emitTurnStarted(turn);
+        this.emitTimeline(turn.turnId, { type: "reasoning", text: "Diagnostic first paragraph." });
+        turn.timer = setTimeout(() => {
+          this.emitTimeline(turn.turnId, { type: "reasoning", text: "\n\n" });
+          turn.timer = setTimeout(() => {
+            this.emitTimeline(turn.turnId, {
+              type: "reasoning",
+              text: "Diagnostic second paragraph.",
+            });
+            turn.timer = setTimeout(() => this.emitSettledAssistantTurn(turn, "Done."), 1500);
+          }, 1000);
+        }, 1000);
+      } else if (heldToolCallMs !== null) {
+        this.scheduleHeldToolCallTurn(turn, heldToolCallMs);
+      } else if (backgroundShellMs !== null) {
+        this.scheduleBackgroundShellTurn(turn, backgroundShellMs);
       } else if (steeringReplayShape) {
         this.scheduleSteeringReplayTurn(turn, steeringReplayShape);
       } else if (this.streamingAssistantResponse !== null) {
         this.scheduleStreamingAssistantTurn(turn, this.streamingAssistantResponse);
-      } else if (this.assistantResponse !== null) {
-        this.scheduleSettledAssistantTurn(turn, this.assistantResponse);
+      } else if (this.assistantResponses.length > 0 || this.assistantResponse !== null) {
+        this.scheduleSettledAssistantTurn(
+          turn,
+          (this.assistantResponses.shift() ?? this.assistantResponse)!,
+        );
+      } else if (this.timelineTurns.length > 0 && !structuredBranchName) {
+        this.scheduleScriptedTimelineTurn(turn, this.timelineTurns.shift()!);
       } else if (structuredBranchName) {
         this.scheduleSettledAssistantTurn(turn, JSON.stringify(structuredBranchName));
       } else if (settledAssistantImageMarkdown) {
         this.scheduleSettledAssistantTurn(turn, settledAssistantImageMarkdown);
       } else if (shouldEmitPlanApprovalPrompt(prompt)) {
         this.schedulePlanApprovalTurn(turn);
+      } else if (permissionRequestPrompt) {
+        this.scheduleCommandPermissionTurn(turn, permissionRequestPrompt.command);
       } else if (questionPrompt) {
         this.scheduleQuestionPromptTurn(turn, questionPrompt);
       } else if (largePayload) {
         this.scheduleLargePayloadTurn(turn, largePayload);
       } else if (stress) {
         this.scheduleStressTurn(turn, stress);
+      } else if (shouldEmitEvalToolCall(prompt)) {
+        this.scheduleEvalToolCallTurn(turn);
+      } else if (shouldEmitHubToolCall(prompt)) {
+        this.scheduleHubToolCallTurn(turn);
+      } else if (splitClosingFence) {
+        this.scheduleSplitClosingFenceTurn(turn);
       } else {
         this.schedule(turn, 0);
       }
@@ -914,6 +1239,10 @@ export class MockLoadTestAgentSession implements AgentSession {
     userMessageTimer.unref?.();
     if (userMessageDelayMs === 0) scheduleTurn();
     return { turnId };
+  }
+
+  async listCommands(): Promise<AgentSlashCommand[]> {
+    return [MOCK_LOAD_TEST_COMMAND];
   }
 
   tryHandleOutOfBand(
@@ -1051,10 +1380,11 @@ export class MockLoadTestAgentSession implements AgentSession {
     this.listeners.clear();
   }
 
-  async revertConversation(input: { messageId: string }): Promise<void> {
+  async revertConversation(input: { messageId: string }): Promise<ConversationRewindCut> {
     this.failConfiguredRewind();
     this.validateRewindTarget(input.messageId);
-    this.keepFirstUserMessageHistory();
+    this.keepHistoryBefore(input.messageId);
+    return { kind: "at_target" };
   }
 
   async revertFiles(input: { messageId: string }): Promise<void> {
@@ -1062,10 +1392,11 @@ export class MockLoadTestAgentSession implements AgentSession {
     this.validateRewindTarget(input.messageId);
   }
 
-  async revertBoth(input: { messageId: string }): Promise<void> {
+  async revertBoth(input: { messageId: string }): Promise<ConversationRewindCut> {
     this.failConfiguredRewind();
     this.validateRewindTarget(input.messageId);
-    this.keepFirstUserMessageHistory();
+    this.keepHistoryBefore(input.messageId);
+    return { kind: "at_target" };
   }
 
   async setModel(modelId: string | null): Promise<void> {
@@ -1093,7 +1424,7 @@ export class MockLoadTestAgentSession implements AgentSession {
 
   private failConfiguredRewind(): void {
     if (this.rewindError) {
-      throw new Error(this.rewindError);
+      throw new RewindNotAppliedError(this.rewindError);
     }
   }
 
@@ -1105,7 +1436,9 @@ export class MockLoadTestAgentSession implements AgentSession {
         event.item.messageId === messageId,
     );
     if (!isKnownUserMessage) {
-      throw new Error(`Mock rewind target ${messageId} was not found in session history`);
+      throw new RewindNotAppliedError(
+        `Mock rewind target ${messageId} was not found in session history`,
+      );
     }
   }
 
@@ -1139,6 +1472,19 @@ export class MockLoadTestAgentSession implements AgentSession {
         timeline: [],
         canceled: false,
       });
+    }, 0);
+    turn.timer.unref?.();
+  }
+
+  private scheduleEvalToolCallTurn(turn: ActiveTurn): void {
+    turn.timer = setTimeout(() => {
+      this.emitEvalToolCallTurn(turn);
+    }, 0);
+    turn.timer.unref?.();
+  }
+  private scheduleHubToolCallTurn(turn: ActiveTurn): void {
+    turn.timer = setTimeout(() => {
+      this.emitHubToolCallTurn(turn);
     }, 0);
     turn.timer.unref?.();
   }
@@ -1189,6 +1535,98 @@ export class MockLoadTestAgentSession implements AgentSession {
     turn.timer.unref?.();
   }
 
+  private scheduleHeldToolCallTurn(turn: ActiveTurn, holdMs: number): void {
+    turn.timer = setTimeout(() => {
+      if (this.activeTurn !== turn) return;
+      this.clearTurnTimer(turn);
+      this.emitTurnStarted(turn);
+      const callId = `${turn.turnId}:held-shell`;
+      const detail: ToolCallDetail = {
+        type: "shell",
+        command: `sleep ${Math.ceil(holdMs / 1000)}`,
+        cwd: "/tmp/paseo-mock-load",
+      };
+      this.emitTimeline(
+        turn.turnId,
+        createToolCall({ callId, name: "bash", status: "running", detail }),
+      );
+      turn.timer = setTimeout(() => {
+        if (this.activeTurn !== turn) return;
+        this.clearTurnTimer(turn);
+        this.emitTimeline(
+          turn.turnId,
+          createToolCall({
+            callId,
+            name: "bash",
+            status: "completed",
+            detail: { ...detail, output: "", exitCode: 0 },
+          }),
+        );
+        this.emitTimeline(turn.turnId, {
+          type: "assistant_message",
+          text: "Held command completed.",
+          messageId: turn.assistantMessageId,
+        });
+        this.finishTurnWithText(turn, "Held command completed.");
+      }, holdMs);
+      turn.timer.unref?.();
+    }, 0);
+    turn.timer.unref?.();
+  }
+
+  private scheduleBackgroundShellTurn(turn: ActiveTurn, durationMs: number): void {
+    turn.timer = setTimeout(() => {
+      if (this.activeTurn !== turn) return;
+      this.clearTurnTimer(turn);
+      this.emitTurnStarted(turn);
+      this.emit({
+        type: "background_work",
+        provider: this.provider,
+        items: [
+          {
+            id: `${turn.turnId}:background-shell`,
+            kind: "shell",
+            description: `sleep ${Math.ceil(durationMs / 1000)}`,
+            command: `sleep ${Math.ceil(durationMs / 1000)}`,
+          },
+        ],
+      });
+      this.emitSettledAssistantTurn(turn, "Started a background shell command.");
+      const finish = setTimeout(() => {
+        this.emit({ type: "background_work", provider: this.provider, items: [] });
+      }, durationMs);
+      finish.unref?.();
+    }, 0);
+    turn.timer.unref?.();
+  }
+
+  private scheduleSplitClosingFenceTurn(turn: ActiveTurn): void {
+    const chunks = [...SPLIT_CLOSING_FENCE_CHUNKS];
+    const finalText = chunks.map((chunk) => chunk.text).join("");
+    const emitNext = () => {
+      if (this.activeTurn !== turn) {
+        return;
+      }
+      this.clearTurnTimer(turn);
+      this.emitTurnStarted(turn);
+      const chunk = chunks.shift();
+      if (chunk === undefined) {
+        this.finishTurnWithText(turn, finalText);
+        return;
+      }
+      turn.emittedTokens += 1;
+      this.emitTimeline(turn.turnId, {
+        type: "assistant_message",
+        text: chunk.text,
+        messageId: turn.assistantMessageId,
+      });
+      turn.timer = setTimeout(emitNext, chunk.pauseMs ?? this.streamingAssistantIntervalMs);
+      turn.timer.unref?.();
+    };
+    turn.timer = setTimeout(emitNext, 0);
+    turn.timer.unref?.();
+  }
+
   private scheduleStressTurn(turn: ActiveTurn, stress: AgentStreamStressRequest): void {
     turn.timer = setTimeout(() => {
       this.emitStressTurn(turn, stress);
@@ -1201,6 +1639,42 @@ export class MockLoadTestAgentSession implements AgentSession {
       this.emitPlanApprovalTurn(turn);
     }, 0);
     turn.timer.unref?.();
+  }
+  private scheduleCommandPermissionTurn(turn: ActiveTurn, command: string): void {
+    turn.timer = setTimeout(() => {
+      this.emitCommandPermissionTurn(turn, command);
+    }, 0);
+    turn.timer.unref?.();
+  }
+
+  private emitCommandPermissionTurn(turn: ActiveTurn, command: string): void {
+    if (this.activeTurn !== turn) return;
+    this.clearTurnTimer(turn);
+    this.emitTurnStarted(turn);
+
+    const request: AgentPermissionRequest = {
+      id: `mock-perm-${turn.turnId}`,
+      provider: this.provider,
+      name: "bash",
+      kind: "tool",
+      title: "Command Execution",
+      detail: {
+        type: "shell",
+        command,
+      },
+      actions: [
+        { id: "allow", label: "Allow", behavior: "allow" },
+        { id: "deny", label: "Deny", behavior: "deny" },
+      ],
+    };
+
+    this.pendingPermissions.set(request.id, request);
+    this.emit({
+      type: "permission_requested",
+      provider: this.provider,
+      request,
+      turnId: turn.turnId,
+    });
   }
 
   private scheduleQuestionPromptTurn(
@@ -1243,6 +1717,25 @@ export class MockLoadTestAgentSession implements AgentSession {
       turn.timer.unref?.();
     };
     turn.timer = setTimeout(emitNext, 0);
+    turn.timer.unref?.();
+  }
+
+  private scheduleScriptedTimelineTurn(turn: ActiveTurn, items: AgentTimelineItem[]): void {
+    turn.timer = setTimeout(() => {
+      if (this.activeTurn !== turn) return;
+      this.clearTurnTimer(turn);
+      this.emitTurnStarted(turn);
+      for (const item of items) {
+        this.emitTimeline(
+          turn.turnId,
+          item.type === "assistant_message" && !item.messageId
+            ? { ...item, messageId: turn.assistantMessageId }
+            : item,
+        );
+      }
+      const last = items.findLast((item) => item.type === "assistant_message");
+      this.finishTurnWithText(turn, last?.type === "assistant_message" ? last.text : "");
+    }, 0);
     turn.timer.unref?.();
   }
 
@@ -1365,6 +1858,155 @@ export class MockLoadTestAgentSession implements AgentSession {
     });
   }
 
+  private emitEvalToolCallTurn(turn: ActiveTurn): void {
+    if (this.activeTurn !== turn) {
+      return;
+    }
+
+    this.clearTurnTimer(turn);
+    this.emitTurnStarted(turn);
+
+    const callId = `${turn.turnId}:eval`;
+    const args = {
+      language: "py",
+      code: 'import json\nprint(json.dumps({"ok": True}))',
+      title: "load config",
+    };
+    this.emitTimeline(
+      turn.turnId,
+      createToolCall({
+        callId,
+        name: "eval",
+        status: "running",
+        detail: { type: "unknown", input: args, output: null },
+      }),
+    );
+    this.emitTimeline(
+      turn.turnId,
+      createToolCall({
+        callId,
+        name: "eval",
+        status: "completed",
+        detail: {
+          type: "unknown",
+          input: args,
+          output: {
+            content: [{ type: "text", text: "2 dependencies" }],
+            details: buildEvalToolCallDetails(),
+            isError: false,
+          },
+        },
+      }),
+    );
+
+    this.activeTurn = null;
+    const usage = {
+      inputTokens: 1,
+      outputTokens: 1,
+      contextWindowUsedTokens: 1,
+      contextWindowMaxTokens: 128_000,
+    };
+    this.emit({
+      type: "turn_completed",
+      provider: this.provider,
+      turnId: turn.turnId,
+      usage,
+    });
+    turn.resolve({
+      sessionId: this.id,
+      finalText: "Emitted a synthetic eval tool call",
+      usage,
+      timeline: [],
+      canceled: false,
+    });
+  }
+  private emitHubToolCallTurn(turn: ActiveTurn): void {
+    if (this.activeTurn !== turn) {
+      return;
+    }
+
+    this.clearTurnTimer(turn);
+    this.emitTurnStarted(turn);
+
+    // Spurious empty fence that Gemini/models emit right before tool calls
+    this.emitTimeline(turn.turnId, {
+      type: "assistant_message",
+      text: "```",
+      messageId: turn.assistantMessageId,
+    });
+
+    const callId = `${turn.turnId}:hub`;
+    const args = {
+      op: "wait",
+      ids: ["bg_14"],
+      timeoutMs: 60000,
+    };
+    const output = {
+      content: [
+        {
+          type: "text",
+          text: "## Still Running (1)\n\n- `bg_14` [bash] — pnpm run build:daemon-web-ui",
+        },
+      ],
+      details: {
+        op: "wait",
+        jobs: [
+          {
+            id: "bg_14",
+            type: "bash",
+            status: "running",
+            label: "pnpm run build:daemon-web-ui",
+            durationMs: 69362,
+          },
+        ],
+      },
+    };
+
+    this.emitTimeline(
+      turn.turnId,
+      createToolCall({
+        callId,
+        name: "hub",
+        status: "running",
+        detail: { type: "unknown", input: args, output: null },
+      }),
+    );
+    this.emitTimeline(
+      turn.turnId,
+      createToolCall({
+        callId,
+        name: "hub",
+        status: "completed",
+        detail: {
+          type: "unknown",
+          input: args,
+          output,
+        },
+      }),
+    );
+
+    this.activeTurn = null;
+    const usage = {
+      inputTokens: 1,
+      outputTokens: 1,
+      contextWindowUsedTokens: 1,
+      contextWindowMaxTokens: 128_000,
+    };
+    this.emit({
+      type: "turn_completed",
+      provider: this.provider,
+      turnId: turn.turnId,
+      usage,
+    });
+    turn.resolve({
+      sessionId: this.id,
+      finalText: "Emitted a synthetic hub tool call",
+      usage,
+      timeline: [],
+      canceled: false,
+    });
+  }
+
   private emitStressTurn(turn: ActiveTurn, stress: AgentStreamStressRequest): void {
     if (this.activeTurn !== turn) {
       return;
@@ -1374,21 +2016,37 @@ export class MockLoadTestAgentSession implements AgentSession {
     this.emitTurnStarted(turn);
 
     for (let index = 0; index < stress.count; index += 1) {
-      this.emitTimeline(
-        turn.turnId,
-        stress.coalesced
-          ? {
-              type: "assistant_message",
-              text: `stress-update-${index}`,
-              messageId: turn.assistantMessageId,
-            }
-          : {
-              type: "todo",
-              items: [{ text: `stress-update-${index}`, completed: index % 2 === 0 }],
-            },
-      );
+      let item: AgentTimelineItem;
+      if (stress.tools) {
+        item = {
+          type: "tool_call",
+          callId: `${turn.turnId}:stress:${index}`,
+          name: "Bash",
+          status: "completed",
+          error: null,
+          detail: { type: "shell", command: `echo stress-${index}`, output: `stress-${index}` },
+        };
+      } else if (stress.coalesced) {
+        item = {
+          type: "assistant_message",
+          text: `stress-update-${index}`,
+          messageId: turn.assistantMessageId,
+        };
+      } else {
+        item = {
+          type: "todo",
+          items: [{ text: `stress-update-${index}`, completed: index % 2 === 0 }],
+        };
+      }
+      this.emitTimeline(turn.turnId, item);
     }
 
+    if (stress.tools)
+      this.emitTimeline(turn.turnId, {
+        type: "assistant_message",
+        text: `Completed ${stress.count} commands`,
+        messageId: turn.assistantMessageId,
+      });
     this.activeTurn = null;
     const usage = {
       inputTokens: 1,
@@ -1621,20 +2279,61 @@ export class MockLoadTestAgentSession implements AgentSession {
     }
   }
 
-  private remember(event: AgentStreamEvent): void {
-    this.history.push(event);
+  private loadHistoryFromDisk(): void {
+    const file = resolveMockSessionFile(this.id);
+    if (!fs.existsSync(file)) return;
+    try {
+      const content = fs.readFileSync(file, "utf8");
+      for (const line of content.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        this.history.push(JSON.parse(trimmed));
+      }
+    } catch {
+      // ignore read errors
+    }
   }
 
-  private keepFirstUserMessageHistory(): void {
-    const nextHistory: AgentStreamEvent[] = [];
-    for (const event of this.history) {
-      if (event.type === "timeline" && event.item.type === "user_message") {
-        nextHistory.push(event);
-        break;
+  private appendHistoryToDisk(event: AgentStreamEvent): void {
+    try {
+      const file = resolveMockSessionFile(this.id);
+      const dir = path.dirname(file);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
       }
+      fs.appendFileSync(file, JSON.stringify(event) + "\n", "utf8");
+    } catch {
+      // ignore write errors
     }
-    this.history.length = 0;
-    this.history.push(...nextHistory);
+  }
+
+  private syncHistoryToDisk(): void {
+    try {
+      const file = resolveMockSessionFile(this.id);
+      const dir = path.dirname(file);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      fs.writeFileSync(file, this.history.map((e) => JSON.stringify(e)).join("\n") + "\n", "utf8");
+    } catch {
+      // ignore write errors
+    }
+  }
+
+  private remember(event: AgentStreamEvent): void {
+    this.history.push(event);
+    this.appendHistoryToDisk(event);
+  }
+
+  private keepHistoryBefore(messageId: string): void {
+    const targetIndex = this.history.findIndex(
+      (event) =>
+        event.type === "timeline" &&
+        event.item.type === "user_message" &&
+        event.item.messageId === messageId,
+    );
+    this.history.length = targetIndex;
+    this.syncHistoryToDisk();
   }
 
   private clearTurnTimer(turn: ActiveTurn): void {

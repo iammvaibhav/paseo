@@ -1,8 +1,9 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { readFile } from "node:fs/promises";
 import { PassThrough } from "node:stream";
 import pino from "pino";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import { JsonlRpcProcess, type JsonlRpcExit } from "./jsonl-rpc-process.js";
 
@@ -40,6 +41,25 @@ readline.createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line
     }, 5);
     return;
   }
+  if (command.type === "chunk") {
+    // Mirror the OMP protocol v2 encoder: split one oversized frame into
+    // base64 rpc_chunk frames.
+    const payload = JSON.stringify(command.frame);
+    const buffer = Buffer.from(payload, "utf8");
+    const chunkSize = command.chunkSize;
+    const count = Math.ceil(buffer.byteLength / chunkSize);
+    for (let index = 0; index < count; index += 1) {
+      process.stdout.write(JSON.stringify({
+        type: "rpc_chunk",
+        chunkId: "rpc-1",
+        index,
+        count,
+        byteLength: buffer.byteLength,
+        data: buffer.subarray(index * chunkSize, (index + 1) * chunkSize).toString("base64"),
+      }) + "\n");
+    }
+    return;
+  }
   if (command.type === "fail") {
     respond(command, false, null, "child rejected the request");
     return;
@@ -53,6 +73,26 @@ readline.createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line
   }
 });
 `;
+
+const TOOL_CHILD_SOURCE = String.raw`
+const { spawn } = require("node:child_process");
+const tool = spawn(process.execPath, ["-e", 'process.on("SIGTERM", () => {}); process.stdout.write("ready"); setInterval(() => {}, 1_000);'], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+const ready = new Promise((resolve) => tool.stdout.once("data", resolve));
+const readline = require("node:readline");
+readline.createInterface({ input: process.stdin }).on("line", async (line) => {
+  const request = JSON.parse(line);
+  if (request.type !== "tool_pid") return;
+  await ready;
+  process.stdout.write(JSON.stringify({
+    type: "response", command: request.type, id: request.id, success: true, data: tool.pid,
+  }) + "\n");
+});
+`;
+
+async function isRunningOnLinux(pid: number): Promise<boolean> {
+  const stat = await readFile(`/proc/${pid}/stat`, "utf8").catch(() => undefined);
+  return stat !== undefined && stat[stat.lastIndexOf(")") + 2] !== "Z";
+}
 
 const CLOSED_STDIN_CHILD_SOURCE = String.raw`
 const fs = require("node:fs");
@@ -154,6 +194,129 @@ describe("JsonlRpcProcess", () => {
     }
   });
 
+  test("reassembles a chunked response that exceeds the single-frame limit", async () => {
+    const transport = startProcess();
+    const value = "x".repeat(2_000_000);
+
+    try {
+      await expect(
+        transport.request({
+          type: "chunk",
+          chunkSize: 262_144,
+          frame: {
+            type: "response",
+            id: "req_1",
+            command: "chunk",
+            success: true,
+            data: { value, unicode: "🌍 ünïcode" },
+          },
+        }),
+      ).resolves.toEqual({ value, unicode: "🌍 ünïcode" });
+    } finally {
+      await transport.close();
+    }
+  });
+
+  test("reassembles a chunked event frame and publishes it to subscribers", async () => {
+    const transport = startProcess();
+    const messages: Record<string, unknown>[] = [];
+    transport.onMessage((message) => messages.push(message));
+    const text = "y".repeat(1_500_000);
+
+    try {
+      transport.send({
+        type: "chunk",
+        chunkSize: 262_144,
+        frame: { type: "notice", text },
+      });
+      await vi.waitFor(() => expect(messages).toHaveLength(1));
+
+      expect(messages[0]).toEqual({ type: "notice", text });
+    } finally {
+      await transport.close();
+    }
+  });
+
+  test("drops a chunk sequence with inconsistent metadata without losing later frames", async () => {
+    const child = createInMemoryChildProcess();
+    const transport = startProcess({ child });
+    const messages: Record<string, unknown>[] = [];
+    transport.onMessage((message) => messages.push(message));
+
+    try {
+      const first = Buffer.from('{"type":"notice","text":"part-', "utf8");
+      const second = Buffer.from('one"}', "utf8");
+      child.stdout.write(
+        `${JSON.stringify({
+          type: "rpc_chunk",
+          chunkId: "rpc-1",
+          index: 0,
+          count: 2,
+          byteLength: first.byteLength + second.byteLength,
+          data: first.toString("base64"),
+        })}\n`,
+      );
+      // Wrong chunkId for the open sequence: the whole sequence is dropped.
+      child.stdout.write(
+        `${JSON.stringify({
+          type: "rpc_chunk",
+          chunkId: "rpc-2",
+          index: 1,
+          count: 2,
+          byteLength: first.byteLength + second.byteLength,
+          data: second.toString("base64"),
+        })}\n`,
+      );
+      child.stdout.write(`${JSON.stringify({ type: "notice", text: "after" })}\n`);
+      await vi.waitFor(() => expect(messages).toHaveLength(1));
+
+      expect(messages).toEqual([{ type: "notice", text: "after" }]);
+    } finally {
+      await transport.close();
+    }
+  });
+
+  test("decodes a multi-byte character split across two stdout reads", async () => {
+    const child = createInMemoryChildProcess();
+    const transport = startProcess({ child });
+    const messages: Record<string, unknown>[] = [];
+    transport.onMessage((message) => messages.push(message));
+
+    try {
+      const line = Buffer.from(`${JSON.stringify({ type: "notice", text: "🌍" })}\n`, "utf8");
+      const splitAt = line.indexOf(Buffer.from("🌍", "utf8")) + 2;
+      child.stdout.write(line.subarray(0, splitAt));
+      child.stdout.write(line.subarray(splitAt));
+      await vi.waitFor(() => expect(messages).toHaveLength(1));
+
+      expect(messages).toEqual([{ type: "notice", text: "🌍" }]);
+    } finally {
+      await transport.close();
+    }
+  });
+
+  test("publishes unmatched responses without publishing the response that settles a request", async () => {
+    const child = createInMemoryChildProcess();
+    const transport = startProcess({ child });
+    const messages: Record<string, unknown>[] = [];
+    transport.onMessage((message) => messages.push(message));
+
+    try {
+      const { id, promise } = transport.startRequest({ type: "prompt" });
+      const response = { id, type: "response", command: "prompt" };
+      const rejection = { ...response, success: false, error: "rejected after acknowledgement" };
+      const unknownResponse = { ...response, id: "unknown-request", success: true };
+      child.stdout.write(`${JSON.stringify({ ...response, success: true })}\n`);
+      child.stdout.write(`${JSON.stringify(rejection)}\n`);
+      child.stdout.write(`${JSON.stringify(unknownResponse)}\n`);
+
+      await expect(promise).resolves.toBeUndefined();
+      expect(messages).toEqual([rejection, unknownResponse]);
+    } finally {
+      await transport.close();
+    }
+  });
+
   test("rejects unsuccessful responses", async () => {
     const transport = startProcess();
 
@@ -220,6 +383,40 @@ describe("JsonlRpcProcess", () => {
     });
   });
 
+  test("publishes a synthetic exit when stdout closes while the process stays alive", async () => {
+    // A provider that closes its stdout but keeps running stops emitting
+    // events with no process-exit signal. The daemon must not wait forever for
+    // a terminal that can never arrive: stdout close is surfaced as an exit.
+    const child = createInMemoryChildProcess();
+    const transport = startProcess({ child });
+    const exit = nextExit(transport);
+
+    const request = transport.request({ type: "hang" });
+    child.stdout.end();
+
+    await expect(exit).resolves.toMatchObject({
+      code: null,
+      signal: null,
+      error: expect.objectContaining({
+        message: expect.stringContaining("stdout closed while the process is still running"),
+      }),
+    });
+    await expect(request).rejects.toThrow("stdout closed while the process is still running");
+  });
+
+  test("does not double-publish when stdout closes after a real exit", async () => {
+    const child = createInMemoryChildProcess();
+    const transport = startProcess({ child });
+    const exits: JsonlRpcExit[] = [];
+    transport.onExit((exit) => exits.push(exit));
+
+    child.emit("exit", 7, null);
+    child.stdout.end();
+    await vi.waitFor(() => expect(exits).toHaveLength(1));
+
+    expect(exits[0]).toMatchObject({ code: 7, signal: null });
+  });
+
   test("rejects pending requests while shutting down the child process", async () => {
     const transport = startProcess();
     await transport.request({ type: "echo", value: "ready" });
@@ -267,6 +464,92 @@ describe("JsonlRpcProcess", () => {
       );
     },
   );
+
+  test("requestStopWork retires a live child that does not answer Stop", async () => {
+    const transport = startProcess();
+    try {
+      await transport.request({ type: "echo" });
+      const exit = nextExit(transport);
+
+      await expect(
+        transport.requestStopWork({ type: "hang" }, { timeoutMs: 100, canRetire: () => true }),
+      ).resolves.toBeUndefined();
+      await expect(exit).resolves.toMatchObject({ stopTimedOut: true });
+    } finally {
+      await transport.close();
+    }
+  });
+
+  test.skipIf(process.platform !== "linux")(
+    "Stop timeout ends a detached tool that ignores SIGTERM",
+    async () => {
+      const transport = startProcess({ source: TOOL_CHILD_SOURCE });
+      let toolPid: number | undefined;
+      try {
+        toolPid = Number(await transport.request({ type: "tool_pid" }, 5_000));
+        await transport.requestStopWork(
+          { type: "hang" },
+          { timeoutMs: 100, canRetire: () => true },
+        );
+        const pid = toolPid;
+        await vi.waitFor(async () => expect(await isRunningOnLinux(pid)).toBe(false));
+      } finally {
+        if (toolPid && (await isRunningOnLinux(toolPid))) process.kill(toolPid, "SIGKILL");
+        await transport.close();
+      }
+    },
+  );
+
+  test("requestStopWork leaves the child alive once the interrupted turn is gone", async () => {
+    const transport = startProcess();
+    try {
+      await transport.request({ type: "echo" });
+
+      await expect(
+        transport.requestStopWork({ type: "hang" }, { timeoutMs: 100, canRetire: () => false }),
+      ).rejects.toThrow("request timed out");
+      await expect(transport.request({ type: "echo", value: "next turn" })).resolves.toMatchObject({
+        value: "next turn",
+      });
+    } finally {
+      await transport.close();
+    }
+  });
+
+  test("requestStopWork resolves once the child has exited", async () => {
+    const child = createInMemoryChildProcess();
+    const transport = startProcess({ child });
+
+    child.emit("exit", 1, null);
+
+    await expect(transport.requestStopWork({ type: "abort" })).resolves.toBeUndefined();
+  });
+
+  // A dying child's stdin pipe breaks a fraction before its exit event, so deciding at the
+  // moment of the write failure would refuse a stop the runtime did honor.
+  test("requestStopWork resolves when stdin fails just before the child exits", async () => {
+    const child = createInMemoryChildProcess();
+    const transport = startProcess({ child });
+
+    const stopped = transport.requestStopWork({ type: "abort" });
+    child.stdin.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+
+    await expect(stopped).resolves.toBeUndefined();
+  });
+
+  // `close()` and a spawn error dispose the transport before the child is known to be
+  // gone, and a child can outlive SIGKILL, so a disposed transport is not proof that the
+  // requested work stopped.
+  test("requestStopWork keeps failing while the transport is disposed but the child has not exited", async () => {
+    const child = createInMemoryChildProcess();
+    const transport = startProcess({ child });
+
+    child.emit("error", new Error("spawn failed"));
+
+    await expect(transport.requestStopWork({ type: "abort" })).rejects.toThrow(
+      "JSONL RPC process is closed",
+    );
+  });
 
   test("stdin error events close the transport instead of becoming uncaught exceptions", async () => {
     const child = createInMemoryChildProcess();
@@ -412,5 +695,27 @@ describe("JsonlRpcProcess", () => {
     } finally {
       await transport.close();
     }
+  });
+});
+
+describe("JSONL stdout byte admission", () => {
+  test("fails pending requests and publishes the typed failure to live-turn consumers", async () => {
+    const child = createInMemoryChildProcess();
+    const process = startProcess({ child });
+    const exit = new Promise<JsonlRpcExit>((resolve) => process.onExit(resolve));
+    const request = process.request({ type: "hang" }, 1000).catch((error: Error) => error);
+    const chunk = Buffer.alloc(64 * 1024, "x");
+    child.stdout.write('{"type":"notice","text":"');
+    for (let index = 0; index < 1024; index++) child.stdout.write(chunk);
+    const error = await request;
+    expect(error).toMatchObject({
+      name: "ProviderStreamLimitError",
+      code: "PROVIDER_STREAM_LINE_TOO_LARGE",
+      limitBytes: 64 * 1024 * 1024,
+    });
+    expect((await exit).error).toBe(error);
+    await process.close();
+    child.stdout.end();
+    child.stderr.end();
   });
 });

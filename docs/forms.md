@@ -1,17 +1,16 @@
 # Forms
 
-The paved road for building forms in the app. The schedule form is the golden
-example; when building or fixing any form, copy its shape, not the shape of
-whatever screen you happen to be near.
+The paved road for building forms in the app. The agent profile form is the
+golden example; when building or fixing any form, copy its shape, not the shape
+of whatever screen you happen to be near.
 
 Golden example files:
 
-- `packages/app/src/schedules/schedule-form-model.ts` (+ `.test.ts`) — the model
-- `packages/app/src/schedules/use-schedule-form-model.ts` — model lifetime adapter
-- `packages/app/src/schedules/use-schedule-form-provider-snapshot.ts` — async input adapter
-- `packages/app/src/components/schedules/schedule-form-sheet.tsx` — render + intent dispatch
-- `packages/app/src/schedules/aggregated-schedules.ts` / `hooks/use-schedules.ts` — load-state gating
-- `packages/app/e2e/schedules-*.spec.ts` — the behavioral contract
+- `packages/app/src/agent-profiles/internal/profile-form-model.ts` (+ `.test.ts`) — the model
+- `packages/app/src/agent-profiles/internal/use-profile-form-model.ts` — model lifetime adapter
+- `packages/app/src/agent-profiles/internal/use-profile-form-inputs.ts` — async input adapters
+- `packages/app/src/agent-profiles/agent-profile-editor.tsx` — render + intent dispatch
+- `packages/app/e2e/browser/agent-profiles-*.spec.ts` — the behavioral contract
 
 ## The form model
 
@@ -37,7 +36,7 @@ The component renders state and dispatches intent. That is all it does.
 2. **Construct the model ONCE per mount** — `useState(() => openXxxForm(snapshot))`.
    NEVER `useMemo(() => open(...), [snapshot])`: the snapshot's identity depends
    on live data (projects, hosts, preferences), and any background churn — e.g.
-   a scheduled run creating a workspace — would reconstruct the model and wipe
+   an agent creating a workspace — would reconstruct the model and wipe
    the user's in-progress input.
 3. **Late data is an explicit model input, not a reconstruction.**
    `applyProviderSnapshot(serverId, …)`, `applyProjectTargets(…)`,
@@ -47,6 +46,11 @@ The component renders state and dispatches intent. That is all it does.
 4. **Resolution is explicit model state, per host** (`idle | pending |
 complete`), keyed off the opened snapshot's serverId. Waiting for data is a
    state you can render, not an effect race.
+   A new composer starts from the selected host's `daemon.composerDefaults`
+   (provider, model, thinking, permission mode), which Flotilla owns per host and
+   `paseo daemon reload` applies live. Picks are never remembered; only option
+   values are (`applyComposerDefaults`). Keep explicit initial values and user
+   selections intact.
 5. **Displays are owned state.** The selected option's label is captured at
    selection/seed time (`setProject(value, display)`), never re-derived from a
    live options list — list churn must not flicker or blank a selection.
@@ -56,19 +60,25 @@ complete`), keyed off the opened snapshot's serverId. Waiting for data is a
 
 ## Form kit
 
-- Compose `Field` / `SelectField` / `FormTextInput` / `SegmentedControl` /
+- Compose `Field` / `SelectField` / `FormTextInput` / `SearchField` / `SegmentedControl` /
   `Switch` from `components/ui/`. Geometry (heights, padding, radii, focus/hover
   states) is owned by `components/ui/control-geometry.ts` — controls never
   declare their own, and screens never nudge global component styles to align
   a row.
-- Every text field consumes `EditingTextInput`, directly or through a UI
-  wrapper. The editing surface owns in-progress text; React observes committed
-  edits through `onChangeText`, and programmatic mutations use the input's
-  `replaceText` command. Its props omit `value` and `defaultValue`, web IME
-  candidates stay unpublished until composition commits, and lint rejects raw
-  React Native `TextInput` imports outside the primitive.
-- The form declares one size for all fields: `sm` on desktop, `md` compact
-  (`useIsCompactFormFactor`).
+- Use `FormTextInput` for every form field and textarea (`leading`, `trailing`,
+  `clearable`, `revealable` for password visibility, `monospace`,
+  `appearance="flush"` for card-embedded textareas, and `multiline` with
+  `numberOfLines`), and `SearchField` for search inputs. Both build on
+  `EditingTextInput`, which owns in-progress text, web IME composition safety,
+  `resetKey` resets, bottom-sheet adaptation, and a single internal
+  `withUnistyles` wrapper. React observes committed edits through
+  `onChangeText`, and programmatic mutations use `replaceText`. Lint rejects
+  raw React Native `TextInput` imports and raw `EditingTextInput` imports
+  outside `components/ui/` and the small bespoke-editor allowlist.
+- Omit `size` on ordinary forms and modals so `control-geometry.ts` sizes every
+  control from the sizing gate (`32px` pointer / `44px` touch). Reserve
+  `size="sm"` for tight chrome (toolbars, nested settings rows), and never pick
+  a control size from `useIsCompactFormFactor()` (see `docs/design.md` §4).
 - Availability hierarchy: a field whose capability doesn't apply is **hidden**
   (isolation on a non-git project — same gating as New Workspace), not rendered
   disabled with an explanation. Disabled-with-a-reason `hint` is only for

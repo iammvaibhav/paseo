@@ -1,6 +1,42 @@
+import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
 import { i18n } from "@/i18n/i18next";
+import type { MessageDispatchMode } from "@/composer/types";
 
 export type AgentInputSubmitResult = "noop" | "queued" | "submitted" | "failed";
+
+function collectManagedAttachmentIds(attachments: readonly unknown[]): string[] {
+  const ids: string[] = [];
+  for (const attachment of attachments) {
+    if (typeof attachment !== "object" || attachment === null || !("kind" in attachment)) {
+      continue;
+    }
+    if (
+      attachment.kind === "image" &&
+      "metadata" in attachment &&
+      typeof attachment.metadata === "object" &&
+      attachment.metadata !== null &&
+      "id" in attachment.metadata &&
+      typeof attachment.metadata.id === "string"
+    ) {
+      ids.push(attachment.metadata.id);
+      continue;
+    }
+    if (
+      attachment.kind === "browser_element" &&
+      "attachment" in attachment &&
+      typeof attachment.attachment === "object" &&
+      attachment.attachment !== null &&
+      "screenshot" in attachment.attachment &&
+      typeof attachment.attachment.screenshot === "object" &&
+      attachment.attachment.screenshot !== null &&
+      "id" in attachment.attachment.screenshot &&
+      typeof attachment.attachment.screenshot.id === "string"
+    ) {
+      ids.push(attachment.attachment.screenshot.id);
+    }
+  }
+  return ids;
+}
 
 export interface AgentInputSubmitActionInput<TAttachment> {
   message: string;
@@ -9,19 +45,32 @@ export interface AgentInputSubmitActionInput<TAttachment> {
   allowEmptySubmit?: boolean;
   submitBehavior?: "clear" | "preserve-and-lock";
   forceSend?: boolean;
+  /**
+   * Wire delivery semantics for the submitted message. With "steer" the
+   * daemon delivers the prompt against the live turn instead of starting a
+   * new one; absent means interrupt.
+   */
+  dispatchMode?: MessageDispatchMode;
   isAgentRunning: boolean;
   canSubmit: boolean;
-  queueMessage: (input: { message: string; attachments: TAttachment[] }) => void;
-  submitMessage: (input: { message: string; attachments: TAttachment[] }) => Promise<void>;
+  /** Resolves once the host has the message in its queue. */
+  queueMessage: (input: { message: string; attachments: TAttachment[] }) => Promise<void>;
+  submitMessage: (input: {
+    message: string;
+    attachments: TAttachment[];
+    dispatchMode?: MessageDispatchMode;
+  }) => Promise<void>;
   clearDraft: (lifecycle: "sent" | "abandoned") => void;
   setUserInput: (text: string) => void;
   setAttachments: (attachments: TAttachment[]) => void;
+  getDraftRevision: () => number;
   setSendError: (message: string | null) => void;
   setIsProcessing: (isProcessing: boolean) => void;
   onSubmitError?: (error: unknown) => void;
   failedToSendMessage?: string;
 }
 
+// eslint-disable-next-line complexity -- the fork's dispatch modes beside upstream's draft revision check
 export async function submitAgentInput<TAttachment>(
   input: AgentInputSubmitActionInput<TAttachment>,
 ): Promise<AgentInputSubmitResult> {
@@ -42,40 +91,57 @@ export async function submitAgentInput<TAttachment>(
     return "noop";
   }
 
-  if (input.isAgentRunning && !input.forceSend) {
-    input.queueMessage({ message: trimmedMessage, attachments });
+  const shouldQueue = input.isAgentRunning && !input.forceSend;
+
+  // Retain local attachment files before clearing the draft so scheduled GC cannot
+  // delete them while delivery is in flight (especially queued sends that add no
+  // timeline row) or before a failed send restores them to the composer.
+  const releaseAttachments = collectManagedAttachmentIds(attachments).map((id) =>
+    retainAttachmentForGarbageCollection(id),
+  );
+
+  try {
+    // Clear immediately so the submitted timeline row and composer state stay in sync.
     if (shouldClearOnSubmit) {
       input.setUserInput("");
       input.setAttachments([]);
     }
-    return "queued";
-  }
+    const submittedRevision = shouldClearOnSubmit ? input.getDraftRevision() : null;
+    input.setSendError(null);
+    input.setIsProcessing(true);
 
-  // Clear immediately so the submitted timeline row and composer state stay in sync.
-  if (shouldClearOnSubmit) {
-    input.setUserInput("");
-    input.setAttachments([]);
-  }
-  input.setSendError(null);
-  input.setIsProcessing(true);
-
-  try {
-    await input.submitMessage({ message: trimmedMessage, attachments });
-    input.clearDraft("sent");
-    input.setIsProcessing(false);
-    return "submitted";
-  } catch (error) {
-    input.onSubmitError?.(error);
-    if (shouldClearOnSubmit) {
-      input.setUserInput(trimmedMessage);
-      input.setAttachments(attachments);
+    try {
+      if (shouldQueue) {
+        await input.queueMessage({ message: trimmedMessage, attachments });
+      } else {
+        await input.submitMessage({
+          message: trimmedMessage,
+          attachments,
+          ...(input.dispatchMode ? { dispatchMode: input.dispatchMode } : {}),
+        });
+      }
+      if (!shouldClearOnSubmit || input.getDraftRevision() === submittedRevision) {
+        input.clearDraft("sent");
+      }
+      input.setIsProcessing(false);
+      return shouldQueue ? "queued" : "submitted";
+    } catch (error) {
+      input.onSubmitError?.(error);
+      if (shouldClearOnSubmit && input.getDraftRevision() === submittedRevision) {
+        input.setUserInput(trimmedMessage);
+        input.setAttachments(attachments);
+      }
+      input.setSendError(
+        error instanceof Error
+          ? error.message
+          : (input.failedToSendMessage ?? i18n.t("composer.errors.failedToSend")),
+      );
+      input.setIsProcessing(false);
+      return "failed";
     }
-    input.setSendError(
-      error instanceof Error
-        ? error.message
-        : (input.failedToSendMessage ?? i18n.t("composer.errors.failedToSend")),
-    );
-    input.setIsProcessing(false);
-    return "failed";
+  } finally {
+    for (const release of releaseAttachments) {
+      release();
+    }
   }
 }

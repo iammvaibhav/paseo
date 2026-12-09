@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { UserMessageImageAttachment } from "@/types/stream";
+import type { AttachmentMetadata } from "@/attachments/types";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
 
 export type CreateFlowLifecycleState = "active" | "abandoned" | "sent";
@@ -14,8 +14,10 @@ export interface PendingCreateAttempt {
   timestamp: number;
   lifecycle: CreateFlowLifecycleState;
   errorMessage?: string;
-  images?: UserMessageImageAttachment[];
+  images?: AttachmentMetadata[];
   attachments?: AgentAttachment[];
+  /** When true, start voice mode once the created agent tab is ready. */
+  startVoiceMode?: boolean;
 }
 
 export function isActiveCreateFlowForDraft(input: {
@@ -122,6 +124,7 @@ export const useCreateFlowStore = create<CreateFlowState>((set, get) => ({
       const next = Object.fromEntries(
         Object.entries(state.pendingByDraftId).filter(
           ([, pending]) =>
+            pending.startVoiceMode === true ||
             pending.lifecycle !== "sent" ||
             pending.serverId !== serverId ||
             pending.agentId !== agentId,

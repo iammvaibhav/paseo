@@ -1,5 +1,74 @@
 import type { SidebarGroupMode } from "@/stores/sidebar-view-store";
 import type { CommandCenterContribution, CommandCenterIcon } from "./contributions";
+import { COMMAND_CENTER_THEMES_SUBLIST_ID } from "./sublist";
+
+export interface ThemeCommandCenterOption {
+  key: string;
+  id: string;
+  label: string;
+  keywords: readonly string[];
+  icon?: CommandCenterIcon;
+  selected: boolean;
+  select(): void;
+}
+
+export interface ThemeCommandCenterSource {
+  labels: {
+    section: string;
+    changeTheme: string;
+    placeholder: string;
+    themeKeyword: string;
+    searchKeywords: string;
+  };
+  icon?: CommandCenterIcon;
+  options: readonly ThemeCommandCenterOption[];
+}
+
+export function buildThemeSublistContribution(
+  source: ThemeCommandCenterSource,
+): CommandCenterContribution {
+  const activeOption = source.options.find((option) => option.selected);
+  const items: CommandCenterContribution[] = source.options.map((option, rank) => ({
+    id: `themes:${option.key}`,
+    group: "themes",
+    groupRank: 0,
+    rank,
+    keywords: option.keywords,
+    visibility: "always",
+    run: () => option.select(),
+    presentation: {
+      kind: "choice",
+      path: [option.label],
+      icon: option.icon,
+      selected: option.selected,
+      testId: `command-center-theme-${option.id}`,
+    },
+  }));
+
+  return {
+    id: "change-theme",
+    group: "actions",
+    groupRank: 0,
+    rank: 6.5,
+    keywords: [source.labels.themeKeyword, source.labels.searchKeywords],
+    visibility: "always",
+    presentation: {
+      kind: "action",
+      title: source.labels.changeTheme,
+      value: activeOption?.label,
+      sectionTitle: source.labels.section,
+      icon: source.icon,
+      testId: "command-center-change-theme",
+    },
+    sublist: {
+      kind: "items",
+      id: COMMAND_CENTER_THEMES_SUBLIST_ID,
+      title: source.labels.changeTheme,
+      placeholder: source.labels.placeholder,
+      items,
+    },
+  };
+}
 
 export interface GroupingCommandCenterSource {
   groupMode: SidebarGroupMode;
@@ -34,6 +103,35 @@ export function buildGroupingContribution(
       title: target === "status" ? source.labels.groupByStatus : source.labels.groupByProject,
       sectionTitle: source.labels.section,
       icon: target === "status" ? source.icons.status : source.icons.project,
+    },
+  };
+}
+
+export interface ItsaplanCommandCenterSource {
+  labels: {
+    section: string;
+    itsaplan: string;
+  };
+  icon?: CommandCenterIcon;
+  onOpen(): void;
+}
+
+export function buildItsaplanContribution(
+  source: ItsaplanCommandCenterSource,
+): CommandCenterContribution {
+  return {
+    id: "itsaplan",
+    group: "actions",
+    groupRank: 0,
+    rank: 2.5,
+    keywords: ["itsaplan", "tickets", "issues", "board", "kanban", "plan"],
+    visibility: "always",
+    run: source.onOpen,
+    presentation: {
+      kind: "action",
+      title: source.labels.itsaplan,
+      sectionTitle: source.labels.section,
+      icon: source.icon,
     },
   };
 }

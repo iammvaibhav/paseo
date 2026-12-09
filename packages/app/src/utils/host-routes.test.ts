@@ -4,20 +4,24 @@ import {
   buildHostRootRoute,
   buildHostWorkspaceOpenRoute,
   buildHostWorkspaceRoute,
+  buildHostWorkspaceTabRoute,
+  buildItsaplanRoute,
   buildNewWorkspaceRoute,
   buildOpenProjectRoute,
+  buildWorkspaceTabOpenIntent,
   resolveKnownHostRoute,
-  buildSessionsRoute,
-  buildSettingsAddHostRoute,
   buildProjectSettingsRoute,
   buildProjectsSettingsRoute,
   decodeFilePathFromPathSegment,
   decodeWorkspaceIdFromPathSegment,
   encodeFilePathForPathSegment,
   encodeWorkspaceIdForPathSegment,
+  buildClientHostSettingsRoute,
   isSettingsSectionSlug,
   normalizeHostSectionSlug,
+  normalizeSettingsSectionSlug,
   normalizeProjectSettingsRouteId,
+  buildProviderSettingsRoute,
   parseHostAgentRouteFromPathname,
   parseHostWorkspaceOpenIntentFromPathname,
   parseHostWorkspaceRouteFromPathname,
@@ -129,6 +133,26 @@ describe("workspace route parsing", () => {
     );
   });
 
+  it("builds tab open intent and host workspace tab route correctly", () => {
+    expect(buildWorkspaceTabOpenIntent({ kind: "agent", agentId: "agent-123" })).toBe(
+      "agent:agent-123",
+    );
+    expect(buildWorkspaceTabOpenIntent({ kind: "terminal", terminalId: "term-456" })).toBe(
+      "terminal:term-456",
+    );
+    expect(buildWorkspaceTabOpenIntent({ kind: "changes_tree" })).toBe("changes_tree");
+    expect(buildWorkspaceTabOpenIntent({ kind: "files" })).toBe("files");
+    expect(buildWorkspaceTabOpenIntent({ kind: "pull_request" })).toBe("pull_request");
+
+    expect(
+      buildHostWorkspaceTabRoute("local", "wks_1", { kind: "agent", agentId: "agent-123" }),
+    ).toBe("/h/local/workspace/wks_1?open=agent%3Aagent-123");
+
+    expect(
+      buildHostWorkspaceTabRoute("local", "wks_1", { kind: "terminal", terminalId: "term-456" }),
+    ).toBe("/h/local/workspace/wks_1?open=terminal%3Aterm-456");
+  });
+
   it("strips route params repeated as workspace route search params", () => {
     expect(
       stripHostWorkspaceRouteEchoSearch(
@@ -185,14 +209,6 @@ describe("workspace route parsing", () => {
 });
 
 describe("projects settings routes", () => {
-  it("buildSettingsAddHostRoute opens settings with the add-host flag", () => {
-    expect(buildSettingsAddHostRoute()).toBe("/settings/general?addHost=1");
-  });
-
-  it("buildSettingsAddHostRoute accepts a repeatable intent id", () => {
-    expect(buildSettingsAddHostRoute("retry 1")).toBe("/settings/general?addHost=retry%201");
-  });
-
   it("buildProjectsSettingsRoute scopes the list to a host", () => {
     expect(buildProjectsSettingsRoute("host a")).toBe("/settings/hosts/host%20a/projects");
   });
@@ -208,11 +224,15 @@ describe("projects settings routes", () => {
   });
 });
 
-describe("global routes", () => {
-  it("buildSessionsRoute returns the all-host Sessions route", () => {
-    expect(buildSessionsRoute()).toBe("/sessions");
+describe("provider settings routes", () => {
+  it("buildProviderSettingsRoute addresses one provider on a host", () => {
+    expect(buildProviderSettingsRoute("host a", "acp/gemini")).toBe(
+      "/settings/hosts/host%20a/providers/acp%2Fgemini",
+    );
   });
+});
 
+describe("global routes", () => {
   it("buildNewWorkspaceRoute returns the all-host New Workspace route", () => {
     expect(buildNewWorkspaceRoute()).toBe("/new");
   });
@@ -241,30 +261,60 @@ describe("global routes", () => {
       }),
     ).toBe("/new?serverId=local&dir=%2Frepo%2Fproject&draftId=draft-1");
   });
+
+  it("buildItsaplanRoute returns the generic route when no project is provided", () => {
+    expect(buildItsaplanRoute()).toBe("/itsaplan");
+    expect(buildItsaplanRoute({})).toBe("/itsaplan");
+  });
+
+  it("buildItsaplanRoute accepts project or projectKey options", () => {
+    expect(buildItsaplanRoute({ project: "PASEO" })).toBe("/itsaplan?project=PASEO");
+    expect(buildItsaplanRoute({ projectKey: "ENG" })).toBe("/itsaplan?project=ENG");
+  });
 });
 
 describe("host settings section slugs", () => {
   it("keeps current host settings sections", () => {
-    expect(normalizeHostSectionSlug("connections")).toBe("connections");
-    expect(normalizeHostSectionSlug("pair-device")).toBe("pair-device");
-    expect(normalizeHostSectionSlug("agents")).toBe("agents");
-    expect(normalizeHostSectionSlug("metadata")).toBe("metadata");
-    expect(normalizeHostSectionSlug("workspaces")).toBe("workspaces");
-    expect(normalizeHostSectionSlug("projects")).toBe("projects");
     expect(normalizeHostSectionSlug("providers")).toBe("providers");
+    expect(normalizeHostSectionSlug("agent-profiles")).toBe("agent-profiles");
+    expect(normalizeHostSectionSlug("tools")).toBe("tools");
+    expect(normalizeHostSectionSlug("projects")).toBe("projects");
+    expect(normalizeHostSectionSlug("workspaces")).toBe("workspaces");
+    expect(normalizeHostSectionSlug("voice")).toBe("voice");
     expect(normalizeHostSectionSlug("usage")).toBe("usage");
-    expect(normalizeHostSectionSlug("host")).toBe("host");
+    expect(normalizeHostSectionSlug("terminals")).toBe("terminals");
+    expect(normalizeHostSectionSlug("plugins")).toBe("plugins");
+    expect(normalizeHostSectionSlug("devices")).toBe("devices");
+    expect(normalizeHostSectionSlug("daemon")).toBe("daemon");
   });
 
   it("maps old host settings sections to their new names", () => {
-    expect(normalizeHostSectionSlug("orchestration")).toBe("agents");
-    expect(normalizeHostSectionSlug("daemon")).toBe("host");
+    expect(normalizeHostSectionSlug("pair-device")).toBe("devices");
+    expect(normalizeHostSectionSlug("agents")).toBe("tools");
+    expect(normalizeHostSectionSlug("orchestration")).toBe("tools");
+    expect(normalizeHostSectionSlug("metadata")).toBe("workspaces");
+    expect(normalizeHostSectionSlug("host")).toBe("daemon");
   });
 });
 
 describe("settings section slugs", () => {
-  it("includes desktop notification settings", () => {
+  it("includes consolidated app settings sections", () => {
+    expect(isSettingsSectionSlug("general")).toBe(true);
+    expect(isSettingsSectionSlug("hosts")).toBe(true);
+    expect(isSettingsSectionSlug("chat")).toBe(true);
     expect(isSettingsSectionSlug("notifications")).toBe(true);
+    expect(isSettingsSectionSlug("about")).toBe(true);
+    expect(buildClientHostSettingsRoute("host a")).toBe("/settings/device-hosts/host%20a");
+  });
+
+  it("maps legacy app settings sections to their consolidated sections", () => {
+    expect(normalizeSettingsSectionSlug("terminal")).toBe("chat");
+    expect(normalizeSettingsSectionSlug("browser")).toBe("chat");
+    expect(normalizeSettingsSectionSlug("editor")).toBe("chat");
+    expect(normalizeSettingsSectionSlug("files")).toBe("chat");
+    expect(normalizeSettingsSectionSlug("integrations")).toBe("general");
+    expect(normalizeSettingsSectionSlug("permissions")).toBe("notifications");
+    expect(normalizeSettingsSectionSlug("diagnostics")).toBe("about");
   });
 
   it("no longer treats daemon as a valid app-level settings section", () => {

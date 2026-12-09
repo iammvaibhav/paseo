@@ -91,6 +91,17 @@ function buildUsage() {
   };
 }
 
+/** Claude opening a turn of its own. Every main-session turn starts with one. */
+function buildTurnInit(sessionId: string) {
+  return {
+    type: "system",
+    subtype: "init",
+    session_id: sessionId,
+    permissionMode: "default",
+    model: "opus",
+  };
+}
+
 function buildSuccessResult(sessionId: string) {
   return {
     type: "result",
@@ -153,13 +164,7 @@ function createScriptedQuery(params: {
     },
   } satisfies ScriptedQuery;
 
-  scriptedQuery.emit({
-    type: "system",
-    subtype: "init",
-    session_id: params.sessionId,
-    permissionMode: "default",
-    model: "opus",
-  });
+  scriptedQuery.emit(buildTurnInit(params.sessionId));
 
   void (async () => {
     for await (const prompt of params.prompt) {
@@ -252,6 +257,21 @@ async function waitFor(
   }
 }
 
+/**
+ * Paseo interrupts Claude only while a main-session turn is in flight, which it learns from the
+ * init. The pump asks for its next frame only after routing the last one, so a second next() call
+ * proves the init was read.
+ */
+async function waitForInitRouted(
+  query: () => { next: ReturnType<typeof vi.fn> } | null | undefined,
+) {
+  await waitFor(() => (query()?.next.mock.calls.length ?? 0) >= 2);
+}
+
+function buildCommandLifecycle(commandUuid: string | null | undefined, state: string) {
+  return { type: "command_lifecycle", command_uuid: commandUuid, state };
+}
+
 afterEach(() => {
   queryFactory.mockReset();
 });
@@ -282,6 +302,7 @@ test("interrupt only calls query.interrupt and leaves the query open", async () 
   const firstTurn = streamSession(session, "first prompt");
   await firstTurn.next();
   await waitFor(() => queries[0]?.prompts.length === 1);
+  await waitForInitRouted(() => queries[0]);
 
   await session.interrupt();
   await waitFor(() => queries[0]?.interrupt.mock.calls.length === 1);
@@ -322,13 +343,17 @@ async function startSteeredTurn(sessionId: string): Promise<{
     throw new Error("Expected the original Claude turn to start");
   }
   await waitFor(() => query?.prompts.length === 1);
+  await waitForInitRouted(() => query);
 
   const steered = await session.steerActiveTurn!("queued steer", {
     expectedTurnId: start.value.turnId,
     clientMessageId: "steer-client",
   });
-  expect(steered).toEqual({ status: "accepted" });
   await waitFor(() => query?.prompts.length === 2);
+  expect(steered).toEqual({
+    status: "accepted",
+    providerMessageId: query?.prompts[1]?.uuid,
+  });
 
   return { session, query: () => query, turn };
 }
@@ -371,14 +396,28 @@ test("interrupt still stops the turn when Claude has already dequeued the steer"
 test("a steer Claude has already read is no longer discardable on interrupt", async () => {
   const { session, query, turn } = await startSteeredTurn("queued-steer-completed-session");
 
-  query()?.emit({
-    type: "command_lifecycle",
-    command_uuid: query()?.prompts[1]?.uuid,
-    state: "completed",
-  });
+  query()?.emit(buildCommandLifecycle(query()?.prompts[0]?.uuid, "started"));
+  query()?.emit(buildCommandLifecycle(query()?.prompts[1]?.uuid, "completed"));
   // Frames are translated in order, so the marker landing proves the lifecycle frame was read.
   query()?.emit({ type: "assistant", message: { content: "STEER_READ" } });
   await consumeUntil(turn, (event) => collectAssistantText([event]).includes("STEER_READ"));
+
+  await session.interrupt();
+  await waitFor(() => query()?.interrupt.mock.calls.length === 1);
+
+  expect(query()?.cancelAsyncMessage).not.toHaveBeenCalled();
+  await collectUntilTerminal(turn);
+  await session.close();
+});
+
+test("a steer Claude cancelled is no longer withdrawn on interrupt", async () => {
+  const { session, query, turn } = await startSteeredTurn("queued-steer-cancelled-session");
+
+  query()?.emit(buildCommandLifecycle(query()?.prompts[0]?.uuid, "started"));
+  // "cancelled" is terminal: API errors, interrupts and "now" pre-emption all end a message.
+  query()?.emit(buildCommandLifecycle(query()?.prompts[1]?.uuid, "cancelled"));
+  query()?.emit({ type: "assistant", message: { content: "STEER_CANCELLED" } });
+  await consumeUntil(turn, (event) => collectAssistantText([event]).includes("STEER_CANCELLED"));
 
   await session.interrupt();
   await waitFor(() => query()?.interrupt.mock.calls.length === 1);
@@ -473,6 +512,7 @@ async function startInterruptedToolTurn(sessionId: string): Promise<{
   const turn = streamSession(session, "run the slow tool");
   await turn.next();
   await waitFor(() => query?.prompts.length === 1);
+  await waitForInitRouted(() => query);
 
   await session.interrupt();
   await collectUntilTerminal(turn);
@@ -523,6 +563,7 @@ test("Claude can still wake into an autonomous turn once the interrupted request
 
   query()?.emit(buildStoppedTaskNotification(sessionId));
   query()?.emit(buildAbortedResult(sessionId));
+  query()?.emit(buildTurnInit(sessionId));
   query()?.emit({
     type: "assistant",
     message: { content: "AUTONOMOUS_WAKE_RESPONSE" },
@@ -538,6 +579,176 @@ test("Claude can still wake into an autonomous turn once the interrupted request
   const afterCancel = observed.slice(canceledIndex + 1);
   expect(afterCancel.filter((event) => event.type === "turn_started")).toHaveLength(1);
   expect(collectAssistantText(afterCancel)).toContain("AUTONOMOUS_WAKE_RESPONSE");
+
+  await session.close();
+});
+
+/**
+ * Claude reports a turn stopped before its prompt check as a `result` with
+ * subtype `error_during_execution` and `num_turns: 0`. When the stop lands
+ * after Claude dequeued the prompt but before it announced the turn, the
+ * late `system/init` for that prompt opens an autonomous turn, and the
+ * result must settle it as canceled — the user asked it to stop and nothing
+ * failed — instead of failing it and leaving the agent in `error`.
+ */
+function buildPromptCheckStoppedResult(sessionId: string, numTurns = 0) {
+  return {
+    type: "result",
+    subtype: "error_during_execution",
+    errors: ["prompt_check: the turn was stopped before its prompt was checked"],
+    num_turns: numTurns,
+    is_error: true,
+    usage: buildUsage(),
+    total_cost_usd: 0,
+    session_id: sessionId,
+  };
+}
+
+function buildGenuineExecutionErrorResult(sessionId: string) {
+  return {
+    type: "result",
+    subtype: "error_during_execution",
+    errors: ["Something broke while the turn was running."],
+    num_turns: 0,
+    is_error: true,
+    usage: buildUsage(),
+    total_cost_usd: 0,
+    session_id: sessionId,
+  };
+}
+
+async function startPromptCheckStopTurn(sessionId: string): Promise<{
+  session: AgentSession;
+  query: () => ScriptedQuery | null;
+  observed: AgentStreamEvent[];
+  canceledIndex: number;
+  unsubscribe: () => void;
+}> {
+  let query: ScriptedQuery | null = null;
+  queryFactory.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+    query = createScriptedQuery({
+      prompt,
+      sessionId,
+      async handlePrompt({ promptRecord, query: scripted }) {
+        if (promptRecord.text === "first prompt") {
+          // Claude dequeued the prompt for its next turn but has not announced
+          // the turn yet: no init, no assistant output. (In this harness the
+          // session-start init already set mainTurnInFlight, so the interrupt
+          // flag does not depend on this frame; it mirrors the dequeue so
+          // the prompt can no longer be withdrawn.)
+          scripted.emit(buildCommandLifecycle(promptRecord.uuid, "started"));
+          return;
+        }
+        if (promptRecord.text === "follow-up") {
+          scripted.emit({
+            type: "assistant",
+            message: { content: "FOLLOW_UP_RESPONSE" },
+            session_id: sessionId,
+          });
+          scripted.emit(buildSuccessResult(sessionId));
+        }
+      },
+    });
+    return query;
+  });
+
+  const session = await new ClaudeAgentClient({
+    logger: createTestLogger(),
+    queryFactory,
+    resolveBinary: async () => "/test/claude/bin",
+  }).createSession({ provider: "claude", cwd: process.cwd() });
+
+  const observed: AgentStreamEvent[] = [];
+  const unsubscribe = session.subscribe((event) => {
+    observed.push(event);
+  });
+
+  const turn = streamSession(session, "first prompt");
+  await turn.next();
+  await waitFor(() => query?.prompts.length === 1);
+  await waitForInitRouted(() => query);
+
+  await session.interrupt();
+  await collectUntilTerminal(turn);
+
+  const canceledIndex = observed.findIndex((event) => event.type === "turn_canceled");
+  expect(canceledIndex).toBeGreaterThanOrEqual(0);
+
+  return { session, query: () => query, observed, canceledIndex, unsubscribe };
+}
+
+test("a prompt-check stop after interrupt settles as canceled, not failed", async () => {
+  const sessionId = "prompt-check-stop-session";
+  const { session, query, observed, canceledIndex, unsubscribe } =
+    await startPromptCheckStopTurn(sessionId);
+
+  query()?.emit(buildTurnInit(sessionId));
+  query()?.emit(buildPromptCheckStoppedResult(sessionId));
+
+  await waitFor(() =>
+    observed
+      .slice(canceledIndex + 1)
+      .some((event) => event.type === "turn_failed" || event.type === "turn_canceled"),
+  );
+  unsubscribe();
+
+  const afterCancel = observed.slice(canceledIndex + 1);
+  // The late init opens one autonomous turn for the stopped prompt; its
+  // prompt-check result cancels that turn instead of failing it.
+  expect(afterCancel.filter((event) => event.type === "turn_started")).toHaveLength(1);
+  expect(afterCancel.filter((event) => event.type === "turn_failed")).toEqual([]);
+  expect(afterCancel.filter((event) => event.type === "turn_canceled")).toHaveLength(1);
+
+  // The agent is idle again: the next prompt completes normally.
+  const followUp = await collectUntilTerminal(streamSession(session, "follow-up"));
+  expect(followUp).toContainEqual(expect.objectContaining({ type: "turn_completed" }));
+  expect(collectAssistantText(followUp)).toContain("FOLLOW_UP_RESPONSE");
+
+  await session.close();
+});
+
+test("a genuine autonomous turn failure after interrupt still fails", async () => {
+  const sessionId = "prompt-check-stop-control-session";
+  const { session, query, observed, canceledIndex, unsubscribe } =
+    await startPromptCheckStopTurn(sessionId);
+
+  query()?.emit(buildTurnInit(sessionId));
+  query()?.emit(buildGenuineExecutionErrorResult(sessionId));
+
+  await waitFor(() =>
+    observed
+      .slice(canceledIndex + 1)
+      .some((event) => event.type === "turn_failed" || event.type === "turn_canceled"),
+  );
+  unsubscribe();
+
+  const afterCancel = observed.slice(canceledIndex + 1);
+  expect(afterCancel.filter((event) => event.type === "turn_started")).toHaveLength(1);
+  expect(afterCancel.filter((event) => event.type === "turn_failed")).toHaveLength(1);
+  expect(afterCancel.filter((event) => event.type === "turn_canceled")).toEqual([]);
+
+  await session.close();
+});
+
+test("the prompt-check remap keys on the error text, not num_turns", async () => {
+  const sessionId = "prompt-check-stop-num-turns-session";
+  const { session, query, observed, canceledIndex, unsubscribe } =
+    await startPromptCheckStopTurn(sessionId);
+
+  query()?.emit(buildTurnInit(sessionId));
+  query()?.emit(buildPromptCheckStoppedResult(sessionId, 2));
+
+  await waitFor(() =>
+    observed
+      .slice(canceledIndex + 1)
+      .some((event) => event.type === "turn_failed" || event.type === "turn_canceled"),
+  );
+  unsubscribe();
+
+  const afterCancel = observed.slice(canceledIndex + 1);
+  expect(afterCancel.filter((event) => event.type === "turn_started")).toHaveLength(1);
+  expect(afterCancel.filter((event) => event.type === "turn_failed")).toEqual([]);
+  expect(afterCancel.filter((event) => event.type === "turn_canceled")).toHaveLength(1);
 
   await session.close();
 });
@@ -579,6 +790,7 @@ test("reuses the existing query after interrupt before starting the next prompt"
   const firstTurn = streamSession(session, "first prompt");
   await firstTurn.next();
   await waitFor(() => queries[0]?.prompts.length === 1);
+  await waitForInitRouted(() => queries[0]);
 
   await session.interrupt();
   await collectUntilTerminal(firstTurn);
@@ -652,6 +864,7 @@ test("recovers when the query pump sees a single interrupt abort before the next
   const output = createAsyncQueue<Record<string, unknown>>();
   const prompts: PromptRecord[] = [];
   let throwAbortOnNext = false;
+  let queryRef: Pick<ScriptedQuery, "next"> | null = null;
 
   queryFactory.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
     const scriptedQuery = {
@@ -685,13 +898,8 @@ test("recovers when the query pump sees a single interrupt abort before the next
       },
     } satisfies ScriptedQuery;
 
-    scriptedQuery.emit({
-      type: "system",
-      subtype: "init",
-      session_id: "interrupt-abort-recovery-session",
-      permissionMode: "default",
-      model: "opus",
-    });
+    queryRef = scriptedQuery;
+    scriptedQuery.emit(buildTurnInit("interrupt-abort-recovery-session"));
 
     void (async () => {
       for await (const promptMessage of prompt) {
@@ -730,6 +938,7 @@ test("recovers when the query pump sees a single interrupt abort before the next
 
   const firstTurn = streamSession(session, "first prompt");
   await firstTurn.next();
+  await waitForInitRouted(() => queryRef);
   await session.interrupt();
   await collectUntilTerminal(firstTurn);
 
@@ -768,6 +977,7 @@ test("stale abort result after replacement start does not poison the new foregro
   const firstTurn = streamSession(session, "first prompt");
   const firstStarted = await firstTurn.next();
   await waitFor(() => queryRef?.prompts.length === 1);
+  await waitForInitRouted(() => queryRef);
 
   await session.interrupt();
   const firstTurnEvents = [firstStarted.value!, ...(await collectUntilTerminal(firstTurn))];
@@ -812,7 +1022,7 @@ test("stale abort result after replacement start does not poison the new foregro
   await session.close();
 });
 
-test("creates an autonomous live turn when assistant output arrives without a foreground run", async () => {
+test("creates an autonomous live turn when Claude starts a turn without a foreground run", async () => {
   const logger = createTestLogger();
   let queryRef: ScriptedQuery | null = null;
 
@@ -848,6 +1058,7 @@ test("creates an autonomous live turn when assistant output arrives without a fo
   await collectUntilTerminal(streamSession(session, "seed prompt"));
 
   const subscribedEvents = subscribeToEvents(session);
+  queryRef?.emit(buildTurnInit("autonomous-live-session"));
   queryRef?.emit({
     type: "assistant",
     message: { content: "AUTONOMOUS_WAKE_RESPONSE" },
@@ -916,6 +1127,7 @@ test("steers an autonomous turn through its existing query without restarting it
 
   await collectUntilTerminal(streamSession(session, "seed prompt"));
   const autonomousEvents = subscribeToEvents(session);
+  queryRef?.emit(buildTurnInit("autonomous-steer-session"));
   queryRef?.emit({
     type: "assistant",
     message: { content: "AUTONOMOUS_RESPONSE" },
@@ -933,7 +1145,10 @@ test("steers an autonomous turn through its existing query without restarting it
   const steeredTimeline = await autonomousEvents.next();
   const completion = await autonomousEvents.next();
 
-  expect(steer).toEqual({ status: "accepted" });
+  expect(steer).toEqual({
+    status: "accepted",
+    providerMessageId: queryRef?.prompts[1]?.uuid,
+  });
   expect(queryFactory).toHaveBeenCalledTimes(1);
   expect(queryRef?.interrupt).not.toHaveBeenCalled();
   expect(queryRef?.prompts.map((prompt) => prompt.text)).toEqual(["seed prompt", "steer prompt"]);
@@ -999,6 +1214,7 @@ test("auto-completes an open autonomous turn when a foreground prompt starts", a
   await collectUntilTerminal(streamSession(session, "seed prompt"));
 
   const subscribedEvents = subscribeToEvents(session);
+  queryRef?.emit(buildTurnInit("autonomous-handoff-session"));
   queryRef?.emit({
     type: "assistant",
     message: { content: "BACKGROUND_ONLY_RESPONSE" },

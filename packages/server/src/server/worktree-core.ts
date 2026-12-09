@@ -1,8 +1,25 @@
+import {
+  resolveRemoteBranchBaseRef,
+  resolveRepositoryDefaultBaseRef,
+  resolveRepositoryDefaultBranch,
+} from "../utils/worktree-base-ref.js";
+import type {
+  PluginWorktreeCreateInput,
+  PluginWorktreeCreateRequest,
+} from "@getpaseo/plugin/server";
+import type { PluginLifecycle } from "./plugins/lifecycle/index.js";
+import type { PluginWorktreeManagerRuntime } from "./plugins/runtime.js";
 import { createNameId } from "mnemonic-id";
 
 import type { ForgeService } from "../services/forge-service.js";
 import {
   createWorktree,
+  fetchFirstAvailableRef,
+  prepareWorktreeBranchOff,
+  type PreparedWorktreeBranchOff,
+  resolveBranchOffBaseRef,
+  resolveDefaultWorktreePath,
+  runPluginWorktreeManagerCheckout,
   slugify,
   validateBranchSlug,
   type CreatedWorktree,
@@ -12,39 +29,69 @@ import {
   type ResolveWorktreeCreationIntentInput,
   UnsupportedForgeCheckoutTargetError,
   type WorktreeCreationIntent,
+  worktreeUntrustedSource,
 } from "./resolve-worktree-creation-intent.js";
 import type { ChangeRequestCheckoutSource, FirstAgentContext } from "@getpaseo/protocol/messages";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
-import { runWithGitCommandPriority } from "../utils/run-git-command.js";
+import { runWithRepositoryRoot } from "../utils/git-repository-discovery.js";
+import { runGitCommand, runWithGitCommandPriority } from "../utils/run-git-command.js";
+import { setPaseoWorktreeUntrustedSource } from "../utils/worktree-metadata.js";
+import { createPhaseTimer, type PhaseTimer } from "../utils/phase-timer.js";
+import type { WarmWorktreePool } from "./warm-worktree-pool.js";
 
+import type { UntrustedWorkspaceSource } from "./workspace-automation-gate.js";
 export interface CreateWorktreeCoreInput {
   cwd: string;
   worktreeSlug?: string;
   branchName?: string;
   refName?: string;
+  /**
+   * Where a new branch starts when the request names no `refName`. Only a branch-off without a
+   * change request reads it: a checkout or a change request names its own target.
+   */
+  baseBranch?: string;
   action?: "branch-off" | "checkout";
   checkoutSource?: ChangeRequestCheckoutSource;
   githubPrNumber?: number;
   firstAgentContext?: FirstAgentContext;
   paseoHome?: string;
   worktreesRoot?: string;
-  runSetup?: boolean;
 }
 
 export interface CreateWorktreeCoreDeps {
-  github: ForgeService;
-  workspaceGitService?: Pick<
-    WorkspaceGitService,
-    "resolveRepoRoot" | "resolveDefaultBranch" | "resolveForge"
+  lifecycle?: Pick<PluginLifecycle, "before">;
+  worktreeManagers?: Pick<
+    PluginWorktreeManagerRuntime,
+    "hasWorktreeManager" | "createWorktree" | "removeWorktree"
   >;
+  github: ForgeService;
+  workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot" | "resolveForge">;
+  /**
+   * The base a new worktree starts from when the request names none. The daemon wires the
+   * configured warm pool base, then the remembered base, then the origin default
+   * (worktree-default-branch.ts). Unset, the repository default base ref.
+   */
   resolveDefaultBranch?: (repoRoot: string) => Promise<string>;
+  warmWorktreePool?: Pick<WarmWorktreePool, "claim">;
+  /** Fire-and-forget hint that a fresh session is about to open at this cwd,
+   * so an idle OMP agent pool entry can retarget ahead of the real create
+   * request instead of paying pool-miss latency on it. Never throws. */
+  prewarmAgentCwd?: (cwd: string) => void;
 }
 
 export interface CreateWorktreeCoreResult {
   worktree: CreatedWorktree;
   intent: WorktreeCreationIntent;
+  untrustedSource?: UntrustedWorkspaceSource;
   repoRoot: string;
   created: boolean;
+  /** Set when a warm-pool tree already ran worktree.setup at this commit; skip running it again. */
+  setupPrepared?: true;
+  /**
+   * Milliseconds per phase: repoRootMs, intentMs, placementMs, then either warm
+   * claim phases (prefixed `claim.`) or createMs for a cold create.
+   */
+  timing: Record<string, number>;
 }
 
 export async function createWorktreeCore(
@@ -58,44 +105,36 @@ async function createWorktreeCoreWithPriority(
   input: CreateWorktreeCoreInput,
   deps: CreateWorktreeCoreDeps,
 ): Promise<CreateWorktreeCoreResult> {
+  const timer = createPhaseTimer();
   const repoRoot = await resolveWorktreeRepoRoot(input, deps.workspaceGitService);
+  timer.mark("repoRootMs");
+  return runWithRepositoryRoot(repoRoot, () =>
+    createWorktreeAtRepositoryRoot(input, deps, repoRoot, timer),
+  );
+}
+
+async function createWorktreeAtRepositoryRoot(
+  input: CreateWorktreeCoreInput,
+  deps: CreateWorktreeCoreDeps,
+  repoRoot: string,
+  timer: PhaseTimer,
+): Promise<CreateWorktreeCoreResult> {
   const requestedWorktreeSlug = input.worktreeSlug
     ? normalizeWorktreeSlug(input.worktreeSlug)
     : undefined;
-  const requestedBranchName = input.branchName?.trim();
+  const intentInput = toIntentInput(input, requestedWorktreeSlug, input.branchName?.trim());
 
-  let intentInput: ResolveWorktreeCreationIntentInput;
-  if (input.action === "checkout") {
-    intentInput = {
-      action: "checkout",
-      refName: input.refName,
-      checkoutSource: input.checkoutSource,
-      githubPrNumber: input.githubPrNumber,
-      worktreeSlug: requestedWorktreeSlug,
-    };
-  } else if (input.checkoutSource !== undefined || input.githubPrNumber !== undefined) {
-    intentInput = {
-      checkoutSource: input.checkoutSource,
-      githubPrNumber: input.githubPrNumber,
-      refName: input.refName,
-      worktreeSlug: requestedWorktreeSlug,
-    };
-  } else {
-    const worktreeSlug = requestedWorktreeSlug ?? normalizeWorktreeSlug(createNameId());
-    intentInput = {
-      action: "branch-off",
-      refName: input.refName,
-      branchName: requestedBranchName,
-      worktreeSlug,
-    };
-  }
-
-  const forge = await resolveForge(repoRoot, deps, intentInput);
-  const intent = await resolveWorktreeCreationIntent(intentInput, repoRoot, {
+  const forge = await resolveForgeForWorktreeCreate(input, repoRoot, deps, intentInput);
+  let intent = await resolveWorktreeCreationIntent(intentInput, repoRoot, {
     forge: forge.forge,
     forgeService: forge.service,
-    resolveDefaultBranch: (root) => resolveDefaultBranch(root, deps),
+    resolveDefaultBaseRef: (root) => resolveDefaultBaseRefForCreate(root, deps),
+    resolveDefaultBranch: resolveRepositoryDefaultBranch,
+    fetchRef: ({ repoRoot: cwd, sources, destination }) =>
+      fetchFirstAvailableRef({ cwd, sources, destination }),
+    resolveRemoteBranchBaseRef,
   });
+  intent = await normalizeIntentBase(repoRoot, intent);
   let normalizedSlug: string;
 
   switch (intent.kind) {
@@ -114,19 +153,280 @@ async function createWorktreeCoreWithPriority(
       break;
     }
   }
+  timer.mark("intentMs");
 
-  return {
-    worktree: await createWorktree({
-      cwd: repoRoot,
+  const defaultPath = await resolveDefaultWorktreePath({
+    cwd: repoRoot,
+    paseoHome: input.paseoHome,
+    worktreesRoot: input.worktreesRoot,
+    worktreeSlug: normalizedSlug,
+  });
+  const { stdout: sourceRoot } = await runGitCommand(["rev-parse", "--show-toplevel"], {
+    cwd: input.cwd,
+  });
+  const sourceCheckout = sourceRoot.trim();
+  const request = describeCreationRequest(intent, {
+    repoRoot,
+    sourceCheckout,
+    slug: normalizedSlug,
+    path: defaultPath,
+  });
+  const transformed = deps.lifecycle
+    ? await deps.lifecycle.before("worktree.create.before", request)
+    : request;
+  const originalUntrustedSource = worktreeUntrustedSource(intent);
+  normalizedSlug = validateWorktreeSlug(transformed.slug);
+  intent = creationIntentFromRequest(transformed, intent);
+  const untrustedSource = originalUntrustedSource ?? worktreeUntrustedSource(intent);
+  timer.mark("placementMs");
+
+  const { worktree: managedWorktree, preparedBranchOff } = await tryCreateWithWorktreeManager({
+    repoRoot,
+    transformed,
+    intent,
+    untrusted: Boolean(untrustedSource),
+    input,
+    deps,
+  });
+  if (managedWorktree) {
+    timer.mark("createMs");
+    return finishWorktreeCreate({
+      worktree: managedWorktree,
+      intent,
+      untrustedSource,
+      repoRoot,
+      timing: timer.phases,
+    });
+  }
+
+  // Claim before any origin fetch. A warm worktree is already checked out at a
+  // recent SHA; the claim skips the remote base refresh, so an "instant" create
+  // pays no git fetch when the pool hits. A cold create refreshes a remote base
+  // (createWorktree) so a miss branches from origin.
+  // Warm trees keep their pool path, so a plugin-chosen path always creates cold.
+  if (deps.warmWorktreePool && transformed.path === defaultPath) {
+    const warmClaimResult = await deps.warmWorktreePool.claim({
+      repoRoot,
       worktreeSlug: normalizedSlug,
       source: intent,
-      runSetup: input.runSetup ?? true,
       paseoHome: input.paseoHome,
       worktreesRoot: input.worktreesRoot,
-    }),
+      // Warm trees never move, so the agent process can start its `/move`
+      // while the claim is still cutting the branch.
+      ...(deps.prewarmAgentCwd ? { onReserved: deps.prewarmAgentCwd } : {}),
+    });
+    if (warmClaimResult) {
+      return finishWorktreeCreate({
+        worktree: warmClaimResult.worktree,
+        intent,
+        untrustedSource,
+        repoRoot,
+        setupPrepared: warmClaimResult.setupPrepared,
+        timing: {
+          ...timer.phases,
+          ...Object.fromEntries(
+            Object.entries(warmClaimResult.timing).map(([name, ms]) => [`claim.${name}`, ms]),
+          ),
+        },
+      });
+    }
+    timer.mark("claimMissMs");
+  }
+
+  const worktree = await createWorktree({
+    cwd: repoRoot,
+    worktreeSlug: normalizedSlug,
+    worktreePath: transformed.path,
+    source: intent,
+    preparedBranchOff,
+    paseoHome: input.paseoHome,
+    worktreesRoot: input.worktreesRoot,
+  });
+  timer.mark("createMs");
+  return finishWorktreeCreate({
+    worktree,
     intent,
+    untrustedSource,
     repoRoot,
+    timing: timer.phases,
+  });
+}
+
+/** Records an untrusted source on the new worktree, then assembles the create result. */
+async function finishWorktreeCreate(created: {
+  worktree: CreatedWorktree;
+  intent: WorktreeCreationIntent;
+  untrustedSource: UntrustedWorkspaceSource | undefined;
+  repoRoot: string;
+  setupPrepared?: boolean;
+  timing: Record<string, number>;
+}): Promise<CreateWorktreeCoreResult> {
+  if (created.untrustedSource) {
+    await setPaseoWorktreeUntrustedSource(created.worktree.worktreePath, created.untrustedSource);
+  }
+  return {
+    worktree: created.worktree,
+    intent: created.intent,
+    ...(created.untrustedSource ? { untrustedSource: created.untrustedSource } : {}),
+    repoRoot: created.repoRoot,
     created: true,
+    ...(created.setupPrepared ? { setupPrepared: true as const } : {}),
+    timing: created.timing,
+  };
+}
+
+async function resolveForgeForWorktreeCreate(
+  input: CreateWorktreeCoreInput,
+  repoRoot: string,
+  deps: CreateWorktreeCoreDeps,
+  intentInput: ResolveWorktreeCreationIntentInput,
+): Promise<{ forge: string; service: ForgeService }> {
+  // Branch-off / checkout-branch do not need forge identity. Resolving it
+  // walked remotes on every warm claim.
+  if (input.checkoutSource === undefined && input.githubPrNumber === undefined) {
+    return { forge: "github", service: deps.github };
+  }
+  return resolveForge(repoRoot, deps, intentInput);
+}
+
+function toIntentInput(
+  input: CreateWorktreeCoreInput,
+  requestedWorktreeSlug: string | undefined,
+  requestedBranchName: string | undefined,
+): ResolveWorktreeCreationIntentInput {
+  const changeRequest = input.checkoutSource !== undefined || input.githubPrNumber !== undefined;
+  if (input.action === "checkout") {
+    return {
+      action: "checkout",
+      refName: input.refName,
+      checkoutSource: input.checkoutSource,
+      githubPrNumber: input.githubPrNumber,
+      worktreeSlug: requestedWorktreeSlug,
+    };
+  }
+  if (input.action !== "branch-off" && changeRequest) {
+    // A change request with no action is checked out, as clients did before `action` existed.
+    return {
+      checkoutSource: input.checkoutSource,
+      githubPrNumber: input.githubPrNumber,
+      refName: input.refName,
+      worktreeSlug: requestedWorktreeSlug,
+    };
+  }
+  return {
+    action: "branch-off",
+    refName: input.refName ?? (changeRequest ? undefined : input.baseBranch),
+    checkoutSource: input.checkoutSource,
+    githubPrNumber: input.githubPrNumber,
+    branchName: requestedBranchName,
+    worktreeSlug: requestedWorktreeSlug ?? normalizeWorktreeSlug(createNameId()),
+  };
+}
+
+async function normalizeIntentBase(
+  repoRoot: string,
+  intent: WorktreeCreationIntent,
+): Promise<WorktreeCreationIntent> {
+  return intent.kind === "branch-off"
+    ? { ...intent, baseBranch: await resolveBranchOffBaseRef(repoRoot, intent.baseBranch) }
+    : intent;
+}
+
+async function tryCreateWithWorktreeManager(options: {
+  repoRoot: string;
+  transformed: PluginWorktreeCreateRequest;
+  intent: WorktreeCreationIntent;
+  untrusted: boolean;
+  input: Pick<CreateWorktreeCoreInput, "paseoHome" | "worktreesRoot">;
+  deps: Pick<CreateWorktreeCoreDeps, "worktreeManagers">;
+}): Promise<{ worktree: CreatedWorktree | null; preparedBranchOff?: PreparedWorktreeBranchOff }> {
+  const { repoRoot, transformed, intent, untrusted, input, deps } = options;
+  let preparedBranchOff: PreparedWorktreeBranchOff | undefined;
+  const worktree = await runPluginWorktreeManagerCheckout({
+    cwd: repoRoot,
+    source: intent,
+    operation: "create",
+    untrusted,
+    paseoHome: input.paseoHome,
+    worktreesBaseRoot: input.worktreesRoot,
+    worktreeManagers: deps.worktreeManagers,
+    run: async ({ changeRequestHeadSha }) => {
+      let request: PluginWorktreeCreateInput = {
+        ...transformed,
+        untrusted,
+        ...(changeRequestHeadSha ? { headSha: changeRequestHeadSha } : {}),
+      };
+      if (request.kind === "branch-off" && intent.kind === "branch-off") {
+        preparedBranchOff = await prepareWorktreeBranchOff(repoRoot, intent);
+        request = { ...request, baseRef: preparedBranchOff.baseRef };
+      }
+      return deps.worktreeManagers!.createWorktree(request);
+    },
+  });
+  return { worktree, preparedBranchOff };
+}
+
+function describeCreationRequest(
+  intent: WorktreeCreationIntent,
+  placement: Pick<PluginWorktreeCreateRequest, "repoRoot" | "sourceCheckout" | "slug" | "path">,
+): PluginWorktreeCreateRequest {
+  if (intent.kind === "branch-off")
+    return {
+      ...placement,
+      kind: intent.kind,
+      branch: intent.branchName,
+      // Intent resolution always fills the base; only direct primitive callers omit it.
+      baseRef: intent.baseBranch ?? "",
+      ...(intent.startPoint ? { startPoint: intent.startPoint } : {}),
+    };
+  if (intent.kind === "checkout-branch")
+    return { ...placement, kind: intent.kind, branch: intent.branchName };
+  const { localBranchName, baseRefName, ...facts } = intent;
+  return {
+    ...placement,
+    ...facts,
+    branch: localBranchName ?? intent.headRef,
+    baseRef: baseRefName,
+  };
+}
+
+function creationIntentFromRequest(
+  request: PluginWorktreeCreateRequest,
+  original: WorktreeCreationIntent,
+): WorktreeCreationIntent {
+  if (request.kind === "branch-off") {
+    // Plugins see the base; where a branch off a fork's change request starts stays Paseo's.
+    const startPoint = original.kind === "branch-off" ? original.startPoint : undefined;
+    return {
+      kind: request.kind,
+      branchName: request.branch,
+      baseBranch: request.baseRef,
+      ...(startPoint ? { startPoint } : {}),
+    };
+  }
+  if (request.kind === "checkout-branch") {
+    return {
+      kind: request.kind,
+      branchName: request.branch,
+    };
+  }
+  const {
+    repoRoot: _repoRoot,
+    sourceCheckout: _checkout,
+    slug: _slug,
+    path: _path,
+    branch,
+    baseRef,
+    ...facts
+  } = request;
+  const keepLocalBranchName =
+    branch !== request.headRef ||
+    ((original.kind === "checkout-change-request" || original.kind === "checkout-github-pr") &&
+      original.localBranchName !== undefined);
+  return {
+    ...facts,
+    ...(keepLocalBranchName ? { localBranchName: branch } : {}),
+    baseRefName: baseRef,
   };
 }
 
@@ -146,17 +446,53 @@ async function resolveForge(
   return { forge: resolution.forge, service: resolution.service };
 }
 
-async function resolveDefaultBranch(
+// ADR 0001: `resolveBaseRefInput` resolves a bare default branch name remote-first already; this
+// keeps the bare `origin/<name>` spelling the configured-base resolver and the warm pool share.
+export async function preferOriginDefaultBranch(
+  repoRoot: string,
+  baseBranch: string,
+  workspaceGitService: Pick<WorkspaceGitService, "hasOriginTrackingBranch">,
+): Promise<string> {
+  if (baseBranch.startsWith("origin/") || baseBranch.startsWith("refs/")) {
+    return baseBranch;
+  }
+  const hasOriginBranch = await workspaceGitService
+    .hasOriginTrackingBranch(repoRoot, baseBranch)
+    .catch(() => false);
+  return hasOriginBranch ? `origin/${baseBranch}` : baseBranch;
+}
+
+/**
+ * The ref a new worktree starts from when the request names no base. A daemon-wired
+ * `resolveDefaultBranch` (configured warm pool base, remembered base, origin default) wins. A bare
+ * name it returns resolves local branch first, then `origin/<name>`, the way the warm pool cuts its
+ * trees, so a claimed tree is already at the create's base. Without one, the repository default.
+ */
+async function resolveDefaultBaseRefForCreate(
   repoRoot: string,
   deps: CreateWorktreeCoreDeps,
-): Promise<string> {
-  const baseBranch = deps.resolveDefaultBranch
-    ? await deps.resolveDefaultBranch(repoRoot)
-    : await deps.workspaceGitService?.resolveDefaultBranch(repoRoot);
-  if (!baseBranch) {
-    throw new Error("Unable to resolve repository default branch");
+): Promise<string | null> {
+  const configured = (await deps.resolveDefaultBranch?.(repoRoot))?.trim();
+  if (!configured) {
+    return resolveRepositoryDefaultBaseRef(repoRoot);
   }
-  return baseBranch;
+  if (configured.startsWith("refs/")) {
+    return configured;
+  }
+  const candidates = configured.startsWith("origin/")
+    ? [`refs/remotes/${configured}`]
+    : [`refs/heads/${configured}`, `refs/remotes/origin/${configured}`];
+  for (const ref of candidates) {
+    const { exitCode } = await runGitCommand(["rev-parse", "--verify", "--quiet", ref], {
+      cwd: repoRoot,
+      acceptExitCodes: [0, 1, 128],
+    });
+    if (exitCode === 0) {
+      return ref;
+    }
+  }
+  // Neither spelling exists; the base resolver reports it as not found.
+  return configured;
 }
 
 export async function resolveWorktreeRepoRoot(

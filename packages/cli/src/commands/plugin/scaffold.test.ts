@@ -1,15 +1,21 @@
-import { execFile } from "node:child_process";
+import { exec, execFile } from "node:child_process";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createPluginCommand } from "./index.js";
 import { scaffoldPluginDirectory } from "./scaffold.js";
 
 const directories: string[] = [];
 const execFileAsync = promisify(execFile);
+const execAsync = promisify(exec);
 const tscPath = createRequire(import.meta.url).resolve("typescript/bin/tsc");
+
+interface PackedArtifact {
+  files: { path: string }[];
+}
 
 async function typecheckPlugin(directory: string): Promise<void> {
   const configPath = path.join(directory, "tsconfig.json");
@@ -28,6 +34,50 @@ afterEach(async () => {
 });
 
 describe("plugin scaffold", () => {
+  it("creates an author overview beside the manifest", async () => {
+    const parent = await mkdtemp(path.join(tmpdir(), "paseo-plugin-scaffold-"));
+    directories.push(parent);
+    const directory = path.join(parent, "hello-plugin");
+    await scaffoldPluginDirectory(directory);
+
+    const overview = await readFile(path.join(directory, "OVERVIEW.md"), "utf8");
+    const comments = overview.match(/<!--[\s\S]*?-->/g) ?? [];
+    expect(comments).toHaveLength(1);
+    expect(overview.replace(/<!--[\s\S]*?-->/g, "").trim()).toBe("");
+    expect(overview).toContain("required to list");
+    expect(overview).toContain("README");
+    expect(overview).toContain("choosing a plugin in Paseo");
+    expect(overview).toContain("Length follows complexity");
+    expect(overview).toContain("1. Describe what your plugin is and does");
+    expect(overview).toContain("2. Explain how it works only when it is not obvious");
+    expect(overview).toContain("3. Explain setup when needed");
+    expect(overview).toContain("4. Explain capabilities and settings");
+    expect(overview).toContain("permissions");
+    expect(overview).toContain("known limits");
+    expect(overview).not.toContain("This plugin entry was imported");
+    const packageJson = JSON.parse(await readFile(path.join(directory, "package.json"), "utf8"));
+    expect(packageJson.files).toContain("OVERVIEW.md");
+    expect(await readdir(directory)).toContain("paseo-plugin.json");
+  });
+
+  it("includes the author overview and its translations in the packed npm artifact", async () => {
+    const parent = await mkdtemp(path.join(tmpdir(), "paseo-plugin-scaffold-"));
+    directories.push(parent);
+    const directory = path.join(parent, "packed-plugin");
+    await scaffoldPluginDirectory(directory);
+    await writeFile(path.join(directory, "OVERVIEW.zh-CN.md"), "插件概览\n");
+
+    const { stdout } = await execAsync("npm pack --dry-run --ignore-scripts --json", {
+      cwd: directory,
+    });
+    // npm 11 and earlier print an array of packed packages, npm 12 an object keyed by package name.
+    const packed = JSON.parse(stdout) as PackedArtifact[] | Record<string, PackedArtifact>;
+    const [artifact] = Object.values(packed);
+    expect(artifact.files.map((file) => file.path)).toEqual(
+      expect.arrayContaining(["OVERVIEW.md", "OVERVIEW.zh-CN.md", "paseo-plugin.json"]),
+    );
+  });
+
   it(
     "creates a standalone split-runtime project that typechecks",
     { timeout: 15_000 },
@@ -43,23 +93,41 @@ describe("plugin scaffold", () => {
         compilerOptions: { lib: string[]; types: string[] };
       };
       expect(config.compilerOptions.lib).toEqual(["ES2023"]);
-      expect(config.compilerOptions.types).toEqual(["react"]);
+      expect(config.compilerOptions.types).toEqual(["react", "node"]);
+      await writeFile(
+        path.join(directory, "server", "node-builtins.ts"),
+        `import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+
+export async function hashFile(filePath: string) {
+  return createHash("sha256").update(await readFile(filePath)).digest("hex");
+}
+`,
+      );
       await expect(typecheckPlugin(directory)).resolves.toBeUndefined();
+      expect(await readFile(path.join(directory, ".gitignore"), "utf8")).toBe("node_modules/\n");
       const cliPackageJson = JSON.parse(
         await readFile(new URL("../../../package.json", import.meta.url), "utf8"),
       ) as { version: string };
-      expect(JSON.parse(await readFile(path.join(directory, "paseo-plugin.json"), "utf8"))).toEqual(
-        {
-          id: "hello-plugin",
-          requirements: { paseo: `>=${cliPackageJson.version}` },
-        },
-      );
+      const manifest = JSON.parse(
+        await readFile(path.join(directory, "paseo-plugin.json"), "utf8"),
+      ) as { id: string; $comment: string; media: unknown[]; requirements: { paseo: string } };
+      expect(manifest).toEqual({
+        id: "hello-plugin",
+        $comment: expect.stringContaining('"icon": "assets/icon.png"'),
+        media: [],
+        requirements: { paseo: `>=${cliPackageJson.version}` },
+      });
+      expect(manifest.$comment).toContain("Settings -> Language -> English");
+      expect(manifest.$comment).toContain("translations.<locale>.media");
       expect(JSON.parse(await readFile(path.join(directory, "package.json"), "utf8"))).toEqual({
         name: "hello-plugin",
         private: true,
         version: "0.0.0",
         files: [
           "paseo-plugin.json",
+          "OVERVIEW.md",
+          "OVERVIEW.*.md",
           "index.client.ts",
           "index.client.tsx",
           "index.server.ts",
@@ -72,6 +140,7 @@ describe("plugin scaffold", () => {
         devDependencies: {
           "@getpaseo/plugin": cliPackageJson.version,
           "@tanstack/react-query": "^5.90.11",
+          "@types/node": "^20.9.0",
           "@types/react": "~19.2.0",
           react: "19.1.0",
           "react-native": "0.81.5",
@@ -151,7 +220,7 @@ export async function inspectConfig(
         path.join(directory, "client", "main.tsx"),
         `import React from "react";
 import { Text } from "react-native";
-import { Icon, Modal, useToast } from "@getpaseo/plugin/client/react-native";
+import { Icon, Modal, useToast } from "@getpaseo/plugin/client/ui";
 import { type PluginAgentPanelProps, type PluginClientContext, type PluginSurfaceProps, useAgent, usePaseo, useWorkspace } from "@getpaseo/plugin/client";
 import { inspect } from "../shared/inspect";
 
@@ -228,7 +297,7 @@ import { AgentPanel, contributeClient, Surface } from "./client/main";
 import { inspect } from "./shared/inspect";
 
 export default function contribute(client: PluginClientContext) {
-  client.addSurface("main", Surface);
+  client.addScreen({ id: "main", title: "Review", Component: Surface });
   client.addWorkspacePanel({
     id: "review",
     title: "Review",
@@ -294,7 +363,9 @@ export default function contribute(client: PluginClientContext) {
 `,
     );
     const check = typecheckPlugin(directory);
-    await expect(check).rejects.toThrow("has no exported member 'PluginComposerPillProps'");
+    await expect(check).rejects.toThrow(
+      /has no exported member (named )?'PluginComposerPillProps'/,
+    );
     await expect(check).rejects.toThrow("Property 'button' is missing");
     await expect(check).rejects.toThrow("has no call signatures");
   }, 20_000);
@@ -304,9 +375,108 @@ export default function contribute(client: PluginClientContext) {
     directories.push(directory);
     await writeFile(path.join(directory, "notes.txt"), "keep me");
 
-    await expect(scaffoldPluginDirectory(directory, "hello-plugin")).rejects.toThrow(
+    await expect(scaffoldPluginDirectory(directory, { id: "hello-plugin" })).rejects.toThrow(
       "Plugin directory must be empty",
     );
     expect(await readFile(path.join(directory, "notes.txt"), "utf8")).toBe("keep me");
+  });
+
+  it(
+    "creates a server-only project without client or React files and typechecks standalone",
+    { timeout: 15_000 },
+    async () => {
+      const parent = await mkdtemp(path.join(process.cwd(), ".plugin-scaffold-"));
+      directories.push(parent);
+      const directory = path.join(parent, "server-plugin");
+
+      await scaffoldPluginDirectory(directory, { serverOnly: true });
+
+      const entries = await readdir(directory);
+      expect(entries.sort()).toEqual([
+        ".gitignore",
+        "OVERVIEW.md",
+        "index.server.ts",
+        "package.json",
+        "paseo-plugin.json",
+        "server",
+        "tsconfig.json",
+      ]);
+
+      const config = JSON.parse(await readFile(path.join(directory, "tsconfig.json"), "utf8")) as {
+        compilerOptions: { lib: string[]; types: string[]; jsx?: string };
+        include: string[];
+      };
+      expect(config.compilerOptions.lib).toEqual(["ES2023"]);
+      expect(config.compilerOptions.types).toEqual(["node"]);
+      expect(config.compilerOptions.jsx).toBeUndefined();
+      expect(config.include).toEqual(["**/*.ts"]);
+
+      const cliPackageJson = JSON.parse(
+        await readFile(new URL("../../../package.json", import.meta.url), "utf8"),
+      ) as { version: string };
+      expect(JSON.parse(await readFile(path.join(directory, "package.json"), "utf8"))).toEqual({
+        name: "server-plugin",
+        private: true,
+        version: "0.0.0",
+        files: [
+          "paseo-plugin.json",
+          "OVERVIEW.md",
+          "OVERVIEW.*.md",
+          "index.server.ts",
+          "index.server.tsx",
+          "server/",
+        ],
+        scripts: { typecheck: "tsc --noEmit" },
+        devDependencies: {
+          "@getpaseo/plugin": cliPackageJson.version,
+          "@types/node": "^20.9.0",
+          typescript: "^5.9.3",
+          zod: "^4.4.3",
+        },
+      });
+      expect(await readFile(path.join(directory, ".gitignore"), "utf8")).toBe("node_modules/\n");
+
+      const serverEntry = await readFile(path.join(directory, "index.server.ts"), "utf8");
+      expect(serverEntry).not.toContain("shared/");
+      await expect(typecheckPlugin(directory)).resolves.toBeUndefined();
+
+      await writeFile(
+        path.join(directory, "server", "node-builtins.ts"),
+        `import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+
+export async function hashFile(filePath: string) {
+  return createHash("sha256").update(await readFile(filePath)).digest("hex");
+}
+`,
+      );
+      await expect(typecheckPlugin(directory)).resolves.toBeUndefined();
+    },
+  );
+
+  it("parses --server-only on paseo plugin init", async () => {
+    const parent = await mkdtemp(path.join(tmpdir(), "paseo-plugin-scaffold-"));
+    directories.push(parent);
+    const directory = path.join(parent, "cli-server-plugin");
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+
+    try {
+      await createPluginCommand().parseAsync(
+        ["init", directory, "--server-only", "--id", "custom-server-plugin", "--json"],
+        { from: "user" },
+      );
+    } finally {
+      stdout.mockRestore();
+    }
+
+    const entries = await readdir(directory);
+    expect(entries).not.toContain("index.client.tsx");
+    expect(entries).not.toContain("client");
+    expect(entries).not.toContain("shared");
+    expect(entries).toContain("index.server.ts");
+    const manifest = JSON.parse(
+      await readFile(path.join(directory, "paseo-plugin.json"), "utf8"),
+    ) as { id: string };
+    expect(manifest.id).toBe("custom-server-plugin");
   });
 });

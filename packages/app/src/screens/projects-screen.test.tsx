@@ -83,23 +83,6 @@ vi.mock("react-native", async (importOriginal) => {
   };
 });
 
-vi.mock("lucide-react-native", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("lucide-react-native")>();
-  const icon = (name: string) => {
-    const Icon = () => React.createElement("span", { "data-icon": name });
-    Icon.displayName = name;
-    return Icon;
-  };
-  return {
-    ...actual,
-    ChevronRight: icon("ChevronRight"),
-    MoreVertical: icon("MoreVertical"),
-    ExternalLink: icon("ExternalLink"),
-    Pencil: icon("Pencil"),
-    FolderGit2: icon("FolderGit2"),
-  };
-});
-
 vi.mock("expo-router", () => ({
   router: { push },
 }));
@@ -182,6 +165,8 @@ function workspaceSummary(overrides: Partial<WorkspaceSummary> = {}): WorkspaceS
     status: "done",
     currentBranch: "main",
     changeRequestNumber: null,
+    background: false,
+    statusEnteredAt: null,
     ...overrides,
   };
 }
@@ -192,6 +177,7 @@ function hostEntry(overrides: Partial<ProjectHostEntry> = {}): ProjectHostEntry 
     projectId: "project-a",
     projectName: "Project",
     projectCustomName: null,
+    projectDescription: null,
     serverName: "alpha",
     isOnline: true,
     repoRoot: "/home/me/proj",
