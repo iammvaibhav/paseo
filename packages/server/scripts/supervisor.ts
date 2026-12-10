@@ -4,6 +4,7 @@ import {
   createStream as createRotatingFileStream,
   type RotatingFileStream,
 } from "rotating-file-stream";
+import { toRotatingFileStreamSize } from "../src/server/logger.js";
 import { signalProcessTree } from "../src/utils/tree-kill.js";
 
 const WORKER_HEARTBEAT_INTERVAL_MS = 1_000;
@@ -141,18 +142,6 @@ function parseLifecycleMessage(msg: unknown): WorkerLifecycleMessage | null {
     };
   }
   return null;
-}
-
-function toRotatingFileStreamSize(size: string): string {
-  const trimmed = size.trim();
-  const match = trimmed.match(/^(\d+)\s*([bBkKmMgG])?$/);
-  if (!match) {
-    return trimmed;
-  }
-
-  const value = match[1];
-  const unit = (match[2] ?? "M").toUpperCase();
-  return `${value}${unit}`;
 }
 
 // daemon.log is best effort: a full disk or a replaced log path must not take the

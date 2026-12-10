@@ -104,6 +104,7 @@ describe("resolveLogConfig", () => {
       file: {
         level: "debug",
         path: path.resolve(paseoHome, "logs", "programmatic.log"),
+        rotate: { maxSize: "25m", maxFiles: 5 },
       },
     });
   });
@@ -129,6 +130,7 @@ describe("resolveLogConfig", () => {
       file: {
         level: "info",
         path: path.resolve(paseoHome, "daemon.log"),
+        rotate: { maxSize: "10m", maxFiles: 3 },
       },
     });
   });
@@ -188,7 +190,7 @@ describe("createRootLogger", () => {
     expect(existsSync(missingLogDir)).toBe(false);
   });
 
-  it("writes to an explicit file target without creating rotation files", async () => {
+  it("writes to an explicit file target without rotating a small log", async () => {
     const paseoHome = await mkdtemp(path.join(tmpdir(), "paseo-logger-file-"));
     const logPath = path.join(paseoHome, "logs", "programmatic.log");
 
@@ -207,6 +209,31 @@ describe("createRootLogger", () => {
     expect(logText).toContain('"proof":"file-explicit"');
     expect(logText).toContain('"msg":"explicit file logger"');
     expect(files).toEqual(["programmatic.log"]);
+  });
+
+  it("rotates the file once it passes its size cap and keeps only maxFiles rotated logs", async () => {
+    const paseoHome = await mkdtemp(path.join(tmpdir(), "paseo-logger-rotate-"));
+    const logPath = path.join(paseoHome, "daemon.log");
+
+    await runLoggerFixture(`
+      const logger = createRootLogger(
+        { log: { file: { path: ${JSON.stringify(logPath)}, rotate: { maxSize: "1k", maxFiles: 2 } } } },
+        { paseoHome: ${JSON.stringify(paseoHome)} },
+      );
+      const padding = "x".repeat(200);
+      for (let line = 0; line < 60; line += 1) {
+        logger.info({ line, padding }, "rotation fixture");
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      logger.flush();
+    `);
+
+    const rotated = (await readdir(paseoHome)).filter(
+      (name) => name.endsWith("daemon.log") && name !== "daemon.log",
+    );
+    const current = await readFile(logPath, "utf8");
+    expect(rotated).toHaveLength(2);
+    expect(Buffer.byteLength(current)).toBeLessThan(2 * 1024);
   });
 
   it("can disable file output when explicitly requested", async () => {

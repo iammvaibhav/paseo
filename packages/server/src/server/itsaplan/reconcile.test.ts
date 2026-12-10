@@ -432,4 +432,23 @@ describe("ItsaplanReconcileService", () => {
     expect(reconcile.nextSweepDelayMs).toBe(60_000);
     expect(issue.columnId).toBe(3);
   });
+
+  test("an unreachable itsaplan ends the sweep at the first ticket and backs off until it answers", async () => {
+    bucket = "running";
+    control.offline = true;
+    const reconcile = service([
+      agentRecord("agent-1", ISSUE_ID, "2026-01-01T00:00:00.000Z"),
+      agentRecord("agent-2", 6, "2026-01-01T00:00:00.000Z"),
+    ]);
+
+    await reconcile.runSweep();
+    await reconcile.runSweep();
+    expect(control.requests).toEqual([`GET /issues/${ISSUE_ID}`, `GET /issues/${ISSUE_ID}`]);
+    expect(reconcile.nextSweepDelayMs).toBe(240_000);
+
+    control.offline = false;
+    await reconcile.runSweep();
+    expect(reconcile.nextSweepDelayMs).toBe(60_000);
+    expect(issue.columnId).toBe(3);
+  });
 });

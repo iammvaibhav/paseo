@@ -2,12 +2,12 @@ import { mkdir } from "node:fs/promises";
 import { unlinkSync } from "node:fs";
 import path from "node:path";
 import type { Logger } from "pino";
-import type { AgentStorage } from "../agent/agent-storage.js";
+import type { AgentStorage, StoredAgentRecord } from "../agent/agent-storage.js";
 import { extractChunks, type ExtractedChunk } from "./extract.js";
 import { toFtsQueries } from "./fts-query.js";
 import { TRANSCRIPT_INDEX_DDL, TRANSCRIPT_INDEX_SCHEMA_VERSION } from "./schema.js";
 import { tryLoadNodeSqlite, type SqliteDatabase } from "./sqlite.js";
-import { loadTranscriptSource } from "./sources.js";
+import { readTranscriptEntries, stampTranscriptSource } from "./sources.js";
 
 const SWEEP_INTERVAL_MS = 5 * 60 * 1000;
 const FTS_CANDIDATE_LIMIT = 3000;
@@ -41,7 +41,8 @@ export class TranscriptSearchService {
   private readonly onIndexed: IndexedAgentListener | undefined;
   private readonly pending = new Set<string>();
   private draining = false;
-  private timer: ReturnType<typeof setInterval> | null = null;
+  private sweeping: Promise<void> | null = null;
+  private timer: NodeJS.Timeout | null = null;
   private stopped = false;
 
   private constructor(
@@ -99,22 +100,35 @@ export class TranscriptSearchService {
     return new TranscriptSearchService(db, options);
   }
 
+  /**
+   * Sweeps once now, then again SWEEP_INTERVAL_MS after each sweep ends. Timers keep counting
+   * while a laptop sleeps, so every dark wake finds the next sweep due; chaining the timer off the
+   * end of a sweep, instead of a fixed interval, means a sweep the sleep froze is never joined
+   * by another.
+   */
   start(): void {
-    void this.reconcile().catch((error) => {
-      this.logger.warn({ err: error }, "Transcript index boot reconcile failed");
-    });
-    this.timer = setInterval(() => {
-      void this.reconcile().catch((error) => {
-        this.logger.warn({ err: error }, "Transcript index sweep failed");
+    this.runScheduledSweep("Transcript index boot reconcile failed");
+  }
+
+  private runScheduledSweep(failureMessage: string): void {
+    void this.reconcile()
+      .catch((error) => {
+        this.logger.warn({ err: error }, failureMessage);
+      })
+      .finally(() => {
+        if (this.stopped) return;
+        this.timer = setTimeout(() => {
+          this.timer = null;
+          this.runScheduledSweep("Transcript index sweep failed");
+        }, SWEEP_INTERVAL_MS);
+        this.timer.unref();
       });
-    }, SWEEP_INTERVAL_MS);
-    this.timer.unref();
   }
 
   stop(): void {
     this.stopped = true;
     if (this.timer) {
-      clearInterval(this.timer);
+      clearTimeout(this.timer);
       this.timer = null;
     }
     try {
@@ -191,7 +205,17 @@ export class TranscriptSearchService {
     }
   }
 
-  private async reconcile(): Promise<void> {
+  /** At most one sweep runs at a time; a caller arriving mid-sweep shares it. */
+  reconcile(): Promise<void> {
+    if (!this.sweeping) {
+      this.sweeping = this.sweep().finally(() => {
+        this.sweeping = null;
+      });
+    }
+    return this.sweeping;
+  }
+
+  private async sweep(): Promise<void> {
     if (this.stopped) return;
     const records = await this.agentStorage.listAll();
     const live = new Set(records.map((record) => record.id));
@@ -202,15 +226,14 @@ export class TranscriptSearchService {
     this.pruneMissing(live);
   }
 
-  private async indexAgent(
-    record: Awaited<ReturnType<AgentStorage["get"]>> & object,
-    options: { force: boolean },
-  ): Promise<void> {
-    if (!record) return;
-    const source = await loadTranscriptSource(record, { logger: this.logger });
-    // stop() closes the database while the transcript is being read.
+  /**
+   * The sweep only stats the transcript; it reads and parses it only when the stamp differs from
+   * the indexed one. Reading every transcript to learn its mtime cost the Mac daemon about 34 s of
+   * CPU per sweep (470 MB of OMP sessions).
+   */
+  private async indexAgent(record: StoredAgentRecord, options: { force: boolean }): Promise<void> {
+    const stamp = await stampTranscriptSource(record);
     if (this.stopped) return;
-    const mtimeMs = source?.mtimeMs ?? Date.parse(record.updatedAt) ?? 0;
     if (!options.force) {
       const previous = this.db
         .prepare("SELECT source_mtime_ms FROM agent_index WHERE agent_id = ?")
@@ -219,13 +242,16 @@ export class TranscriptSearchService {
         typeof previous?.source_mtime_ms === "number"
           ? previous.source_mtime_ms
           : Number(previous?.source_mtime_ms);
-      if (Number.isFinite(previousMtime) && previousMtime === mtimeMs) {
+      if (Number.isFinite(previousMtime) && previousMtime === stamp.mtimeMs) {
         return;
       }
     }
 
-    const chunks = source ? extractChunks(source.entries) : [];
-    this.replaceAgentChunks(record.id, chunks, source?.path ?? null, mtimeMs);
+    const entries = await readTranscriptEntries(record, this.logger);
+    // stop() closes the database while the transcript is being read.
+    if (this.stopped) return;
+    const chunks = entries ? extractChunks(entries) : [];
+    this.replaceAgentChunks(record.id, chunks, entries ? stamp.path : null, stamp.mtimeMs);
     this.notifyIndexed(record.id, chunks);
   }
 

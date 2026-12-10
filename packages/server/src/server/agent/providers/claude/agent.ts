@@ -6962,10 +6962,7 @@ class ClaudeAgentSession implements AgentSession {
       this.taskState.reset();
       historyPath = await this.resolveHistoryPath(sessionId);
       if (!historyPath || !(await transcriptExists(historyPath))) {
-        this.logger.info(
-          { sessionId, cwd: this.config.cwd, historyPath },
-          "No Claude transcript to load history from",
-        );
+        this.logMissingTranscript(sessionId, historyPath);
         return;
       }
       await withClaudeReplayHistory(historyPath, async (history) => {
@@ -6992,10 +6989,7 @@ class ClaudeAgentSession implements AgentSession {
     } catch (error) {
       this.resetPersistedHistoryReplayState();
       if (historyPath && isMissingTranscriptError({ error, historyPath })) {
-        this.logger.info(
-          { sessionId, cwd: this.config.cwd, historyPath },
-          "No Claude transcript to load history from",
-        );
+        this.logMissingTranscript(sessionId, historyPath);
         return;
       }
       this.logger.warn(
@@ -7006,6 +7000,16 @@ class ClaudeAgentSession implements AgentSession {
     } finally {
       this.replayingHistory = false;
     }
+  }
+
+  /** Warns the first time this daemon finds a session's transcript gone; later reads say it at debug. */
+  private logMissingTranscript(sessionId: string, historyPath: string | null): void {
+    const fields = { sessionId, cwd: this.config.cwd, historyPath };
+    if (historyPath === null || !noteMissingTranscript(historyPath)) {
+      this.logger.debug(fields, "No Claude transcript to load history from");
+      return;
+    }
+    this.logger.warn(fields, "No Claude transcript to load history from");
   }
 
   private resetPersistedHistoryReplayState(): void {
@@ -8850,6 +8854,19 @@ async function transcriptExists(file: string): Promise<boolean> {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw error;
   }
+}
+
+const MISSING_TRANSCRIPTS_REMEMBERED = 4_096;
+const reportedMissingTranscripts = new Set<string>();
+
+/** True the first time a missing transcript path is seen by this process. */
+function noteMissingTranscript(historyPath: string): boolean {
+  if (reportedMissingTranscripts.has(historyPath)) return false;
+  if (reportedMissingTranscripts.size >= MISSING_TRANSCRIPTS_REMEMBERED) {
+    reportedMissingTranscripts.clear();
+  }
+  reportedMissingTranscripts.add(historyPath);
+  return true;
 }
 
 function isMissingTranscriptError(input: { error: unknown; historyPath: string }): boolean {

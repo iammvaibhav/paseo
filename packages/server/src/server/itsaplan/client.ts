@@ -392,6 +392,29 @@ export class ItsaplanApiError extends Error {
   }
 }
 
+/** itsaplan did not answer: the request timed out or never connected (offline, asleep, down). */
+export class ItsaplanUnreachableError extends Error {
+  constructor(message: string, options: { cause: unknown }) {
+    super(message, options);
+    this.name = "ItsaplanUnreachableError";
+  }
+}
+
+function toUnreachableError(
+  error: unknown,
+  aborted: boolean,
+  request: string,
+): ItsaplanUnreachableError | null {
+  if (aborted) {
+    return new ItsaplanUnreachableError(`${request} timed out`, { cause: error });
+  }
+  // undici reports DNS, connect and TLS failures as `TypeError: fetch failed`.
+  if (error instanceof TypeError && error.message === "fetch failed") {
+    return new ItsaplanUnreachableError(`${request} failed: fetch failed`, { cause: error });
+  }
+  return null;
+}
+
 /** The default In Progress-equivalent target: the first `started` column that
  * isn't the bridge's own lazily-created Ready-to-review column. Exported so
  * bridge.ts and reconcile.ts share one definition of "the review column
@@ -534,10 +557,7 @@ export class ItsaplanClient {
       const contentType = response.headers.get("content-type") ?? undefined;
       return contentType ? { bytes, contentType } : { bytes };
     } catch (error) {
-      if (controller.signal.aborted) {
-        throw new Error(`itsaplan GET ${target} timed out`, { cause: error });
-      }
-      throw error;
+      throw toUnreachableError(error, controller.signal.aborted, `itsaplan GET ${target}`) ?? error;
     } finally {
       clearTimeout(timeout);
     }
@@ -1050,10 +1070,9 @@ export class ItsaplanClient {
       const json: unknown = await response.json();
       return schema.parse(json);
     } catch (error) {
-      if (controller.signal.aborted) {
-        throw new Error(`itsaplan ${method} ${path} timed out`, { cause: error });
-      }
-      throw error;
+      throw (
+        toUnreachableError(error, controller.signal.aborted, `itsaplan ${method} ${path}`) ?? error
+      );
     } finally {
       clearTimeout(timeout);
     }
