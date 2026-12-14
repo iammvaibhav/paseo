@@ -27,7 +27,9 @@ flowchart LR
 | New project name, folder slug, first description                                                  | `routing.nameModel` (Groq `qwen/qwen3.8-27b`), `metadataModel` on failure | Once, at Enter: the folder name cannot change later |
 | Project description (improved), workspace title, branch rename, agent title, commit and PR drafts | `routing.metadataModel` (Haiku 5.5 through Bifrost)                       | After creation, in the background                   |
 
-Both are plain OpenAI-compatible calls with `reasoning_effort: "none"`. Haiku through omp costs about 5 s of process start; through Bifrost it answers in about 1.2 s. Structured generation (`generateStructuredAgentResponseWithFallback`) tries `metadataModel` first and falls back to the per-host Metadata generation providers. The Groq free tier allows 8,000 tokens per minute, which is why qwen runs once per Enter and never while typing.
+Both are plain OpenAI-compatible calls with `reasoning_effort: "none"`. Haiku through omp costs about 5 s of process start; through Bifrost it answers in about 1.2 s. The Groq free tier allows 8,000 tokens per minute, which is why qwen runs once per Enter and never while typing.
+
+Background and automatic metadata (workspace titles, branch renames, the boot identity backfill's agent descriptions) use `metadataModel` only (`generateStructuredMetadataResponse`). When it is not configured or unreachable they are skipped, and the backfill stops at the first failure and retries on the next boot. They never start a one-shot agent: on a host behind a broken proxy that once spawned one omp session per description, each timing out, and the failed spawns surfaced as agents. Only commit and PR drafts, which a user asked for and waits on, fall back to the per-host Metadata generation providers (`generateStructuredAgentResponseWithFallback`).
 
 ## New projects and scratch
 

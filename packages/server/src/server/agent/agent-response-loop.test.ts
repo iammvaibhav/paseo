@@ -4,6 +4,8 @@ import {
   getStructuredAgentResponse,
   generateStructuredAgentResponse,
   generateStructuredAgentResponseWithFallback,
+  generateStructuredMetadataResponse,
+  MetadataModelUnavailableError,
   StructuredAgentFallbackError,
   StructuredAgentResponseError,
   StructuredAgentTimeoutError,
@@ -228,6 +230,56 @@ describe("generateStructuredAgentResponse", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("generateStructuredMetadataResponse", () => {
+  const schema = z.object({ summary: z.string() });
+
+  function createManager(completion: ((prompt: string) => Promise<string | null>) | null) {
+    const createAgent = vi.fn();
+    const manager = {
+      getMetadataCompletion: () => completion,
+      createAgent,
+    } as unknown as AgentManager;
+    return { manager, createAgent };
+  }
+
+  it("fails as unavailable without starting an agent when the request fails", async () => {
+    const { manager, createAgent } = createManager(async () => {
+      throw new TypeError("fetch failed");
+    });
+
+    const generation = generateStructuredMetadataResponse({
+      manager,
+      prompt: "Return JSON",
+      schema,
+    });
+
+    await expect(generation).rejects.toBeInstanceOf(MetadataModelUnavailableError);
+    await expect(generation).rejects.toMatchObject({
+      reason: "request_failed",
+      message: "metadataModel request failed: fetch failed",
+    });
+    expect(createAgent).not.toHaveBeenCalled();
+  });
+
+  it("fails as not configured when there is no metadataModel", async () => {
+    for (const completion of [null, async () => null]) {
+      const { manager, createAgent } = createManager(completion);
+      await expect(
+        generateStructuredMetadataResponse({ manager, prompt: "Return JSON", schema }),
+      ).rejects.toMatchObject({ name: "MetadataModelUnavailableError", reason: "not_configured" });
+      expect(createAgent).not.toHaveBeenCalled();
+    }
+  });
+
+  it("reports an off-schema answer as a response error, not an outage", async () => {
+    const { manager } = createManager(async () => '{"other":1}');
+
+    await expect(
+      generateStructuredMetadataResponse({ manager, prompt: "Return JSON", schema, maxRetries: 0 }),
+    ).rejects.toBeInstanceOf(StructuredAgentResponseError);
   });
 });
 

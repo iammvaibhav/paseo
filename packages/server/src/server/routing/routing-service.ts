@@ -359,8 +359,9 @@ export class RoutingService {
 
   /**
    * One metadataModel completion (titles, branch names, descriptions, commit
-   * and PR drafts). Null when no metadataModel is configured, so callers fall
-   * back to their agent-based generation.
+   * and PR drafts). Null when no metadataModel is configured: background
+   * metadata is then skipped, and only commit and PR drafts fall back to
+   * agent-based generation.
    */
   async completeMetadata(prompt: string, signal?: AbortSignal): Promise<string | null> {
     const { routing, secrets } = this.config();

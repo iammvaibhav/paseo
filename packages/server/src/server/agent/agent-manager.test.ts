@@ -5995,6 +5995,40 @@ test("createAgent records a terminal failed agent when provider session launch f
   expect(manager.getAgent(agentId)).toBeNull();
 });
 
+test("createAgent leaves no record or listed agent when an internal one-shot fails to launch", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-internal-failed-spawn-test-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const client = new (class extends TestAgentClient {
+    override async createSession(): Promise<AgentSession> {
+      throw new Error("Timed out waiting for OMP to become ready");
+    }
+  })();
+  const agentId = "00000000-0000-4000-8000-000000000911";
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    logger,
+    idFactory: () => agentId,
+  });
+
+  await expect(
+    manager.createAgent(
+      { provider: "codex", cwd: workdir, title: "Agent description generator", internal: true },
+      undefined,
+      { persistSession: false, workspaceId: undefined },
+    ),
+  ).rejects.toThrow("Timed out waiting for OMP to become ready");
+
+  await storage.flush();
+  expect(await storage.listAll()).toEqual([]);
+  expect(manager.getAgent(agentId)).toBeNull();
+  expect(manager.listAgents({ includeInternal: true }).map((agent) => agent.id)).not.toContain(
+    agentId,
+  );
+  // A fresh storage reading the same directory finds nothing on disk either.
+  expect(await new AgentStorage(join(workdir, "agents"), logger).listAll()).toEqual([]);
+});
+
 test("createAgent failed spawn with empty labels preserves existing record labels (such as Commander)", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-failed-spawn-labels-test-"));
   const storagePath = join(workdir, "agents");

@@ -1662,7 +1662,6 @@ async function assemblePaseoDaemon({
     agentManager,
     workspaceRegistry,
     workspaceGitService,
-    providerSnapshotManager,
     readDaemonConfig: () => ({ metadataGeneration: daemonConfigStore.get().metadataGeneration }),
     gitMutation: createGitMutationService({
       workspaceGitService,
@@ -2417,15 +2416,14 @@ async function assemblePaseoDaemon({
   });
 
   // Identity backfill: names for agents missing one (free), descriptions for
-  // closed agents and titles for untitled workspaces via the structured
-  // generation chain, capped to avoid a first-boot stampede. Fire-and-forget:
-  // boot must not block on LLM calls; new agents are named by the
-  // onAgentCreated hook regardless.
+  // closed agents and titles for untitled workspaces via the metadataModel
+  // only, capped to avoid a first-boot stampede. Fire-and-forget: boot must
+  // not block on LLM calls; new agents are named by the onAgentCreated hook
+  // regardless.
   void runIdentityBackfill({
     agentManager,
     agentStorage,
     naming: agentNamingService,
-    providerSnapshotManager,
     workspaceRegistry,
     workspaceGitService,
     readDaemonConfig: () => ({

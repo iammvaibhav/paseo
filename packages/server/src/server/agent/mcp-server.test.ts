@@ -831,7 +831,6 @@ function createPaseoWorktreeForMcpTest(options: {
     agentManager: buildAgentManagerSpies() as unknown as AgentManager,
     workspaceRegistry,
     workspaceGitService,
-    providerSnapshotManager: createOpenCodeManager().manager,
     readDaemonConfig: () => ({ metadataGeneration: { providers: [] } }),
     gitMutation: createGitMutationService({
       workspaceGitService,
@@ -2267,7 +2266,6 @@ describe("create_agent MCP tool", () => {
         },
       },
       workspaceGitService,
-      providerSnapshotManager: createOpenCodeManager().manager,
       readDaemonConfig: () => ({ metadataGeneration: { providers: [] } }),
       gitMutation: createGitMutationService({
         workspaceGitService,

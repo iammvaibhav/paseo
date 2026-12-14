@@ -3271,7 +3271,11 @@ export class AgentManager implements DaemonPermissionHost {
       // rejection instead of a silent void. Pre-flight rejections (disabled
       // provider, unavailable client, MCP unsupported) throw before/during this
       // catch and leave no record.
-      if (this.shouldRecordFailedSpawn(resolvedAgentId, error)) {
+      if (config.internal) {
+        // Internal one-shots (metadata generation, AI review) never reach storage
+        // (see persistSnapshot): a failed one leaves no record and no runtime state.
+        if (!this.agents.has(resolvedAgentId)) this.discardRuntimeState(resolvedAgentId);
+      } else if (this.shouldRecordFailedSpawn(resolvedAgentId, error)) {
         await this.persistFailedSpawnRecord(resolvedAgentId, config, options, error);
       }
       throw error;

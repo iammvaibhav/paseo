@@ -4,10 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import type { AgentManager } from "./agent/agent-manager.js";
-import {
-  StructuredAgentFallbackError,
-  type StructuredAgentGenerationWithFallbackOptions,
-} from "./agent/agent-response-loop.js";
+import type { StructuredMetadataGenerationOptions } from "./agent/agent-response-loop.js";
 import {
   attemptFirstAgentBranchAutoName,
   type AttemptFirstAgentBranchAutoNameResult,
@@ -56,12 +53,12 @@ function createLogger() {
 }
 
 function createStructuredGenerator(result: { title: string; branch: string }) {
-  const calls: StructuredAgentGenerationWithFallbackOptions<unknown>[] = [];
+  const calls: StructuredMetadataGenerationOptions<unknown>[] = [];
 
   async function generateStructured<T>(
-    options: StructuredAgentGenerationWithFallbackOptions<T>,
+    options: StructuredMetadataGenerationOptions<T>,
   ): Promise<T> {
-    calls.push(options as StructuredAgentGenerationWithFallbackOptions<unknown>);
+    calls.push(options as StructuredMetadataGenerationOptions<unknown>);
     return result as T;
   }
 
@@ -80,7 +77,7 @@ describe("generateBranchNameFromFirstAgentContext", () => {
       cwd: "/tmp/repo",
       firstAgentContext: { prompt: "Add a payments flow with Stripe checkout" },
       logger: createLogger(),
-      deps: { generateStructuredAgentResponseWithFallback: structured.generateStructured },
+      deps: { generateStructuredMetadataResponse: structured.generateStructured },
     });
 
     expect(result).not.toBeNull();
@@ -102,7 +99,7 @@ describe("generateBranchNameFromFirstAgentContext", () => {
       cwd: "/tmp/repo",
       firstAgentContext: { prompt: "Fix the login flow" },
       logger: createLogger(),
-      deps: { generateStructuredAgentResponseWithFallback: structured.generateStructured },
+      deps: { generateStructuredMetadataResponse: structured.generateStructured },
     });
 
     expect(result?.branch).toBe("fix-login-flow");
@@ -112,13 +109,8 @@ describe("generateBranchNameFromFirstAgentContext", () => {
       throw new Error("expected structured generation call");
     }
     expect(firstCall).toMatchObject({
-      cwd: "/tmp/repo",
       schemaName: "BranchName",
       maxRetries: 2,
-      agentConfigOverrides: {
-        title: "Branch name generator",
-        internal: true,
-      },
     });
     expect(firstCall.prompt).toContain("Fix the login flow");
     expect(firstCall.prompt).toContain("<user-prompt>\nFix the login flow\n</user-prompt>");
@@ -136,7 +128,7 @@ describe("generateBranchNameFromFirstAgentContext", () => {
       cwd: "/tmp/repo",
       firstAgentContext: { prompt: "/refactor-one-thing" },
       logger: createLogger(),
-      deps: { generateStructuredAgentResponseWithFallback: structured.generateStructured },
+      deps: { generateStructuredMetadataResponse: structured.generateStructured },
     });
 
     const firstCall = structured.calls[0];
@@ -162,7 +154,7 @@ describe("generateBranchNameFromFirstAgentContext", () => {
         cwd: "/tmp/repo",
         firstAgentContext: { prompt: " ", imageCount },
         logger: createLogger(),
-        deps: { generateStructuredAgentResponseWithFallback: structured.generateStructured },
+        deps: { generateStructuredMetadataResponse: structured.generateStructured },
       });
       expect(result).toEqual(name);
       const description = imageCount === 1 ? "1 image attachment" : "2 image attachments";
@@ -193,7 +185,7 @@ describe("generateBranchNameFromFirstAgentContext", () => {
         ],
       },
       logger: createLogger(),
-      deps: { generateStructuredAgentResponseWithFallback: structured.generateStructured },
+      deps: { generateStructuredMetadataResponse: structured.generateStructured },
     });
 
     expect(result?.branch).toBe("review-flaky-checkout");
@@ -204,96 +196,30 @@ describe("generateBranchNameFromFirstAgentContext", () => {
     expect(firstCall.prompt).toContain("Review flaky checkout");
   });
 
-  test("uses the current selection as the final provider fallback", async () => {
-    const structured = createStructuredGenerator({
-      title: "Focused task",
-      branch: "focused-branch",
-    });
-
-    const result = await generateBranchNameFromFirstAgentContext({
-      agentManager: {} as AgentManager,
-      cwd: "/tmp/repo",
-      providerSnapshotManager: {
-        listProviders: vi.fn(async () => [
-          {
-            provider: "focused-provider",
-            status: "ready" as const,
-            enabled: true,
-            models: [
-              {
-                provider: "focused-provider",
-                id: "selected-model",
-                label: "Selected Model",
-                isDefault: true,
-              },
-            ],
-          },
-        ]),
-      },
-      currentSelection: {
-        provider: "focused-provider",
-        model: "selected-model",
-        thinkingOptionId: "medium",
-      },
-      firstAgentContext: { prompt: "Fix the login flow" },
-      logger: createLogger(),
-      deps: { generateStructuredAgentResponseWithFallback: structured.generateStructured },
-    });
-
-    expect(result?.branch).toBe("focused-branch");
-    const firstCall = structured.calls[0];
-    if (!firstCall) {
-      throw new Error("expected structured generation call");
-    }
-    expect(firstCall.providers).toEqual([
-      { provider: "focused-provider", model: "selected-model", thinkingOptionId: "medium" },
-    ]);
-  });
-
-  test("tries only the manual model and logs its failure", async () => {
+  test("an unreachable metadataModel skips naming without starting an agent", async () => {
     const logger = createLogger();
-    const failure = new StructuredAgentFallbackError([
-      { provider: "local-llm", model: "qwen-local", available: true, error: "connection refused" },
-    ]);
-    const calls: StructuredAgentGenerationWithFallbackOptions<unknown>[] = [];
+    const createAgent = vi.fn();
+    const agentManager = {
+      getMetadataCompletion: () => async () => {
+        throw new TypeError("fetch failed");
+      },
+      createAgent,
+    } as unknown as AgentManager;
 
     const result = await generateBranchNameFromFirstAgentContext({
-      agentManager: {} as AgentManager,
+      agentManager,
       cwd: "/tmp/repo",
-      providerSnapshotManager: {
-        listProviders: vi.fn(async () => [
-          {
-            provider: "opencode",
-            status: "ready" as const,
-            enabled: true,
-            models: [
-              { provider: "opencode", id: "minimax-m3", label: "MiniMax M3", isDefault: true },
-            ],
-          },
-        ]),
-      },
-      daemonConfig: {
-        metadataGeneration: { providers: [{ provider: "local-llm", model: "qwen-local" }] },
-      },
-      currentSelection: { provider: "opencode", model: "minimax-m3" },
       firstAgentContext: { prompt: "Fix the login flow" },
       logger,
-      deps: {
-        generateStructuredAgentResponseWithFallback: async (options) => {
-          calls.push(options as StructuredAgentGenerationWithFallbackOptions<unknown>);
-          throw failure;
-        },
-      },
     });
 
     expect(result).toBeNull();
-    expect(calls.map((call) => call.providers)).toEqual([
-      [{ provider: "local-llm", model: "qwen-local" }],
-    ]);
-    expect(logger.error).toHaveBeenCalledWith(
-      { err: failure, attempts: failure.attempts },
-      "Structured branch name generation failed",
+    expect(createAgent).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledWith(
+      { err: "metadataModel request failed: fetch failed", reason: "request_failed" },
+      "Branch name generation skipped: metadataModel unavailable",
     );
+    expect(logger.error).not.toHaveBeenCalled();
   });
 
   test.each([
@@ -434,7 +360,7 @@ describe("generateBranchNameFromFirstAgentContext", () => {
           }),
           firstAgentContext,
           logger: createLogger(),
-          deps: { generateStructuredAgentResponseWithFallback: structured.generateStructured },
+          deps: { generateStructuredMetadataResponse: structured.generateStructured },
         }).then((r) => r?.branch ?? null),
       getCurrentBranch: async () => "dazzling-yak",
       renameCurrentBranch,
@@ -475,7 +401,7 @@ async function generateBranchPromptWithConfig(
     daemonConfig,
     firstAgentContext: { prompt: "Fix the login flow" },
     logger: createLogger(),
-    deps: { generateStructuredAgentResponseWithFallback: structured.generateStructured },
+    deps: { generateStructuredMetadataResponse: structured.generateStructured },
   });
 
   return {

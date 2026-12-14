@@ -84,6 +84,26 @@ export class StructuredAgentFallbackError extends Error {
   }
 }
 
+/**
+ * The metadataModel gave no answer: none is configured, or the request itself
+ * failed (network, auth, outage). Distinct from StructuredAgentResponseError,
+ * where it answered with JSON that did not match the schema.
+ */
+export class MetadataModelUnavailableError extends Error {
+  readonly reason: "not_configured" | "request_failed";
+
+  constructor(reason: "not_configured" | "request_failed", options?: { cause?: unknown }) {
+    super(
+      reason === "not_configured"
+        ? "metadataModel is not configured"
+        : `metadataModel request failed: ${errorMessage(options?.cause)}`,
+      options,
+    );
+    this.name = "MetadataModelUnavailableError";
+    this.reason = reason;
+  }
+}
+
 export interface StructuredAgentResponseOptions<T> {
   caller: AgentCaller;
   prompt: string;
@@ -120,6 +140,14 @@ export interface StructuredAgentGenerationWithFallbackOptions<T> {
   timeoutMs?: number;
   logger?: StructuredGenerationLogger;
   runner?: <TResult>(options: StructuredAgentGenerationOptions<TResult>) => Promise<TResult>;
+}
+
+export interface StructuredMetadataGenerationOptions<T> {
+  manager: Pick<AgentManager, "getMetadataCompletion">;
+  prompt: string;
+  schema: z.ZodType<T> | JsonSchema;
+  maxRetries?: number;
+  schemaName?: string;
 }
 
 // Re-export from the legacy module path so existing server consumers keep working.
@@ -430,6 +458,39 @@ export async function generateStructuredAgentResponse<T>(
   }
 }
 
+/**
+ * Structured generation through the metadataModel alone (one HTTP call, no
+ * provider session). Background and automatic metadata (agent descriptions,
+ * workspace titles, branch names) use only this: when it throws
+ * MetadataModelUnavailableError they skip, and never start a one-shot agent.
+ */
+export async function generateStructuredMetadataResponse<T>(
+  options: StructuredMetadataGenerationOptions<T>,
+): Promise<T> {
+  const { manager, prompt, schema, maxRetries, schemaName } = options;
+  const completion =
+    typeof manager.getMetadataCompletion === "function" ? manager.getMetadataCompletion() : null;
+  if (!completion) {
+    throw new MetadataModelUnavailableError("not_configured");
+  }
+  return getStructuredAgentResponse({
+    caller: async (nextPrompt) => {
+      let text: string | null;
+      try {
+        text = await completion(nextPrompt);
+      } catch (error) {
+        throw new MetadataModelUnavailableError("request_failed", { cause: error });
+      }
+      if (text === null) throw new MetadataModelUnavailableError("not_configured");
+      return text;
+    },
+    prompt,
+    schema,
+    maxRetries,
+    schemaName,
+  });
+}
+
 function errorMessage(error: unknown): string {
   if (error instanceof Error) {
     return error.message;
@@ -437,6 +498,12 @@ function errorMessage(error: unknown): string {
   return String(error);
 }
 
+/**
+ * Structured generation for metadata a user asked for and is waiting on
+ * (commit messages, PR text): the metadataModel first, then one-shot internal
+ * agents through `providers`. Background metadata uses
+ * generateStructuredMetadataResponse instead and never starts an agent.
+ */
 // eslint-disable-next-line complexity -- the fork's fallbacks beside upstream's bounded metadata generation
 export async function generateStructuredAgentResponseWithFallback<T>(
   options: StructuredAgentGenerationWithFallbackOptions<T>,
@@ -459,22 +526,16 @@ export async function generateStructuredAgentResponseWithFallback<T>(
   // A configured metadataModel (fleet routing config: Haiku through Bifrost)
   // answers first over plain HTTP, ~1 s instead of a provider session start.
   // Any failure falls through to the agent-based providers.
-  const metadataCompletion =
-    typeof manager.getMetadataCompletion === "function" ? manager.getMetadataCompletion() : null;
-  if (metadataCompletion) {
-    try {
-      return await getStructuredAgentResponse({
-        caller: async (nextPrompt) => {
-          const text = await metadataCompletion(nextPrompt);
-          if (text === null) throw new Error("metadataModel is not configured");
-          return text;
-        },
-        prompt,
-        schema,
-        maxRetries,
-        schemaName,
-      });
-    } catch (error) {
+  try {
+    return await generateStructuredMetadataResponse({
+      manager,
+      prompt,
+      schema,
+      maxRetries,
+      schemaName,
+    });
+  } catch (error) {
+    if (!(error instanceof MetadataModelUnavailableError && error.reason === "not_configured")) {
       logger?.warn(
         { schemaName, err: errorMessage(error) },
         "Structured generation: metadataModel failed; falling back to agent providers",

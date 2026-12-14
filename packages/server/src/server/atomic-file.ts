@@ -28,7 +28,20 @@ export async function writeFileAtomic(
     `.${path.basename(filePath)}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`,
   );
   try {
-    await fs.writeFile(tempPath, data, "utf8");
+    // Flush the data before the rename. Without it, a power loss or hard reset
+    // can leave the renamed file at 0 bytes (ext4 delayed allocation).
+    const handle = await fs.open(tempPath, "w");
+    try {
+      await handle.writeFile(
+        typeof data === "string"
+          ? data
+          : new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
+        "utf8",
+      );
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
     await replaceFile(tempPath, filePath, operations);
   } catch (error) {
     await fs.rm(tempPath, { force: true });

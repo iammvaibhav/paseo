@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../test-utils/test-logger.js";
 import type { AgentManager } from "./agent/agent-manager.js";
-import type { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
 import { WorkspaceAutoName } from "./workspace-auto-name.js";
 import {
@@ -52,7 +51,6 @@ function createHarness(initial: PersistedWorkspaceRecord[] = []): AutoNameHarnes
       },
     },
     workspaceGitService: {} as unknown as WorkspaceGitService,
-    providerSnapshotManager: {} as unknown as ProviderSnapshotManager,
     readDaemonConfig: () => ({ metadataGeneration: "test" }),
     gitMutation: { notifyGitMutation: async () => {} },
     emitWorkspaceUpdateForCwd: async () => {},
@@ -188,7 +186,6 @@ test("auto-name preserves workspace archival that lands during its metadata writ
     agentManager: {} as AgentManager,
     workspaceRegistry,
     workspaceGitService: {} as WorkspaceGitService,
-    providerSnapshotManager: {} as ProviderSnapshotManager,
     readDaemonConfig: () => ({}),
     gitMutation: { notifyGitMutation: async () => {} },
     emitWorkspaceUpdateForCwd: async () => {},

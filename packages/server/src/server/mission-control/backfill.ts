@@ -5,14 +5,12 @@ import type { Logger } from "pino";
 import type { AgentManager } from "../agent/agent-manager.js";
 import type { AgentStorage } from "../agent/agent-storage.js";
 import type { StructuredGenerationDaemonConfig } from "../agent/structured-generation-providers.js";
-import { resolveStructuredGenerationProviders } from "../agent/structured-generation-providers.js";
-import { generateStructuredAgentResponseWithFallback } from "../agent/agent-response-loop.js";
-import { buildMetadataPrompt } from "../../utils/build-metadata-prompt.js";
 import {
-  generateBranchNameFromFirstAgentContext,
-  type GeneratedWorkspaceName,
-} from "../worktree-branch-name-generator.js";
-import type { ProviderSnapshotManager } from "../agent/provider-snapshot-manager.js";
+  MetadataModelUnavailableError,
+  generateStructuredMetadataResponse,
+} from "../agent/agent-response-loop.js";
+import { buildMetadataPrompt } from "../../utils/build-metadata-prompt.js";
+import { generateWorkspaceName } from "../worktree-branch-name-generator.js";
 import type { WorkspaceGitService } from "../workspace-git-service.js";
 import type { WorkspaceRegistry } from "../workspace-registry.js";
 import type { AgentNamingService } from "./naming.js";
@@ -21,8 +19,11 @@ import type { AgentNamingService } from "./naming.js";
  * Mission Control Identity backfill, run once on daemon boot. Idempotent:
  * every pass only touches agents/workspaces still missing identity, so a
  * restart re-runs it safely. LLM-backed generation (descriptions + workspace
- * titles) is capped to `GENERATION_BUDGET` per boot to avoid a stampede on
- * first run after upgrade; name assignment is free and uncapped.
+ * titles) goes through the metadataModel only, never a one-shot agent, and is
+ * capped to `GENERATION_BUDGET` per boot to avoid a stampede on first run
+ * after upgrade; name assignment is free and uncapped. When the metadataModel
+ * is unavailable the run stops generating at once and leaves the rest for the
+ * next boot.
  */
 
 const GENERATION_BUDGET = 20;
@@ -33,10 +34,9 @@ const AgentShortDescriptionSchema = z.object({
 });
 
 export interface IdentityBackfillOptions {
-  agentManager: AgentManager;
-  agentStorage: AgentStorage;
-  naming: AgentNamingService;
-  providerSnapshotManager: Pick<ProviderSnapshotManager, "listProviders">;
+  agentManager: Pick<AgentManager, "getMetadataCompletion" | "setAgentShortDescription">;
+  agentStorage: Pick<AgentStorage, "listAll">;
+  naming: Pick<AgentNamingService, "backfillMissingNames">;
   workspaceRegistry: Pick<WorkspaceRegistry, "listAll" | "upsert">;
   workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot">;
   readDaemonConfig: () => StructuredGenerationDaemonConfig;
@@ -49,7 +49,24 @@ export interface IdentityBackfillReport {
   workspacesTitled: number;
   generationBudget: number;
   generationSkipped: number;
+  /** Generation stopped early because the metadataModel was unavailable. */
+  metadataModelUnavailable: boolean;
 }
+
+interface GenerationPassInput {
+  options: IdentityBackfillOptions;
+  logger: Logger;
+  report: IdentityBackfillReport;
+  budget: number;
+}
+
+const GENERATION_PASSES: ReadonlyArray<{
+  run: (input: GenerationPassInput) => Promise<number>;
+  failureMessage: string;
+}> = [
+  { run: backfillMissingDescriptions, failureMessage: "Description backfill failed" },
+  { run: backfillMissingWorkspaceTitles, failureMessage: "Workspace title backfill failed" },
+];
 
 export async function runIdentityBackfill(
   options: IdentityBackfillOptions,
@@ -61,6 +78,7 @@ export async function runIdentityBackfill(
     workspacesTitled: 0,
     generationBudget: GENERATION_BUDGET,
     generationSkipped: 0,
+    metadataModelUnavailable: false,
   };
   let budget = GENERATION_BUDGET;
 
@@ -70,16 +88,22 @@ export async function runIdentityBackfill(
     logger.warn({ err: error }, "Name backfill failed");
   }
 
-  try {
-    budget = await backfillMissingDescriptions({ options, logger, report, budget });
-  } catch (error) {
-    logger.warn({ err: error }, "Description backfill failed");
-  }
-
-  try {
-    budget = await backfillMissingWorkspaceTitles({ options, logger, report, budget });
-  } catch (error) {
-    logger.warn({ err: error }, "Workspace title backfill failed");
+  for (const pass of GENERATION_PASSES) {
+    try {
+      budget = await pass.run({ options, logger, report, budget });
+    } catch (error) {
+      if (error instanceof MetadataModelUnavailableError) {
+        // An outage fails every remaining item the same way: one warning, and
+        // the remaining items wait for the next run.
+        report.metadataModelUnavailable = true;
+        logger.warn(
+          { err: error.message, reason: error.reason },
+          "Identity backfill: metadataModel unavailable; generation skipped until the next run",
+        );
+        break;
+      }
+      logger.warn({ err: error }, pass.failureMessage);
+    }
   }
 
   logger.info(
@@ -88,6 +112,7 @@ export async function runIdentityBackfill(
       descriptionsGenerated: report.descriptionsGenerated,
       workspacesTitled: report.workspacesTitled,
       budgetRemaining: budget,
+      metadataModelUnavailable: report.metadataModelUnavailable,
     },
     "Identity backfill complete",
   );
@@ -103,12 +128,7 @@ async function pathMissing(targetPath: string): Promise<boolean> {
   }
 }
 
-async function backfillMissingDescriptions(input: {
-  options: IdentityBackfillOptions;
-  logger: Logger;
-  report: IdentityBackfillReport;
-  budget: number;
-}): Promise<number> {
+async function backfillMissingDescriptions(input: GenerationPassInput): Promise<number> {
   const { options, logger, report } = input;
   let budget = input.budget;
   const records = await options.agentStorage.listAll();
@@ -121,8 +141,8 @@ async function backfillMissingDescriptions(input: {
       continue;
     }
     const seed = buildDescriptionSeed(record);
-    // Archived worktrees leave agent records pointing at gone paths. Spawning
-    // a structured-gen agent there only burns budget and floods the log.
+    // Archived worktrees leave agent records pointing at gone paths; skip them
+    // rather than burn budget on them.
     if (!seed || (await pathMissing(record.cwd))) {
       report.generationSkipped += 1;
       continue;
@@ -130,14 +150,7 @@ async function backfillMissingDescriptions(input: {
     const description = await generateAgentShortDescription({
       agentManager: options.agentManager,
       cwd: record.cwd,
-      providerSnapshotManager: options.providerSnapshotManager,
       workspaceGitService: options.workspaceGitService,
-      daemonConfig: options.readDaemonConfig(),
-      currentSelection: {
-        provider: record.provider,
-        model: record.config?.model ?? null,
-        thinkingOptionId: record.config?.thinkingOptionId ?? null,
-      },
       seed,
       logger,
     });
@@ -150,12 +163,7 @@ async function backfillMissingDescriptions(input: {
   return budget;
 }
 
-async function backfillMissingWorkspaceTitles(input: {
-  options: IdentityBackfillOptions;
-  logger: Logger;
-  report: IdentityBackfillReport;
-  budget: number;
-}): Promise<number> {
+async function backfillMissingWorkspaceTitles(input: GenerationPassInput): Promise<number> {
   const { options, logger, report } = input;
   let budget = input.budget;
   const workspaces = await options.workspaceRegistry.listAll();
@@ -179,19 +187,18 @@ async function backfillMissingWorkspaceTitles(input: {
       report.generationSkipped += 1;
       continue;
     }
-    const generated = await generateWorkspaceTitle({
+    const title = await generateWorkspaceTitle({
       agentManager: options.agentManager,
       cwd: workspace.cwd,
-      providerSnapshotManager: options.providerSnapshotManager,
       workspaceGitService: options.workspaceGitService,
       daemonConfig: options.readDaemonConfig(),
       seed,
       logger,
     });
-    if (generated?.title) {
+    if (title) {
       await options.workspaceRegistry.upsert({
         ...workspace,
-        title: generated.title,
+        title,
         updatedAt: new Date().toISOString(),
       });
       report.workspacesTitled += 1;
@@ -230,27 +237,18 @@ function groupAgentTitlesByWorkspace(
   return seeds;
 }
 
+/**
+ * A per-item failure (the model answered off-schema) returns null; an
+ * unavailable metadataModel throws MetadataModelUnavailableError so the run stops.
+ */
 async function generateAgentShortDescription(options: {
-  agentManager: AgentManager;
+  agentManager: Pick<AgentManager, "getMetadataCompletion">;
   cwd: string;
-  providerSnapshotManager: Pick<ProviderSnapshotManager, "listProviders">;
   workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot">;
-  daemonConfig?: StructuredGenerationDaemonConfig | null;
-  currentSelection?: {
-    provider?: string | null;
-    model?: string | null;
-    thinkingOptionId?: string | null;
-  };
   seed: string;
   logger: Logger;
 }): Promise<string | null> {
   try {
-    const providers = await resolveStructuredGenerationProviders({
-      cwd: options.cwd,
-      providerSnapshotManager: options.providerSnapshotManager,
-      daemonConfig: options.daemonConfig,
-      currentSelection: options.currentSelection,
-    });
     const prompt = await buildMetadataPrompt({
       cwd: options.cwd,
       workspaceGitService: options.workspaceGitService,
@@ -271,48 +269,44 @@ async function generateAgentShortDescription(options: {
       after: "Return JSON only with field 'description'.",
       trailing: `<agent-task>\n${options.seed}\n</agent-task>`,
     });
-    const result = await generateStructuredAgentResponseWithFallback({
+    const result = await generateStructuredMetadataResponse({
       manager: options.agentManager,
-      cwd: options.cwd,
       prompt,
       schema: AgentShortDescriptionSchema,
       schemaName: "AgentShortDescription",
       maxRetries: 2,
-      providers,
-      persistSession: false,
-      logger: options.logger,
-      agentConfigOverrides: {
-        title: "Agent description generator",
-        internal: true,
-      },
     });
     const description = result.description.trim();
     return description.length > 0 ? description : null;
   } catch (error) {
-    options.logger.warn(
-      { err: error, cwd: options.cwd },
-      "Structured agent description generation failed",
-    );
+    if (error instanceof MetadataModelUnavailableError) throw error;
+    options.logger.warn({ err: error, cwd: options.cwd }, "Agent description generation failed");
     return null;
   }
 }
 
+/** Same failure contract as generateAgentShortDescription. */
 async function generateWorkspaceTitle(options: {
-  agentManager: AgentManager;
+  agentManager: Pick<AgentManager, "getMetadataCompletion">;
   cwd: string;
-  providerSnapshotManager: Pick<ProviderSnapshotManager, "listProviders">;
   workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot">;
-  daemonConfig?: StructuredGenerationDaemonConfig | null;
+  daemonConfig: StructuredGenerationDaemonConfig;
   seed: string;
   logger: Logger;
-}): Promise<GeneratedWorkspaceName | null> {
-  return generateBranchNameFromFirstAgentContext({
-    agentManager: options.agentManager,
-    cwd: options.cwd,
-    workspaceGitService: options.workspaceGitService,
-    providerSnapshotManager: options.providerSnapshotManager,
-    daemonConfig: options.daemonConfig,
-    firstAgentContext: { prompt: options.seed },
-    logger: options.logger,
-  });
+}): Promise<string | null> {
+  try {
+    const generated = await generateWorkspaceName({
+      agentManager: options.agentManager,
+      cwd: options.cwd,
+      workspaceGitService: options.workspaceGitService,
+      daemonConfig: options.daemonConfig,
+      firstAgentContext: { prompt: options.seed },
+      logger: options.logger,
+    });
+    return generated?.title ?? null;
+  } catch (error) {
+    if (error instanceof MetadataModelUnavailableError) throw error;
+    options.logger.warn({ err: error, cwd: options.cwd }, "Workspace title generation failed");
+    return null;
+  }
 }
