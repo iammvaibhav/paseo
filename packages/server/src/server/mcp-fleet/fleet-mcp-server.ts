@@ -109,8 +109,6 @@ export interface FleetMcpServerOptions {
 // the MCP principal runs as the Commander, so that would wake the Commander.
 const NOTIFY_TOOLS = new Set(["fleet_create_agent", "fleet_send_prompt"]);
 const CREATE_TOOLS = new Set(["fleet_create_agent"]);
-// Tools whose own schema has notifyOnFinish; it is forced off before they run.
-const CATALOG_NOTIFY_TOOLS = new Set(["fleet_create_agent"]);
 const WAIT_TOOL_MAX_SECONDS = 1800;
 
 const NOTIFY_TARGETS_SCHEMA = z
@@ -161,9 +159,7 @@ function inputObjectSchema(tool: PaseoToolDefinition): z.ZodObject | null {
   else if (schema instanceof z.ZodObject) object = schema;
   else if (schema instanceof z.ZodType) return null;
   else object = z.object(schema);
-  // notifyOnFinish wakes the calling agent's thread; /mcp/fleet callers name targets instead.
   if (Object.hasOwn(object.shape, "serverId")) object = object.omit({ serverId: true });
-  if (Object.hasOwn(object.shape, "notifyOnFinish")) object = object.omit({ notifyOnFinish: true });
   return object;
 }
 
@@ -591,7 +587,6 @@ export async function createFleetMcpServer(options: FleetMcpServerOptions): Prom
     const { notifyContext: _context, notifyTargets: _targets, ...toolArgs } = args;
     const notify = parseNotifyArgs(args);
     if ("error" in notify) return errorResult(notify.error);
-    if (CATALOG_NOTIFY_TOOLS.has(name)) toolArgs.notifyOnFinish = false;
     const promptSender = senderFromTargets(notify.refs);
     const result = await catalog.executeTool(name, toolArgs, {
       signal,

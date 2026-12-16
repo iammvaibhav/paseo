@@ -8,9 +8,9 @@ interface StatusBadgeProps {
   label: string;
   variant?: StatusBadgeVariant;
   leading?: ReactNode;
-  testID?: string;
   /** `xs` fits beside a line of `sm` text: the same label on tighter padding. */
   size?: "sm" | "xs";
+  testID?: string;
 }
 
 export function StatusBadge({

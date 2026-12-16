@@ -17,7 +17,7 @@ import {
 import { FormTextInput } from "@/components/ui/form-field";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Switch } from "@/components/ui/switch";
-import { SettingsSection } from "@/components/settings/headings/settings-section";
+import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
 import { useMissionControlCentralConfig } from "@/mission-control/central-config";
@@ -25,7 +25,6 @@ import type { RoutingConfig, RoutingSecretKey } from "@getpaseo/protocol/routing
 import type { ResolvedMissionControlCentralConfig } from "@/mission-control/central-config-resolver";
 import { useHosts } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
-import { settingsStyles } from "@/styles/settings";
 import type { Theme } from "@/styles/theme";
 import type { HostProfile } from "@/types/host-connection";
 
@@ -78,7 +77,6 @@ function DropdownRow<T extends string>({
   options,
   onSelect,
   testID,
-  first = false,
 }: {
   title: string;
   hint: string;
@@ -86,7 +84,6 @@ function DropdownRow<T extends string>({
   options: readonly DropdownRowOption<T>[];
   onSelect: (value: T) => void;
   testID: string;
-  first?: boolean;
 }) {
   const selected = options.find((option) => option.value === value) ?? null;
   const handlers = useMemo(() => {
@@ -97,11 +94,7 @@ function DropdownRow<T extends string>({
     return map;
   }, [onSelect, options]);
   return (
-    <View style={[settingsStyles.row, first ? null : settingsStyles.rowBorder]}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>{title}</Text>
-        <Text style={settingsStyles.rowHint}>{hint}</Text>
-      </View>
+    <SettingsRow label={title} hint={hint}>
       <DropdownMenu>
         <DropdownMenuTrigger
           testID={testID}
@@ -126,7 +119,7 @@ function DropdownRow<T extends string>({
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
-    </View>
+    </SettingsRow>
   );
 }
 
@@ -137,7 +130,6 @@ function NumberRow({
   onCommit,
   testID,
   isCompact,
-  first = false,
   disabled = false,
 }: {
   title: string;
@@ -146,7 +138,6 @@ function NumberRow({
   onCommit: (next: number) => void;
   testID: string;
   isCompact: boolean;
-  first?: boolean;
   disabled?: boolean;
 }): ReactElement {
   const draftRef = useRef<string | null>(null);
@@ -167,24 +158,22 @@ function NumberRow({
   }, [disabled, onCommit, value]);
   const accessibilityState = useMemo(() => ({ disabled }), [disabled]);
   return (
-    <View style={[settingsStyles.row, first ? null : settingsStyles.rowBorder]}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={[settingsStyles.rowTitle, disabled && styles.disabledText]}>{title}</Text>
-        <Text style={[settingsStyles.rowHint, disabled && styles.disabledText]}>{hint}</Text>
-      </View>
-      <FormTextInput
-        size={isCompact ? "md" : "sm"}
-        initialValue={String(value)}
-        onChangeText={handleChange}
-        onBlur={handleCommit}
-        keyboardType="number-pad"
-        inputMode="numeric"
-        editable={!disabled}
-        accessibilityLabel={title}
-        accessibilityState={accessibilityState}
-        testID={testID}
-        style={styles.numberInput}
-      />
+    <View style={disabled ? styles.disabledRow : null}>
+      <SettingsRow label={title} hint={hint}>
+        <FormTextInput
+          size={isCompact ? "md" : "sm"}
+          initialValue={String(value)}
+          onChangeText={handleChange}
+          onBlur={handleCommit}
+          keyboardType="number-pad"
+          inputMode="numeric"
+          editable={!disabled}
+          accessibilityLabel={title}
+          accessibilityState={accessibilityState}
+          testID={testID}
+          style={styles.numberInput}
+        />
+      </SettingsRow>
     </View>
   );
 }
@@ -201,7 +190,6 @@ function TextRow({
   onCommit,
   testID,
   isCompact,
-  first = false,
   nullable = false,
 }: {
   title: string;
@@ -210,7 +198,6 @@ function TextRow({
   onCommit: (next: string | null) => void;
   testID: string;
   isCompact: boolean;
-  first?: boolean;
   nullable?: boolean;
 }) {
   const draftRef = useRef<string | null>(null);
@@ -230,11 +217,7 @@ function TextRow({
     onCommit(trimmed === "" && nullable ? null : trimmed);
   }, [nullable, onCommit, value]);
   return (
-    <View style={[settingsStyles.row, first ? null : settingsStyles.rowBorder]}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>{title}</Text>
-        <Text style={settingsStyles.rowHint}>{hint}</Text>
-      </View>
+    <SettingsRow label={title} hint={hint}>
       <FormTextInput
         size={isCompact ? "md" : "sm"}
         initialValue={value ?? ""}
@@ -248,7 +231,7 @@ function TextRow({
         testID={testID}
         style={styles.textInput}
       />
-    </View>
+    </SettingsRow>
   );
 }
 
@@ -260,18 +243,17 @@ interface VerboseRowProps {
 function VerboseRow({ value, onChange }: VerboseRowProps) {
   const { t } = useTranslation();
   return (
-    <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>{t("settings.missionControl.verbose")}</Text>
-        <Text style={settingsStyles.rowHint}>{t("settings.missionControl.verboseHint")}</Text>
-      </View>
+    <SettingsRow
+      label={t("settings.missionControl.verbose")}
+      hint={t("settings.missionControl.verboseHint")}
+    >
       <Switch
         value={value}
         onValueChange={onChange}
         accessibilityLabel="Verbose mode"
         testID="mission-control-settings-verbose"
       />
-    </View>
+    </SettingsRow>
   );
 }
 
@@ -285,7 +267,6 @@ interface ActionRowProps {
   disabled?: boolean;
   loading?: boolean;
   testID: string;
-  first?: boolean;
 }
 
 function ActionRow({
@@ -298,14 +279,9 @@ function ActionRow({
   disabled = false,
   loading = false,
   testID,
-  first = false,
 }: ActionRowProps) {
   return (
-    <View style={[settingsStyles.row, first ? null : settingsStyles.rowBorder]}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>{title}</Text>
-        <Text style={settingsStyles.rowHint}>{hint}</Text>
-      </View>
+    <SettingsRow label={title} hint={hint}>
       <Button
         variant={destructive ? "destructive" : variant}
         size="sm"
@@ -316,7 +292,7 @@ function ActionRow({
       >
         {buttonLabel}
       </Button>
-    </View>
+    </SettingsRow>
   );
 }
 
@@ -496,26 +472,25 @@ export function MissionControlSection(): ReactElement {
       {error ? <Text style={styles.error}>{error}</Text> : null}
 
       <SettingsSection title="Display">
-        <View style={settingsStyles.card}>
+        <SettingsCard>
           <VerboseRow value={verbose} onChange={handleToggleVerbose} />
-        </View>
+        </SettingsCard>
       </SettingsSection>
 
       <SettingsSection title="Actions">
-        <View style={settingsStyles.card}>
+        <SettingsCard>
           <ActionRow
             title={t("settings.missionControl.clearView")}
             hint={t("settings.missionControl.clearViewHint")}
             buttonLabel={t("settings.missionControl.clearView")}
             onPress={handleClearView}
             testID="mission-control-settings-clear-view"
-            first
           />
-        </View>
+        </SettingsCard>
       </SettingsSection>
 
       <SettingsSection title="Fleet">
-        <View style={settingsStyles.card}>
+        <SettingsCard>
           <NumberRow
             title="Feed retention"
             hint="Days the Mission Control feed keeps events."
@@ -523,7 +498,6 @@ export function MissionControlSection(): ReactElement {
             onCommit={handleRetentionCommit}
             testID="mission-control-settings-retention"
             isCompact={isCompact}
-            first
           />
           <DropdownRow
             title="Agent naming theme"
@@ -533,18 +507,14 @@ export function MissionControlSection(): ReactElement {
             onSelect={handleNamingThemeSelect}
             testID="mission-control-settings-naming-theme"
           />
-          <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-            <View style={settingsStyles.rowContent}>
-              <Text style={settingsStyles.rowTitle}>Hide agent names</Text>
-              <Text style={settingsStyles.rowHint}>Show titles only; name chips stay hidden.</Text>
-            </View>
+          <SettingsRow label="Hide agent names" hint="Show titles only; name chips stay hidden.">
             <Switch
               value={config.hideAgentNames}
               onValueChange={handleHideAgentNamesChange}
               accessibilityLabel="Hide agent names"
               testID="mission-control-settings-hide-agent-names"
             />
-          </View>
+          </SettingsRow>
           <DropdownRow
             title="Default dispatch host"
             hint="Host new work goes to when the ask names no host."
@@ -553,46 +523,37 @@ export function MissionControlSection(): ReactElement {
             onSelect={handleDefaultDispatchHostSelect}
             testID="mission-control-settings-default-dispatch-host"
           />
-        </View>
+        </SettingsCard>
       </SettingsSection>
 
       <RoutingSettings config={config} hosts={routingHosts} patch={patch} isCompact={isCompact} />
 
       <SettingsSection title="Lifecycle tracking">
-        <View style={settingsStyles.card}>
-          <View style={settingsStyles.row}>
-            <View style={settingsStyles.rowContent}>
-              <Text style={settingsStyles.rowTitle}>Subagents</Text>
-              <Text style={settingsStyles.rowHint}>
-                Lifecycle cards for agents spawned by other agents.
-              </Text>
-            </View>
+        <SettingsCard>
+          <SettingsRow label="Subagents" hint="Lifecycle cards for agents spawned by other agents.">
             <Switch
               value={config.trackSubagents}
               onValueChange={handleTrackSubagentsChange}
               accessibilityLabel="Track subagents"
               testID="mission-control-settings-track-subagents"
             />
-          </View>
-        </View>
+          </SettingsRow>
+        </SettingsCard>
       </SettingsSection>
 
       <SettingsSection title="Stall detection">
-        <View style={settingsStyles.card}>
-          <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-            <View style={settingsStyles.rowContent}>
-              <Text style={settingsStyles.rowTitle}>Enabled</Text>
-              <Text style={settingsStyles.rowHint}>
-                When off, Mission Control never asks agents for status updates.
-              </Text>
-            </View>
+        <SettingsCard>
+          <SettingsRow
+            label="Enabled"
+            hint="When off, Mission Control never asks agents for status updates."
+          >
             <Switch
               value={config.stallDetectionEnabled}
               onValueChange={handleStallDetectionEnabledChange}
               accessibilityLabel="Stall detection enabled"
               testID="mission-control-settings-stall-detection-enabled"
             />
-          </View>
+          </SettingsRow>
           <NumberRow
             title="Silence nudge"
             hint="Seconds of total silence (no output) before the agent is asked for a status."
@@ -629,7 +590,7 @@ export function MissionControlSection(): ReactElement {
             isCompact={isCompact}
             disabled={!config.stallDetectionEnabled}
           />
-        </View>
+        </SettingsCard>
       </SettingsSection>
     </View>
   );
@@ -716,7 +677,7 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.xs,
     marginTop: theme.spacing[1],
   },
-  disabledText: {
+  disabledRow: {
     opacity: 0.45,
   },
   routingCard: {
@@ -775,7 +736,6 @@ function RoutingTextField({
   value: string | null;
   testID: string;
   isCompact: boolean;
-  first?: boolean;
 }) {
   const handleCommit = useCallback(
     (value: string | null) => onApply(fieldKey, value),
@@ -796,7 +756,6 @@ function RoutingDropdownField({
   value: string | null;
   options: readonly DropdownRowOption<string>[];
   testID: string;
-  first?: boolean;
 }) {
   const handleSelect = useCallback(
     (value: string) => onApply(fieldKey, value || null),
@@ -820,18 +779,14 @@ function RoutingWorkHostRow({
     [host.serverId, onToggle],
   );
   return (
-    <View style={settingsStyles.row}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>{host.label}</Text>
-        <Text style={settingsStyles.rowHint}>{t("settings.routing.workHostHint")}</Text>
-      </View>
+    <SettingsRow label={host.label} hint={t("settings.routing.workHostHint")}>
       <Switch
         value={isWork}
         onValueChange={handleChange}
         accessibilityLabel={t("settings.routing.workHost")}
         testID={`routing-settings-work-${host.serverId}`}
       />
-    </View>
+    </SettingsRow>
   );
 }
 
@@ -908,7 +863,7 @@ function RoutingSettings({
 
   return (
     <SettingsSection title={t("settings.routing.title")}>
-      <View style={settingsStyles.card}>
+      <SettingsCard>
         <RoutingDropdownField
           fieldKey="defaultHost"
           onApply={handleApply}
@@ -917,7 +872,6 @@ function RoutingSettings({
           value={routing.defaultHost ?? null}
           options={hostOptions}
           testID="routing-settings-default-host"
-          first
         />
         <RoutingTextField
           fieldKey="rules"
@@ -928,10 +882,10 @@ function RoutingSettings({
           testID="routing-settings-rules"
           isCompact={isCompact}
         />
-      </View>
+      </SettingsCard>
       {hosts.map((host) => (
         <View key={host.serverId} style={styles.routingCard}>
-          <View style={settingsStyles.card}>
+          <SettingsCard>
             <RoutingWorkHostRow
               host={host}
               isWork={(routing.workHosts ?? []).includes(host.serverId)}
@@ -955,11 +909,11 @@ function RoutingSettings({
               testID={`routing-settings-scratch-root-${host.serverId}`}
               isCompact={isCompact}
             />
-          </View>
+          </SettingsCard>
         </View>
       ))}
       <View style={styles.routingCard}>
-        <View style={settingsStyles.card}>
+        <SettingsCard>
           <RoutingTextField
             fieldKey="nameModel.baseUrl"
             onApply={handleApply}
@@ -968,7 +922,6 @@ function RoutingSettings({
             value={routing.nameModel?.baseUrl ?? null}
             testID="routing-settings-name-model-url"
             isCompact={isCompact}
-            first
           />
           <RoutingTextField
             fieldKey="nameModel.model"
@@ -997,11 +950,11 @@ function RoutingSettings({
             testID="routing-settings-metadata-model-id"
             isCompact={isCompact}
           />
-        </View>
+        </SettingsCard>
       </View>
       <View style={styles.routingCard}>
-        <View style={settingsStyles.card}>
-          {ROUTING_SECRET_ROWS.map((row, index) => (
+        <SettingsCard>
+          {ROUTING_SECRET_ROWS.map((row) => (
             <RoutingTextField
               key={row.key}
               fieldKey={`secret:${row.key}`}
@@ -1015,10 +968,9 @@ function RoutingSettings({
               value={null}
               testID={`routing-settings-secret-${row.key}`}
               isCompact={isCompact}
-              first={index === 0}
             />
           ))}
-        </View>
+        </SettingsCard>
       </View>
     </SettingsSection>
   );

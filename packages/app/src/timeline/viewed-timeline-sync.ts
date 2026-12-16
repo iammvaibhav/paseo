@@ -15,7 +15,7 @@ import {
   type SessionState,
 } from "@/stores/session-store";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
-import { storeFetchedAgentDetail } from "@/utils/hydrate-fetched-agent";
+import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import type { AgentSnapshotPayload, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { getSendingClientMessageIds } from "@/composer/submission/model";
 import {
@@ -344,7 +344,7 @@ function applyAuthoritativeTimelineResponse(input: {
   if (payload.agent) {
     const known = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId) ?? null;
     if (!known) {
-      storeFetchedAgentDetail({ serverId, result: { agent: payload.agent, project: null } });
+      getHostRuntimeStore().acceptFetchedAgent(serverId, { agent: payload.agent, project: null });
     }
   }
   const timeline = selectAgentTimelineState(session, agentId);

@@ -1,95 +1,126 @@
-import { useCallback } from "react";
-import { View } from "react-native";
-import { useTranslation } from "react-i18next";
+import { useEffect, useMemo, useState } from "react";
+import ImageOff from "lucide-react-native/icons/image-off";
+import { withUnistyles } from "react-native-unistyles";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { persistAttachmentFromBytes } from "@/attachments/service";
 import type { AttachmentMetadata } from "@/attachments/types";
 import { isRasterImageMimeType } from "@/attachments/file-types";
 import { createPreviewAttachmentId } from "@/attachments/utils";
-import {
-  AttachmentFrame,
-  AttachmentThumbnail,
-  AttachmentUnavailableThumbnail,
-} from "@/components/attachment-pill";
-import { useFetchQuery } from "@/data/query";
+import type { AttachmentEntry } from "@/components/compact-attachments";
+import { contentEntry } from "@/components/compact-attachments/entries";
+import { ICON_SIZE, type Theme } from "@/styles/theme";
+import type {
+  DaemonUploadedImageAttachment,
+  NativeTimelineImage,
+  UserMessageImage,
+} from "@/types/stream";
+import { decodeBase64 } from "@/utils/base64";
 
 export type UploadedFileAttachment = Extract<AgentAttachment, { type: "uploaded_file" }>;
 
-/** An uploaded file the message shows as a thumbnail instead of a file chip. */
+/** An uploaded file the message shows as an image instead of a file chip. */
 export function isUploadedImageAttachment(
   attachment: AgentAttachment,
 ): attachment is UploadedFileAttachment {
   return attachment.type === "uploaded_file" && isRasterImageMimeType(attachment.mimeType);
 }
 
-function parentDirectory(path: string): string {
-  const index = path.lastIndexOf("/");
-  return index > 0 ? path.slice(0, index) : "/";
+/**
+ * An image sent as an uploaded file (fleet tools attach screenshots this way). Its bytes live in
+ * the upload store of the agent's host, like a daemon-uploaded image, so it loads the same way.
+ */
+export function uploadedImageAsDaemonUpload(
+  attachment: UploadedFileAttachment,
+): DaemonUploadedImageAttachment {
+  return {
+    id: attachment.id,
+    fileName: attachment.fileName,
+    mimeType: attachment.mimeType,
+    size: attachment.size,
+    path: attachment.path,
+    storageType: "daemon-upload",
+  };
 }
 
+export function isNativeTimelineImage(image: UserMessageImage): image is NativeTimelineImage {
+  return "data" in image;
+}
+
+export type NativeTimelineImageState = AttachmentMetadata | null | "unavailable";
+
 /**
- * An image sent as an uploaded file (fleet tools attach screenshots this way). The bytes live
- * in the upload store of the agent's host, so the thumbnail reads them through that host's
- * file RPC and caches them like any other preview attachment.
+ * Images a daemon timeline row carries inline as base64 (composer paste, ticket dispatch), stored
+ * as preview attachments. Each is its metadata once stored and null while storing. Data cut by the
+ * daemon's size limit, or a provider reference (`blob:sha256:…`), does not decode; that image is
+ * "unavailable" and must not take down the whole timeline.
  */
-export function UploadedImagePill({
-  attachment,
-  client,
-  serverId,
-  onOpen,
-  accessibilityLabel,
-}: {
-  attachment: UploadedFileAttachment;
-  client: Pick<DaemonClient, "readFile"> | null | undefined;
-  serverId: string | undefined;
-  onOpen: (image: AttachmentMetadata) => void;
-  accessibilityLabel: string;
-}) {
-  const { t } = useTranslation();
-  const query = useFetchQuery({
-    queryKey: ["userMessageUploadedImage", serverId ?? null, attachment.id, attachment.path],
-    enabled: client != null,
-    dataShape: "value",
-    immutableWhen: () => true,
-    queryFn: async () => {
-      if (!client) throw new Error("Host not connected");
-      const file = await client.readFile(parentDirectory(attachment.path), attachment.path);
-      if (file.kind !== "image") throw new Error("Uploaded file is not an image");
-      return await persistAttachmentFromBytes({
-        id: createPreviewAttachmentId({
-          mimeType: attachment.mimeType,
-          path: attachment.path,
-          size: attachment.size,
-          contentLength: file.bytes.byteLength,
-          contentKey: `${serverId ?? "unknown-server"}:${attachment.id}`,
-        }),
-        bytes: file.bytes,
-        mimeType: attachment.mimeType,
-        fileName: attachment.fileName,
-      });
-    },
-  });
-  const persisted = query.data ?? null;
-  const handlePress = useCallback(() => {
-    if (persisted) onOpen(persisted);
-  }, [onOpen, persisted]);
-  if (query.isError) {
-    return (
-      <AttachmentFrame testID="user-message-image-unavailable">
-        <AttachmentUnavailableThumbnail
-          accessibilityLabel={t("composer.attachments.imageUnavailable")}
-        />
-      </AttachmentFrame>
-    );
-  }
-  return (
-    <AttachmentFrame
-      onPress={handlePress}
-      accessibilityLabel={accessibilityLabel}
-      testID="user-message-uploaded-image"
-    >
-      {persisted ? <AttachmentThumbnail metadata={persisted} /> : <View />}
-    </AttachmentFrame>
+export function useNativeTimelineImages(
+  images: readonly NativeTimelineImage[],
+): NativeTimelineImageState[] {
+  const decoded = useMemo(
+    () =>
+      images.map((image) => {
+        const bytes = decodeBase64(image.data);
+        return bytes
+          ? {
+              bytes,
+              id: createPreviewAttachmentId({
+                mimeType: image.mimeType,
+                contentKey: image.data,
+                contentLength: bytes.byteLength,
+              }),
+            }
+          : null;
+      }),
+    [images],
   );
+  const [persistedById, setPersistedById] = useState<ReadonlyMap<string, AttachmentMetadata>>(
+    () => new Map(),
+  );
+  useEffect(() => {
+    let cancelled = false;
+    for (const [index, image] of images.entries()) {
+      const source = decoded[index];
+      if (!source) continue;
+      void persistAttachmentFromBytes({
+        id: source.id,
+        bytes: source.bytes,
+        mimeType: image.mimeType,
+        fileName: `image.${image.mimeType.split("/")[1] ?? "png"}`,
+      }).then((attachment) => {
+        if (!cancelled) {
+          setPersistedById((previous) => new Map(previous).set(source.id, attachment));
+        }
+        return attachment;
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [decoded, images]);
+  return useMemo(
+    () =>
+      decoded.map((source) => (source ? (persistedById.get(source.id) ?? null) : "unavailable")),
+    [decoded, persistedById],
+  );
+}
+
+const ThemedImageOff = withUnistyles(ImageOff);
+const iconForegroundMutedMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const unavailableImageIcon = (
+  <ThemedImageOff size={ICON_SIZE.sm} uniProps={iconForegroundMutedMapping} />
+);
+
+/** The chip for an image whose data cannot be decoded: nothing to open, said so by name. */
+export function unavailableImageEntry(key: string, title: string): AttachmentEntry {
+  return contentEntry({
+    key,
+    content: { icon: unavailableImageIcon, title, subtitle: "" },
+    kind: { type: "image" },
+    open: null,
+    openLabel: title,
+    onRemove: null,
+    removeLabel: "",
+    testID: "user-message-image-unavailable",
+  });
 }

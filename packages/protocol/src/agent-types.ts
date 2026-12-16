@@ -205,6 +205,7 @@ export interface AgentCapabilityFlags {
   supportsRewindConversation?: boolean;
   supportsRewindFiles?: boolean;
   supportsRewindBoth?: boolean;
+  supportsActiveTurnSteering?: boolean;
 }
 
 export interface AgentPersistenceHandle {

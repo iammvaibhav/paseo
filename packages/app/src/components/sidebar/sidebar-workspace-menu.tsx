@@ -25,6 +25,7 @@ import { getIsElectron, isWeb } from "@/constants/platform";
 import { getDesktopHost } from "@/desktop/host";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { useToast } from "@/contexts/toast-context";
+import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { getForgePresentation, normalizeForge } from "@/git/forge";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { useAppSettings } from "@/hooks/use-settings";
@@ -67,6 +68,8 @@ const foregroundMutedColorMapping = (theme: Theme) => ({
 const ThemedMoreVertical = withUnistyles(MoreVertical);
 /** Larger on touch so the kebab is an easy tap target. */
 const KEBAB_BOX = { touch: 32, pointer: 18 };
+/** Trimmed top slop prevents overlap with the touch project '+' button immediately above. */
+const KEBAB_HIT_SLOP = { top: 4, bottom: 8, left: 8, right: 8 } as const;
 const ThemedCopy = withUnistyles(Copy);
 const ThemedArchive = withUnistyles(Archive);
 const ThemedCheckSquare = withUnistyles(CheckSquare);
@@ -422,7 +425,7 @@ export function SidebarWorkspaceMenu({
   return (
     <DropdownMenu compactMode="sheet" open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger
-        hitSlop={8}
+        hitSlop={KEBAB_HIT_SLOP}
         style={triggerStyle}
         accessibilityRole={isWeb ? undefined : "button"}
         accessibilityLabel={t("sidebar.workspace.actions.menu")}
@@ -528,13 +531,17 @@ export function SidebarWorkspaceContextMenu({
       : null,
     t,
   });
-  const workspaceTarget = useMemo<WorkspaceLabelTarget>(
-    () => ({
-      serverId: workspace.serverId,
-      workspaceId: workspace.workspaceId,
-      labels: workspace.labels ?? [],
-    }),
-    [workspace],
+  const { finePointer } = usePointerCapabilities();
+  const workspaceTarget = useMemo<WorkspaceLabelTarget | null>(
+    () =>
+      finePointer
+        ? {
+            serverId: workspace.serverId,
+            workspaceId: workspace.workspaceId,
+            labels: workspace.labels ?? [],
+          }
+        : null,
+    [finePointer, workspace],
   );
   const pages = useWorkspaceLabelMenuPages(workspaceTarget);
   const checkboxSpaceKeyProps = useMemo(() => {
@@ -564,45 +571,50 @@ export function SidebarWorkspaceContextMenu({
   }, [triggerProps.accessibilityRole, triggerProps.disabled, triggerProps.onPress]);
 
   return (
-    <ContextMenu open={contextMenuOpen} onOpenChange={onContextMenuOpenChange}>
+    <ContextMenu
+      open={contextMenuOpen}
+      onOpenChange={onContextMenuOpenChange}
+      enabledOnMobile={false}
+    >
       <ContextMenuTrigger
         {...triggerProps}
         {...checkboxSpaceKeyProps}
-        enabledOnMobile={false}
         accessibilityLabel={accessibilityLabel ?? rowAccessibilityLabel}
         highlightStyle={highlightStyle}
       >
         {children}
       </ContextMenuTrigger>
-      <ContextMenuContent
-        align="start"
-        width={260}
-        testID={`sidebar-workspace-context-menu-${workspaceKey}`}
-        pages={pages}
-      >
-        <SidebarWorkspaceMenuItems
-          surface="context"
-          workspaceKey={workspaceKey}
-          serverId={workspaceTarget.serverId}
-          workspaceId={workspaceTarget.workspaceId}
-          workspaceLabels={workspaceTarget.labels}
-          onCopyPath={onCopyPath}
-          onCopyBranchName={onCopyBranchName}
-          onRename={onRename}
-          onMarkAsRead={onMarkAsRead}
-          onAskHistory={onAskHistory}
-          onMarkAsUnread={onMarkAsUnread}
-          onSelectWorkspace={onSelectWorkspace}
-          onArchive={onArchive}
-          archiveLabel={archiveLabel}
-          archiveStatus={archiveStatus}
-          archivePendingLabel={archivePendingLabel}
-          archiveShortcutKeys={archiveShortcutKeys}
-          isPinned={isPinned}
-          onTogglePin={onTogglePin}
-          openInFileManagerPath={openInFileManagerPath}
-        />
-      </ContextMenuContent>
+      {finePointer ? (
+        <ContextMenuContent
+          align="start"
+          width={260}
+          testID={`sidebar-workspace-context-menu-${workspaceKey}`}
+          pages={pages}
+        >
+          <SidebarWorkspaceMenuItems
+            surface="context"
+            workspaceKey={workspaceKey}
+            serverId={workspace.serverId}
+            workspaceId={workspace.workspaceId}
+            workspaceLabels={workspace.labels ?? []}
+            onCopyPath={onCopyPath}
+            onCopyBranchName={onCopyBranchName}
+            onRename={onRename}
+            onMarkAsRead={onMarkAsRead}
+            onAskHistory={onAskHistory}
+            onMarkAsUnread={onMarkAsUnread}
+            onSelectWorkspace={onSelectWorkspace}
+            onArchive={onArchive}
+            archiveLabel={archiveLabel}
+            archiveStatus={archiveStatus}
+            archivePendingLabel={archivePendingLabel}
+            archiveShortcutKeys={archiveShortcutKeys}
+            isPinned={isPinned}
+            onTogglePin={onTogglePin}
+            openInFileManagerPath={openInFileManagerPath}
+          />
+        </ContextMenuContent>
+      ) : null}
     </ContextMenu>
   );
 }

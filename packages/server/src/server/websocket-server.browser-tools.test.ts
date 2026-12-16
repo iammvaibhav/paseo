@@ -21,6 +21,7 @@ import type { DownloadTokenStore } from "./file-download/token-store.js";
 import { createStub } from "./test-utils/class-mocks.js";
 import { DaemonClient } from "./test-utils/daemon-client.js";
 import { createProviderSnapshotManagerStub } from "./test-utils/session-stubs.js";
+import { createTestProjectConfigResources } from "./test-utils/session-stubs.js";
 import { VoiceAssistantWebSocketServer } from "./websocket-server.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
 
@@ -302,12 +303,12 @@ function createVoiceAssistantWebSocketServer(params: {
     createStub<pino.Logger>(createLogger()),
     "srv-test",
     createStub<AgentManager>(agentManager),
-    createStub<AgentStorage>({}),
+    createStub<AgentStorage>({ onRecordChange: () => () => {} }),
     createStub<DownloadTokenStore>({}),
     "/tmp/paseo-browser-tools-websocket-test",
     createStub<DaemonConfigStore>(daemonConfigStore),
     null,
-    { allowedOrigins: new Set(["*"]) },
+    { allowedOrigins: new Set(["*"]), ...createTestProjectConfigResources() },
     createWorkspaceAutoNameStub(),
     createWorkspaceRuntimeStore(),
     undefined,

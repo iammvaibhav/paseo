@@ -34,6 +34,8 @@ export interface PaseoToolExecutionContext {
    * /mcp/fleet call named. Absent: the calling agent, if any.
    */
   promptSender?: PromptSender;
+  /** Tells the caller the tool is still working. Absent when the caller did not ask for progress. */
+  notifyProgress?: () => void;
 }
 
 export interface PaseoToolResult {

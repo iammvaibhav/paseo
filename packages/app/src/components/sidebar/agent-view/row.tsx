@@ -12,7 +12,7 @@ import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { isNative, isWeb } from "@/constants/platform";
 import { useCompactTimeAgo } from "@/hooks/use-time-ago";
 import { useLiveDuration } from "@/hooks/use-live-duration";
-import { projectNameForWorkspace } from "@/hooks/sidebar-workspaces-view-model";
+import { projectNameForWorkspace } from "@/components/sidebar/workspace-meta-row/workspace-meta-facts";
 import { rowActivityMs, rowRunningStartedMs, type LifecycleRow } from "@/mission-control/lifecycle";
 import { useHostLabel } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";

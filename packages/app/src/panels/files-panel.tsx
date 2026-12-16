@@ -20,9 +20,10 @@ const filesPanelPresentation = {
 
 function FilesPanel() {
   const { t } = useTranslation();
-  const { serverId, workspaceId, target, openTargetToSide, openFileInWorkspace } = usePaneContext();
+  const { workspace, target, openTargetToSide, openFileInWorkspace } = usePaneContext();
+  const { serverId, workspaceId } = workspace;
   const workspaceRoot = useWorkspaceDirectory(serverId, workspaceId);
-  const { addFile, canAddToChat } = useAddFileToChat({ serverId, workspaceId });
+  const { addFile, canAddToChat } = useAddFileToChat(workspace);
   invariant(target.kind === "files", "FilesPanel requires files target");
   const onOpenFile = useCallback(
     (path: string) => {
@@ -46,8 +47,7 @@ function FilesPanel() {
   }
   return (
     <FileExplorerPane
-      serverId={serverId}
-      workspaceId={workspaceId}
+      workspace={workspace}
       workspaceRoot={workspaceRoot}
       onOpenFile={onOpenFile}
       onOpenFileToSide={openTargetToSide ? onOpenFileToSide : undefined}

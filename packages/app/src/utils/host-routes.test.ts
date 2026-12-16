@@ -7,7 +7,6 @@ import {
   buildHostWorkspaceTabRoute,
   buildItsaplanRoute,
   buildNewWorkspaceRoute,
-  buildOpenProjectRoute,
   buildWorkspaceTabOpenIntent,
   resolveKnownHostRoute,
   buildProjectSettingsRoute,
@@ -271,6 +270,15 @@ describe("global routes", () => {
     expect(buildItsaplanRoute({ project: "PASEO" })).toBe("/itsaplan?project=PASEO");
     expect(buildItsaplanRoute({ projectKey: "ENG" })).toBe("/itsaplan?project=ENG");
   });
+
+  it("buildNewWorkspaceRoute starts with no project", () => {
+    expect(buildNewWorkspaceRoute({ serverId: "local", noProject: true })).toBe(
+      "/new?serverId=local&noProject=1",
+    );
+    expect(buildNewWorkspaceRoute({ serverId: "local", noProject: false })).toBe(
+      "/new?serverId=local",
+    );
+  });
 });
 
 describe("host settings section slugs", () => {
@@ -332,13 +340,13 @@ describe("resolveKnownHostRoute", () => {
     ).toEqual({ kind: "render" });
   });
 
-  it("sends removed host routes to the host-agnostic open project screen", () => {
+  it("sends removed host routes to the new workspace screen for a saved host", () => {
     expect(
       resolveKnownHostRoute({
         routeServerId: "srv-removed",
         hosts: [{ serverId: "srv-next" }],
       }),
-    ).toEqual({ kind: "redirect", href: buildOpenProjectRoute() });
+    ).toEqual({ kind: "redirect", href: buildNewWorkspaceRoute({ serverId: "srv-next" }) });
   });
 
   it("sends host routes to welcome when no hosts are saved", () => {

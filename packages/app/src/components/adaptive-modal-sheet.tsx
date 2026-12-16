@@ -119,12 +119,12 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface0,
     borderRadius: theme.borderRadius.xl,
     borderWidth: 1,
-    borderColor: theme.colors.surface2,
+    borderColor: theme.colors.borderAccent,
     ...glassFloatingStyle(theme),
   },
   headerContainer: {
     borderBottomWidth: 1,
-    borderBottomColor: theme.colors.surface2,
+    borderBottomColor: theme.colors.border,
   },
   // One height for every sheet header whatever its buttons; a hung 44pt touch frame fits inside it.
   headerRow: {
@@ -255,7 +255,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[SHEET_HORIZONTAL_PADDING_SCALE],
     paddingVertical: theme.spacing[3],
     borderTopWidth: 1,
-    borderTopColor: theme.colors.surface2,
+    borderTopColor: theme.colors.border,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
@@ -597,7 +597,7 @@ export function SheetFooter({
   return <View style={[styles.footer, style]}>{children}</View>;
 }
 
-export interface AdaptiveModalSheetProps {
+interface AdaptiveModalSheetBaseProps {
   /**
    * The title row with the close button. Leave it out when the body draws its own chrome, such as
    * a full-height side rail: the desktop card then floats the close button over its top-right
@@ -620,10 +620,6 @@ export interface AdaptiveModalSheetProps {
   testID?: string;
   /** Override the max width of the desktop card. */
   desktopMaxWidth?: number;
-  /** Bound an author-owned list without changing content-sized first-party dialogs. */
-  desktopHeight?: DimensionValue;
-  /** Whether the host supplies the scroll container. Caller-owned lists still share sheet gestures. */
-  scrollable?: boolean;
   presentation?: "push" | "replace";
   /** Full body viewport below the header, including space beyond the content. */
   bodyStyle?: StyleProp<ViewStyle>;
@@ -636,7 +632,38 @@ export interface AdaptiveModalSheetProps {
    * from `onKeyDown` to claim the key. Escape closes the sheet unless the body lists it and claims it.
    */
   keyboard?: SheetKeyboard;
+  /**
+   * Pass `container` for a sheet that opens without the user asking, such as a prompt from another
+   * device. The desktop card then takes focus itself instead of its first button, so keys typed
+   * for the screen beneath cannot press Close.
+   */
+  initialFocus?: "first-control" | "container";
 }
+
+type AdaptiveModalSheetScrollProps =
+  | {
+      /** Whether the host supplies the scroll container. Caller-owned lists still share sheet gestures. */
+      scrollable?: true;
+      /** Bound an author-owned list without changing content-sized first-party dialogs. */
+      desktopHeight?: DimensionValue;
+    }
+  | {
+      scrollable: false;
+      /**
+       * Required when `scrollable={false}`: pass a definite height (e.g. `"80%"`, `"50%"`, `560`)
+       * whenever the body uses `flex: 1` (lists, scrollers, filling inputs) so native Yoga does
+       * not collapse it to `0pt` on wide tablets. Pass `"auto"` only for intrinsically-sized
+       * content.
+       */
+      desktopHeight: DimensionValue;
+    }
+  | {
+      /** Dynamic toggle (e.g. virtualized list vs content-sized fallback). Caller owns desktopHeight. */
+      scrollable: boolean;
+      desktopHeight: DimensionValue | undefined;
+    };
+
+export type AdaptiveModalSheetProps = AdaptiveModalSheetBaseProps & AdaptiveModalSheetScrollProps;
 
 export interface SheetKeyboard {
   keys: readonly string[];
@@ -711,11 +738,26 @@ function CompactSheetBody({
 export function AdaptiveModalSheet(props: AdaptiveModalSheetProps) {
   const panelActive = useRetainedPanelActive();
   const { visible, onClose, onDismiss } = props;
+  const canRenderPresentation = !isWeb || panelActive;
+  const [mounted, setMounted] = useState(canRenderPresentation && visible);
   const dismissalPending = useRef(false);
 
+  if (canRenderPresentation && visible && !mounted) {
+    setMounted(true);
+  }
+  if (!canRenderPresentation && mounted) {
+    setMounted(false);
+  }
+
   const finishDismissal = useCallback(() => {
+    setMounted(false);
     if (!dismissalPending.current) return;
     dismissalPending.current = false;
+    onDismiss?.();
+  }, [onDismiss]);
+
+  const handleNativeDismiss = useCallback(() => {
+    setMounted(false);
     onDismiss?.();
   }, [onDismiss]);
 
@@ -732,9 +774,16 @@ export function AdaptiveModalSheet(props: AdaptiveModalSheetProps) {
 
   // A web portal escapes its hidden panel. Unmount its presentation in the inactive commit
   // so a chat that freezes on the next commit cannot strand the overlay above another screen.
-  return !isWeb || panelActive ? (
-    <AdaptiveModalSheetPresentation {...props} onDismiss={isWeb ? finishDismissal : onDismiss} />
+  return canRenderPresentation && (mounted || visible) ? (
+    <AdaptiveModalSheetPresentation
+      {...props}
+      onDismiss={isWeb ? finishDismissal : handleNativeDismiss}
+    />
   ) : null;
+}
+
+function isFixedDesktopHeight(desktopHeight: DimensionValue | undefined): boolean {
+  return desktopHeight != null && desktopHeight !== "auto";
 }
 
 function AdaptiveModalSheetPresentation({
@@ -756,6 +805,7 @@ function AdaptiveModalSheetPresentation({
   bodyStyle,
   contextBridge = null,
   keyboard,
+  initialFocus,
 }: AdaptiveModalSheetProps) {
   const { t } = useTranslation();
   const isMobile = useIsCompactFormFactor();
@@ -789,20 +839,22 @@ function AdaptiveModalSheetPresentation({
   });
   const [shouldRenderWeb, setShouldRenderWeb] = useState(visible);
   const [isWebClosing, setIsWebClosing] = useState(false);
+  const wasDesktopWebRef = useRef(isWeb && !isMobile);
   const modalLayer = useGlobalOverlayLayer("modal", visible || shouldRenderWeb);
   const handleDismiss = useCallback(() => {
     handleSheetDismiss();
     onDismiss?.();
   }, [handleSheetDismiss, onDismiss]);
 
+  const hasFixedDesktopHeight = isFixedDesktopHeight(desktopHeight);
   const desktopCardStyle = useMemo(
     () => [
       styles.desktopCard,
-      desktopHeight != null && { height: desktopHeight },
+      hasFixedDesktopHeight && { height: desktopHeight },
       desktopMaxWidth != null && { maxWidth: desktopMaxWidth },
       isWeb && WEB_ENTER_STYLE,
     ],
-    [desktopMaxWidth, desktopHeight],
+    [desktopMaxWidth, desktopHeight, hasFixedDesktopHeight],
   );
   const desktopOverlayStyle = useMemo(
     () => [
@@ -845,10 +897,21 @@ function AdaptiveModalSheetPresentation({
     active: visible,
     layer: modalLayer,
     onKeyDown: handleOverlayKeyDown,
+    initialFocus,
   });
 
   useEffect(() => {
-    if (!isWeb || isMobile) return;
+    if (!isWeb) return;
+    const wasDesktop = wasDesktopWebRef.current;
+    wasDesktopWebRef.current = !isMobile;
+    if (isMobile) {
+      if (wasDesktop && !visible && shouldRenderWeb) {
+        setShouldRenderWeb(false);
+        setIsWebClosing(false);
+        onDismiss?.();
+      }
+      return;
+    }
     if (visible) {
       setShouldRenderWeb(true);
       setIsWebClosing(false);
@@ -903,8 +966,9 @@ function AdaptiveModalSheetPresentation({
     );
   }
 
-  const desktopStaticStyle =
-    desktopHeight == null ? styles.desktopStaticContent : styles.compactStaticContent;
+  const desktopStaticStyle = hasFixedDesktopHeight
+    ? styles.compactStaticContent
+    : styles.desktopStaticContent;
   const cardInner = (
     <OverlayLayerProvider layer={modalLayer}>
       {header ? (

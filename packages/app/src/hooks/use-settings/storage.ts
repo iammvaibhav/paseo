@@ -8,7 +8,7 @@ import {
 import type { QueryClient } from "@tanstack/react-query";
 import type { DesktopSettings } from "@/desktop/settings/desktop-settings";
 import type { AppLanguage } from "@/i18n/locales";
-import type { SidebarNavPreference } from "@/sidebar-nav/model";
+import type { SidebarNavPreference } from "@/sidebar-nav";
 import {
   DEFAULT_USAGE_PREFERENCES,
   UsagePreferencesSchema,
@@ -29,6 +29,7 @@ import {
   resolvePresentationCapabilities,
   usesMobileContentFontMigration,
 } from "@/constants/presentation";
+import { pluginThemeSnapshotSchema, type PluginThemeSnapshot } from "@/plugins/themes/palette";
 import {
   DEFAULT_CONTENT_MAX_WIDTH,
   DEFAULT_GLASS_TUNING,
@@ -48,7 +49,8 @@ export const APP_SETTINGS_QUERY_KEY = ["app-settings"];
 export type SendShortcut = "enter" | "mod-enter";
 
 export type SendBehavior = ActiveTurnBehavior | "queue";
-export type ReleaseChannel = "stable" | "beta";
+// A stored "beta" from before Nightly reads as Stable until the user chooses Nightly.
+export type ReleaseChannel = "stable" | "nightly";
 export type ServiceUrlBehavior = "ask" | "in-app" | "external";
 export type WorkspaceTitleSource = "title" | "branch";
 export type PullRequestOpenLocation = "main" | "side" | "explorer";
@@ -124,6 +126,8 @@ export interface AppSettings {
   theme: ThemePreference;
   /** Which contributed theme `theme: "plugin"` selects. */
   pluginThemeId: string | null;
+  /** The last applied contributed theme, painted until its host's plugins load. */
+  pluginThemeSnapshot: PluginThemeSnapshot | null;
   language: AppLanguage;
   sendBehavior: SendBehavior;
   serviceUrlBehavior: ServiceUrlBehavior;
@@ -207,6 +211,7 @@ export interface Settings extends AppSettings {
 export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   theme: DEFAULT_THEME_PREFERENCE,
   pluginThemeId: null,
+  pluginThemeSnapshot: null,
   language: "system",
   sendBehavior: "steer",
   serviceUrlBehavior: "ask",
@@ -299,6 +304,7 @@ const StoredAppSettingsSchema = z
   .looseObject({
     theme: ThemePreferenceSchema.catch(DEFAULT_THEME_PREFERENCE),
     pluginThemeId: z.string().nullable().catch(null),
+    pluginThemeSnapshot: pluginThemeSnapshotSchema.nullable().catch(null),
     language: z
       .enum(["system", "ar", "en", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh-CN"])
       .catch("system"),
@@ -410,7 +416,7 @@ const StoredAppSettingsSchema = z
     openSupportingTabsInSidePanel: z.boolean().optional().catch(undefined),
     // COMPAT(rendererDesktopSettings): these fields used to share this renderer-owned key.
     manageBuiltInDaemon: z.boolean().optional().catch(undefined),
-    releaseChannel: z.enum(["stable", "beta"]).optional().catch(undefined),
+    releaseChannel: z.enum(["stable", "nightly"]).optional().catch(undefined),
     missionControlApprovalMode: z
       .enum(["ask", "auto"])
       .catch(DEFAULT_MISSION_CONTROL_APPROVAL_MODE),
@@ -515,7 +521,9 @@ export async function saveAppSettings(input: {
     (await loadAppSettingsFromStorage(input.deps));
   const current = normalizeAppSettings(storedCurrent);
   const updates = typeof input.updates === "function" ? input.updates(current) : input.updates;
-  const next = { ...current, ...updates };
+  const merged = { ...current, ...updates };
+  const next =
+    merged.theme === PLUGIN_THEME_PREFERENCE ? merged : { ...merged, pluginThemeSnapshot: null };
   input.queryClient.setQueryData<AppSettings>(APP_SETTINGS_QUERY_KEY, next);
   await writeAppSettings(
     input.deps.storage,

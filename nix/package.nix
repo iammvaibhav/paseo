@@ -56,7 +56,14 @@ stdenv.mkDerivation rec {
       # daemon's trace script copies into the output.
       && builtins.match "/[^/]+\\.md" relPath == null
       # Exclude test fixtures and debug files
+      && !(lib.hasPrefix "/packages/app/e2e" relPath)
+      && !(lib.hasPrefix "/packages/desktop/e2e" relPath)
+      && !(lib.hasPrefix "/packages/cli/tests" relPath)
+      && !(lib.hasPrefix "/packages/server/e2e" relPath)
       && !(lib.hasSuffix ".test.ts" baseName)
+      && !(lib.hasSuffix ".test.tsx" baseName)
+      && !(lib.hasSuffix ".test.mjs" baseName)
+      && !(lib.hasSuffix ".spec.ts" baseName)
       && !(lib.hasSuffix ".e2e.test.ts" baseName)
       && baseName != "node_modules"
       && baseName != ".git"
@@ -122,12 +129,7 @@ stdenv.mkDerivation rec {
     # npm hoisting / .bin / workspace-symlink footguns.
     mkdir -p $out/lib/paseo
     node scripts/trace-daemon.mjs > daemon-files.txt
-
-    while IFS= read -r path; do
-      [ -z "$path" ] && continue
-      mkdir -p "$out/lib/paseo/$(dirname "$path")"
-      cp -a "$path" "$out/lib/paseo/$path"
-    done < daemon-files.txt
+    grep -v '^$' daemon-files.txt | tar --no-recursion -T - -cf - | tar -xf - -C "$out/lib/paseo"
 
     # Shell hooks invoke the retained CLI bin directly, without a system Node.
     patchShebangs --build "$out/lib/paseo"

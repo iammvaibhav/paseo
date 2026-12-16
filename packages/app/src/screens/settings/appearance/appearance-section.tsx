@@ -11,8 +11,7 @@ import {
 } from "@getpaseo/highlight";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
-import { SettingsSection } from "@/components/settings/headings/settings-section";
-import { SettingsSwitch } from "@/components/settings";
+import { SettingsCard, SettingsRow, SettingsSection, SettingsSwitch } from "@/components/settings";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { useAgentGridStore } from "@/screens/mission-control/agent-grid/store";
 import {
@@ -77,7 +76,6 @@ interface FontFamilyRowProps {
   placeholder: string;
   value: string;
   draft: string;
-  withBorder: boolean;
   onChangeDraft: (value: string) => void;
   onCommit: (value: string) => string;
 }
@@ -89,7 +87,6 @@ function FontFamilyRow({
   placeholder,
   value,
   draft,
-  withBorder,
   onChangeDraft,
   onCommit,
 }: FontFamilyRowProps) {
@@ -108,11 +105,7 @@ function FontFamilyRow({
   }, [value]);
 
   return (
-    <View style={withBorder ? styles.rowWithBorder : settingsStyles.row}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>{title}</Text>
-        <Text style={settingsStyles.rowHint}>{hint}</Text>
-      </View>
+    <SettingsRow label={title} hint={hint} controlLayout="fill">
       <FormTextInput
         ref={inputRef}
         initialValue={draft}
@@ -123,11 +116,10 @@ function FontFamilyRow({
         autoCapitalize="none"
         autoCorrect={false}
         spellCheck={false}
-        frameStyle={styles.fontFamilyFrame}
         inputStyle={styles.fontFamilyInput}
         accessibilityLabel={accessibilityLabel}
       />
-    </View>
+    </SettingsRow>
   );
 }
 
@@ -136,7 +128,6 @@ interface FontSizeRowProps {
   hint: string;
   accessibilityLabel: string;
   draft: string;
-  withBorder?: boolean;
   testID?: string;
   onChangeDraft: (value: string) => void;
   onCommit: () => string;
@@ -147,7 +138,6 @@ function FontSizeRow({
   hint,
   accessibilityLabel,
   draft,
-  withBorder = true,
   testID,
   onChangeDraft,
   onCommit,
@@ -159,11 +149,7 @@ function FontSizeRow({
   }, [onCommit]);
 
   return (
-    <View style={withBorder ? styles.rowWithBorder : settingsStyles.row}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>{title}</Text>
-        <Text style={settingsStyles.rowHint}>{hint}</Text>
-      </View>
+    <SettingsRow label={title} hint={hint}>
       <View style={styles.sizeField}>
         <FormTextInput
           ref={inputRef}
@@ -181,7 +167,7 @@ function FontSizeRow({
         />
         <Text style={styles.unit}>px</Text>
       </View>
-    </View>
+    </SettingsRow>
   );
 }
 const AGENT_GRID_DIRECTION_OPTIONS: SegmentedControlOption<AgentGridDirection>[] = [
@@ -205,13 +191,10 @@ interface AgentGridDirectionRowProps {
 function AgentGridDirectionRow({ value, onChange }: AgentGridDirectionRowProps) {
   const { t } = useTranslation();
   return (
-    <View style={settingsStyles.row}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>{t("settings.appearance.agentGrid.direction")}</Text>
-        <Text style={settingsStyles.rowHint}>
-          {t("settings.appearance.agentGrid.directionHint")}
-        </Text>
-      </View>
+    <SettingsRow
+      label={t("settings.appearance.agentGrid.direction")}
+      hint={t("settings.appearance.agentGrid.directionHint")}
+    >
       <SegmentedControl<AgentGridDirection>
         options={AGENT_GRID_DIRECTION_OPTIONS}
         value={value}
@@ -219,7 +202,7 @@ function AgentGridDirectionRow({ value, onChange }: AgentGridDirectionRowProps) 
         size="sm"
         testID="settings-appearance-agent-grid-direction"
       />
-    </View>
+    </SettingsRow>
   );
 }
 
@@ -232,28 +215,31 @@ function ContentWidthRow({
   onChange: (value: ContentWidthPreset) => void;
 }) {
   const { t } = useTranslation();
+  const options = useMemo(
+    () => [
+      { value: "default" as const, label: t("settings.appearance.layout.contentWidthDefault") },
+      { value: "wide" as const, label: t("settings.appearance.layout.contentWidthWide") },
+      { value: "full" as const, label: t("settings.appearance.layout.contentWidthFull") },
+    ],
+    [t],
+  );
 
   return (
-    <View style={styles.contentWidthRow}>
-      <View>
-        <Text style={settingsStyles.rowTitle}>{t("settings.appearance.layout.contentWidth")}</Text>
-        <Text style={settingsStyles.rowHint}>
-          {typeof value === "number"
-            ? t("settings.appearance.layout.contentWidthCustom", { width: value })
-            : t("settings.appearance.layout.contentWidthHint")}
-        </Text>
-      </View>
+    <SettingsRow
+      label={t("settings.appearance.layout.contentWidth")}
+      hint={
+        typeof value === "number"
+          ? t("settings.appearance.layout.contentWidthCustom", { width: value })
+          : t("settings.appearance.layout.contentWidthHint")
+      }
+    >
       <SegmentedControl<ContentWidthPreset>
         testID="content-width-options"
         value={typeof value === "number" ? null : value}
         onValueChange={onChange}
-        options={[
-          { value: "default", label: t("settings.appearance.layout.contentWidthDefault") },
-          { value: "wide", label: t("settings.appearance.layout.contentWidthWide") },
-          { value: "full", label: t("settings.appearance.layout.contentWidthFull") },
-        ]}
+        options={options}
       />
-    </View>
+    </SettingsRow>
   );
 }
 
@@ -275,11 +261,10 @@ const GLASS_KNOBS: readonly GlassKnob[] = [
 interface GlassPercentRowProps {
   knob: GlassKnob;
   value: number;
-  withBorder: boolean;
   onChange: (knob: GlassKnob, value: number) => void;
 }
 
-function GlassPercentRow({ knob, value, withBorder, onChange }: GlassPercentRowProps) {
+function GlassPercentRow({ knob, value, onChange }: GlassPercentRowProps) {
   const { t } = useTranslation();
   const name = t(`settings.appearance.glass.${knob}`);
   const max = knob === "panels" ? 300 : 100;
@@ -301,11 +286,7 @@ function GlassPercentRow({ knob, value, withBorder, onChange }: GlassPercentRowP
   const reset = useCallback(() => onChange(knob, defaultValue), [defaultValue, knob, onChange]);
 
   return (
-    <View style={withBorder ? styles.rowWithBorder : settingsStyles.row}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>{name}</Text>
-        <Text style={settingsStyles.rowHint}>{t(`settings.appearance.glass.${knob}Hint`)}</Text>
-      </View>
+    <SettingsRow label={name} hint={t(`settings.appearance.glass.${knob}Hint`)}>
       <View style={styles.sizeField}>
         {value === defaultValue ? null : (
           <Button
@@ -332,7 +313,7 @@ function GlassPercentRow({ knob, value, withBorder, onChange }: GlassPercentRowP
         />
         <Text style={styles.unit}>%</Text>
       </View>
-    </View>
+    </SettingsRow>
   );
 }
 
@@ -390,15 +371,10 @@ function SyntaxRow({ value, onChange }: SyntaxRowProps) {
   const { t } = useTranslation();
   const selectedLabel = syntaxLabelForId(value);
   return (
-    <View style={settingsStyles.row}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>
-          {t("settings.appearance.syntax.highlightTheme")}
-        </Text>
-        <Text style={settingsStyles.rowHint}>
-          {t("settings.appearance.syntax.highlightThemeHint")}
-        </Text>
-      </View>
+    <SettingsRow
+      label={t("settings.appearance.syntax.highlightTheme")}
+      hint={t("settings.appearance.syntax.highlightThemeHint")}
+    >
       <DropdownMenu>
         <DropdownTrigger
           accessibilityLabel={t("settings.appearance.syntax.highlightThemeAccessibility", {
@@ -418,7 +394,7 @@ function SyntaxRow({ value, onChange }: SyntaxRowProps) {
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
-    </View>
+    </SettingsRow>
   );
 }
 
@@ -635,7 +611,7 @@ export function AppearanceSection() {
         </View>
       </SettingsSection>
       <SettingsSection title={t("settings.appearance.fonts.title")}>
-        <View style={settingsStyles.card}>
+        <SettingsCard>
           {showInterfaceFontFamilyRow ? (
             <FontFamilyRow
               title={t("settings.appearance.fonts.interfaceFont")}
@@ -644,7 +620,6 @@ export function AppearanceSection() {
               placeholder={uiFontPlaceholder}
               value={settings.uiFontFamily}
               draft={uiFontDraft}
-              withBorder={false}
               onChangeDraft={setUiFontDraft}
               onCommit={commitUiFontFamily}
             />
@@ -654,7 +629,6 @@ export function AppearanceSection() {
             hint={t("settings.appearance.fonts.interfaceSizeHint")}
             accessibilityLabel={t("settings.appearance.fonts.interfaceSizeAccessibility")}
             draft={uiBaseSizeDraft}
-            withBorder={showInterfaceFontFamilyRow}
             onChangeDraft={handleUiBaseSizeChange}
             onCommit={commitUiBaseSize}
           />
@@ -674,7 +648,6 @@ export function AppearanceSection() {
             placeholder={monoFontPlaceholder}
             value={settings.monoFontFamily}
             draft={monoFontDraft}
-            withBorder
             onChangeDraft={setMonoFontDraft}
             onCommit={commitMonoFontFamily}
           />
@@ -686,10 +659,10 @@ export function AppearanceSection() {
             onChangeDraft={handleCodeSizeChange}
             onCommit={commitCodeSize}
           />
-        </View>
+        </SettingsCard>
       </SettingsSection>
       <SettingsSection title={t("settings.appearance.agentGrid.title")}>
-        <View style={settingsStyles.card}>
+        <SettingsCard>
           <AgentGridDirectionRow
             value={settings.agentGridDirection}
             onChange={handleAgentGridDirectionChange}
@@ -699,7 +672,6 @@ export function AppearanceSection() {
             hint={t("settings.appearance.agentGrid.visibleCountHint")}
             accessibilityLabel={t("settings.appearance.agentGrid.visibleCount")}
             draft={agentGridVisibleCountDraft}
-            withBorder
             testID="settings-appearance-agent-grid-visible-count"
             onChangeDraft={handleAgentGridVisibleCountChange}
             onCommit={commitAgentGridVisibleCount}
@@ -713,42 +685,40 @@ export function AppearanceSection() {
             hint={t("settings.appearance.agentGrid.fontSizeHint")}
             accessibilityLabel={t("settings.appearance.fonts.agentGridSizeAccessibility")}
             draft={agentGridSizeDraft}
-            withBorder
             testID="settings-appearance-agent-grid-size"
             onChangeDraft={handleAgentGridSizeChange}
             onCommit={commitAgentGridSize}
           />
-        </View>
+        </SettingsCard>
       </SettingsSection>
 
       {showGlassSection ? (
-        <SettingsSection title={t("settings.appearance.glass.title")}>
-          <Text style={[settingsStyles.rowHint, styles.sectionHint]}>
-            {t("settings.appearance.glass.hint")}
-          </Text>
-          <View style={settingsStyles.card}>
-            {GLASS_KNOBS.map((knob, index) => (
+        <SettingsSection
+          title={t("settings.appearance.glass.title")}
+          info={t("settings.appearance.glass.hint")}
+        >
+          <SettingsCard>
+            {GLASS_KNOBS.map((knob) => (
               <GlassPercentRow
                 key={knob}
                 knob={knob}
                 value={settings.glassTuning[knob]}
-                withBorder={index > 0}
                 onChange={handleGlassTuningChange}
               />
             ))}
-          </View>
+          </SettingsCard>
         </SettingsSection>
       ) : null}
 
       <SettingsSection title={t("settings.appearance.layout.title")}>
-        <View style={settingsStyles.card}>
+        <SettingsCard>
           <ContentWidthRow value={settings.contentWidth} onChange={handleContentWidthChange} />
-        </View>
+        </SettingsCard>
       </SettingsSection>
       <SettingsSection title={t("settings.appearance.syntax.title")}>
-        <View style={settingsStyles.card}>
+        <SettingsCard>
           <SyntaxRow value={settings.syntaxTheme} onChange={handleSyntaxThemeChange} />
-        </View>
+        </SettingsCard>
         <View style={styles.preview}>
           <AppearancePreview overrides={previewOverrides} />
         </View>
@@ -758,28 +728,11 @@ export function AppearanceSection() {
 }
 
 const styles = StyleSheet.create((theme) => ({
-  sectionHint: {
-    marginBottom: theme.spacing[2],
-  },
   preview: {
     marginTop: theme.spacing[4],
   },
-  rowWithBorder: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingVertical: theme.spacing[4],
-    paddingHorizontal: theme.spacing[4],
-    borderTopWidth: theme.borderWidth[1],
-    borderTopColor: theme.colors.border,
-  },
   themeCard: {
     padding: theme.spacing[3],
-  },
-  fontFamilyFrame: {
-    flexGrow: 1,
-    flexShrink: 1,
-    maxWidth: 280,
   },
   fontFamilyInput: {
     textAlign: "left",
@@ -800,11 +753,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   percentInput: {
     textAlign: "right",
-  },
-  contentWidthRow: {
-    alignItems: "flex-start",
-    gap: theme.spacing[2],
-    padding: theme.spacing[4],
   },
   unit: {
     color: theme.colors.foregroundMuted,

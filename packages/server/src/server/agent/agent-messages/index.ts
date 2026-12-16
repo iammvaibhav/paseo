@@ -1,6 +1,7 @@
 export {
   envelopeMessage,
   formatAgentMessage,
+  getNotificationOnlySourceAgentIds,
   isNotificationOnlyPrompt,
   parseAgentMessage,
   parseAgentMessages,
@@ -11,7 +12,15 @@ export {
   promptSourceFromSender,
   type AgentPromptSource,
 } from "./envelope.js";
-export { createAgentMessageDelivery, type AgentMessageDelivery } from "./delivery.js";
+export {
+  AgentMessageWithdrawnError,
+  createAgentMessageDelivery,
+  RECIPIENT_CLOSURE_REASONS,
+  type AgentMessageDelivery,
+  type AgentMessageRemovalReason,
+  type RecipientClosureReason,
+  type RecipientStartupStatus,
+} from "./delivery.js";
 export type { AgentMessageBehavior } from "./guidance.js";
 export {
   MAX_AGENT_QUEUE_DEPTH,

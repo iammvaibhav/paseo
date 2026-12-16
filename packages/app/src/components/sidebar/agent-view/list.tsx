@@ -13,7 +13,7 @@ import {
   SidebarSearchArchivedSection,
   SidebarSearchEmptyState,
 } from "@/components/sidebar/sidebar-search-bar";
-import { useSidebarModel } from "@/components/sidebar/sidebar-model";
+import { useSidebarDisplayModel, useSidebarSearchResult } from "@/components/sidebar/workspaces";
 import type { SidebarAgentViewSectionKey } from "./model";
 import {
   SidebarPinnedAgentRows,
@@ -47,12 +47,16 @@ export function SidebarAgentViewList({
   parentGestureRef,
 }: SidebarAgentViewListProps): ReactElement {
   const { t } = useTranslation();
+  const { allHostProjects } = useSidebarDisplayModel();
+  const search = useSidebarSearchResult();
   const { sections, isInitialLoad, hasActiveFilter, clearFilters } = useSidebarAgentView({
     enabled: active,
+    allHostProjects,
+    search,
   });
   const selectedKey = useSelectedSidebarAgentKey();
   const searchActive = useSidebarSearchStore((state) => state.query.trim().length > 0);
-  const hasArchivedMatches = useSidebarModel().search.archivedMatches.length > 0;
+  const hasArchivedMatches = search.archivedMatches.length > 0;
   const resolveProjectViewKey = useResolveAgentProjectViewKey();
   // The Agents header folds the list like the Workspaces header it stands in for.
   const listCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedWorkspaces);

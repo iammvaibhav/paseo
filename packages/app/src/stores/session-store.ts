@@ -40,6 +40,7 @@ import type {
   AgentPersistenceHandle,
 } from "@getpaseo/protocol/agent-types";
 import type {
+  ActiveTurnBehavior,
   AgentBackgroundWorkSummary,
   ServerInfoStatusPayload,
   ProjectPlacementPayload,
@@ -142,15 +143,16 @@ export interface WorkspaceDescriptor {
   createdAt: Date | null;
   lastUserMessageAt: Date | null;
   id: string;
-  projectId: string;
-  projectDisplayName: string;
+  /** Null when the workspace belongs to no project. */
+  projectId: string | null;
+  projectDisplayName: string | null;
   projectCustomName?: string | null;
   projectCustomIconRevision?: string | null;
-  projectRootPath: string;
+  projectRootPath: string | null;
   workspaceDirectory: string;
   worktreeSlug?: WorkspaceDescriptorPayload["worktreeSlug"];
   setupStatus?: WorkspaceDescriptorPayload["setupStatus"];
-  projectKind: WorkspaceDescriptorPayload["projectKind"];
+  projectKind: WorkspaceProjectDescriptorPayload["projectKind"] | null;
   workspaceKind: WorkspaceDescriptorPayload["workspaceKind"];
   background?: boolean;
   name: string;
@@ -174,7 +176,7 @@ export interface WorkspaceDescriptor {
   project?: ProjectPlacementPayload;
 }
 
-function parseOptionalDate(raw: string | null | undefined): Date | null {
+function parseOptionalIsoDate(raw: string | null | undefined): Date | null {
   if (typeof raw !== "string" || raw.length === 0) return null;
   const value = new Date(raw);
   return Number.isNaN(value.getTime()) ? null : value;
@@ -183,12 +185,10 @@ function parseOptionalDate(raw: string | null | undefined): Date | null {
 export function normalizeWorkspaceDescriptor(
   payload: WorkspaceDescriptorPayload,
 ): WorkspaceDescriptor {
-  const statusEnteredAt = parseOptionalDate(payload.statusEnteredAt);
-  const activityAt = parseOptionalDate(payload.activityAt);
   return {
     // COMPAT(workspaceSortTimes): added in v0.13.0, remove after 2027-04-22.
-    createdAt: payload.createdAt ? new Date(payload.createdAt) : null,
-    lastUserMessageAt: payload.lastUserMessageAt ? new Date(payload.lastUserMessageAt) : null,
+    createdAt: parseOptionalIsoDate(payload.createdAt),
+    lastUserMessageAt: parseOptionalIsoDate(payload.lastUserMessageAt),
     id: normalizeWorkspaceOpaqueId(payload.id) ?? payload.id,
     projectId: payload.projectId,
     projectDisplayName: payload.projectDisplayName,
@@ -213,8 +213,8 @@ export function normalizeWorkspaceDescriptor(
     labels: payload.labels ?? [],
     metadata: payload.metadata ?? {},
     status: payload.status,
-    statusEnteredAt,
-    activityAt,
+    statusEnteredAt: parseOptionalIsoDate(payload.statusEnteredAt),
+    activityAt: parseOptionalIsoDate(payload.activityAt),
     waitingOn: payload.waitingOn,
     archivingAt: payload.archivingAt ?? null,
     diffStat: payload.diffStat ?? null,
@@ -236,7 +236,7 @@ export interface ProjectDescriptor {
   projectDescription?: string | null;
   projectIconRevision?: string;
   projectRootPath: string;
-  projectKind: WorkspaceDescriptorPayload["projectKind"];
+  projectKind: WorkspaceProjectDescriptorPayload["projectKind"];
   // The project's own root checkout workspace (ADR 0001: worktree-per-dispatch). Null/absent
   // when the host hasn't created one (old daemon, or project predates the feature).
   baseWorkspaceId?: string | null;
@@ -585,6 +585,20 @@ export function selectAgentTurnPresentation(
       TURN_LIVENESS_IDLE,
     hasActiveMessageSubmission(session?.messageSubmissions.get(agentId)),
   );
+}
+
+/** Active turn and steering capability for optimistic turn membership on direct steer sends. */
+export function selectAgentOptimisticSteerContext(
+  session: SessionState | undefined,
+  agentId: string,
+  activeTurnBehavior: ActiveTurnBehavior | undefined,
+): { activeTurnId?: string; supportsActiveTurnSteering?: boolean } {
+  if (activeTurnBehavior !== "steer") return {};
+  const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
+  return {
+    activeTurnId: selectAgentTurnPresentation(session, agentId).turnId ?? undefined,
+    supportsActiveTurnSteering: agent?.capabilities.supportsActiveTurnSteering,
+  };
 }
 
 /** Turn state for the chat's own timeline. Every other surface reads the true status above. */

@@ -185,7 +185,7 @@ export function normalizeAgentSnapshot(snapshot: AgentSnapshotPayload, serverId:
  *
  * Active, project-placed agents live in `agents`; agents hydrated without a
  * project placement (and archived ones) live in `agentDetails` — see
- * `storeFetchedAgentDetail`. Callers that render or gate on an agent must
+ * `AgentDirectoryReplica.acceptFetched`. Callers that render or gate on an agent must
  * consult both, otherwise a live agent looks statusless for the whole run.
  */
 export function resolveSessionAgent(

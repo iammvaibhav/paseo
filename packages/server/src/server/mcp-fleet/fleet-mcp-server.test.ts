@@ -435,7 +435,7 @@ describe("notifyTargets for MCP clients", () => {
       agentId: "agent-9",
       notify: { armed: true, targets: ["n8n-reviews", "agent boss-1"], armedOn: "local" },
     });
-    expect(toolCalls).toEqual([{ host: "blrofc3", notifyOnFinish: false }]);
+    expect(toolCalls).toEqual([{ host: "blrofc3" }]);
     expect(armed).toEqual([
       {
         client: "grok-bot",

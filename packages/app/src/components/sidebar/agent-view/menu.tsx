@@ -13,7 +13,7 @@ import {
   type MenuPageDefinition,
 } from "@/components/ui/menu";
 import { useHosts } from "@/runtime/host-runtime";
-import { useSidebarModel } from "@/components/sidebar/sidebar-model";
+import { useSidebarDisplayModel } from "@/components/sidebar/workspaces";
 import { resolveActiveProjectFilters } from "@/components/sidebar/sidebar-project-filter";
 import { useSidebarAgentViewStore } from "@/stores/sidebar-agent-view-store";
 import {
@@ -37,7 +37,7 @@ export function SidebarAgentViewPreferencesMenu(): ReactElement | null {
   const clearProjectFilters = useSidebarAgentViewStore((state) => state.clearProjectFilters);
 
   const hosts = useHosts();
-  const { allHostProjects } = useSidebarModel();
+  const { allHostProjects } = useSidebarDisplayModel();
 
   const availableViewKeys = useMemo(
     () => new Set(allHostProjects.map((project) => project.viewKey)),

@@ -142,8 +142,8 @@ export function summarizeFetchWorkspacesEntries(entries: Iterable<FetchWorkspace
   statusCounts: Record<string, number>;
   workspaces: Array<{
     id: string;
-    projectId: string;
-    projectDisplayName: string;
+    projectId: string | null;
+    projectDisplayName: string | null;
     name: string;
     status: FetchWorkspacesResponseEntry["status"];
     workspaceKind: FetchWorkspacesResponseEntry["workspaceKind"];
@@ -166,7 +166,13 @@ export function summarizeFetchWorkspacesEntries(entries: Iterable<FetchWorkspace
 
   return {
     count: workspaces.length,
-    projectIds: [...new Set(workspaces.map((workspace) => workspace.projectId))],
+    projectIds: [
+      ...new Set(
+        workspaces
+          .map((workspace) => workspace.projectId)
+          .filter((projectId): projectId is string => projectId !== null),
+      ),
+    ],
     statusCounts: Object.fromEntries(statusCounts),
     workspaces,
   };
@@ -195,7 +201,9 @@ export function workspaceIdsForProjects(
 ): string[] {
   const workspaceIds = new Set<string>();
   for (const workspace of workspaces) {
-    if (projectIds.has(workspace.projectId)) workspaceIds.add(workspace.workspaceId);
+    if (workspace.projectId !== null && projectIds.has(workspace.projectId)) {
+      workspaceIds.add(workspace.workspaceId);
+    }
   }
   return Array.from(workspaceIds);
 }
@@ -302,7 +310,9 @@ function activeWorkspaceRecords(
     projects.filter((project) => project.archivedAt).map((project) => project.projectId),
   );
   return workspaces.filter(
-    (workspace) => !workspace.archivedAt && !archivedProjects.has(workspace.projectId),
+    (workspace) =>
+      !workspace.archivedAt &&
+      (workspace.projectId === null || !archivedProjects.has(workspace.projectId)),
   );
 }
 
@@ -371,7 +381,7 @@ function matchesWorkspaceCwd(filterCwd: string | undefined, candidateCwd: string
 
 export function matchesWorkspaceFilterFields(input: {
   id: string;
-  projectId: string;
+  projectId: string | null;
   cwd: string;
   background: boolean;
   searchFields: () => string[];
@@ -434,7 +444,7 @@ export class WorkspaceDirectory {
         case "name":
           return workspace.name.toLocaleLowerCase();
         case "project_id":
-          return workspace.projectId.toLocaleLowerCase();
+          return (workspace.projectId ?? "").toLocaleLowerCase();
         default:
           throw new Error("unreachable");
       }
@@ -463,7 +473,7 @@ export class WorkspaceDirectory {
         case "name":
           return item.name;
         case "project_id":
-          return item.workspace.projectId.toLocaleLowerCase();
+          return (item.workspace.projectId ?? "").toLocaleLowerCase();
         default:
           throw new Error("unreachable");
       }
@@ -542,7 +552,9 @@ export class WorkspaceDirectory {
       includedWorkspaces.map((workspace) =>
         this.deps.buildWorkspaceDescriptor({
           workspace,
-          projectRecord: activeProjects.get(workspace.projectId) ?? null,
+          projectRecord: workspace.projectId
+            ? (activeProjects.get(workspace.projectId) ?? null)
+            : null,
           includeGitData,
         }),
       ),
@@ -908,10 +920,11 @@ export class WorkspaceDirectory {
         .filter(
           (workspace) =>
             !workspace.archivedAt &&
+            workspace.projectId !== null &&
             !this.deps.workspaceRegistry.isPublicationDeferred?.(workspace.workspaceId) &&
             (options?.includeBackground === true || !workspace.background),
         )
-        .map((workspace) => workspace.projectId),
+        .map((workspace) => workspace.projectId as string),
     );
     return persistedProjects
       .filter(
@@ -976,7 +989,7 @@ export class WorkspaceDirectory {
         workspace.title ?? "",
         this.deps.resolveWorkspaceBranch?.(workspace) ?? workspace.branch ?? "",
         project ? resolveProjectDisplayName(project) : "",
-        workspace.projectId,
+        workspace.projectId ?? "",
         workspace.cwd,
         workspace.workspaceId,
         ...(workspace.labels ?? []),
@@ -994,15 +1007,15 @@ export class WorkspaceDirectory {
     return matchesWorkspaceFilterFields({
       id: workspace.id,
       projectId: workspace.projectId,
-      cwd: workspace.workspaceDirectory ?? workspace.projectRootPath,
+      cwd: workspace.workspaceDirectory ?? workspace.projectRootPath ?? "",
       background: workspace.background === true,
       searchFields: () => [
         workspace.name,
         workspace.title ?? "",
         workspace.gitRuntime?.currentBranch ?? workspace.branch ?? "",
-        workspace.projectDisplayName,
-        workspace.projectId,
-        workspace.workspaceDirectory ?? workspace.projectRootPath,
+        workspace.projectDisplayName ?? "",
+        workspace.projectId ?? "",
+        workspace.workspaceDirectory ?? workspace.projectRootPath ?? "",
         workspace.id,
         ...(workspace.labels ?? []),
         ...extractMetadataSearchFields(workspace.metadata),
@@ -1046,6 +1059,7 @@ export class WorkspaceDirectory {
     persistedWorkspaces: PersistedWorkspaceRecord[];
     persistedProjects: PersistedProjectRecord[];
     filter: FetchWorkspacesRequestFilter | undefined;
+    includeProjectless?: boolean;
     limit: number | undefined;
     cursorToken?: string;
   }): Promise<{
@@ -1055,14 +1069,23 @@ export class WorkspaceDirectory {
     nextCursor: string | null;
     listedCount: number;
   }> {
-    const { persistedWorkspaces, persistedProjects, filter, limit, cursorToken } = input;
+    const {
+      persistedWorkspaces,
+      persistedProjects,
+      filter,
+      includeProjectless = true,
+      limit,
+      cursorToken,
+    } = input;
     const hasQuery = Boolean(filter?.query?.trim());
     const decodedCursor = cursorToken
       ? decodeWorkspaceDiscoveryCursor(cursorToken, hasQuery)
       : null;
 
     const activeRecords = activeWorkspaceRecords(persistedWorkspaces, persistedProjects).filter(
-      (workspace) => !this.deps.workspaceRegistry.isPublicationDeferred?.(workspace.workspaceId),
+      (workspace) =>
+        !this.deps.workspaceRegistry.isPublicationDeferred?.(workspace.workspaceId) &&
+        (includeProjectless || workspace.projectId !== null),
     );
     const activeProjectsById = new Map(
       persistedProjects
@@ -1075,7 +1098,7 @@ export class WorkspaceDirectory {
     for (const workspace of activeRecords) {
       const evaluation = this.evaluateRecordFilter({
         workspace,
-        project: activeProjectsById.get(workspace.projectId),
+        project: workspace.projectId ? activeProjectsById.get(workspace.projectId) : undefined,
         filter,
       });
       if (evaluation.matched) {
@@ -1155,11 +1178,15 @@ export class WorkspaceDirectory {
     };
   }
 
-  async listFetchEntries(request: FetchWorkspacesRequestMessage): Promise<{
+  async listFetchEntries(
+    request: FetchWorkspacesRequestMessage,
+    options?: { includeProjectless?: boolean },
+  ): Promise<{
     entries: FetchWorkspacesResponseEntry[];
     emptyProjects: WorkspaceProjectDescriptor[];
     pageInfo: FetchWorkspacesResponsePageInfo;
   }> {
+    const includeProjectless = options?.includeProjectless ?? true;
     const filter = normalizeFetchWorkspacesFilter(request);
     const sort = this.pager.normalizeSort(request.sort);
     const [persistedWorkspaces, persistedProjects] = await Promise.all([
@@ -1180,6 +1207,7 @@ export class WorkspaceDirectory {
         persistedWorkspaces,
         persistedProjects,
         filter,
+        includeProjectless,
         limit,
         cursorToken,
       });
@@ -1208,6 +1236,7 @@ export class WorkspaceDirectory {
       persistedWorkspaces,
       persistedProjects,
       filter,
+      includeProjectless,
       sort,
       limit,
       cursorToken,
@@ -1250,6 +1279,7 @@ export class WorkspaceDirectory {
     persistedWorkspaces: PersistedWorkspaceRecord[];
     persistedProjects: PersistedProjectRecord[];
     filter: FetchWorkspacesRequestFilter | undefined;
+    includeProjectless?: boolean;
     sort: ReturnType<WorkspaceDirectory["pager"]["normalizeSort"]>;
     limit: number;
     cursorToken: string | undefined;
@@ -1260,9 +1290,19 @@ export class WorkspaceDirectory {
     hasMore: boolean;
     nextCursor: string | null;
   }> {
-    const { persistedWorkspaces, persistedProjects, filter, sort, limit, cursorToken } = input;
+    const {
+      persistedWorkspaces,
+      persistedProjects,
+      filter,
+      includeProjectless = true,
+      sort,
+      limit,
+      cursorToken,
+    } = input;
     const activeRecords = activeWorkspaceRecords(persistedWorkspaces, persistedProjects).filter(
-      (workspace) => !this.deps.workspaceRegistry.isPublicationDeferred?.(workspace.workspaceId),
+      (workspace) =>
+        !this.deps.workspaceRegistry.isPublicationDeferred?.(workspace.workspaceId) &&
+        (includeProjectless || workspace.projectId !== null),
     );
     const activeProjectsById = new Map(
       persistedProjects
@@ -1273,7 +1313,7 @@ export class WorkspaceDirectory {
       (workspace) =>
         this.evaluateRecordFilter({
           workspace,
-          project: activeProjectsById.get(workspace.projectId),
+          project: workspace.projectId ? activeProjectsById.get(workspace.projectId) : undefined,
           filter,
         }).matched,
     );
@@ -1479,6 +1519,16 @@ function resolveDescriptorProjectFields(
   workspace: PersistedWorkspaceRecord,
   resolvedProjectRecord: PersistedProjectRecord | null,
 ) {
+  if (workspace.projectId === null) {
+    return {
+      projectId: null,
+      projectDisplayName: null,
+      projectCustomName: null,
+      projectCustomIconRevision: null,
+      projectRootPath: null,
+      projectKind: null,
+    };
+  }
   return {
     projectId: workspace.projectId,
     projectDisplayName: resolvedProjectRecord

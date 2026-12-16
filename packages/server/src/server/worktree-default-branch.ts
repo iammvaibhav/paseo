@@ -1,6 +1,9 @@
 import type { ComposerPreferences } from "@getpaseo/protocol/composer-preferences";
 import { areEquivalentPaths } from "../utils/path.js";
-import { getWorktreeConfiguredBaseRef } from "../utils/worktree.js";
+import {
+  getWorktreeConfiguredBaseRef,
+  type WorktreeProjectConfigReader,
+} from "../utils/worktree.js";
 import { resolveRememberedBaseBranch } from "./mission-control/context.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
 import type { ProjectRegistry } from "./workspace-registry.js";
@@ -13,6 +16,7 @@ export interface WorktreeDefaultBranchResolutionDeps {
     WorkspaceGitService,
     "resolveDefaultBranch" | "hasOriginTrackingBranch"
   >;
+  projectConfigStore: WorktreeProjectConfigReader;
   readConfiguredBaseRef?: (repoRoot: string) => Promise<string | undefined> | string | undefined;
 }
 
@@ -31,7 +35,7 @@ export async function resolveWorktreeDefaultBranch(
   const configuredBaseRef = (
     await (deps.readConfiguredBaseRef
       ? deps.readConfiguredBaseRef(repoRoot)
-      : getWorktreeConfiguredBaseRef(repoRoot))
+      : getWorktreeConfiguredBaseRef({ repoRoot, projectConfigStore: deps.projectConfigStore }))
   )?.trim();
   if (configuredBaseRef) {
     return configuredBaseRef;

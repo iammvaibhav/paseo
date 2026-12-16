@@ -136,6 +136,10 @@ export interface VoiceSessionHost {
     overrides: Partial<AgentSessionConfig>,
     options?: { requireVoiceSpeak?: boolean },
   ): Promise<ManagedAgent>;
+  rewriteClosedAgentConfig(options: {
+    agentId: string;
+    config: Pick<AgentSessionConfig, "systemPrompt" | "toolPolicy">;
+  }): Promise<void>;
   sendSpokenInput(agentId: string, text: string): Promise<void>;
   interruptAgentIfRunning(agentId: string): Promise<void>;
   hasActiveAgentRun(agentId: string | null): boolean;
@@ -186,10 +190,13 @@ export class VoiceSession {
   private processingPhase: ProcessingPhase = "idle";
 
   private isVoiceMode = false;
-  private speechInProgress = false;
   private voiceSendBehavior: VoiceSendBehavior = "interrupt";
   private queuedSpokenInputs: string[] = [];
   private unsubscribeAgentIdle: (() => void) | null = null;
+  /** Set from the moment the detector hears the user until their turn ends. */
+  private userTurn: { ended: Promise<boolean>; end: (playHeldSpeech: boolean) => void } | null =
+    null;
+
   private readonly dictationStreamManager: DictationStreamManager;
   private readonly resolveVoiceTurnDetection: () => TurnDetectionProvider | null;
   private voiceTurnController: VoiceTurnController | null = null;
@@ -580,16 +587,25 @@ export class VoiceSession {
 
     if (restoreAgentConfig && this.voiceModeBaseConfig) {
       const baseConfig = this.voiceModeBaseConfig;
+      const restoredConfig = {
+        systemPrompt: buildVoiceModeSystemPrompt(baseConfig.systemPrompt, false),
+        toolPolicy: baseConfig.toolPolicy,
+      };
       try {
-        await this.host.reloadAgentSession(agentId, {
-          systemPrompt: buildVoiceModeSystemPrompt(baseConfig.systemPrompt, false),
-          toolPolicy: baseConfig.toolPolicy,
-        });
+        await this.host.reloadAgentSession(agentId, restoredConfig);
       } catch (error) {
         this.sessionLogger.warn(
           { err: error, agentId },
-          "Failed to restore agent config while disabling voice mode",
+          "Failed to reload agent while disabling voice mode, restoring its stored config instead",
         );
+        try {
+          await this.host.rewriteClosedAgentConfig({ agentId, config: restoredConfig });
+        } catch (rewriteError) {
+          this.sessionLogger.error(
+            { err: rewriteError, agentId },
+            "Failed to restore agent config while disabling voice mode",
+          );
+        }
       }
     }
 
@@ -714,6 +730,7 @@ export class VoiceSession {
     const controller = this.voiceTurnController;
     this.voiceTurnController = null;
     await controller.stop();
+    this.clearSpeechInProgress("voice turn controller stopped", false);
   }
 
   private handleVoiceSpeechStopped(): void {
@@ -1103,6 +1120,10 @@ export class VoiceSession {
         },
         "Voice speak tool call received by session handler",
       );
+      // The user is talking: play once their turn ends, not over them and not never.
+      while (this.userTurn) {
+        if (!(await this.waitForUserTurnEnd(signal))) return;
+      }
       const abortSignal = signal
         ? AbortSignal.any([signal, this.abortController.signal])
         : this.abortController.signal;
@@ -1143,7 +1164,8 @@ export class VoiceSession {
       `Abort request, phase: ${this.processingPhase}`,
     );
 
-    this.abortController.abort();
+    // Later speak calls get a fresh controller, so only playback in flight now is cancelled.
+    this.createAbortController();
     this.ttsManager.cancelPendingPlaybacks("abort request");
 
     // Voice abort should always interrupt active agent output immediately.
@@ -1190,11 +1212,15 @@ export class VoiceSession {
    * Mark speech detection start and abort any active playback/agent run.
    */
   private async handleVoiceSpeechStart(): Promise<void> {
-    if (this.speechInProgress) {
+    if (this.userTurn) {
       return;
     }
 
-    this.speechInProgress = true;
+    let end!: (playHeldSpeech: boolean) => void;
+    const ended = new Promise<boolean>((resolve) => {
+      end = resolve;
+    });
+    this.userTurn = { ended, end };
     if (this.voiceSendBehavior === "queue") {
       this.sessionLogger.debug(
         { sendBehavior: this.voiceSendBehavior },
@@ -1229,7 +1255,6 @@ export class VoiceSession {
 
     this.clearBufferTimeout();
 
-    this.abortController.abort();
     await this.handleAbort();
 
     const latencyMs = Date.now() - chunkReceivedAt;
@@ -1317,15 +1342,33 @@ export class VoiceSession {
     await this.host.sendSpokenInput(agentId, next);
   }
 
+  /** Resolves true when held speech may play; false when it was cancelled or voice stopped. */
+  private async waitForUserTurnEnd(signal?: AbortSignal): Promise<boolean> {
+    if (!this.userTurn) return true;
+    if (!signal) return this.userTurn.ended;
+    if (signal.aborted) return false;
+    let onAbort: (() => void) | undefined;
+    const cancelled = new Promise<boolean>((resolve) => {
+      onAbort = () => resolve(false);
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+    try {
+      return await Promise.race([this.userTurn.ended, cancelled]);
+    } finally {
+      if (onAbort) signal.removeEventListener("abort", onAbort);
+    }
+  }
+
   /**
    * Clear speech-in-progress flag once the user turn has completed
    */
-  private clearSpeechInProgress(reason: string): void {
-    if (!this.speechInProgress) {
+  private clearSpeechInProgress(reason: string, playHeldSpeech = true): void {
+    if (!this.userTurn) {
       return;
     }
 
-    this.speechInProgress = false;
+    this.userTurn.end(playHeldSpeech);
+    this.userTurn = null;
     this.sessionLogger.debug({ reason }, `Speech turn complete (${reason}) – resuming TTS`);
   }
 
@@ -1449,6 +1492,7 @@ export class VoiceSession {
     if (this.closed) return;
     this.closed = true;
     this.abortController.abort();
+    this.clearSpeechInProgress("session closed", false);
     this.clearBufferTimeout();
     this.pendingAudioSegments = [];
     this.audioBuffer = null;

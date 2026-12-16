@@ -25,11 +25,15 @@ import {
   PluginWorkspaceRowBadgeItems,
   usePluginWorkspaceRowBadgeItems,
 } from "@/plugins/workspace-row-badge-items";
+import { DiffStat } from "@/components/diff-stat";
 import { CheckIndicator } from "./check-indicator";
 import type { CheckSummary, CheckSummaryState } from "./check-summary";
+import { SIDEBAR_ROW_META_LINE } from "@/components/sidebar/sidebar-metrics";
 import { selectMetaRowItems, type MetaRowItem } from "./meta-items";
 import { workspaceServiceLabelKey, type WorkspaceServiceSummary } from "./service-summary";
 
+export { selectWorkspaceMetaFacts, type WorkspaceMetaFacts } from "./workspace-meta-facts";
+export type { MetaRowItem } from "./meta-items";
 export {
   selectWorkspaceServiceSummary,
   workspaceServiceLabelKey,
@@ -57,22 +61,12 @@ const mutedMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted })
 const dangerMapping = (theme: Theme) => ({ color: theme.colors.statusDanger });
 
 /**
- * The subtitle under a workspace title: which host it lives on, its change request, that
+ * The line of workspace facts under a title: which host it lives on, its change request, that
  * change request's CI, any running service, and the labels someone put on it. Everything the
  * row knows about a workspace that isn't its name.
  *
- * Items are peers set apart by space alone rather than ranked by chrome. The row's one `gap`
- * spaces its own items and plugin items alike. The host used to be a tinted pill on the title
- * line, which made it the loudest thing in a row whose subject is the title; flattening it lets
- * the line read as one piece of secondary text.
- *
- * Labels are the one exception, and a deliberate one. Everything else here reports state, and
- * state has its own colors — a label is a name a person chose, so it carries its own identity
- * color on a tint instead (see `WorkspaceLabelChip`). It sits last so the reported facts are
- * read first, and it stays the same height as the rest of the line.
- *
- * Plugin items follow everything the row knows itself. They are direct children of the line, so
- * one that renders nothing takes no space.
+ * `WorkspaceMetaRow` is the sidebar's line, which draws what the user's display preferences
+ * allow. `WorkspaceMetaLine` is the line itself, for a surface that chooses its own items.
  */
 export function WorkspaceMetaRow({
   currentBranch,
@@ -103,6 +97,37 @@ export function WorkspaceMetaRow({
     visible: rowItems,
     checksDisplay,
   });
+  return <WorkspaceMetaLine items={items} hostBadge={hostBadge} workspace={workspace} />;
+}
+
+/**
+ * Draws the items it is handed, in order. Which items a surface shows, and in what order, is
+ * that surface's decision; this owns how each one looks and which of them gives way when the
+ * line runs out of room.
+ *
+ * Items are peers set apart by space alone rather than ranked by chrome. The row's one `gap`
+ * spaces its own items and plugin items alike. The host used to be a tinted pill on the title
+ * line, which made it the loudest thing in a row whose subject is the title; flattening it lets
+ * the line read as one piece of secondary text.
+ *
+ * Labels are the one exception, and a deliberate one. Everything else here reports state, and
+ * state has its own colors — a label is a name a person chose, so it carries its own identity
+ * color on a tint instead (see `WorkspaceLabelChip`). It sits last so the reported facts are
+ * read first, and it stays the same height as the rest of the line.
+ *
+ * Plugin items follow everything the row knows itself. They are direct children of the line, so
+ * one that renders nothing takes no space.
+ */
+export function WorkspaceMetaLine({
+  items,
+  hostBadge,
+  workspace = null,
+}: {
+  items: readonly MetaRowItem[];
+  hostBadge: HostBadgeModel | null;
+  /** The real workspace behind the line; leave it out and the line gets no plugin items. */
+  workspace?: { serverId: string; workspaceId: string } | null;
+}) {
   const pluginItems = usePluginWorkspaceRowBadgeItems(workspace?.serverId ?? null);
 
   if (items.length === 0 && (!workspace || pluginItems.length === 0)) return null;
@@ -144,6 +169,9 @@ function MetaItemNode({
   if (item.kind === "checks") {
     return <ChecksItem summary={item.summary} label={item.label} />;
   }
+  if (item.kind === "diff") {
+    return <DiffItem additions={item.additions} deletions={item.deletions} />;
+  }
   if (item.kind === "labels") {
     return <LabelsItem labels={item.labels} leading={leading} />;
   }
@@ -174,7 +202,7 @@ function IdentityItem({ kind, name }: { kind: "branch" | "project"; name: string
 function HostMetaItem({ badge }: { badge: HostBadgeModel }): ReactNode {
   return (
     <View
-      style={styles.item}
+      style={styles.hostItem}
       testID={`host-badge-${badge.serverId}`}
       accessibilityLabel={badge.label}
     >
@@ -184,6 +212,18 @@ function HostMetaItem({ badge }: { badge: HostBadgeModel }): ReactNode {
           {badge.label}
         </Text>
       ) : null}
+    </View>
+  );
+}
+
+/**
+ * `DiffStat` is 20pt tall for the toolbars it was drawn for. Held to the line's own height here so
+ * a row with a diff is no taller than the same row without one.
+ */
+function DiffItem({ additions, deletions }: { additions: number; deletions: number }) {
+  return (
+    <View style={styles.diffItem}>
+      <DiffStat additions={additions} deletions={deletions} testID="workspace-meta-diff" />
     </View>
   );
 }
@@ -376,8 +416,13 @@ const styles = StyleSheet.create((theme) => ({
   identityText: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
-    lineHeight: 16,
+    lineHeight: SIDEBAR_ROW_META_LINE,
     flexShrink: 1,
+  },
+  diffItem: {
+    height: 16,
+    flexShrink: 0,
+    justifyContent: "center",
   },
   itemPressed: {
     opacity: 0.82,
@@ -406,53 +451,62 @@ const styles = StyleSheet.create((theme) => ({
   serviceName: {
     color: theme.colors.statusSuccess,
     fontSize: theme.fontSize.sm,
-    lineHeight: 16,
+    lineHeight: SIDEBAR_ROW_META_LINE,
     flexShrink: 1,
   },
   serviceNameUnhealthy: {
     color: theme.colors.statusDanger,
     fontSize: theme.fontSize.sm,
-    lineHeight: 16,
+    lineHeight: SIDEBAR_ROW_META_LINE,
     flexShrink: 1,
   },
   prText: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
-    lineHeight: 16,
+    lineHeight: SIDEBAR_ROW_META_LINE,
     flexShrink: 0,
   },
+  // Same shrink rule as HostBadge: the host gives up its width before any sibling loses a pixel,
+  // so a long host name never pushes the change request off the line. The glyph keeps its size.
+  hostItem: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    minWidth: META_ICON_SIZE,
+    flexShrink: 100,
+  },
   // The host name beside the glyph chip (HostBadgeModel.showLabel). Same
-  // secondary-text token as the line's other labels, and it yields before the
-  // service item when the line runs out of room.
+  // secondary-text token as the line's other labels; it clips when the line runs out of room.
   hostLabel: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.xs,
     lineHeight: 16,
-    flexShrink: 0,
+    flexShrink: 1,
+    minWidth: 0,
   },
   prTextHovered: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.sm,
-    lineHeight: 16,
+    lineHeight: SIDEBAR_ROW_META_LINE,
     flexShrink: 0,
   },
   // Matches the indicator — see COLOR_MAPPINGS in check-indicator.tsx.
   checksTextPassed: {
     color: theme.colors.statusSuccess,
     fontSize: theme.fontSize.sm,
-    lineHeight: 16,
+    lineHeight: SIDEBAR_ROW_META_LINE,
     flexShrink: 0,
   },
   checksTextFailed: {
     color: theme.colors.statusDanger,
     fontSize: theme.fontSize.sm,
-    lineHeight: 16,
+    lineHeight: SIDEBAR_ROW_META_LINE,
     flexShrink: 0,
   },
   checksTextRunning: {
     color: theme.colors.statusWarning,
     fontSize: theme.fontSize.sm,
-    lineHeight: 16,
+    lineHeight: SIDEBAR_ROW_META_LINE,
     flexShrink: 0,
   },
 }));

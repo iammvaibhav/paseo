@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo } from "react";
-import { useSidebarModel } from "@/components/sidebar/sidebar-model";
+import type { SidebarSearch } from "@/components/sidebar/sidebar-search";
 import { resolveActiveProjectFilters } from "@/components/sidebar/sidebar-project-filter";
+import type { SidebarProjectEntry } from "@/hooks/use-sidebar-workspaces-list";
 import type { LifecycleRow } from "@/mission-control/lifecycle";
 import { useMissionControlLifecycle } from "@/mission-control/use-mission-control-lifecycle";
 import { useHostRegistryLoaded, useHosts } from "@/runtime/host-runtime";
@@ -18,10 +19,16 @@ export interface SidebarAgentViewModel {
   clearFilters: () => void;
 }
 
-export function useSidebarAgentView(options: { enabled: boolean }): SidebarAgentViewModel {
-  const { enabled } = options;
+export interface SidebarAgentViewInput {
+  enabled: boolean;
+  /** Every project across all hosts (`SidebarDisplayModel.allHostProjects`). */
+  allHostProjects: SidebarProjectEntry[];
+  /** The search bar's matches (`useSidebarSearchResult`). */
+  search: SidebarSearch;
+}
 
-  const { allHostProjects, search } = useSidebarModel();
+export function useSidebarAgentView(options: SidebarAgentViewInput): SidebarAgentViewModel {
+  const { enabled, allHostProjects, search } = options;
 
   // Every unarchived agent is a candidate: Done agents list at any age, like Ready, and closed
   // (dormant) agents reach the view when pinned or matched by a search. The model drops the rest.
@@ -107,7 +114,7 @@ export function useSidebarAgentView(options: { enabled: boolean }): SidebarAgent
 const NO_PINNED_ROWS: LifecycleRow[] = [];
 
 /** The agent view's Pinned rows, for views that show pinned agents above their own list. */
-export function useSidebarPinnedAgentRows(options: { enabled: boolean }): LifecycleRow[] {
+export function useSidebarPinnedAgentRows(options: SidebarAgentViewInput): LifecycleRow[] {
   const { sections } = useSidebarAgentView(options);
   return sections.find((section) => section.key === "pinned")?.rows ?? NO_PINNED_ROWS;
 }

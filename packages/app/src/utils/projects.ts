@@ -1,6 +1,6 @@
 import type { ProjectDescriptor, WorkspaceDescriptor } from "@/stores/session-store";
 import type { HostProjectListItem } from "@/projects/host-project-model";
-import { buildWorkspaceStructureProjects } from "@/projects/workspace-structure";
+import { buildWorkspaceStructure } from "@/projects/workspace-structure";
 import { selectPrHintFromStatus } from "@/git/pr-hint";
 
 export interface WorkspaceSummary {
@@ -57,7 +57,7 @@ export interface ProjectHost {
 export interface BuildProjectsInput {
   hosts: ProjectHost[];
   /**
-   * Mission Control verbose gate, forwarded to buildWorkspaceStructureProjects:
+   * Mission Control verbose gate, forwarded to buildWorkspaceStructure:
    * system-owned workspaces (Commander home + machinery-only) stay hidden
    * while verbose is OFF and show when it is ON. Defaults to hidden so
    * non-MC callers never surface machinery.
@@ -65,8 +65,16 @@ export interface BuildProjectsInput {
   hideSystemOwnedWorkspaces?: boolean;
 }
 
+/** A workspace that belongs to no project, on the host that runs it. */
+export interface UnownedWorkspaceEntry {
+  serverId: string;
+  serverName: string;
+  workspace: WorkspaceSummary;
+}
+
 export interface BuildProjectsResult {
   projects: ProjectSummary[];
+  unownedWorkspaces: UnownedWorkspaceEntry[];
 }
 
 export function getProjectSummaryForHostProject(
@@ -136,14 +144,14 @@ function buildHostProjectEntries(
   hosts: ProjectHost[],
   hideSystemOwnedWorkspaces: boolean,
 ): HostProjectListItem[] {
-  return buildWorkspaceStructureProjects({
+  return buildWorkspaceStructure({
     sessions: hosts.map((host) => ({
       serverId: host.serverId,
       projects: host.projects,
       workspaces: host.workspaces,
     })),
     hideSystemOwnedWorkspaces,
-  });
+  }).projects;
 }
 
 function resolveHostRepoRoot(input: {
@@ -289,6 +297,7 @@ function attachHostWorkspaces(
   );
 
   for (const workspace of host.workspaces) {
+    if (workspace.projectId === null) continue;
     const key = projectViewKeyByProjectId.get(workspace.projectId);
     if (key) groups.get(key)?.hostsByServerId.get(host.serverId)?.workspaces.push(workspace);
   }
@@ -316,5 +325,15 @@ export function buildProjects(input: BuildProjectsInput): BuildProjectsResult {
     return left.viewKey.localeCompare(right.viewKey);
   });
 
-  return { projects };
+  const unownedWorkspaces = input.hosts.flatMap((host) =>
+    host.workspaces
+      .filter((workspace) => workspace.projectId === null)
+      .map((workspace) => ({
+        serverId: host.serverId,
+        serverName: host.serverName,
+        workspace: toWorkspaceSummary(workspace),
+      })),
+  );
+
+  return { projects, unownedWorkspaces };
 }

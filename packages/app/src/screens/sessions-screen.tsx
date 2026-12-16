@@ -37,7 +37,7 @@ import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useImportSession } from "@/hooks/use-import-session";
 import { getHostRuntimeStore, useHosts } from "@/runtime/host-runtime";
 import { useHostFeature } from "@/runtime/host-features";
-import { buildOpenProjectRoute } from "@/utils/host-routes";
+import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import { useToast } from "@/contexts/toast-context";
 import { useSessionStore } from "@/stores/session-store";
 import type { AggregatedAgent } from "@/hooks/use-aggregated-agents";
@@ -332,7 +332,7 @@ function SessionsAgentsTab(input: {
   });
 
   const handleBack = useCallback(() => {
-    router.navigate(buildOpenProjectRoute());
+    router.navigate(buildNewWorkspaceRoute());
   }, []);
 
   const listFooterComponent = useMemo(() => {

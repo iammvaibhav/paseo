@@ -1,6 +1,6 @@
 import { hostSupportsFeature } from "@/runtime/host-features";
 import { useSessionStore } from "@/stores/session-store";
-import { storeFetchedAgentDetail } from "@/utils/hydrate-fetched-agent";
+import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { resolveOpenAgentFromHistory, type OpenAgentFromHistoryInput } from "./resolve";
 
@@ -16,7 +16,7 @@ export function openAgentFromHistory(input: OpenAgentFromHistoryInput): Promise<
       try {
         const result = await client.fetchAgent({ agentId });
         if (result) {
-          storeFetchedAgentDetail({ serverId, result });
+          getHostRuntimeStore().acceptFetchedAgent(serverId, result);
         }
       } catch {
         // Best effort — navigate regardless so the user still lands on the agent.

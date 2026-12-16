@@ -241,4 +241,42 @@ describe("rankAgentHistoryWithTranscripts", () => {
     );
     expect(ranked).toEqual([]);
   });
+
+  describe("a workspace without a project", () => {
+    function projectless(input: {
+      title?: string | null;
+      displayName?: string;
+      branch?: string | null;
+    }) {
+      return {
+        agent: { id: "agent", title: null, updatedAt: "2026-08-07T00:00:00.000Z" },
+        project: null,
+        workspace: {
+          title: input.title ?? null,
+          displayName: input.displayName ?? "New workspace",
+          branch: input.branch ?? null,
+        },
+      } as unknown as AgentHistorySearchCandidate;
+    }
+
+    it("matches the workspace title", () => {
+      expect(
+        scoreAgentHistoryCandidate("invoices", projectless({ title: "Sort invoices" })),
+      ).not.toBeNull();
+    });
+
+    it("matches the workspace display name when it has no title", () => {
+      expect(scoreAgentHistoryCandidate("workspace", projectless({}))).not.toBeNull();
+    });
+
+    it("matches the workspace branch after git init", () => {
+      expect(scoreAgentHistoryCandidate("trunk", projectless({ branch: "trunk" }))).not.toBeNull();
+    });
+
+    it("rejects a query that matches nothing", () => {
+      expect(
+        scoreAgentHistoryCandidate("rosetta", projectless({ title: "Sort invoices" })),
+      ).toBeNull();
+    });
+  });
 });

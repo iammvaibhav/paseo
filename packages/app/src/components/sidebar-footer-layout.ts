@@ -1,8 +1,18 @@
+import { getIsElectron } from "@/constants/platform";
+
+/**
+ * Footer buttons of the fork that always stay in the icon line: fleet stats (desktop app only) and
+ * provider usage. The shared actions split the width left after them.
+ */
+export function sidebarFooterReservedSlots(): number {
+  return (getIsElectron() ? 1 : 0) + 1;
+}
 /** The sidebar footer's icon line, in row order. */
 export const SIDEBAR_FOOTER_ACTIONS = [
   "add-project",
   "usage",
   "hosts",
+  "archived",
   "help",
   "settings",
 ] as const;
@@ -14,6 +24,7 @@ const KEEP_ORDER: readonly SidebarFooterAction[] = [
   "settings",
   "add-project",
   "hosts",
+  "archived",
   "usage",
   "help",
 ];

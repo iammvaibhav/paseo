@@ -33,7 +33,7 @@ import { clearCommandCenterFocusRestoreElement } from "@/utils/command-center-fo
 import { copyToClipboard } from "@/utils/copy-to-clipboard";
 import {
   buildItsaplanRoute,
-  buildOpenProjectRoute,
+  buildNewWorkspaceRoute,
   buildSessionsRoute,
   buildSettingsRoute,
 } from "@/utils/host-routes";
@@ -136,7 +136,7 @@ export function CommandCenterRootActions() {
   const openAddProject = useOpenAddProject();
   const { open: openImportSession, sheet: importSessionSheet } = useImportSession();
   const settingsRoute = useMemo<Href>(() => buildSettingsRoute(), []);
-  const homeRoute = useMemo<Href>(() => buildOpenProjectRoute(), []);
+  const homeRoute = useMemo<Href>(() => buildNewWorkspaceRoute(), []);
   const sessionsRoute = useMemo<Href>(() => buildSessionsRoute(), []);
   const itsaplanRoute = useMemo<Href>(() => buildItsaplanRoute(), []);
   const setShortcutsDialogOpen = useKeyboardShortcutsStore((state) => state.setShortcutsDialogOpen);
@@ -239,7 +239,7 @@ export function CommandCenterRootActions() {
         visibility: "query",
         run: () => {
           clearCommandCenterFocusRestoreElement();
-          router.push(homeRoute);
+          router.navigate(homeRoute);
         },
         presentation: {
           kind: "action",

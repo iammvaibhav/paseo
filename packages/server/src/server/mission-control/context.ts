@@ -36,6 +36,7 @@ import type {
 } from "../workspace-registry.js";
 import type { MissionControlReviewStateRecord, MissionControlReviewStateValue } from "./store.js";
 import { resolveProjectCommanderInstructions } from "../../utils/project-instructions.js";
+import type { ProjectConfigStore } from "../../utils/paseo-config-file.js";
 
 const OMP_CONFIG_RELATIVE_PATH = join(".omp", "agent", "config.yml");
 // Reserved MissionControlModels key carrying omp modelRoles (role → model) as
@@ -64,6 +65,7 @@ export interface MissionControlContextPayload {
 export interface LocalInventoryInput {
   workspaceRegistry: Pick<WorkspaceRegistry, "listAll">;
   projectRegistry: Pick<ProjectRegistry, "list">;
+  projectConfigStore: Pick<ProjectConfigStore, "read">;
   serverId: string;
   composerPreferences?: ComposerPreferences;
   daemonConfigStore?: Pick<DaemonConfigStore, "get">;
@@ -137,16 +139,18 @@ function partitionInventoryWorkspaces(
       cwd: workspace.cwd,
       kind: workspace.kind,
     };
-    const project = projectById.get(workspace.projectId);
+    const project = workspace.projectId ? projectById.get(workspace.projectId) : undefined;
     if (!project || project.archivedAt) {
+      // A projectless workspace gets a synthetic entry keyed by its own id.
+      const groupId = workspace.projectId ?? workspace.workspaceId;
       const orphan: MissionControlInventoryProject = {
-        id: workspace.projectId,
+        id: groupId,
         title: project?.displayName ?? workspace.displayName,
         hostServerId: serverId,
         workspaces: [],
       };
       orphan.workspaces.push(entry);
-      orphanProjects.set(workspace.projectId, orphan);
+      orphanProjects.set(groupId, orphan);
       continue;
     }
     const projectWorkspaces = workspacesByProject.get(project.projectId) ?? [];
@@ -160,10 +164,11 @@ async function buildInventoryProjectEntry(
   project: PersistedProjectRecord,
   serverId: string,
   workspaces: MissionControlInventoryProjectWorkspace[],
+  projectConfigStore: Pick<ProjectConfigStore, "read">,
   composerPrefs?: ComposerPreferences,
 ): Promise<MissionControlInventoryProject> {
   const commanderInstructions =
-    (await resolveProjectCommanderInstructions(project.rootPath)) ?? undefined;
+    (await resolveProjectCommanderInstructions(project.rootPath, projectConfigStore)) ?? undefined;
   const defaultBaseBranch =
     resolveRememberedBaseBranch(composerPrefs, {
       projectKey: project.projectKey,
@@ -206,6 +211,7 @@ export async function buildLocalInventory(
         project,
         input.serverId,
         workspacesByProject.get(project.projectId) ?? [],
+        input.projectConfigStore,
         composerPrefs,
       ),
     ),
@@ -482,6 +488,7 @@ export interface FleetContextDependencies {
   agentStorage: Pick<AgentStorage, "listAll">;
   workspaceRegistry: Pick<WorkspaceRegistry, "listAll">;
   projectRegistry: Pick<ProjectRegistry, "list">;
+  projectConfigStore: Pick<ProjectConfigStore, "read">;
   providerSnapshotManager: Pick<
     ProviderSnapshotManager,
     "listProviders" | "listRegisteredProviderIds"

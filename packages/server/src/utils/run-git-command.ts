@@ -25,6 +25,7 @@ import {
   resolveGitProcessPolicy,
   type GitProcessPolicy,
 } from "./git-process-scheduler.js";
+import { sharedSuspendGapDetector } from "./suspend-gap-detector.js";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 export const DEFAULT_MAX_OUTPUT_BYTES = 20 * 1024 * 1024; // 20MB
@@ -322,6 +323,7 @@ function executeGitCommand<Output>(
     pending: gitProcessScheduler.pendingCount,
   });
   const runtimeMetric = gitRuntimeMetrics.submit(getGitOperation(args), submission.provenance);
+  const submittedMonotonicMs = performance.now();
   const spawnCommand = (launch: GitLaunch) => {
     let releaseProcessSlot!: () => void;
     const exited = new Promise<void>((resolve) => {
@@ -381,18 +383,35 @@ function executeGitCommand<Output>(
         callback();
       };
 
-      const finishMetricOnce = (metric: GitCommandMetric, timedOut = false) => {
+      const finishMetricOnce = (
+        metric: GitCommandMetric,
+        timedOut = false,
+        suspend?: { spannedSuspend: boolean; suspendGapMs: number },
+      ) => {
         if (metricFinished) return;
         metricFinished = true;
         finishGitCommandMetric(metricsState, metric);
-        gitRuntimeMetrics.finish(runtimeMetric, { success: metric.success, timedOut });
+        gitRuntimeMetrics.finish(runtimeMetric, {
+          success: metric.success,
+          timedOut,
+          ...(suspend?.spannedSuspend
+            ? { spannedSuspend: true, suspendGapMs: suspend.suspendGapMs }
+            : {}),
+        });
       };
 
-      const settleTimeoutTrace = (exitCode: number | null, signal: NodeJS.Signals | null) => {
+      const settleTimeoutTrace = (
+        exitCode: number | null,
+        signal: NodeJS.Signals | null,
+        suspend?: { spannedSuspend: boolean; suspendGapMs: number },
+      ) => {
         settleGitCommandTrace(commandTrace, {
           outcome: "timed_out",
           exitCode,
           signal,
+          ...(suspend?.spannedSuspend
+            ? { spannedSuspend: true, suspendGapMs: suspend.suspendGapMs }
+            : {}),
         });
       };
 
@@ -400,6 +419,10 @@ function executeGitCommand<Output>(
         if (processExit) return;
         processExit = { exitCode, signal };
         const timedOut = timeoutError !== null;
+        const suspend = sharedSuspendGapDetector.measureOverlap(
+          submittedMonotonicMs,
+          performance.now(),
+        );
         finishMetricOnce(
           {
             args,
@@ -412,20 +435,28 @@ function executeGitCommand<Output>(
               !timedOut && !processError && (truncated || acceptExitCodes.includes(exitCode ?? -1)),
           },
           timedOut,
+          suspend,
         );
         releaseProcessSlot();
         if (timedOut) {
-          settleTimeoutTrace(exitCode, signal);
+          settleTimeoutTrace(exitCode, signal, suspend);
         }
       };
 
       const rejectSpawnFailure = (error: unknown) => {
         processError = error instanceof Error ? error : new Error(String(error));
         markProcessExited(null, null);
+        const suspend = sharedSuspendGapDetector.measureOverlap(
+          submittedMonotonicMs,
+          performance.now(),
+        );
         settleGitCommandTrace(commandTrace, {
           outcome: "spawn_error",
           exitCode: null,
           signal: null,
+          ...(suspend.spannedSuspend
+            ? { spannedSuspend: true, suspendGapMs: suspend.suspendGapMs }
+            : {}),
         });
         settle(() => reject(processError));
       };
@@ -552,6 +583,10 @@ function executeGitCommand<Output>(
           exitCode,
           signal,
         };
+        const suspend = sharedSuspendGapDetector.measureOverlap(
+          submittedMonotonicMs,
+          performance.now(),
+        );
         if (logger && traceContext) {
           logger.trace(
             {
@@ -562,6 +597,9 @@ function executeGitCommand<Output>(
               truncated,
               stdoutBytes,
               stderrBytes,
+              ...(suspend.spannedSuspend
+                ? { spannedSuspend: true, suspendGapMs: suspend.suspendGapMs }
+                : {}),
             },
             "Git command closed",
           );
@@ -576,6 +614,9 @@ function executeGitCommand<Output>(
             outcome: "spawn_error",
             exitCode,
             signal,
+            ...(suspend.spannedSuspend
+              ? { spannedSuspend: true, suspendGapMs: suspend.suspendGapMs }
+              : {}),
           });
           settle(() => reject(processError));
           return;
@@ -586,6 +627,9 @@ function executeGitCommand<Output>(
           exitCode,
           signal,
           truncated,
+          ...(suspend.spannedSuspend
+            ? { spannedSuspend: true, suspendGapMs: suspend.suspendGapMs }
+            : {}),
         });
 
         if (!truncated && !acceptExitCodes.includes(exitCode ?? -1)) {

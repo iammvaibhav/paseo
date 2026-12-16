@@ -2,7 +2,7 @@ import { useCallback, useMemo, type MutableRefObject, type ReactElement } from "
 import type { GestureType } from "react-native-gesture-handler";
 import { usePathname } from "expo-router";
 import { DraggableList, type DraggableRenderItemInfo } from "@/components/draggable-list";
-import { useSidebarModel } from "@/components/sidebar/sidebar-model";
+import { useSidebarDisplayModel } from "@/components/sidebar/workspaces";
 import { isNative as platformIsNative } from "@/constants/platform";
 import type { LifecycleRow } from "@/mission-control/lifecycle";
 import { useAgentGridStore } from "@/screens/mission-control/agent-grid/store";
@@ -40,7 +40,7 @@ export function useSelectedSidebarAgentKey(): string | null {
  * that view renders.
  */
 export function useResolveAgentProjectViewKey(): (row: LifecycleRow) => string | null {
-  const { projects } = useSidebarModel();
+  const { projects } = useSidebarDisplayModel();
   const projectViewKeyByWorkspaceKey = useMemo(() => {
     const byWorkspaceKey = new Map<string, string>();
     for (const project of projects) {

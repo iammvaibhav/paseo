@@ -1194,13 +1194,18 @@ function appendUserMessage(
   return upsertUserMessage(state, nextItem);
 }
 
-function findSteeredAssistantIndex(
+function findContinuedAssistantIndex(
   items: StreamItem[],
   messageId: string,
   turnId: string | undefined,
 ): number {
   let index = items.length - 1;
-  while (items[index]?.kind === "user_message") {
+  // Skip rows recorded mid-stream: a steer (user row) or a notice (notification/plugin).
+  while (
+    items[index]?.kind === "user_message" ||
+    items[index]?.kind === "notification" ||
+    items[index]?.kind === "plugin"
+  ) {
     index -= 1;
   }
   const candidate = items[index];
@@ -1232,7 +1237,7 @@ function findAssistantChunkTargetIndex(
     return lastIndex;
   }
   if (source !== "live") return -1;
-  if (messageId !== undefined) return findSteeredAssistantIndex(state, messageId, turnId);
+  if (messageId !== undefined) return findContinuedAssistantIndex(state, messageId, turnId);
   return last?.kind === "user_message" && state[lastIndex - 1]?.kind === "assistant_message"
     ? lastIndex - 1
     : -1;
@@ -2276,7 +2281,7 @@ function getTailAssistantResumeIndex(params: {
     return tail.length - 1;
   }
   return source === "live" && event.type === "timeline" && messageId !== undefined
-    ? findSteeredAssistantIndex(tail, messageId, event.turnId)
+    ? findContinuedAssistantIndex(tail, messageId, event.turnId)
     : -1;
 }
 

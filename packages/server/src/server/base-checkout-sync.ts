@@ -25,7 +25,7 @@ type SyncAgentManager = Pick<AgentManager, "hasInFlightRun">;
 type SyncAgentStorage = Pick<AgentStorage, "listByWorkspace">;
 type SyncProjectRegistry = Pick<ProjectRegistry, "list">;
 type SyncWorkspaceRegistry = Pick<WorkspaceRegistry, "get">;
-type SyncWorkspaceGitService = Pick<WorkspaceGitService, "getSnapshot" | "resolveDefaultBranch">;
+type SyncWorkspaceGitService = Pick<WorkspaceGitService, "getGitSnapshot" | "resolveDefaultBranch">;
 
 export interface BaseCheckoutSyncServiceOptions {
   logger: Logger;
@@ -147,7 +147,7 @@ export class BaseCheckoutSyncService {
       return;
     }
     const cwd = workspace.cwd;
-    const snapshot = await this.workspaceGitService.getSnapshot(cwd).catch(() => null);
+    const snapshot = await this.workspaceGitService.getGitSnapshot(cwd).catch(() => null);
     if (!snapshot?.git.isGit) {
       return;
     }
@@ -177,7 +177,7 @@ export class BaseCheckoutSyncService {
     baseWorkspaceId: string,
     cwd: string,
   ): Promise<void> {
-    const freshSnapshot = await this.workspaceGitService.getSnapshot(cwd, {
+    const freshSnapshot = await this.workspaceGitService.getGitSnapshot(cwd, {
       force: true,
       reason: "base-checkout-sync",
     });

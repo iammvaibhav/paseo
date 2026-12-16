@@ -51,7 +51,13 @@ stdenv.mkDerivation {
       # installPhase copies into the output.
       && builtins.match "/[^/]+\\.md" relPath == null
       # Test fixtures and build artifacts
+      && !(lib.hasPrefix "/packages/app/e2e" relPath)
+      && !(lib.hasPrefix "/packages/cli/tests" relPath)
+      && !(lib.hasPrefix "/packages/server/e2e" relPath)
       && !(lib.hasSuffix ".test.ts" baseName)
+      && !(lib.hasSuffix ".test.tsx" baseName)
+      && !(lib.hasSuffix ".test.mjs" baseName)
+      && !(lib.hasSuffix ".spec.ts" baseName)
       && !(lib.hasSuffix ".e2e.test.ts" baseName)
       && baseName != "node_modules"
       && baseName != ".git"
@@ -164,12 +170,7 @@ stdenv.mkDerivation {
       # Electron, Expo tooling, and cross-platform builder binaries), making the
       # desktop output larger than 2 GiB.
       PASEO_TRACE_DESKTOP=1 node scripts/trace-daemon.mjs > desktop-files.txt
-
-      while IFS= read -r path; do
-        [ -z "$path" ] && continue
-        mkdir -p "$out/share/paseo-desktop/$(dirname "$path")"
-        cp -a "$path" "$out/share/paseo-desktop/$path"
-      done < desktop-files.txt
+      grep -v '^$' desktop-files.txt | tar --no-recursion -T - -cf - | tar -xf - -C "$out/share/paseo-desktop"
 
       # Shell hooks invoke the retained CLI bin directly, without a system Node.
       patchShebangs --build "$out/share/paseo-desktop"

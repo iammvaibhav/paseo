@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, test, vi } from "vitest";
 
 vi.mock("@react-native-async-storage/async-storage", () => ({
   default: {
@@ -8,7 +8,12 @@ vi.mock("@react-native-async-storage/async-storage", () => ({
   },
 }));
 
-import { createBrowserId, useBrowserStore } from "./index";
+import {
+  createBrowserId,
+  createWorkspaceBrowser,
+  getBrowserRecord,
+  useBrowserStore,
+} from "./index";
 
 const VALID_ID = "11111111-1111-4111-8111-111111111111";
 
@@ -86,4 +91,13 @@ describe("browser-store bridge-open channel", () => {
     expect(useBrowserStore.getState().bridgeOpenRequestByBrowserId[VALID_ID]).toBeUndefined();
     expect(useBrowserStore.getState().browsersById[VALID_ID]).toBeUndefined();
   });
+});
+
+test("the first browser tab can switch profiles when opened during storage hydration", async () => {
+  const restoring = useBrowserStore.persist.rehydrate();
+  const { browserId } = createWorkspaceBrowser();
+  await restoring;
+
+  useBrowserStore.getState().updateBrowser(browserId, { profileSlug: "work" });
+  expect(getBrowserRecord(browserId)?.profileSlug).toBe("work");
 });

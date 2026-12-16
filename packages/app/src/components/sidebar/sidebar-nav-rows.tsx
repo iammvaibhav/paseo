@@ -1,26 +1,26 @@
 import { router, usePathname } from "expo-router";
+import LayoutGrid from "lucide-react-native/icons/layout-grid";
 import History from "lucide-react-native/icons/rotate-ccw-clock";
-import Plus from "lucide-react-native/icons/plus";
-import Search from "lucide-react-native/icons/search";
-import { memo, useCallback, useMemo, useRef, type ComponentType, type ReactNode } from "react";
+import SquareKanban from "lucide-react-native/icons/square-kanban";
+import { useCallback, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { View, type StyleProp, type ViewStyle } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
 import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
-import { useShortcutKeys } from "@/keyboard";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import { canCreateWorktreeForProjectKind } from "@/projects/host-projects";
-import { useHostFeature } from "@/runtime/host-features";
-import {
-  builtinSidebarNavLabelKey,
-  builtinSidebarNavShortcutAction,
-  type BuiltinSidebarNavId,
-} from "@/sidebar-nav/model";
-import { useSidebarNavItems } from "@/sidebar-nav/use-sidebar-nav-items";
-import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
+import { selectHostFeature, useHostFeatureMap } from "@/runtime/host-features";
+import { useHostRuntimeConnectionStatuses, useHosts } from "@/runtime/host-runtime";
+import { useAgentGridStore } from "@/screens/mission-control/agent-grid/store";
+import { shownSidebarItems, useSidebarArrangement } from "@/sidebar-nav";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
-import { useWorkspace } from "@/stores/session-store-hooks";
-import { buildNewWorkspaceRoute, buildSessionsRoute } from "@/utils/host-routes";
+import { useSessionStore } from "@/stores/session-store";
+import { selectWorkspace } from "@/stores/session-store-hooks/selectors";
+import {
+  buildItsaplanRoute,
+  buildMissionControlRoute,
+  buildNewWorkspaceRoute,
+  buildSessionsRoute,
+} from "@/utils/host-routes";
 
 interface SidebarNavRowProps {
   onBeforeNavigate?: () => void;
@@ -29,30 +29,28 @@ interface SidebarNavRowProps {
 interface SidebarNavRowsProps extends SidebarNavRowProps {
   /** Style for the group wrapper, which the sidebar owns. */
   style?: StyleProp<ViewStyle>;
-  /** Sits to the right of the first row, which shrinks to make room. */
-  firstRowTrailing?: ReactNode;
 }
 
-/** The top-level items the user keeps visible, in display order. */
+/** The top-level plugin items the user keeps visible, in display order. */
 export function useVisibleSidebarNavItems() {
-  const { items } = useSidebarNavItems("header");
-  return useMemo(() => items.filter((item) => item.visible), [items]);
+  const { arrangement } = useSidebarArrangement("wide");
+  return useMemo(() => shownSidebarItems(arrangement.header), [arrangement]);
 }
 
 /**
- * Top-level sidebar navigation, ordered and filtered by the user's
- * `sidebarNavItems` preference. Renders nothing — not even the bordered group
- * wrapper — when every item is hidden and there is no `firstRowTrailing`.
+ * Top-level sidebar plugin navigation, ordered and filtered by the user's
+ * `sidebarNavItems` preference. Renders nothing — not even the group wrapper —
+ * when no plugin items are visible.
  */
-export function SidebarNavRows({ style, onBeforeNavigate, firstRowTrailing }: SidebarNavRowsProps) {
+export function SidebarNavRows({ style, onBeforeNavigate }: SidebarNavRowsProps) {
   const visibleItems = useVisibleSidebarNavItems();
   const groupRef = useRef<View | null>(null);
 
-  if (visibleItems.length === 0 && !firstRowTrailing) return null;
+  if (visibleItems.length === 0) return null;
 
-  const [firstRow, ...restRows] = visibleItems.map((item) => {
-    if (item.kind === "plugin") {
-      return (
+  return (
+    <View ref={groupRef} collapsable={false} style={style}>
+      {visibleItems.map((item) => (
         <PluginSidebarItem
           key={item.key}
           group={item.group}
@@ -60,127 +58,132 @@ export function SidebarNavRows({ style, onBeforeNavigate, firstRowTrailing }: Si
           fallbackAnchorRef={groupRef}
           onBeforeNavigate={onBeforeNavigate}
         />
-      );
-    }
-    const Row = BUILTIN_ROWS[item.id];
-    return <Row key={item.key} onBeforeNavigate={onBeforeNavigate} />;
-  });
-
-  return (
-    <View ref={groupRef} collapsable={false} style={style}>
-      {firstRowTrailing ? (
-        <View style={styles.firstRow}>
-          <View style={styles.firstRowItem}>{firstRow}</View>
-          {firstRowTrailing}
-        </View>
-      ) : (
-        firstRow
-      )}
-      {restRows}
+      ))}
     </View>
   );
 }
 
-const SidebarNewWorkspaceRow = memo(function SidebarNewWorkspaceRow({
-  onBeforeNavigate,
-}: SidebarNavRowProps) {
-  const { t } = useTranslation();
-  const shortcutKeys = useShortcutKeys(builtinSidebarNavShortcutAction("new-workspace"));
-  const activeWorkspaceSelection = useActiveWorkspaceSelection();
-  const activeWorkspaceServerId = activeWorkspaceSelection?.serverId ?? null;
-  const activeWorkspaceId = activeWorkspaceSelection?.workspaceId ?? null;
-  const activeWorkspace = useWorkspace(activeWorkspaceServerId, activeWorkspaceId);
-  const supportsWorkspaceMultiplicity = useHostFeature(
-    activeWorkspaceServerId,
-    "workspaceMultiplicity",
+/** Any connected host advertises `features.missionControl`, which gates the Agent grid row. */
+function useHasMissionControl(): boolean {
+  const hosts = useHosts();
+  const serverIds = useMemo(() => hosts.map((host) => host.serverId), [hosts]);
+  const missionControlByServerId = useHostFeatureMap(serverIds, "missionControl");
+  const connectionStatusByServerId = useHostRuntimeConnectionStatuses(serverIds);
+  return serverIds.some(
+    (serverId) =>
+      connectionStatusByServerId.get(serverId) === "online" &&
+      missionControlByServerId.get(serverId) === true,
   );
-  const canUseActiveWorkspaceContext = Boolean(
-    activeWorkspace &&
-    (supportsWorkspaceMultiplicity || canCreateWorktreeForProjectKind(activeWorkspace.projectKind)),
-  );
+}
 
-  const handlePress = useCallback(() => {
-    onBeforeNavigate?.();
-    router.push(
-      activeWorkspaceServerId
-        ? buildNewWorkspaceRoute(
-            activeWorkspace && canUseActiveWorkspaceContext
-              ? {
-                  serverId: activeWorkspaceServerId,
-                  sourceDirectory: activeWorkspace.projectRootPath,
-                  projectId: activeWorkspace.projectId,
-                }
-              : { serverId: activeWorkspaceServerId },
-          )
-        : buildNewWorkspaceRoute(),
-    );
-  }, [activeWorkspace, activeWorkspaceServerId, canUseActiveWorkspaceContext, onBeforeNavigate]);
-
-  return (
-    <SidebarHeaderRow
-      icon={Plus}
-      label={t(builtinSidebarNavLabelKey("new-workspace"))}
-      onPress={handlePress}
-      testID="sidebar-global-new-workspace"
-      variant="compact"
-      shortcutKeys={shortcutKeys}
-    />
-  );
-});
-
-function SidebarHistoryRow({ onBeforeNavigate }: SidebarNavRowProps) {
+/**
+ * The fork's fixed destinations: History, itsaplan, and the Agent grid while a connected host runs
+ * Mission Control. They always show, so they are not arrangeable items.
+ */
+export function SidebarPlacesRows({ style, onBeforeNavigate }: SidebarNavRowsProps) {
   const { t } = useTranslation();
   const pathname = usePathname();
-  const handlePress = useCallback(() => {
+  const hasMissionControl = useHasMissionControl();
+  const openHistory = useCallback(() => {
     onBeforeNavigate?.();
     router.push(buildSessionsRoute());
   }, [onBeforeNavigate]);
+  const openItsaplan = useCallback(() => {
+    onBeforeNavigate?.();
+    router.push(buildItsaplanRoute());
+  }, [onBeforeNavigate]);
+  const openAgentGrid = useCallback(() => {
+    onBeforeNavigate?.();
+    // The sidebar entry is the Agent grid; the board stays one toggle away.
+    useAgentGridStore.getState().setView("grid");
+    router.push(buildMissionControlRoute());
+  }, [onBeforeNavigate]);
 
   return (
-    <SidebarHeaderRow
-      icon={History}
-      label={t(builtinSidebarNavLabelKey("history"))}
-      onPress={handlePress}
-      isActive={pathname.includes("/sessions")}
-      testID="sidebar-sessions"
-      variant="compact"
-    />
+    <View style={style}>
+      <SidebarHeaderRow
+        icon={History}
+        label={t("sidebar.sections.sessions")}
+        onPress={openHistory}
+        isActive={pathname.includes("/sessions")}
+        testID="sidebar-sessions"
+        variant="compact"
+      />
+      <SidebarHeaderRow
+        icon={SquareKanban}
+        label={t("sidebar.sections.itsaplan")}
+        onPress={openItsaplan}
+        isActive={pathname.includes("/itsaplan")}
+        testID="sidebar-itsaplan"
+        variant="compact"
+      />
+      {hasMissionControl ? (
+        <SidebarHeaderRow
+          icon={LayoutGrid}
+          label={t("sidebar.sections.agentGrid")}
+          onPress={openAgentGrid}
+          isActive={pathname.includes("/mission-control")}
+          testID="sidebar-mission-control"
+          variant="compact"
+        />
+      ) : null}
+    </View>
   );
 }
 
-function SidebarSearchRow() {
-  const { t } = useTranslation();
-  const shortcutKeys = useShortcutKeys(builtinSidebarNavShortcutAction("search"));
-  const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
-  const handlePress = useCallback(() => {
-    setCommandCenterOpen(true);
-  }, [setCommandCenterOpen]);
+export function resolveOpenNewWorkspaceRoute(
+  sessionState: ReturnType<typeof useSessionStore.getState>,
+  serverId: string | null,
+  workspaceId: string | null,
+) {
+  if (!serverId) {
+    return buildNewWorkspaceRoute();
+  }
 
-  return (
-    <SidebarHeaderRow
-      icon={Search}
-      label={t(builtinSidebarNavLabelKey("search"))}
-      onPress={handlePress}
-      testID="sidebar-search"
-      variant="compact"
-      shortcutKeys={shortcutKeys}
-    />
+  const activeWorkspace = selectWorkspace(sessionState, serverId, workspaceId);
+  // The next workspace starts where the active one is: with no project when it has none.
+  if (activeWorkspace?.projectId === null) {
+    const noProject = selectHostFeature(sessionState, serverId, "projectlessWorkspaces");
+    return buildNewWorkspaceRoute({ serverId, noProject });
+  }
+  if (!activeWorkspace?.projectId || !activeWorkspace.projectRootPath) {
+    return buildNewWorkspaceRoute({ serverId });
+  }
+  const supportsWorkspaceMultiplicity = selectHostFeature(
+    sessionState,
+    serverId,
+    "workspaceMultiplicity",
   );
+  if (
+    !supportsWorkspaceMultiplicity &&
+    !canCreateWorktreeForProjectKind(activeWorkspace.projectKind)
+  ) {
+    return buildNewWorkspaceRoute({ serverId });
+  }
+  return buildNewWorkspaceRoute({
+    serverId,
+    sourceDirectory: activeWorkspace.projectRootPath,
+    projectId: activeWorkspace.projectId,
+  });
 }
 
-const BUILTIN_ROWS: Record<BuiltinSidebarNavId, ComponentType<SidebarNavRowProps>> = {
-  "new-workspace": SidebarNewWorkspaceRow,
-  history: SidebarHistoryRow,
-  search: SidebarSearchRow,
-};
+/**
+ * Opens New workspace in the active workspace's project when its host can make another one, or
+ * with no project when the active workspace has none.
+ */
+export function useOpenNewWorkspace(onBeforeNavigate?: () => void): () => void {
+  const activeWorkspaceSelection = useActiveWorkspaceSelection();
+  const activeWorkspaceServerId = activeWorkspaceSelection?.serverId ?? null;
+  const activeWorkspaceId = activeWorkspaceSelection?.workspaceId ?? null;
 
-const styles = StyleSheet.create({
-  firstRow: {
-    flexDirection: "row",
-    alignItems: "center",
-  },
-  firstRowItem: {
-    flex: 1,
-    minWidth: 0,
-  },
-});
+  return useCallback(() => {
+    onBeforeNavigate?.();
+    router.navigate(
+      resolveOpenNewWorkspaceRoute(
+        useSessionStore.getState(),
+        activeWorkspaceServerId,
+        activeWorkspaceId,
+      ),
+    );
+  }, [activeWorkspaceId, activeWorkspaceServerId, onBeforeNavigate]);
+}

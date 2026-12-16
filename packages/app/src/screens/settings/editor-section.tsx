@@ -1,15 +1,10 @@
-import { Switch, Text, View, type ViewStyle } from "react-native";
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
+import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
+import { Switch } from "@/components/ui/switch";
 import { useAppSettings } from "@/hooks/use-settings";
 import type { DefaultFileOpener } from "@/hooks/use-settings/storage";
-import { settingsStyles } from "@/styles/settings";
-import { SettingsSection } from "@/components/settings/headings/settings-section";
-import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
-
-const CONTROL_STYLE: ViewStyle = {
-  marginTop: 8,
-};
 
 export function EditorSection() {
   const { t } = useTranslation();
@@ -32,34 +27,31 @@ export function EditorSection() {
 
   return (
     <SettingsSection title={t("settings.editor.title")}>
-      <View style={settingsStyles.card}>
-        <View style={settingsStyles.row}>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>{t("settings.editor.vimKeybindings")}</Text>
-            <Text style={settingsStyles.rowHint}>{t("settings.editor.vimHint")}</Text>
-          </View>
+      <SettingsCard>
+        <SettingsRow
+          label={t("settings.editor.vimKeybindings")}
+          hint={t("settings.editor.vimHint")}
+        >
           <Switch
             value={settings.vimKeybindings}
             onValueChange={handleVimChange}
             accessibilityLabel={t("settings.editor.vimKeybindings")}
             testID="vim-keybindings-toggle"
           />
-        </View>
-        <View style={settingsStyles.row}>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>{t("settings.editor.defaultFileOpener")}</Text>
-            <Text style={settingsStyles.rowHint}>{t("settings.editor.defaultFileOpenerHint")}</Text>
-            <SegmentedControl
-              options={defaultFileOpenerOptions}
-              value={settings.defaultFileOpener}
-              onValueChange={handleDefaultFileOpenerChange}
-              size="sm"
-              style={CONTROL_STYLE}
-              testID="default-file-opener"
-            />
-          </View>
-        </View>
-      </View>
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.editor.defaultFileOpener")}
+          hint={t("settings.editor.defaultFileOpenerHint")}
+        >
+          <SegmentedControl
+            options={defaultFileOpenerOptions}
+            value={settings.defaultFileOpener}
+            onValueChange={handleDefaultFileOpenerChange}
+            size="sm"
+            testID="default-file-opener"
+          />
+        </SettingsRow>
+      </SettingsCard>
     </SettingsSection>
   );
 }

@@ -3,7 +3,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { HostProjectListItem } from "@/projects/host-projects";
-import { useNewWorkspaceProjectPicker } from "./project-picker";
+import { NO_PROJECT_OPTION_ID, useNewWorkspaceProjectPicker } from "./project-picker";
 
 function project(input: {
   viewKey: string;
@@ -30,11 +30,190 @@ function project(input: {
 const HOST_LABELS = new Map([
   ["host", "Dev"],
   ["work", "Work"],
+  ["new-host", "New"],
+  ["old-host", "Old"],
 ]);
 const ALLOW_ALL = new Map([
   ["host", true],
   ["work", true],
+  ["new-host", true],
+  ["old-host", true],
 ]);
+
+/** The picker row for a project on one host. */
+function optionId(serverId: string, viewKey: string): string {
+  return `project:${JSON.stringify([serverId, viewKey])}`;
+}
+const NO_PROJECT_UNSUPPORTED = {
+  supported: false,
+  requested: false,
+  projectsLoaded: true,
+  label: "No project",
+};
+
+function hostProject(
+  serverId: string,
+  projectId: string,
+  projectName: string,
+): HostProjectListItem {
+  return {
+    viewKey: `["${serverId}","${projectId}"]`,
+    projectKey: null,
+    projectName,
+    projectKind: "git",
+    iconWorkingDir: `/work/${projectId}`,
+    hosts: [
+      {
+        serverId,
+        projectId,
+        iconWorkingDir: `/work/${projectId}`,
+        worktreeSupport: "supported",
+      },
+    ],
+    workspaceKeys: [],
+  };
+}
+
+interface PickerProps {
+  serverId: string;
+  projects: HostProjectListItem[];
+  supported: boolean;
+  requested?: boolean;
+  projectsLoaded?: boolean;
+  lastActiveProject?: HostProjectListItem | null;
+}
+
+function renderPicker(initialProps: PickerProps) {
+  return renderHook(
+    (props: PickerProps) =>
+      useNewWorkspaceProjectPicker({
+        selectedServerId: props.serverId,
+        projects: props.projects,
+        routeProject: null,
+        routeProjectContextViewKey: null,
+        lastActiveProject: props.lastActiveProject ?? null,
+        allowAllProjects: true,
+        hostLabelByServerId: HOST_LABELS,
+        allowAllProjectsByServerId: ALLOW_ALL,
+        noProject: {
+          supported: props.supported,
+          requested: props.requested ?? false,
+          projectsLoaded: props.projectsLoaded ?? true,
+          label: "No project",
+        },
+      }),
+    { initialProps },
+  );
+}
+
+describe("No project in New workspace", () => {
+  const api = hostProject("new-host", "api", "API");
+  const web = hostProject("new-host", "web", "Web");
+  const legacy = hostProject("old-host", "legacy", "Legacy");
+
+  it("starts with no project on a host that has no projects", () => {
+    const { result } = renderPicker({ serverId: "new-host", projects: [], supported: true });
+
+    expect(result.current.choice).toEqual({ kind: "no-project" });
+    expect(result.current.selectedProject).toBeNull();
+    expect(result.current.selectedSourceDirectory).toBeNull();
+    expect(result.current.selectedProjectOptionId).toBe(NO_PROJECT_OPTION_ID);
+    expect(result.current.projectPickerOptions).toEqual([
+      { id: NO_PROJECT_OPTION_ID, label: "No project", pinned: true },
+    ]);
+  });
+
+  it("waits for the host's projects before starting with no project", () => {
+    const { result, rerender } = renderPicker({
+      serverId: "new-host",
+      projects: [],
+      supported: true,
+      projectsLoaded: false,
+    });
+    expect(result.current.choice).toEqual({ kind: "unset" });
+
+    rerender({ serverId: "new-host", projects: [api], supported: true, projectsLoaded: true });
+    expect(result.current.choice).toEqual({ kind: "project", project: api });
+  });
+
+  it("keeps the existing project default and pins No project above the projects", () => {
+    const { result } = renderPicker({
+      serverId: "new-host",
+      projects: [api, web],
+      supported: true,
+      lastActiveProject: web,
+    });
+
+    expect(result.current.choice).toEqual({ kind: "project", project: web });
+    expect(result.current.projectPickerOptions.map((option) => option.id)).toEqual([
+      NO_PROJECT_OPTION_ID,
+      optionId("new-host", api.viewKey),
+      optionId("new-host", web.viewKey),
+    ]);
+
+    act(() => result.current.handleSelectProjectOption(NO_PROJECT_OPTION_ID));
+    expect(result.current.choice).toEqual({ kind: "no-project" });
+    expect(result.current.selectedProject).toBeNull();
+    expect(result.current.selectedSourceDirectory).toBeNull();
+
+    act(() => result.current.handleSelectProjectOption(optionId("new-host", api.viewKey)));
+    expect(result.current.choice).toEqual({ kind: "project", project: api });
+  });
+
+  it("starts with no project when the route asks for it, even with projects", () => {
+    const { result } = renderPicker({
+      serverId: "new-host",
+      projects: [api],
+      supported: true,
+      requested: true,
+    });
+
+    expect(result.current.choice).toEqual({ kind: "no-project" });
+  });
+
+  it("offers no project only on a host that supports it", () => {
+    const { result } = renderPicker({
+      serverId: "old-host",
+      projects: [legacy],
+      supported: false,
+      requested: true,
+    });
+
+    expect(result.current.choice).toEqual({ kind: "project", project: legacy });
+    expect(result.current.projectPickerOptions.map((option) => option.id)).toEqual([
+      optionId("old-host", legacy.viewKey),
+    ]);
+    act(() => result.current.handleSelectProjectOption(NO_PROJECT_OPTION_ID));
+    expect(result.current.choice).toEqual({ kind: "project", project: legacy });
+  });
+
+  it("leaves no project for the other host's default project when that host cannot use it", () => {
+    const projects = [api, legacy];
+    const { result, rerender } = renderPicker({ serverId: "new-host", projects, supported: true });
+    act(() => result.current.handleSelectProjectOption(optionId("new-host", api.viewKey)));
+    act(() => result.current.handleSelectProjectOption(NO_PROJECT_OPTION_ID));
+    expect(result.current.choice).toEqual({ kind: "no-project" });
+
+    rerender({ serverId: "old-host", projects, supported: false });
+    expect(result.current.choice).toEqual({ kind: "project", project: legacy });
+    expect(result.current.selectedSourceDirectory).toBe("/work/legacy");
+
+    rerender({ serverId: "new-host", projects, supported: true });
+    expect(result.current.choice).toEqual({ kind: "no-project" });
+  });
+
+  it("starts with no project after switching to a host that has no projects", () => {
+    const { result, rerender } = renderPicker({
+      serverId: "old-host",
+      projects: [legacy],
+      supported: false,
+    });
+    expect(result.current.choice).toEqual({ kind: "project", project: legacy });
+
+    rerender({ serverId: "new-host", projects: [legacy], supported: true });
+    expect(result.current.choice).toEqual({ kind: "no-project" });
+  });
+});
 
 describe("useNewWorkspaceProjectPicker", () => {
   it("preserves a manual choice when the routed project hydrates", () => {
@@ -67,6 +246,7 @@ describe("useNewWorkspaceProjectPicker", () => {
           allowAllProjects: true,
           hostLabelByServerId: HOST_LABELS,
           allowAllProjectsByServerId: ALLOW_ALL,
+          noProject: NO_PROJECT_UNSUPPORTED,
         }),
       {
         initialProps: {
@@ -123,6 +303,7 @@ describe("useNewWorkspaceProjectPicker", () => {
         allowAllProjects: true,
         hostLabelByServerId: HOST_LABELS,
         allowAllProjectsByServerId: ALLOW_ALL,
+        noProject: NO_PROJECT_UNSUPPORTED,
       }),
     );
 
@@ -139,7 +320,7 @@ describe("useNewWorkspaceProjectPicker", () => {
     act(() => result.current.handleSelectProjectOption(workRow!.id));
     expect(result.current.selectedProject).toBe(shared);
     expect(result.current.selectedProjectOptionId).toBe(workRow!.id);
-    expect(result.current.projectTriggerLabel).toBe("paseo");
+    expect(result.current.choice).toEqual({ kind: "project", project: shared });
     expect(result.current.projectTriggerHost).toBe("Work");
   });
 });

@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/client",
-  "version": "0.20.3",
+  "version": "0.21.5",
   "description": "Paseo client SDK package",
   "license": "Apache-2.0",
   "repository": {
@@ -53,7 +53,8 @@
   },
   "scripts": {
     "clean": "node ../../scripts/clean-package-dist.mjs",
-    "build": "pnpm --filter @getpaseo/protocol run build && pnpm --filter @getpaseo/relay run build && sh ../../scripts/cpu-slot.sh build tsc -p tsconfig.json --incremental false",
+    "build": "pnpm --filter @getpaseo/protocol run build && pnpm --filter @getpaseo/relay run build && pnpm run build:only",
+    "build:only": "sh ../../scripts/cpu-slot.sh build tsc -p tsconfig.json --incremental false",
     "build:clean": "pnpm run clean && pnpm run build",
     "prepack": "pnpm run build:clean",
     "typecheck": "sh ../../scripts/cpu-slot.sh typecheck tsgo --noEmit",
@@ -64,12 +65,12 @@
   "dependencies": {
     "@getpaseo/protocol": "workspace:*",
     "@getpaseo/relay": "workspace:*",
-    "ws": "8.21.3",
-    "zod": "4.5.4"
+    "ws": "8.23.2",
+    "zod": "4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^20.9.0",
-    "typescript": "^5.2.2",
-    "vitest": "^4.1.6"
+    "@types/node": "20.19.43",
+    "typescript": "5.9.3",
+    "vitest": "4.1.12"
   }
 }

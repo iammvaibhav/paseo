@@ -5,6 +5,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
+import { SettingsCard, SettingsRow } from "@/components/settings";
 import { settingsStyles } from "@/styles/settings";
 import type { HostProfile } from "@/types/host-connection";
 import {
@@ -59,32 +60,33 @@ function MacWakeCardContent({ host, native }: { host: HostProfile; native: MacWa
 
   const isRunning = run.status === "running";
   return (
-    <View style={settingsStyles.card} testID="host-page-mac-wake-card">
-      <View style={settingsStyles.row}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>{t("settings.host.daemon.macWake.title")}</Text>
-          <Text style={settingsStyles.rowHint}>
-            {attachedHere
-              ? `${config.host} · ${config.mac}`
-              : t("settings.host.daemon.macWake.hint")}
-          </Text>
-        </View>
-        <Button
-          variant="outline"
-          size="sm"
-          onPress={openEditor}
-          disabled={isRunning}
-          testID="host-page-mac-wake-edit-button"
+    <>
+      <SettingsCard testID="host-page-mac-wake-card">
+        <SettingsRow
+          label={t("settings.host.daemon.macWake.title")}
+          hint={
+            attachedHere ? `${config.host} · ${config.mac}` : t("settings.host.daemon.macWake.hint")
+          }
         >
-          {attachedHere
-            ? t("settings.host.daemon.macWake.edit")
-            : t("settings.host.daemon.macWake.setUp")}
-        </Button>
-      </View>
+          <Button
+            variant="outline"
+            size="sm"
+            onPress={openEditor}
+            disabled={isRunning}
+            testID="host-page-mac-wake-edit-button"
+          >
+            {attachedHere
+              ? t("settings.host.daemon.macWake.edit")
+              : t("settings.host.daemon.macWake.setUp")}
+          </Button>
+        </SettingsRow>
 
-      {attachedHere ? (
-        <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-          <View style={settingsStyles.rowContent}>
+        {attachedHere ? (
+          <SettingsRow
+            hint={run.status === "done" ? run.message : undefined}
+            error={run.status === "failed" ? run.message : undefined}
+            errorTestID="host-page-mac-wake-error"
+          >
             <View style={styles.actions}>
               <Button
                 variant="default"
@@ -107,19 +109,9 @@ function MacWakeCardContent({ host, native }: { host: HostProfile; native: MacWa
                 {t("settings.host.daemon.macWake.letSleep")}
               </Button>
             </View>
-            {run.status === "done" ? (
-              <Text style={settingsStyles.rowHint} testID="host-page-mac-wake-result">
-                {run.message}
-              </Text>
-            ) : null}
-            {run.status === "failed" ? (
-              <Text style={settingsStyles.rowError} testID="host-page-mac-wake-error">
-                {run.message}
-              </Text>
-            ) : null}
-          </View>
-        </View>
-      ) : null}
+          </SettingsRow>
+        ) : null}
+      </SettingsCard>
 
       {isEditing ? (
         <MacWakeSetupModal
@@ -130,7 +122,7 @@ function MacWakeCardContent({ host, native }: { host: HostProfile; native: MacWa
           onSaved={refreshConfig}
         />
       ) : null}
-    </View>
+    </>
   );
 }
 

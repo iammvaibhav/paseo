@@ -10,6 +10,7 @@ import type {
 import { MissionControlEventSchema } from "@getpaseo/protocol/mission-control/types";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
+import { createTestProjectConfigStore } from "../../test-utils/project-config-store.js";
 import type { AgentManager } from "../agent/agent-manager.js";
 import type { AgentStorage } from "../agent/agent-storage.js";
 import type { DaemonConfigStore } from "../daemon-config-store.js";
@@ -147,6 +148,7 @@ function buildDependencies(options: TestFleetOptions = {}): FleetContextDependen
       "listAll"
     >,
     projectRegistry: { list: async () => projects } as unknown as Pick<ProjectRegistry, "list">,
+    projectConfigStore: createTestProjectConfigStore(),
     providerSnapshotManager: {
       listProviders: async () => [],
       listRegisteredProviderIds: () => ["codex"],
@@ -415,6 +417,7 @@ describe("per-project commander instructions in inventory", () => {
           ],
         },
         workspaceRegistry: { listAll: async () => [] },
+        projectConfigStore: createTestProjectConfigStore(),
         serverId: "server-local",
       });
 
@@ -444,6 +447,7 @@ describe("per-project commander instructions in inventory", () => {
         ],
       },
       workspaceRegistry: { listAll: async () => [] },
+      projectConfigStore: createTestProjectConfigStore(),
       serverId: "server-local",
       composerPreferences: {
         byProject: {

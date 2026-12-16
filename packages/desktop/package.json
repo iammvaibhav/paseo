@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/desktop",
-  "version": "0.20.3",
+  "version": "0.21.5",
   "private": true,
   "description": "Paseo desktop app (Electron wrapper)",
   "homepage": "https://paseo.sh",
@@ -15,8 +15,10 @@
   },
   "main": "dist/main.js",
   "scripts": {
-    "build": "pnpm --dir ../.. run build:server:clean && pnpm run build:main && electron-builder --config electron-builder.yml",
-    "build:unsigned": "pnpm --dir ../.. run build:server:clean && pnpm run build:main && electron-builder --config electron-builder.yml -c.mac.notarize=false -c.mac.hardenedRuntime=false -p never",
+    "build": "pnpm --dir ../.. run build:server:clean && pnpm run build:package",
+    "build:package": "pnpm run build:main && electron-builder --config electron-builder.yml",
+    "build:unsigned": "pnpm --dir ../.. run build:server:clean && pnpm run build:package:unsigned",
+    "build:package:unsigned": "pnpm run build:main && electron-builder --config electron-builder.yml -c.mac.notarize=false -c.mac.hardenedRuntime=false -p never",
     "build:main": "sh ../../scripts/cpu-slot.sh build tsc -p tsconfig.json",
     "capture-harness": "pnpm run build:main && ./capture-harness/run.sh",
     "dev": "./scripts/dev.sh",
@@ -33,20 +35,20 @@
     "@getpaseo/cli": "workspace:*",
     "@getpaseo/client": "workspace:*",
     "@getpaseo/server": "workspace:*",
-    "builder-util-runtime": "^9.7.0",
-    "electron-log": "^5.4.3",
-    "electron-updater": "^6.6.2",
-    "ws": "^8.14.2",
-    "zod": "^4.4.3"
+    "builder-util-runtime": "9.7.0",
+    "electron-log": "5.4.4",
+    "electron-updater": "6.8.9",
+    "ws": "8.23.2",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@electron/asar": "3.4.1",
     "@types/node": "24.6.0",
-    "@types/ws": "^8.5.14",
-    "electron": "44.2.0",
+    "@types/ws": "8.18.1",
+    "electron": "44.12.2",
     "typescript": "5.9.3",
-    "unzip-crx-3": "^0.2.0",
-    "vitest": "^4.1.6",
+    "unzip-crx-3": "0.2.0",
+    "vitest": "4.1.12",
     "wait-on": "8.0.5"
   },
   "desktopName": "Paseo.desktop"

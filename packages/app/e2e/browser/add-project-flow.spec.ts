@@ -20,6 +20,7 @@ import {
   openAddProjectFlow,
   watchAddProjectRenderWarnings,
 } from "../support/helpers/add-project-flow";
+import { openPhoneMoreSheet } from "../support/helpers/phone-sidebar";
 import { gotoAppShell } from "../support/helpers/app";
 import {
   addConnectedHostAndReload,
@@ -487,6 +488,7 @@ test.describe("Compact Add project context", () => {
   test("canceling Add project preserves the sidebar", async ({ page }) => {
     await gotoAppShell(page);
     await page.getByRole("button", { name: "Open menu", exact: true }).click();
+    await openPhoneMoreSheet(page);
     await openAddProjectFlow(page);
     await page.keyboard.press("Escape");
     await expect(addProjectFlow(page)).not.toBeVisible();
@@ -502,6 +504,7 @@ test.describe("Compact Add project context", () => {
   }) => {
     await gotoAppShell(page);
     await page.getByRole("button", { name: "Open menu", exact: true }).click();
+    await openPhoneMoreSheet(page);
     await openAddProjectFlow(page);
     await addProjectFlowInput(page).fill(projectPickerFixture.fuzzyQuery);
     await expect(

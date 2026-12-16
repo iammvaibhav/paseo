@@ -14,7 +14,7 @@ import { buildSessionsRoute } from "@/utils/host-routes";
 import { openAgentFromHistory } from "@/workspace/open-agent-from-history";
 import { SidebarArchivedAgentRow } from "./agent-view/row";
 import { SidebarAgentViewSectionHeader } from "./agent-view/section-header";
-import { useSidebarModel } from "./sidebar-model";
+import { useSidebarSearchResult } from "./workspaces";
 import type { SidebarSearchArchivedMatch } from "./sidebar-search";
 
 /** Closes the mobile sidebar overlay before navigating; a no-op on desktop. */
@@ -76,7 +76,7 @@ export function SidebarSearchBar(): ReactElement {
  */
 export function SidebarSearchArchivedSection(): ReactElement | null {
   const { t } = useTranslation();
-  const { search } = useSidebarModel();
+  const search = useSidebarSearchResult();
   const closeCompactSidebar = useCloseCompactSidebar();
   const openArchived = useCallback(
     (match: SidebarSearchArchivedMatch) => {
@@ -141,7 +141,7 @@ export function SidebarSearchEmptyState(): ReactElement {
   const clear = useSidebarSearchStore((state) => state.clear);
   const askAboutSearch = useHistoryAskStore((state) => state.askAboutSearch);
   const closeCompactSidebar = useCloseCompactSidebar();
-  const { search } = useSidebarModel();
+  const search = useSidebarSearchResult();
   const deepSearch = useCallback(() => {
     askAboutSearch(query);
     closeCompactSidebar();

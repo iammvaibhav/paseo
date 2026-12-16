@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../test-utils/test-logger.js";
 import type { AgentManager } from "./agent/agent-manager.js";
+import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
 import { WorkspaceAutoName } from "./workspace-auto-name.js";
 import {
@@ -186,6 +187,7 @@ test("auto-name preserves workspace archival that lands during its metadata writ
     agentManager: {} as AgentManager,
     workspaceRegistry,
     workspaceGitService: {} as WorkspaceGitService,
+    projectConfigStore: createTestProjectConfigStore(),
     readDaemonConfig: () => ({}),
     gitMutation: { notifyGitMutation: async () => {} },
     emitWorkspaceUpdateForCwd: async () => {},

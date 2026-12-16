@@ -1,6 +1,5 @@
 export function shouldSeedEmptyWorkspaceDraft(input: {
   isRouteFocused: boolean;
-  hasPersistenceKey: boolean;
   hasWorkspaceDirectory: boolean;
   hasHydratedWorkspaceLayoutStore: boolean;
   hasHydratedAgents: boolean;
@@ -11,7 +10,6 @@ export function shouldSeedEmptyWorkspaceDraft(input: {
 }): boolean {
   if (
     !input.isRouteFocused ||
-    !input.hasPersistenceKey ||
     !input.hasWorkspaceDirectory ||
     !input.hasHydratedWorkspaceLayoutStore ||
     !input.hasHydratedAgents ||

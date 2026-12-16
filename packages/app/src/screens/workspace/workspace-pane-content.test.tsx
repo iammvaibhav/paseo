@@ -5,6 +5,7 @@ import { act } from "@testing-library/react";
 import React, { useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { workspaceRef } from "@/workspace/ref";
 import {
   buildWorkspacePaneContentModel,
   WorkspacePaneContent,
@@ -59,8 +60,7 @@ const agentTab: WorkspaceTabDescriptor = {
 function buildContent(tab: WorkspaceTabDescriptor = agentTab, host: "main" | "explorer" = "main") {
   return buildWorkspacePaneContentModel({
     tab,
-    normalizedServerId: "server-a",
-    normalizedWorkspaceId: "workspace-a",
+    workspace: workspaceRef("server-a", "workspace-a"),
     host,
     onOpenTab: vi.fn(),
     onOpenPreferredTarget: vi.fn(),
@@ -204,8 +204,7 @@ describe("WorkspacePaneContent", () => {
     const onOpenDiff = vi.fn();
     const content = buildWorkspacePaneContentModel({
       tab: agentTab,
-      normalizedServerId: "server-a",
-      normalizedWorkspaceId: "workspace-a",
+      workspace: workspaceRef("server-a", "workspace-a"),
       host: "main",
       onOpenTab: vi.fn(),
       onOpenPreferredTarget: vi.fn(),

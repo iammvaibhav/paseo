@@ -1,6 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
-import { readPaseoConfig } from "./paseo-config-file.js";
+import type { ProjectConfigStore } from "./paseo-config-file.js";
+
+type ProjectConfigReader = Pick<ProjectConfigStore, "read">;
 
 const DEFAULT_INSTRUCTION_FILENAMES = [
   "COMMANDER.md",
@@ -26,9 +28,12 @@ async function readProjectFileContent(
   }
 }
 
-async function resolveInstructionsFromPaseoConfig(rootPath: string): Promise<string | null> {
+async function resolveInstructionsFromPaseoConfig(
+  rootPath: string,
+  projectConfigStore: ProjectConfigReader,
+): Promise<string | null> {
   try {
-    const result = await readPaseoConfig(rootPath);
+    const result = await projectConfigStore.read(rootPath);
     if (!result.ok || !result.config) {
       return null;
     }
@@ -70,12 +75,13 @@ async function resolveInstructionsFromPaseoConfig(rootPath: string): Promise<str
  */
 export async function resolveProjectCommanderInstructions(
   rootPath: string,
+  projectConfigStore: ProjectConfigReader,
 ): Promise<string | null> {
   if (!rootPath || typeof rootPath !== "string") {
     return null;
   }
 
-  const fromConfig = await resolveInstructionsFromPaseoConfig(rootPath);
+  const fromConfig = await resolveInstructionsFromPaseoConfig(rootPath, projectConfigStore);
   if (fromConfig !== null) {
     return fromConfig;
   }

@@ -37,3 +37,11 @@ export function isTimelineTurnTrigger(item: {
       DELIVERED_PROMPT_TOOL_NAMES.has(item.name))
   );
 }
+
+/**
+ * Providers read a command from the raw start of the prompt: a slash and a name with no
+ * second slash in it. A path such as `/tmp/build.log` is plain text.
+ */
+export function isLeadingSlashCommand(text: string): boolean {
+  return /^\/[^\s/]+(\s|$)/.test(text.trim());
+}

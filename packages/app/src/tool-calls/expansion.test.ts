@@ -87,4 +87,18 @@ describe("tool call expansion", () => {
     expect(expansion.getExpandedGroups().isExpanded("first", true)).toBe(false);
     expect(expansion.getExpandedGroups().hasChoice("first")).toBe(true);
   });
+
+  it("reports a call or a group the reader opened, not a call left at its default", () => {
+    const expansion = createToolCallExpansion();
+    expect(expansion.hasOpenDisclosure(["first", "second"])).toBe(false);
+
+    expansion.setGroupExpanded("first", true);
+    expect(expansion.hasOpenDisclosure(["first", "second"])).toBe(true);
+    expansion.setGroupExpanded("first", false);
+    expect(expansion.hasOpenDisclosure(["first", "second"])).toBe(false);
+
+    expansion.setCallExpanded({ callId: "second", expanded: true, standalone: false });
+    expect(expansion.hasOpenDisclosure(["first", "second"])).toBe(true);
+    expect(expansion.hasOpenDisclosure(["first"])).toBe(false);
+  });
 });

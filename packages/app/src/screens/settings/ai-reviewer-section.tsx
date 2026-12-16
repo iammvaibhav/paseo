@@ -1,17 +1,17 @@
 import { useCallback, useMemo, useState } from "react";
-import { Text, View } from "react-native";
+import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { CombinedModelSelector } from "@/components/combined-model-selector";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { SettingsSection } from "@/components/settings/headings/settings-section";
+import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
+import { SettingsRowTitle } from "@/components/settings/row-label";
 import { FormTextInput } from "@/components/ui/form-field";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { buildSelectableProviderSelectorProviders } from "@/provider-selection/provider-selection";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
-import { settingsStyles } from "@/styles/settings";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
 
 function resolveSelectedModel(
@@ -99,27 +99,20 @@ export function AiReviewerSection({ serverId }: { serverId: string }) {
 
   return (
     <SettingsSection title="AI reviewer">
-      <View style={settingsStyles.card} testID="host-page-ai-reviewer-card">
-        <View style={settingsStyles.row}>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>AI reviewer</Text>
-            <Text style={settingsStyles.rowHint}>
-              Review permission requests automatically on this host. It is off by default.
-            </Text>
-          </View>
+      <SettingsCard testID="host-page-ai-reviewer-card">
+        <SettingsRow
+          label="AI reviewer"
+          hint="Review permission requests automatically on this host. It is off by default."
+        >
           <Switch
             value={enabled}
             onValueChange={handleEnabledChange}
             accessibilityLabel="Enable AI reviewer"
             testID="host-page-ai-reviewer-enabled"
           />
-        </View>
+        </SettingsRow>
 
-        <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>Reviewer model</Text>
-            <Text style={settingsStyles.rowHint}>Choose a configured provider and model</Text>
-          </View>
+        <SettingsRow label="Reviewer model" hint="Choose a configured provider and model">
           <View style={styles.modelSelectorSlot}>
             <View style={styles.modelSelectorField}>
               <CombinedModelSelector
@@ -145,10 +138,10 @@ export function AiReviewerSection({ serverId }: { serverId: string }) {
               </Button>
             ) : null}
           </View>
-        </View>
+        </SettingsRow>
 
-        <View style={[styles.policyRow, settingsStyles.rowBorder]}>
-          <Text style={settingsStyles.rowTitle}>Policy</Text>
+        <View style={styles.policyRow}>
+          <SettingsRowTitle label="Policy" />
           <FormTextInput
             multiline
             numberOfLines={4}
@@ -182,7 +175,7 @@ export function AiReviewerSection({ serverId }: { serverId: string }) {
             ) : null}
           </View>
         </View>
-      </View>
+      </SettingsCard>
     </SettingsSection>
   );
 }

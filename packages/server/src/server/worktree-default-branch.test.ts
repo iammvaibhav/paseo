@@ -9,6 +9,9 @@ import {
   type WorktreeDefaultBranchResolutionDeps,
 } from "./worktree-default-branch.js";
 import { getWorktreeConfiguredBaseRef } from "../utils/worktree.js";
+import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
+
+const projectConfigStore = createTestProjectConfigStore();
 
 function createFakeResolutionDeps(overrides?: {
   composerPreferences?: ComposerPreferences | null;
@@ -32,6 +35,7 @@ function createFakeResolutionDeps(overrides?: {
       hasOriginTrackingBranch: async (_repoRoot: string, branch: string) =>
         overrides?.originTrackingBranches?.includes(branch) ?? false,
     },
+    projectConfigStore,
     readConfiguredBaseRef: overrides?.readConfiguredBaseRef,
   };
 }
@@ -148,7 +152,9 @@ describe("real disk integration with paseo.json", () => {
       }),
     );
 
-    expect(await getWorktreeConfiguredBaseRef(tempDir)).toBe("staging");
+    expect(await getWorktreeConfiguredBaseRef({ repoRoot: tempDir, projectConfigStore })).toBe(
+      "staging",
+    );
 
     const deps = createFakeResolutionDeps({
       composerPreferences: {
@@ -171,7 +177,9 @@ describe("real disk integration with paseo.json", () => {
       }),
     );
 
-    expect(await getWorktreeConfiguredBaseRef(tempDir)).toBe("production-release");
+    expect(await getWorktreeConfiguredBaseRef({ repoRoot: tempDir, projectConfigStore })).toBe(
+      "production-release",
+    );
 
     const deps = createFakeResolutionDeps({
       composerPreferences: {
@@ -194,7 +202,9 @@ describe("real disk integration with paseo.json", () => {
       }),
     );
 
-    expect(await getWorktreeConfiguredBaseRef(tempDir)).toBeUndefined();
+    expect(
+      await getWorktreeConfiguredBaseRef({ repoRoot: tempDir, projectConfigStore }),
+    ).toBeUndefined();
 
     const deps = createFakeResolutionDeps({
       composerPreferences: {
@@ -210,7 +220,9 @@ describe("real disk integration with paseo.json", () => {
   test("swallows malformed paseo.json syntax on disk and falls through", async () => {
     writeFileSync(join(tempDir, "paseo.json"), '{"worktree": { NOT_VALID_JSON');
 
-    expect(await getWorktreeConfiguredBaseRef(tempDir)).toBeUndefined();
+    expect(
+      await getWorktreeConfiguredBaseRef({ repoRoot: tempDir, projectConfigStore }),
+    ).toBeUndefined();
 
     const deps = createFakeResolutionDeps({
       composerPreferences: {
@@ -224,7 +236,9 @@ describe("real disk integration with paseo.json", () => {
   });
 
   test("returns undefined when paseo.json is absent on disk", async () => {
-    expect(await getWorktreeConfiguredBaseRef(tempDir)).toBeUndefined();
+    expect(
+      await getWorktreeConfiguredBaseRef({ repoRoot: tempDir, projectConfigStore }),
+    ).toBeUndefined();
 
     const deps = createFakeResolutionDeps({
       composerPreferences: null,

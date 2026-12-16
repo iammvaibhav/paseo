@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isTimelineTurnTrigger } from "./timeline-turn.js";
+import { isLeadingSlashCommand, isTimelineTurnTrigger } from "./timeline-turn.js";
 
 describe("timeline turn triggers", () => {
   it.each([
@@ -21,5 +21,26 @@ describe("timeline turn triggers", () => {
   it("a live voice row starts its own turn whatever its type", () => {
     expect(isTimelineTurnTrigger({ type: "assistant_message", voiceMirrorKind: "qa" })).toBe(true);
     expect(isTimelineTurnTrigger({ type: "assistant_message" })).toBe(false);
+  });
+});
+
+describe("isLeadingSlashCommand", () => {
+  it.each(["/compact", "/review now", "  /summarize  ", "/grill-with-docs\nthe plan"])(
+    "matches leading slash command %j",
+    (input) => {
+      expect(isLeadingSlashCommand(input)).toBe(true);
+    },
+  );
+
+  it.each([
+    "hello",
+    "",
+    "   ",
+    "/",
+    "/tmp/build.log",
+    "/docs/api.md check this",
+    "Please run /compact later",
+  ])("does not match non-command text %j", (input) => {
+    expect(isLeadingSlashCommand(input)).toBe(false);
   });
 });

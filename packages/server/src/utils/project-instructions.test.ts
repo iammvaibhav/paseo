@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveProjectCommanderInstructions } from "./project-instructions.js";
+import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
 
 describe("resolveProjectCommanderInstructions", () => {
   function createTempProject(): { rootPath: string; cleanup: () => void } {
@@ -26,7 +27,10 @@ describe("resolveProjectCommanderInstructions", () => {
         }),
       );
 
-      const instructions = await resolveProjectCommanderInstructions(rootPath);
+      const instructions = await resolveProjectCommanderInstructions(
+        rootPath,
+        createTestProjectConfigStore(),
+      );
       expect(instructions).toBe(
         "Use opencode-zen/ox-alpha-free model and run npm test before completion.",
       );
@@ -51,7 +55,10 @@ describe("resolveProjectCommanderInstructions", () => {
         }),
       );
 
-      const instructions = await resolveProjectCommanderInstructions(rootPath);
+      const instructions = await resolveProjectCommanderInstructions(
+        rootPath,
+        createTestProjectConfigStore(),
+      );
       expect(instructions).toBe(
         "# Custom Instructions\n\n- Model: codex/gpt-5.4\n- Always run linter",
       );
@@ -77,7 +84,10 @@ describe("resolveProjectCommanderInstructions", () => {
         }),
       );
 
-      const instructions = await resolveProjectCommanderInstructions(rootPath);
+      const instructions = await resolveProjectCommanderInstructions(
+        rootPath,
+        createTestProjectConfigStore(),
+      );
       expect(instructions).toBe("Follow ASD-STE100 Simplified Technical English.");
     } finally {
       cleanup();
@@ -94,7 +104,10 @@ describe("resolveProjectCommanderInstructions", () => {
         }),
       );
 
-      const instructions = await resolveProjectCommanderInstructions(rootPath);
+      const instructions = await resolveProjectCommanderInstructions(
+        rootPath,
+        createTestProjectConfigStore(),
+      );
       expect(instructions).toBe("Direct project instructions for the Commander.");
     } finally {
       cleanup();
@@ -107,7 +120,10 @@ describe("resolveProjectCommanderInstructions", () => {
       writeFileSync(join(rootPath, "COMMANDER.md"), "Default root COMMANDER.md instructions.");
       writeFileSync(join(rootPath, "paseo.json"), JSON.stringify({}));
 
-      const instructions = await resolveProjectCommanderInstructions(rootPath);
+      const instructions = await resolveProjectCommanderInstructions(
+        rootPath,
+        createTestProjectConfigStore(),
+      );
       expect(instructions).toBe("Default root COMMANDER.md instructions.");
     } finally {
       cleanup();
@@ -123,7 +139,10 @@ describe("resolveProjectCommanderInstructions", () => {
         "Hidden .paseo/COMMANDER.md instructions.",
       );
 
-      const instructions = await resolveProjectCommanderInstructions(rootPath);
+      const instructions = await resolveProjectCommanderInstructions(
+        rootPath,
+        createTestProjectConfigStore(),
+      );
       expect(instructions).toBe("Hidden .paseo/COMMANDER.md instructions.");
     } finally {
       cleanup();
@@ -139,7 +158,10 @@ describe("resolveProjectCommanderInstructions", () => {
         "Lowercase .paseo/commander.md instructions.",
       );
 
-      const instructions = await resolveProjectCommanderInstructions(rootPath);
+      const instructions = await resolveProjectCommanderInstructions(
+        rootPath,
+        createTestProjectConfigStore(),
+      );
       expect(instructions).toBe("Lowercase .paseo/commander.md instructions.");
     } finally {
       cleanup();
@@ -149,7 +171,10 @@ describe("resolveProjectCommanderInstructions", () => {
   it("returns null when no instructions or files exist", async () => {
     const { rootPath, cleanup } = createTempProject();
     try {
-      const instructions = await resolveProjectCommanderInstructions(rootPath);
+      const instructions = await resolveProjectCommanderInstructions(
+        rootPath,
+        createTestProjectConfigStore(),
+      );
       expect(instructions).toBeNull();
     } finally {
       cleanup();
@@ -161,7 +186,10 @@ describe("resolveProjectCommanderInstructions", () => {
     try {
       writeFileSync(join(rootPath, "COMMANDER.md"), "   \n\t  \n  ");
 
-      const instructions = await resolveProjectCommanderInstructions(rootPath);
+      const instructions = await resolveProjectCommanderInstructions(
+        rootPath,
+        createTestProjectConfigStore(),
+      );
       expect(instructions).toBeNull();
     } finally {
       cleanup();
@@ -174,7 +202,10 @@ describe("resolveProjectCommanderInstructions", () => {
       writeFileSync(join(rootPath, "paseo.json"), "{ corrupt json }");
       writeFileSync(join(rootPath, "COMMANDER.md"), "Recovered from COMMANDER.md.");
 
-      const instructions = await resolveProjectCommanderInstructions(rootPath);
+      const instructions = await resolveProjectCommanderInstructions(
+        rootPath,
+        createTestProjectConfigStore(),
+      );
       expect(instructions).toBe("Recovered from COMMANDER.md.");
     } finally {
       cleanup();
@@ -193,7 +224,10 @@ describe("resolveProjectCommanderInstructions", () => {
         }),
       );
 
-      const instructions = await resolveProjectCommanderInstructions(rootPath);
+      const instructions = await resolveProjectCommanderInstructions(
+        rootPath,
+        createTestProjectConfigStore(),
+      );
       expect(instructions).toBeNull();
     } finally {
       cleanup();

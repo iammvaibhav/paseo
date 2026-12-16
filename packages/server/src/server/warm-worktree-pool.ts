@@ -17,10 +17,10 @@ import {
   runWorktreeSetupCommands,
   seedPaseoConfigFile,
   type CreatedWorktree,
+  type WorktreeProjectConfigReader,
   type WorktreeSource,
   type WorktreeSourcePlan,
 } from "../utils/worktree.js";
-import { readPaseoConfig } from "../utils/paseo-config-file.js";
 import { runGitCommand, runWithGitCommandPriority } from "../utils/run-git-command.js";
 import {
   readPaseoWorktreeRuntimePort,
@@ -81,6 +81,7 @@ export interface WarmWorktreePoolOptions {
     "resolveRepoRoot" | "resolveDefaultBranch" | "getCheckout"
   >;
   projectRegistry?: ProjectRegistry;
+  projectConfigStore: WorktreeProjectConfigReader;
   resolveDefaultBranch?: (repoRoot: string) => Promise<string>;
   now?: () => Date;
   maintenanceIntervalMs?: number;
@@ -137,9 +138,16 @@ const LEGACY_WARM_SLUG_PREFIX = ".warm-";
  * What a tree's setup depends on besides its commit: the setup commands
  * themselves. A claim reuses the provisioning run only when this still matches.
  */
-async function computeWorktreeSetupFingerprint(worktreePath: string): Promise<string> {
+async function computeWorktreeSetupFingerprint(
+  worktreePath: string,
+  projectConfigStore: WorktreeProjectConfigReader,
+): Promise<string> {
   return createHash("sha256")
-    .update(JSON.stringify(await getWorktreeSetupCommands(worktreePath)))
+    .update(
+      JSON.stringify(
+        await getWorktreeSetupCommands({ repoRoot: worktreePath, projectConfigStore }),
+      ),
+    )
     .digest("hex");
 }
 
@@ -176,6 +184,7 @@ export class WarmWorktreePoolManager implements WarmWorktreePool {
     "resolveRepoRoot" | "resolveDefaultBranch" | "getCheckout"
   >;
   private readonly projectRegistry?: ProjectRegistry;
+  private readonly projectConfigStore: WorktreeProjectConfigReader;
   private readonly resolveDefaultBranchOverride?: (repoRoot: string) => Promise<string>;
   private readonly now: () => Date;
   private readonly maintenanceIntervalMs: number;
@@ -199,6 +208,7 @@ export class WarmWorktreePoolManager implements WarmWorktreePool {
     this.logger = options.logger.child({ component: "warm-worktree-pool" });
     this.workspaceGitService = options.workspaceGitService;
     this.projectRegistry = options.projectRegistry;
+    this.projectConfigStore = options.projectConfigStore;
     this.resolveDefaultBranchOverride = options.resolveDefaultBranch;
     this.now = options.now ?? (() => new Date());
     this.maintenanceIntervalMs = options.maintenanceIntervalMs ?? DEFAULT_MAINTENANCE_INTERVAL_MS;
@@ -360,7 +370,8 @@ export class WarmWorktreePoolManager implements WarmWorktreePool {
       const setupPrepared =
         headAlreadyAtTarget &&
         reserved.setupFingerprint !== null &&
-        reserved.setupFingerprint === (await computeWorktreeSetupFingerprint(worktreePath));
+        reserved.setupFingerprint ===
+          (await computeWorktreeSetupFingerprint(worktreePath, this.projectConfigStore));
       timer.mark("metadataMs");
 
       // Unmarking makes the tree a regular Paseo worktree, visible in listings.
@@ -605,17 +616,13 @@ export class WarmWorktreePoolManager implements WarmWorktreePool {
     targetIdle?: number;
     baseRef?: string;
   }> {
-    try {
-      const result = await readPaseoConfig(repoRoot);
-      const warmPool = result.ok ? result.config?.worktree?.warmPool : undefined;
-      return {
-        enabled: warmPool?.enabled,
-        targetIdle: warmPool?.targetIdle,
-        baseRef: warmPool?.baseRef,
-      };
-    } catch {
-      return {};
-    }
+    const result = await this.projectConfigStore.read(repoRoot);
+    const warmPool = result.ok ? result.config?.worktree?.warmPool : undefined;
+    return {
+      enabled: warmPool?.enabled,
+      targetIdle: warmPool?.targetIdle,
+      baseRef: warmPool?.baseRef,
+    };
   }
 
   private async resolvePoolEnabled(repoRoot: string): Promise<boolean> {
@@ -912,8 +919,12 @@ export class WarmWorktreePoolManager implements WarmWorktreePool {
       await runWorktreeSetupCommands({
         worktreePath: record.worktreePath,
         branchName: sourceRef,
+        projectConfigStore: this.projectConfigStore,
       });
-      const setupFingerprint = await computeWorktreeSetupFingerprint(record.worktreePath);
+      const setupFingerprint = await computeWorktreeSetupFingerprint(
+        record.worktreePath,
+        this.projectConfigStore,
+      );
 
       writeWarmWorktreeMarker(record.worktreePath, {
         version: 1,

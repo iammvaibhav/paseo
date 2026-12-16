@@ -48,6 +48,8 @@ const AGENT_FIELDS = [
   "sessionMode",
   "modeId",
   "background",
+  "detached",
+  "subscribe",
   "notifyOnFinish",
   "internal",
   "settings",
@@ -133,7 +135,7 @@ export const PASEO_TOOL_CATALOG = {
     detail: {
       promptField: "initialPrompt",
       inputOrder: AGENT_FIELDS,
-      outputFields: ["agentId", "status", "currentModeId", "cwd"],
+      outputFields: ["agentId", "status", "detached", "subscribed", "currentModeId", "cwd"],
     },
   },
   send_agent_prompt: {
@@ -143,8 +145,24 @@ export const PASEO_TOOL_CATALOG = {
     detail: {
       promptField: "prompt",
       inputOrder: AGENT_FIELDS,
-      outputFields: ["status", "lastMessage", "permission"],
+      outputFields: ["status", "subscribed", "lastMessage", "permission"],
     },
+  },
+  subscribe_agent: {
+    label: "Subscribe to agent",
+    completedLabel: "Subscribed to agent",
+    context: targetAgent(),
+    detail: { inputOrder: ["agentId", "serverId"] },
+  },
+  unsubscribe_agent: {
+    label: "Unsubscribe from agent",
+    completedLabel: "Unsubscribed from agent",
+    context: targetAgent(),
+    detail: { inputOrder: ["agentId", "serverId"] },
+  },
+  list_agent_subscriptions: {
+    label: "List agent subscriptions",
+    completedLabel: "Listed agent subscriptions",
   },
   get_agent_status: {
     label: "Check agent",

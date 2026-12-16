@@ -14,6 +14,9 @@ import {
 import { createPaseoWorktree, type CreatePaseoWorktreeDeps } from "./paseo-worktree-service.js";
 import type { PersistedWorkspaceRecord } from "./workspace-registry.js";
 import type { ForgeService } from "../services/forge-service.js";
+import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
+
+const projectConfigStore = createTestProjectConfigStore();
 function createTestGitRepo(dir: string): void {
   mkdirSync(dir, { recursive: true });
   execSync("git init -b main", { cwd: dir, stdio: "ignore" });
@@ -64,6 +67,7 @@ describe("WarmWorktreePoolManager", () => {
       targetIdle: 1,
       enabled: true,
       logger,
+      projectConfigStore,
     });
 
     await manager.replenish(repoDir);
@@ -120,6 +124,7 @@ describe("WarmWorktreePoolManager", () => {
       targetIdle: 1,
       enabled: true,
       logger,
+      projectConfigStore,
     });
 
     await manager.replenish(repoDir);
@@ -162,6 +167,7 @@ describe("WarmWorktreePoolManager", () => {
       targetIdle: 1,
       enabled: true,
       logger,
+      projectConfigStore,
       readConfig: () => ({ baseRef: "from-config" }),
     });
 
@@ -183,6 +189,7 @@ describe("WarmWorktreePoolManager", () => {
       targetIdle: 1,
       enabled: true,
       logger,
+      projectConfigStore,
     });
 
     await manager.replenish(repoDir);
@@ -234,6 +241,7 @@ describe("WarmWorktreePoolManager", () => {
       targetIdle: 1,
       enabled: true,
       logger,
+      projectConfigStore,
       maintenanceIntervalMs: 0,
     });
     await manager.replenish(repoDir);
@@ -288,6 +296,7 @@ describe("WarmWorktreePoolManager", () => {
       targetIdle: 1,
       enabled: true,
       logger,
+      projectConfigStore,
       maintenanceIntervalMs: 0,
     });
     await manager.replenish(repoDir);
@@ -344,6 +353,7 @@ describe("WarmWorktreePoolManager", () => {
       targetIdle: 1,
       enabled: true,
       logger,
+      projectConfigStore,
       maintenanceIntervalMs: 0,
       readConfig: () => ({ baseRef: "custom" }),
     });
@@ -369,6 +379,7 @@ describe("WarmWorktreePoolManager", () => {
       targetIdle: 1,
       enabled: true,
       logger,
+      projectConfigStore,
       maintenanceIntervalMs: 0,
     });
     await manager.replenish(repoDir);
@@ -400,6 +411,7 @@ describe("WarmWorktreePoolManager", () => {
       targetIdle: 1,
       enabled: true,
       logger,
+      projectConfigStore,
     });
 
     await manager.replenish(repoDir);
@@ -448,6 +460,7 @@ describe("WarmWorktreePoolManager", () => {
       targetIdle: 1,
       enabled: true,
       logger,
+      projectConfigStore,
     });
 
     await manager.replenish(repoDir);
@@ -494,6 +507,7 @@ describe("WarmWorktreePoolManager", () => {
       targetIdle: 1,
       enabled: true,
       logger,
+      projectConfigStore,
     });
 
     await manager.replenish(repoDir);
@@ -526,6 +540,7 @@ describe("WarmWorktreePoolManager", () => {
       targetIdle: 1,
       enabled: true,
       logger,
+      projectConfigStore,
     });
 
     await manager.replenish(repoDir);
@@ -578,6 +593,7 @@ describe("WarmWorktreePoolManager", () => {
       targetIdle: 1,
       enabled: true,
       logger: capturingLogger,
+      projectConfigStore,
       now: () => new Date(clock),
       maintenanceIntervalMs: 0,
     });
@@ -622,6 +638,7 @@ describe("WarmWorktreePoolManager", () => {
       targetIdle: 1,
       enabled: true,
       logger: capturingLogger,
+      projectConfigStore,
       maintenanceIntervalMs: 0,
       refillAfterClaimDelayMs,
     });
@@ -665,6 +682,7 @@ describe("WarmWorktreePoolManager", () => {
       targetIdle: 1,
       enabled: true,
       logger,
+      projectConfigStore,
     });
     await manager.replenish(repoDir);
     const result = await manager.claim({
@@ -692,6 +710,7 @@ describe("WarmWorktreePoolManager", () => {
       targetIdle: 1,
       enabled: true,
       logger,
+      projectConfigStore,
     });
 
     // Do NOT replenish upfront (pool is empty)
@@ -716,6 +735,7 @@ describe("WarmWorktreePoolManager", () => {
       targetIdle: 1,
       enabled: false,
       logger,
+      projectConfigStore,
     });
 
     await manager.replenish(repoDir);
@@ -741,6 +761,7 @@ describe("WarmWorktreePoolManager", () => {
       targetIdle: 1,
       enabled: true,
       logger,
+      projectConfigStore,
     });
 
     // Should not throw
@@ -782,6 +803,7 @@ describe("WarmWorktreePoolManager", () => {
       targetIdle: 1,
       enabled: true,
       logger,
+      projectConfigStore,
     });
 
     await manager.replenish(repoDir);
@@ -821,6 +843,7 @@ describe("WarmWorktreePoolManager", () => {
       targetIdle: 1,
       enabled: true,
       logger,
+      projectConfigStore,
       maintenanceIntervalMs: 0,
     });
     const provisioning = manager.replenish(repoDir);
@@ -859,6 +882,7 @@ describe("WarmWorktreePoolManager", () => {
       targetIdle: 1,
       enabled: true,
       logger,
+      projectConfigStore,
     });
 
     await manager.replenish(repoDir);
@@ -879,6 +903,7 @@ describe("WarmWorktreePoolManager", () => {
       targetIdle: 1,
       enabled: true,
       logger,
+      projectConfigStore,
     });
 
     await manager.replenish(repoDir);

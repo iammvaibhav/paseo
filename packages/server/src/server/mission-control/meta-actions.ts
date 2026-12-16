@@ -988,6 +988,14 @@ async function applyArchiveWorkspace(
   const workspaceId = plan.targetId!;
   const requestId = `meta-archive-workspace-${workspaceId}`;
   const result = await deps.archiveWorkspace(workspaceId, requestId);
+  if (result.status === "blocked") {
+    return {
+      ok: false,
+      error: `Archiving workspace ${workspaceId} was blocked: ${result.warnings
+        .map((warning) => warning.message)
+        .join("; ")}`,
+    };
+  }
   logMetaEvent(deps, plan, "mission_control.meta.archive_workspace_applied", {
     workspaceId,
     archivedAgentIds: result.archivedAgentIds,

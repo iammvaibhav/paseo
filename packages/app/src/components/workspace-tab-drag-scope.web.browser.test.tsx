@@ -9,6 +9,7 @@ import {
 import type { ToastApi } from "@/components/toast-host";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { WorkspaceTabDragScope } from "./workspace-tab-drag-scope.web";
+import { workspaceRef } from "@/workspace/ref";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -41,8 +42,7 @@ beforeEach(() => {
           layout={null}
           explorerSidebarPaneId={null}
           allowCrossPane
-          normalizedServerId="server-a"
-          normalizedWorkspaceId="workspace-a"
+          workspace={workspaceRef("server-a", "workspace-a")}
           uiTabs={NO_TABS}
           onMoveTabToPane={noop}
           onReorderTabsInPane={noop}

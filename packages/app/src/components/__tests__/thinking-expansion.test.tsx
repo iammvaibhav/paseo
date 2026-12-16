@@ -98,11 +98,6 @@ vi.mock("@/components/attachment-lightbox", () => ({
   AttachmentLightbox: () => null,
 }));
 
-vi.mock("@/components/attachment-pill", () => ({
-  getAttachmentPillContent: () => null,
-  AttachmentPill: () => null,
-}));
-
 vi.mock("@/utils/assistant-markdown-parser", () => ({
   createAssistantMarkdownParser: () => ({}),
 }));

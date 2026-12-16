@@ -13,8 +13,11 @@ import { StyleSheet } from "react-native-unistyles";
 import type { CheckoutWorktree, TerminalProfile } from "@getpaseo/protocol/messages";
 import { Combobox, type ComboboxOption, type ComboboxProps } from "@/components/ui/combobox";
 import type { LaunchTarget } from "@/new-workspace-launch/target";
-import type { HostProjectListItem } from "@/projects/host-projects";
-import type { ProjectPlacementOption } from "../project-picker";
+import {
+  NO_PROJECT_OPTION_ID,
+  type NewWorkspaceProjectChoice,
+  type ProjectPlacementOption,
+} from "../project-picker";
 import { shortenPath } from "@/utils/shorten-path";
 import {
   branchNameFromRef,
@@ -34,6 +37,7 @@ import {
   branchIcon,
   existingWorktreeIcon,
   folderIcon,
+  noProjectIcon,
   ProjectIcon,
   pullRequestIcon,
 } from "./icons";
@@ -41,6 +45,7 @@ import { LaunchControl } from "./launch-control";
 import {
   AddProjectOption,
   IsolationOption,
+  NoProjectOption,
   ProjectOption,
   RefOption,
   WorktreeOption,
@@ -74,9 +79,8 @@ export interface NewWorkspaceFormProps {
     options: ComboboxOption[];
     placementByOptionId: Map<string, ProjectPlacementOption>;
     iconDataByProjectViewKey: Map<string, string | null>;
-    selectedProject: HostProjectListItem | null;
+    choice: NewWorkspaceProjectChoice;
     selectedOptionId: string;
-    triggerLabel: string;
     /** The host the workspace is created on, shown after the project name. */
     triggerHost: string | null;
     onSelect: (id: string) => void;
@@ -131,6 +135,9 @@ function useProjectPicker(
   const { placementByOptionId, iconDataByProjectViewKey, onAddProject } = project;
   const renderOption = useCallback<RenderOption>(
     (row) => {
+      if (row.option.id === NO_PROJECT_OPTION_ID) {
+        return <NoProjectOption {...row} disabled={isPending} />;
+      }
       const placement = placementByOptionId.get(row.option.id);
       const item = placement?.project;
       return (
@@ -353,6 +360,36 @@ function useRefPicker(base: NewWorkspaceFormProps["base"], isPending: boolean) {
   };
 }
 
+/** What the Project trigger shows for the current choice. */
+function useProjectTrigger(project: NewWorkspaceFormProps["project"]): {
+  icon: ReactElement;
+  value: string;
+} {
+  const { t } = useTranslation();
+  const { choice } = project;
+  const selectedProject = choice.kind === "project" ? choice.project : null;
+  const selectedProjectIconUri = selectedProject
+    ? (project.iconDataByProjectViewKey.get(selectedProject.viewKey) ?? null)
+    : null;
+  const icon = useMemo(() => {
+    if (choice.kind === "no-project") return noProjectIcon;
+    if (!selectedProject) return folderIcon;
+    return (
+      <ProjectIcon
+        projectViewKey={selectedProject.viewKey}
+        projectName={selectedProject.projectName}
+        iconDataUri={selectedProjectIconUri}
+      />
+    );
+  }, [choice.kind, selectedProject, selectedProjectIconUri]);
+  const value = {
+    project: selectedProject?.projectName ?? "",
+    "no-project": t("newWorkspace.fields.noProject"),
+    unset: "Choose project",
+  }[choice.kind];
+  return { icon, value };
+}
+
 /**
  * The New workspace setup fields, one trigger per field, each opening its picker. Compact: a stack
  * of full-width fields with the label inside. Desktop: one meta row of badges. Either way, a field
@@ -373,24 +410,8 @@ export function useNewWorkspaceForm(props: NewWorkspaceFormProps): ReactElement 
   const worktreePicker = useWorktreePicker(isolation, isPending);
   const refPicker = useRefPicker(base, isPending);
 
-  const selectedProject = project.selectedProject;
-  const selectedProjectIconUri = selectedProject
-    ? (project.iconDataByProjectViewKey.get(selectedProject.viewKey) ?? null)
-    : null;
-  const projectIcon = useMemo(
-    () =>
-      selectedProject ? (
-        <ProjectIcon
-          projectViewKey={selectedProject.viewKey}
-          projectName={selectedProject.projectName}
-          iconDataUri={selectedProjectIconUri}
-        />
-      ) : (
-        folderIcon
-      ),
-    [selectedProject, selectedProjectIconUri],
-  );
-  const { choice } = isolation;
+  const projectTrigger = useProjectTrigger(project);
+  const isolationChoice = isolation.choice;
 
   const projectField = (
     <FieldTrigger
@@ -400,8 +421,8 @@ export function useNewWorkspaceForm(props: NewWorkspaceFormProps): ReactElement 
       accessibilityLabel="Workspace project"
       tooltip={t("newWorkspace.tooltips.project")}
       shortcutAction="paseo/workspace.new"
-      icon={projectIcon}
-      value={project.triggerLabel}
+      icon={projectTrigger.icon}
+      value={projectTrigger.value}
       detail={project.triggerHost ? `· ${project.triggerHost}` : undefined}
       onPress={project.open}
       disabled={isPending}
@@ -423,7 +444,7 @@ export function useNewWorkspaceForm(props: NewWorkspaceFormProps): ReactElement 
     />
   ) : null;
   const worktreeField =
-    choice === "existing" && worktreePicker.selected ? (
+    isolationChoice === "existing" && worktreePicker.selected ? (
       <FieldTrigger
         ref={worktreePicker.anchorRef}
         variant={variant}
@@ -486,7 +507,7 @@ export function useNewWorkspaceForm(props: NewWorkspaceFormProps): ReactElement 
       />
       <Combobox
         options={isolationPicker.options}
-        value={choice}
+        value={isolationChoice}
         onSelect={isolationPicker.onSelect}
         title={t("newWorkspace.isolation.label")}
         open={isolation.openState}

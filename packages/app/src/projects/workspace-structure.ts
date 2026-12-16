@@ -124,6 +124,8 @@ export interface WorkspaceStructureProject {
 
 export interface WorkspaceStructure {
   projects: WorkspaceStructureProject[];
+  /** Workspaces that belong to no project, across every host, in the active sort. */
+  unownedWorkspaceKeys: string[];
 }
 
 export interface WorkspaceStructureSession {
@@ -152,13 +154,16 @@ interface ProjectDraft {
   workspaces: WorkspaceSortItem[];
 }
 
-/** The single app boundary that turns host-local projects into grouped display projects. */
-export function buildWorkspaceStructureProjects(input: {
+/**
+ * The single app boundary that turns host-local projects into grouped display projects, and
+ * collects the workspaces that belong to no project into one list across hosts.
+ */
+export function buildWorkspaceStructure(input: {
   sessions: WorkspaceStructureSession[];
   /** Default hidden; Mission Control verbose mode passes false. */
   hideSystemOwnedWorkspaces?: boolean;
   workspaceSort?: WorkspaceSort;
-}): WorkspaceStructureProject[] {
+}): WorkspaceStructure {
   const { hideSystemOwnedWorkspaces = true } = input;
   const byProject = new Map<string, ProjectDraft>();
   const projectEntries: Array<{ serverId: string; project: ProjectDescriptor }> = [];
@@ -194,17 +199,22 @@ export function buildWorkspaceStructureProjects(input: {
     );
   }
 
+  const unownedWorkspaces: WorkspaceSortItem[] = [];
   for (const session of input.sessions) {
     appendSessionWorkspaces({
       session,
       byProject,
+      unownedWorkspaces,
       viewKeyByServerProjectId,
       hideSystemOwnedWorkspaces,
       workspaceSort: input.workspaceSort,
     });
   }
+  const compareWorkspaces = input.workspaceSort
+    ? compareWorkspaceTimes
+    : compareWorkspaceStructureItems;
 
-  return Array.from(byProject.values())
+  const projects = Array.from(byProject.values())
     .map((draft) => ({
       viewKey: draft.viewKey,
       projectKey: draft.projectKey,
@@ -213,7 +223,7 @@ export function buildWorkspaceStructureProjects(input: {
       iconWorkingDir: draft.iconWorkingDir,
       hosts: Array.from(draft.hosts.values()),
       workspaceKeys: draft.workspaces
-        .sort(input.workspaceSort ? compareWorkspaceTimes : compareWorkspaceStructureItems)
+        .sort(compareWorkspaces)
         .map((workspace) => workspace.workspaceKey),
     }))
     .sort(
@@ -221,17 +231,30 @@ export function buildWorkspaceStructureProjects(input: {
         compareNames(left.projectName, right.projectName) ||
         compareText(left.viewKey, right.viewKey),
     );
+  return {
+    projects,
+    unownedWorkspaceKeys: unownedWorkspaces
+      .sort(compareWorkspaces)
+      .map((workspace) => workspace.workspaceKey),
+  };
 }
 
 function appendSessionWorkspaces(input: {
   session: WorkspaceStructureSession;
   byProject: Map<string, ProjectDraft>;
+  unownedWorkspaces: WorkspaceSortItem[];
   viewKeyByServerProjectId: Map<string, Map<string, string>>;
   hideSystemOwnedWorkspaces: boolean;
   workspaceSort: WorkspaceSort | undefined;
 }): void {
-  const { session, byProject, viewKeyByServerProjectId, hideSystemOwnedWorkspaces, workspaceSort } =
-    input;
+  const {
+    session,
+    byProject,
+    unownedWorkspaces,
+    viewKeyByServerProjectId,
+    hideSystemOwnedWorkspaces,
+    workspaceSort,
+  } = input;
   const agentsByWorkspaceId = new Map<string, WorkspaceAgentForSidebar[]>();
   if (session.agents) {
     for (const agent of session.agents) {
@@ -256,15 +279,18 @@ function appendSessionWorkspaces(input: {
     ) {
       continue;
     }
-    const viewKey = viewKeyByServerProjectId.get(session.serverId)?.get(workspace.projectId);
-    if (!viewKey) continue;
-    const draft = byProject.get(viewKey);
-    if (!draft) continue;
-    draft.workspaces.push({
+    const item: WorkspaceSortItem = {
       sortTime: workspaceSortTime(workspace, workspaceSort),
       workspaceName: workspace.name,
       workspaceKey: `${session.serverId}:${workspace.id}`,
-    });
+    };
+    if (workspace.projectId === null) {
+      unownedWorkspaces.push(item);
+      continue;
+    }
+    const viewKey = viewKeyByServerProjectId.get(session.serverId)?.get(workspace.projectId);
+    if (!viewKey) continue;
+    byProject.get(viewKey)?.workspaces.push(item);
   }
 }
 

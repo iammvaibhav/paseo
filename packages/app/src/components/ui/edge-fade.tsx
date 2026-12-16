@@ -4,7 +4,7 @@ import Svg, { Defs, LinearGradient as SvgLinearGradient, Rect, Stop } from "reac
 import { withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
 
-type EdgeFadeBackdrop =
+export type EdgeFadeBackdrop =
   | "surface0"
   | "surfaceWorkspace"
   | "surface3"

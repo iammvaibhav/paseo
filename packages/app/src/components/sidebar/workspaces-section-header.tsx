@@ -6,7 +6,7 @@ import {
   SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE,
   SidebarDisplayPreferencesMenu,
 } from "@/components/sidebar/display-preferences/menu";
-import { trailingRailMargin } from "@/components/sidebar/sidebar-metrics";
+import { sectionActionSlot } from "@/components/sidebar/sidebar-metrics";
 import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
 import { SidebarViewToggle } from "@/components/sidebar/sidebar-view-toggle";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -14,10 +14,11 @@ import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sec
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 
 /**
- * The Workspaces section header, which the agent view shares as its Agents header. It carries the
- * view toggle and the current view's display menu, which is the way back out of a filter, so a
- * list that a filter emptied still shows it. `ruled` is false when nothing sits above it in the
- * list and the nav separator already draws the line.
+ * The Agents header of the agent view, and the Workspaces header above the loading rows (the list
+ * draws its own Workspaces header from the projection). It carries the view toggle and the current
+ * view's display menu, which is the way back out of a filter, so a list that a filter emptied
+ * still shows it. `ruled` is false when nothing sits above it in the list and the nav separator
+ * already draws the line.
  */
 export function WorkspacesSectionHeader({ ruled }: { ruled: boolean }) {
   const { t } = useTranslation();
@@ -63,12 +64,7 @@ const agentViewActions = <HeaderActions isAgentView />;
 
 const styles = StyleSheet.create((theme) => ({
   // The menu's icon sits on the trailing glyph rail with the group chevrons and row kebabs.
-  railSlot: {
-    marginRight: trailingRailMargin({
-      touch: SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE,
-      pointer: SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE,
-    }),
-  },
+  railSlot: sectionActionSlot(SIDEBAR_DISPLAY_MENU_TRIGGER_SIZE),
   tooltipText: {
     fontSize: theme.fontSize.base,
     color: theme.colors.popoverForeground,

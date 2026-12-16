@@ -24,7 +24,6 @@ import type { Theme } from "@/styles/theme";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { useIsExplorerSidebarOpen } from "@/workspace-tabs/explorer-sidebar";
-import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { FleetBrowserControlOverlay } from "./control-overlay";
 import { FleetBrowserLiveView } from "./live-view";
 import { fleetBrowserLiveViewUrl } from "./live-view/types";
@@ -54,17 +53,16 @@ const LIVE_VIEW_ASPECT_RATIO = 16 / 10;
 
 /** True while the panel is on screen: its tab is selected and, in the Explorer, the Explorer is open. */
 function usePanelOnScreen(): boolean {
-  const { serverId, workspaceId, host } = usePaneContext();
+  const { workspace, host } = usePaneContext();
   const retainedActive = useRetainedPanelActive();
   const isCompact = useIsCompactFormFactor();
-  const workspaceKey = buildWorkspaceTabPersistenceKey({ serverId, workspaceId });
-  const explorerOpen = useIsExplorerSidebarOpen({ isCompact, workspaceKey });
+  const explorerOpen = useIsExplorerSidebarOpen({ isCompact, workspaceKey: workspace.key });
   return retainedActive && (host !== "explorer" || explorerOpen);
 }
 
 function FleetBrowserPanel() {
   const { t } = useTranslation();
-  const { serverId, workspaceId } = usePaneContext();
+  const { serverId, workspaceId } = usePaneContext().workspace;
   const onScreen = usePanelOnScreen();
   const { supported, windows, error, loading } = useFleetBrowserWindows({ serverId, workspaceId });
   const actions = useFleetBrowserActions({ serverId, workspaceId });

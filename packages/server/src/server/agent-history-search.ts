@@ -12,6 +12,7 @@ import {
   scoreMatch,
   tokenizeQuery,
 } from "@getpaseo/protocol/search/text-match";
+import type { PersistedWorkspaceRecord } from "./workspace-registry.js";
 
 /**
  * History search ranks session names first, then transcript hits from the
@@ -25,7 +26,9 @@ import {
 
 export interface AgentHistorySearchCandidate {
   agent: AgentSnapshotPayload;
-  project: ProjectPlacementPayload;
+  project: ProjectPlacementPayload | null;
+  /** Names a workspace without a project, which has no placement to read them from. */
+  workspace?: Pick<PersistedWorkspaceRecord, "title" | "displayName" | "branch"> | null;
 }
 
 /** In tie-break order; the index into this list is a field's rank. */
@@ -47,14 +50,15 @@ function searchableFields(
   candidate: AgentHistorySearchCandidate,
   scope: AgentHistorySearchScope,
 ): string[] {
-  const { agent, project } = candidate;
+  const { agent, project, workspace } = candidate;
   // Empty fields never match, and each field keeps its rank.
   if (scope.oneWorkspace) return ["", agent.title ?? "", "", ""];
+  // A workspace without a project has no placement; its own record names it.
   return [
-    project.workspaceName ?? "",
+    project?.workspaceName ?? workspace?.title ?? workspace?.displayName ?? "",
     agent.title ?? "",
-    project.checkout.currentBranch ?? "",
-    project.projectName,
+    project?.checkout.currentBranch ?? workspace?.branch ?? "",
+    project?.projectName ?? "",
   ];
 }
 

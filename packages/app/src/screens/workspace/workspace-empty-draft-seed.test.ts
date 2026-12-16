@@ -3,7 +3,6 @@ import { shouldSeedEmptyWorkspaceDraft } from "./workspace-empty-draft-seed";
 
 const readyEmptyWorkspace = {
   isRouteFocused: true,
-  hasPersistenceKey: true,
   hasWorkspaceDirectory: true,
   hasHydratedWorkspaceLayoutStore: true,
   hasHydratedAgents: true,

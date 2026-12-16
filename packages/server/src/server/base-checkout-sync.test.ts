@@ -154,7 +154,7 @@ describe.skipIf(isPlatform("win32"))("BaseCheckoutSyncService", () => {
       projectRegistry: { list: async () => [project] },
       workspaceRegistry: { get: async () => workspace },
       workspaceGitService: {
-        getSnapshot: async (cwd) => buildSnapshot(cwd, false),
+        getGitSnapshot: async (cwd) => buildSnapshot(cwd, false),
         resolveDefaultBranch: async () => "main",
       },
       agentStorage: { listByWorkspace: async () => [] },
@@ -181,7 +181,7 @@ describe.skipIf(isPlatform("win32"))("BaseCheckoutSyncService", () => {
       projectRegistry: { list: async () => [project] },
       workspaceRegistry: { get: async () => workspace },
       workspaceGitService: {
-        getSnapshot: async (cwd) => buildSnapshot(cwd, true),
+        getGitSnapshot: async (cwd) => buildSnapshot(cwd, true),
         resolveDefaultBranch: async () => "main",
       },
       agentStorage: { listByWorkspace: async () => [] },
@@ -211,7 +211,7 @@ describe.skipIf(isPlatform("win32"))("BaseCheckoutSyncService", () => {
       projectRegistry: { list: async () => [project] },
       workspaceRegistry: { get: async () => workspace },
       workspaceGitService: {
-        getSnapshot: async (cwd) => buildSnapshot(cwd, false),
+        getGitSnapshot: async (cwd) => buildSnapshot(cwd, false),
         resolveDefaultBranch: async () => "main",
       },
       agentStorage: { listByWorkspace: async () => [runningAgent] },
@@ -238,7 +238,7 @@ describe.skipIf(isPlatform("win32"))("BaseCheckoutSyncService", () => {
         },
       },
       workspaceGitService: {
-        getSnapshot: async (cwd) => buildSnapshot(cwd, false),
+        getGitSnapshot: async (cwd) => buildSnapshot(cwd, false),
         resolveDefaultBranch: async () => "main",
       },
       agentStorage: { listByWorkspace: async () => [] },
@@ -265,7 +265,7 @@ describe.skipIf(isPlatform("win32"))("BaseCheckoutSyncService", () => {
       projectRegistry: { list: async () => [project] },
       workspaceRegistry: { get: async () => workspace },
       workspaceGitService: {
-        getSnapshot: async (cwd, options) => {
+        getGitSnapshot: async (cwd, options) => {
           // Only the initial (non-forced) isGit check runs once per due sync attempt; the
           // forced re-read before a fast-forward is a second call within the same attempt.
           if (!options?.force) {

@@ -11,6 +11,7 @@ import {
   type AttemptFirstAgentBranchAutoNameResult,
 } from "./paseo-worktree-service.js";
 import type { GitMutationService } from "./session/git-mutation/git-mutation-service.js";
+import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
 import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "./workspace-registry.js";
 import {
@@ -24,6 +25,7 @@ interface WorkspaceAutoNameOptions {
   agentManager: AgentManager;
   workspaceRegistry: Pick<WorkspaceRegistry, "update">;
   workspaceGitService: WorkspaceGitService;
+  projectConfigStore: Pick<ProjectConfigStore, "read">;
   readDaemonConfig: () => StructuredGenerationDaemonConfig;
   gitMutation: Pick<GitMutationService, "notifyGitMutation">;
   emitWorkspaceUpdateForCwd: (cwd: string) => Promise<void>;
@@ -52,6 +54,7 @@ export class WorkspaceAutoName {
   private readonly agentManager: AgentManager;
   private readonly workspaceRegistry: Pick<WorkspaceRegistry, "update">;
   private readonly workspaceGitService: WorkspaceGitService;
+  private readonly projectConfigStore: Pick<ProjectConfigStore, "read">;
   private readonly readDaemonConfig: () => StructuredGenerationDaemonConfig;
   private readonly gitMutation: Pick<GitMutationService, "notifyGitMutation">;
   private readonly emitWorkspaceUpdateForCwd: (cwd: string) => Promise<void>;
@@ -63,6 +66,7 @@ export class WorkspaceAutoName {
     this.agentManager = options.agentManager;
     this.workspaceRegistry = options.workspaceRegistry;
     this.workspaceGitService = options.workspaceGitService;
+    this.projectConfigStore = options.projectConfigStore;
     this.readDaemonConfig = options.readDaemonConfig;
     this.gitMutation = options.gitMutation;
     this.emitWorkspaceUpdateForCwd = options.emitWorkspaceUpdateForCwd;
@@ -197,6 +201,7 @@ export class WorkspaceAutoName {
       agentManager: this.agentManager,
       cwd: input.cwd,
       workspaceGitService: this.workspaceGitService,
+      projectConfigStore: this.projectConfigStore,
       daemonConfig: this.readDaemonConfig(),
       firstAgentContext: input.firstAgentContext,
       logger: this.logger,

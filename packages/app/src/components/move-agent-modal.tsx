@@ -48,7 +48,8 @@ interface ProjectOption {
 interface WorkspaceOption {
   id: string;
   name: string;
-  projectId: string;
+  /** Null for a workspace with no project. */
+  projectId: string | null;
   directory: string;
 }
 

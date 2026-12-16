@@ -173,6 +173,7 @@ interface CommittedLayoutMetrics {
   virtualSpacerHeight: number;
   nonVirtualFlowHeight: number;
   nonVirtualRowCount: number;
+  nonVirtualOverheadHeight: number;
 }
 
 interface ProjectRangeOffsetInput<T> {
@@ -186,9 +187,32 @@ interface ProjectRangeOffsetInput<T> {
   anchorIndex: number;
   segments: Pick<StreamRenderInput<T>["segments"], "historyMounted" | "liveHead">;
   resolveKey: (item: T, index: number) => string;
+  estimateItemSize: ((item: T, contentWidth: number | undefined) => number) | undefined;
+  measuredRowHeights: ReadonlyMap<string, { width: number; height: number }>;
+  contentWidth: number;
   mountedSnapshot: MountedRowSnapshot;
   readingAnchor: ReturnType<typeof createReadingAnchor>;
   readingRowReplacements: StreamRenderInput["readingRowReplacements"];
+}
+
+function estimateNonVirtualRowsHeight<T>(input: {
+  segments: Pick<StreamRenderInput<T>["segments"], "historyMounted" | "liveHead">;
+  resolveKey: (item: T, index: number) => string;
+  estimateItemSize: ((item: T, contentWidth: number | undefined) => number) | undefined;
+  measuredRowHeights: ReadonlyMap<string, { width: number; height: number }>;
+  contentWidth: number;
+}): number {
+  let height = 0;
+  const addRow = (row: T, index: number) => {
+    const measured = input.measuredRowHeights.get(input.resolveKey(row, index));
+    height +=
+      measured && measured.width === input.contentWidth
+        ? measured.height
+        : (input.estimateItemSize?.(row, input.contentWidth) ?? DEFAULT_ESTIMATED_ROW_HEIGHT_PX);
+  };
+  input.segments.historyMounted.forEach(addRow);
+  input.segments.liveHead.forEach(addRow);
+  return height;
 }
 
 function projectRangeOffset<T>(input: ProjectRangeOffsetInput<T>): number {
@@ -199,16 +223,22 @@ function projectRangeOffset<T>(input: ProjectRangeOffsetInput<T>): number {
   const baseScrollTop = getUnclampedScrollTop(container, input.lastClampedBaselineScrollTop);
   if (input.followOutput && isScrollContainerMeasurable(container)) {
     const { committedLayoutMetrics } = input;
-    const currentNonVirtualRowCount =
-      input.segments.historyMounted.length + input.segments.liveHead.length;
-    if (
-      !committedLayoutMetrics.hasCommittedFlowHeight ||
-      currentNonVirtualRowCount < committedLayoutMetrics.nonVirtualRowCount
-    ) {
+    if (!committedLayoutMetrics.hasCommittedFlowHeight) {
       return baseScrollTop;
     }
-    const projectedFlowHeight =
-      committedLayoutMetrics.nonVirtualFlowHeight + virtualizer.getTotalSize();
+    const currentNonVirtualRowCount =
+      input.segments.historyMounted.length + input.segments.liveHead.length;
+    const projectedNonVirtualFlowHeight =
+      currentNonVirtualRowCount < committedLayoutMetrics.nonVirtualRowCount
+        ? estimateNonVirtualRowsHeight({
+            segments: input.segments,
+            resolveKey: input.resolveKey,
+            estimateItemSize: input.estimateItemSize,
+            measuredRowHeights: input.measuredRowHeights,
+            contentWidth: input.contentWidth,
+          }) + committedLayoutMetrics.nonVirtualOverheadHeight
+        : committedLayoutMetrics.nonVirtualFlowHeight;
+    const projectedFlowHeight = projectedNonVirtualFlowHeight + virtualizer.getTotalSize();
     return Math.max(0, projectedFlowHeight - container.clientHeight);
   }
   if (input.anchorIndex >= 0) {
@@ -505,6 +535,7 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
   };
   const lastKnownScrollTopRef = useRef(0);
   const lastClampedBaselineScrollTopRef = useRef(0);
+  const pendingReadingResumeRef = useRef(false);
   const segmentsRef = useRef(segments);
   segmentsRef.current = segments;
   const isJumpSettlingRef = useRef<() => boolean>(() => false);
@@ -543,6 +574,7 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
     virtualSpacerHeight: 0,
     nonVirtualFlowHeight: 0,
     nonVirtualRowCount: 0,
+    nonVirtualOverheadHeight: 0,
   });
   const historyStartSettleSchedulerRef = useRef<HistoryStartSettleScheduler | null>(null);
   const lastActiveFollowOutputLayoutRef = useRef<ActiveFollowOutputLayout<T> | null>(null);
@@ -579,6 +611,10 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
     );
     return indexes.length > 0 ? indexes : null;
   }, [chatFindMessageId, segments.historyVirtualized]);
+  const readContentWidth = useStableEvent(() => {
+    const available = rowsHostRef.current?.getBoundingClientRect().width;
+    return available ? Math.min(available, contentMaxWidth ?? available) : contentMaxWidth;
+  });
   const rowVirtualizerRef = useRef<Virtualizer<HTMLElement, Element> | null>(null);
   const rangeExtractor = useCallback(
     (range: VirtualRange): number[] => {
@@ -606,6 +642,9 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
             anchorIndex,
             segments: segmentsRef.current,
             resolveKey,
+            estimateItemSize,
+            measuredRowHeights: measuredRowHeights.current,
+            contentWidth: readContentWidth() ?? 0,
             mountedSnapshot: mountedRowSnapshotRef.current,
             readingAnchor,
             readingRowReplacements: props.readingRowReplacements,
@@ -637,7 +676,9 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
     },
     [
       chatFindRowIndexes,
+      estimateItemSize,
       rangeProjectionEpoch,
+      readContentWidth,
       readingAnchor,
       resolveKey,
       segments.historyVirtualized,
@@ -655,10 +696,6 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
   }, []);
   // The scroll viewport keeps its width when the reading column changes.
   // Track the effective column width for cached measurements and estimates.
-  const readContentWidth = () => {
-    const available = rowsHostRef.current?.getBoundingClientRect().width;
-    return available ? Math.min(available, contentMaxWidth ?? available) : contentMaxWidth;
-  };
   const contentWidth = readContentWidth();
   const rowVirtualizer = useVirtualizer({
     count: segments.historyVirtualized.length,
@@ -1073,6 +1110,7 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
     mountedOffsets.clear();
     let firstRowId: string | null = null;
     let mountedIndex = 0;
+    let mountedRowHeightSum = 0;
     const rows: { id: string; top: number; height: number }[] = [];
     const hiddenIds = new Set<string>();
     for (const element of content.querySelectorAll<HTMLElement>("[data-history-row-id]")) {
@@ -1092,6 +1130,9 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
         measuredRowHeights.current.set(id, { width, height: 0 });
         continue;
       }
+      if (isMountedRow) {
+        mountedRowHeightSum += bounds.height;
+      }
       const top = bounds.top - viewportTop + scrollTop;
       measuredRowHeights.current.set(id, { width, height: bounds.height });
       if (isMountedRow && shouldTrackMountedOffsets) {
@@ -1104,15 +1145,17 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
       rows.push({ id, top, height: bounds.height });
     }
     mountedRowSnapshotRef.current.firstRowId = firstRowId;
+    const nonVirtualFlowHeight =
+      VIRTUALIZER_SCROLL_MARGIN_PX +
+      Math.max(0, rowsHostHeight - virtualSpacerHeight) +
+      auxiliaryHeight +
+      CONTENT_PADDING_BOTTOM_PX;
     committedLayoutMetricsRef.current = {
       hasCommittedFlowHeight: true,
       virtualSpacerHeight,
-      nonVirtualFlowHeight:
-        VIRTUALIZER_SCROLL_MARGIN_PX +
-        Math.max(0, rowsHostHeight - virtualSpacerHeight) +
-        auxiliaryHeight +
-        CONTENT_PADDING_BOTTOM_PX,
+      nonVirtualFlowHeight,
       nonVirtualRowCount: mountedIndex,
+      nonVirtualOverheadHeight: Math.max(0, nonVirtualFlowHeight - mountedRowHeightSum),
     };
     return { rows, hiddenIds: hiddenIds as ReadonlySet<string> };
   });
@@ -1166,8 +1209,12 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
     const anchorScrollTop = shouldAnchor
       ? getUnclampedScrollTop(container, lastClampedBaselineScrollTopRef.current)
       : container.scrollTop;
+    // A hidden panel may briefly shrink and clamp scrollTop, then grow again
+    // before it is measurable. The final offset no longer looks clamped.
+    const resumeReading = shouldAnchor && pendingReadingResumeRef.current;
+    pendingReadingResumeRef.current = false;
     const correctedTop = readingAnchor.reconcile(
-      anchorScrollTop,
+      resumeReading ? lastClampedBaselineScrollTopRef.current : anchorScrollTop,
       rows,
       false,
       props.readingRowReplacements,
@@ -1206,6 +1253,7 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
   // the ordinary-to-virtualized handoff and measurements of newly mounted rows.
   useLayoutEffect(() => {
     if (!isActive) {
+      pendingReadingResumeRef.current = true;
       cancelDeferredLayoutPass();
       lastProjectedRangeOffsetRef.current = null;
       syncLayoutPassesRef.current = 0;

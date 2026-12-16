@@ -16,32 +16,30 @@ export function useEditorQuickOpenShortcut(input: {
   /** The host's VS Code Web URL; null disables the handler. Desktop only. */
   browserEditorUrl: string | null;
   workspaceDirectory: string | null;
-  persistenceKey: string | null;
+  workspaceKey: string;
   workspaceTabs: ReadonlyArray<{ tabId: string; target: WorkspaceTabTarget }>;
-  openWorkspaceTabFocused: (workspaceKey: string, target: WorkspaceTabTarget) => string | null;
+  /** Opens (or focuses) a tab in this workspace and returns its tab id. */
+  openWorkspaceTabFocused: (target: WorkspaceTabTarget) => string | null;
   navigateToTabId: (tabId: string) => void;
 }): void {
-  const { browserEditorUrl, workspaceDirectory, persistenceKey } = input;
+  const { browserEditorUrl, workspaceDirectory, workspaceKey } = input;
   useActionHandler(
     ["paseo/workspace.editor.quick-open", "paseo/workspace.editor.open-file"],
     ({ actionId }: ActionInvocation) => {
-      if (!browserEditorUrl || !workspaceDirectory || !persistenceKey) return DECLINED;
+      if (!browserEditorUrl || !workspaceDirectory) return DECLINED;
       const ran = runBrowserEditorCommand({
         browserEditorUrl,
         workspaceDirectory,
         command: actionId === "paseo/workspace.editor.open-file" ? "openFile" : "quickOpen",
-        workspaceKey: persistenceKey,
+        workspaceKey,
         workspaceTabs: input.workspaceTabs,
-        openWorkspaceTabFocused: (target) => input.openWorkspaceTabFocused(persistenceKey, target),
+        openWorkspaceTabFocused: input.openWorkspaceTabFocused,
         navigateToTabId: input.navigateToTabId,
       });
       return ran ? undefined : DECLINED;
     },
     {
-      enabled:
-        input.enabled &&
-        getIsElectron() &&
-        Boolean(browserEditorUrl && workspaceDirectory && persistenceKey),
+      enabled: input.enabled && getIsElectron() && Boolean(browserEditorUrl && workspaceDirectory),
     },
   );
 }

@@ -477,38 +477,37 @@ export function BrowserEditorUrlCard({ host }: { host: HostProfile }) {
   const closeEditor = useCallback(() => setIsEditing(false), []);
 
   return (
-    <View style={settingsStyles.card} testID="host-page-browser-editor-url-card">
-      <View style={settingsStyles.row}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>
-            {t("settings.host.daemon.browserEditorUrl.title")}
-          </Text>
-          <Text style={settingsStyles.rowHint}>
-            {browserEditorUrl || t("settings.host.daemon.browserEditorUrl.hint")}
-          </Text>
-        </View>
-        {browserEditorUrl ? (
-          <Pressable
-            onPress={handleClear}
-            hitSlop={8}
-            accessibilityRole="button"
-            accessibilityLabel={t("settings.host.daemon.browserEditorUrl.notConfigured")}
-            testID="host-page-browser-editor-url-clear-button"
-          >
-            <Trash2 size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />
-          </Pressable>
-        ) : null}
-        <Button
-          variant="outline"
-          size="sm"
-          onPress={openEditor}
-          testID="host-page-browser-editor-url-edit-button"
+    <>
+      <SettingsCard testID="host-page-browser-editor-url-card">
+        <SettingsRow
+          label={t("settings.host.daemon.browserEditorUrl.title")}
+          hint={browserEditorUrl || t("settings.host.daemon.browserEditorUrl.hint")}
         >
-          {browserEditorUrl
-            ? t("settings.host.daemon.browserEditorUrl.edit")
-            : t("settings.host.daemon.browserEditorUrl.configure")}
-        </Button>
-      </View>
+          <View style={styles.rowActions}>
+            {browserEditorUrl ? (
+              <Pressable
+                onPress={handleClear}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={t("settings.host.daemon.browserEditorUrl.notConfigured")}
+                testID="host-page-browser-editor-url-clear-button"
+              >
+                <Trash2 size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />
+              </Pressable>
+            ) : null}
+            <Button
+              variant="outline"
+              size="sm"
+              onPress={openEditor}
+              testID="host-page-browser-editor-url-edit-button"
+            >
+              {browserEditorUrl
+                ? t("settings.host.daemon.browserEditorUrl.edit")
+                : t("settings.host.daemon.browserEditorUrl.configure")}
+            </Button>
+          </View>
+        </SettingsRow>
+      </SettingsCard>
 
       <AdaptiveRenameModal
         visible={isEditing}
@@ -520,7 +519,7 @@ export function BrowserEditorUrlCard({ host }: { host: HostProfile }) {
         onSubmit={handleSubmit}
         testID="host-page-browser-editor-url-modal"
       />
-    </View>
+    </>
   );
 }
 
@@ -548,36 +547,37 @@ export function SshHostCard({ host }: { host: HostProfile }) {
   const closeEditor = useCallback(() => setIsEditing(false), []);
 
   return (
-    <View style={settingsStyles.card} testID="host-page-ssh-host-card">
-      <View style={settingsStyles.row}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>{t("settings.host.daemon.sshHost.title")}</Text>
-          <Text style={settingsStyles.rowHint}>
-            {sshHost || t("settings.host.daemon.sshHost.hint")}
-          </Text>
-        </View>
-        {sshHost ? (
-          <Pressable
-            onPress={handleClear}
-            hitSlop={8}
-            accessibilityRole="button"
-            accessibilityLabel={t("settings.host.daemon.sshHost.notConfigured")}
-            testID="host-page-ssh-host-clear-button"
-          >
-            <Trash2 size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />
-          </Pressable>
-        ) : null}
-        <Button
-          variant="outline"
-          size="sm"
-          onPress={openEditor}
-          testID="host-page-ssh-host-edit-button"
+    <>
+      <SettingsCard testID="host-page-ssh-host-card">
+        <SettingsRow
+          label={t("settings.host.daemon.sshHost.title")}
+          hint={sshHost || t("settings.host.daemon.sshHost.hint")}
         >
-          {sshHost
-            ? t("settings.host.daemon.sshHost.edit")
-            : t("settings.host.daemon.sshHost.configure")}
-        </Button>
-      </View>
+          <View style={styles.rowActions}>
+            {sshHost ? (
+              <Pressable
+                onPress={handleClear}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={t("settings.host.daemon.sshHost.notConfigured")}
+                testID="host-page-ssh-host-clear-button"
+              >
+                <Trash2 size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />
+              </Pressable>
+            ) : null}
+            <Button
+              variant="outline"
+              size="sm"
+              onPress={openEditor}
+              testID="host-page-ssh-host-edit-button"
+            >
+              {sshHost
+                ? t("settings.host.daemon.sshHost.edit")
+                : t("settings.host.daemon.sshHost.configure")}
+            </Button>
+          </View>
+        </SettingsRow>
+      </SettingsCard>
 
       <AdaptiveRenameModal
         visible={isEditing}
@@ -589,7 +589,7 @@ export function SshHostCard({ host }: { host: HostProfile }) {
         onSubmit={handleSubmit}
         testID="host-page-ssh-host-modal"
       />
-    </View>
+    </>
   );
 }
 
@@ -696,12 +696,11 @@ function RestartDaemonCard({ host }: { host: HostProfile }) {
   const handleRestartAndCloseTerminals = useCallback(() => startRestart(true), [startRestart]);
 
   return (
-    <View style={settingsStyles.card} testID="host-page-restart-card">
-      <View style={settingsStyles.row}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>{t("settings.host.daemon.restart.title")}</Text>
-          <Text style={settingsStyles.rowHint}>{t("settings.host.daemon.restart.hint")}</Text>
-        </View>
+    <SettingsCard testID="host-page-restart-card">
+      <SettingsRow
+        label={t("settings.host.daemon.restart.title")}
+        hint={t("settings.host.daemon.restart.hint")}
+      >
         <Button
           variant="outline"
           leftIcon={restartIcon}
@@ -713,14 +712,9 @@ function RestartDaemonCard({ host }: { host: HostProfile }) {
             ? t("settings.host.daemon.restart.restarting")
             : t("settings.host.daemon.restart.confirm")}
         </Button>
-      </View>
+      </SettingsRow>
       {terminalsSurviveRestart ? (
-        <View style={settingsStyles.row}>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowHint}>
-              {t("settings.host.daemon.restart.closeTerminalsHint")}
-            </Text>
-          </View>
+        <SettingsRow hint={t("settings.host.daemon.restart.closeTerminalsHint")}>
           <Button
             variant="outline"
             onPress={handleRestartAndCloseTerminals}
@@ -729,7 +723,7 @@ function RestartDaemonCard({ host }: { host: HostProfile }) {
           >
             {t("settings.host.daemon.restart.closeTerminals")}
           </Button>
-        </View>
+        </SettingsRow>
       ) : null}
       {restartError ? (
         <View style={styles.cardAlert}>
@@ -742,7 +736,7 @@ function RestartDaemonCard({ host }: { host: HostProfile }) {
           />
         </View>
       ) : null}
-    </View>
+    </SettingsCard>
   );
 }
 
@@ -894,16 +888,15 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
   const buttonLabel = isUpdating ? updateState.phase : t("settings.host.daemon.update.confirm");
 
   return (
-    <View style={settingsStyles.card} testID="host-page-update-card">
-      <View style={settingsStyles.row}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>{t("settings.host.daemon.update.title")}</Text>
-          <Text style={settingsStyles.rowHint}>
-            {desktopManaged
-              ? t("settings.host.daemon.update.desktopManagedHint")
-              : t("settings.host.daemon.update.hint")}
-          </Text>
-        </View>
+    <SettingsCard testID="host-page-update-card">
+      <SettingsRow
+        label={t("settings.host.daemon.update.title")}
+        hint={
+          desktopManaged
+            ? t("settings.host.daemon.update.desktopManagedHint")
+            : t("settings.host.daemon.update.hint")
+        }
+      >
         <Button
           variant="outline"
           leftIcon={updateIcon}
@@ -913,7 +906,7 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
         >
           {buttonLabel}
         </Button>
-      </View>
+      </SettingsRow>
       {updateState.status === "complete" ? (
         <InlineAlert
           size="sm"
@@ -935,7 +928,7 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
           />
         </View>
       ) : null}
-    </View>
+    </SettingsCard>
   );
 }
 
@@ -959,22 +952,19 @@ function AutoArchiveMergedWorkspacesCard({ serverId }: { serverId: string }) {
   if (!isConnected) return null;
 
   return (
-    <View style={settingsStyles.card} testID="host-page-auto-archive-merged-workspaces-card">
-      <View style={settingsStyles.row}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>Archive merged PR workspaces</Text>
-          <Text style={settingsStyles.rowHint}>
-            Automatically archive clean Paseo workspaces after their pull request is merged
-          </Text>
-        </View>
+    <SettingsCard testID="host-page-auto-archive-merged-workspaces-card">
+      <SettingsRow
+        label="Archive merged PR workspaces"
+        hint="Automatically archive clean Paseo workspaces after their pull request is merged"
+      >
         <Switch
           value={config?.autoArchiveAfterMerge === true}
           onValueChange={handleValueChange}
           accessibilityLabel="Archive merged PR workspaces"
           testID="host-page-auto-archive-merged-workspaces-switch"
         />
-      </View>
-    </View>
+      </SettingsRow>
+    </SettingsCard>
   );
 }
 
@@ -1025,15 +1015,11 @@ function IdleCloseOmpCard({ serverId }: { serverId: string }) {
   if (!isConnected) return null;
 
   return (
-    <View style={settingsStyles.card} testID="host-page-idle-close-omp-card">
-      <View style={settingsStyles.row}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>Close idle OMP processes</Text>
-          <Text style={settingsStyles.rowHint}>
-            Close idle OMP processes after this many minutes; the next send resumes from the warm
-            pool. 0 turns this off.
-          </Text>
-        </View>
+    <SettingsCard testID="host-page-idle-close-omp-card">
+      <SettingsRow
+        label="Close idle OMP processes"
+        hint="Close idle OMP processes after this many minutes; the next send resumes from the warm pool. 0 turns this off."
+      >
         <FormTextInput
           size={isCompact ? "md" : "sm"}
           initialValue={String(minutes)}
@@ -1045,8 +1031,8 @@ function IdleCloseOmpCard({ serverId }: { serverId: string }) {
           testID="host-page-idle-close-omp-minutes"
           style={styles.numberInput}
         />
-      </View>
-    </View>
+      </SettingsRow>
+    </SettingsCard>
   );
 }
 
@@ -1082,13 +1068,7 @@ function HostAliasRow({
     onCommit(draft.trim());
   }, [alias, onCommit]);
   return (
-    <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle} numberOfLines={1}>
-          Alias for this machine
-        </Text>
-        <Text style={settingsStyles.rowHint}>Alias shown to the Commander for this host.</Text>
-      </View>
+    <SettingsRow label="Alias for this machine" hint="Alias shown to the Commander for this host.">
       <FormTextInput
         size={isCompact ? "md" : "sm"}
         initialValue={alias}
@@ -1100,7 +1080,7 @@ function HostAliasRow({
         testID="host-page-mission-control-alias"
         style={styles.mcAliasInput}
       />
-    </View>
+    </SettingsRow>
   );
 }
 
@@ -1128,15 +1108,10 @@ function HostGlyphInitialsRow({
     onCommit(draft.trim());
   }, [initials, onCommit]);
   return (
-    <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle} numberOfLines={1}>
-          Initials
-        </Text>
-        <Text style={settingsStyles.rowHint}>
-          1–2 characters on the host glyph; emoji allowed. Blank uses the alias.
-        </Text>
-      </View>
+    <SettingsRow
+      label="Initials"
+      hint="1–2 characters on the host glyph; emoji allowed. Blank uses the alias."
+    >
       <FormTextInput
         size={isCompact ? "md" : "sm"}
         initialValue={initials}
@@ -1150,7 +1125,7 @@ function HostGlyphInitialsRow({
         testID="host-page-mission-control-glyph-initials"
         style={styles.mcAliasInput}
       />
-    </View>
+    </SettingsRow>
   );
 }
 
@@ -1200,71 +1175,23 @@ function HostGlyphColorRow({
   onCommit: (color: IdentityColorName | null) => void;
 }) {
   return (
-    <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle} numberOfLines={1}>
-          Color
-        </Text>
-        <Text style={settingsStyles.rowHint}>
-          Chip color from the app&apos;s identity palette; Auto keeps the deterministic color for
-          this host.
-        </Text>
-        <View style={styles.glyphColorSwatches}>
-          <GlyphColorSwatch name={null} value={value} label={label} onCommit={onCommit} />
-          {IDENTITY_COLOR_NAMES.map((name) => (
-            <GlyphColorSwatch
-              key={name}
-              name={name}
-              value={value}
-              label={label}
-              onCommit={onCommit}
-            />
-          ))}
-        </View>
+    <SettingsRow
+      label="Color"
+      hint="Chip color from the app's identity palette; Auto keeps the deterministic color for this host."
+    >
+      <View style={styles.glyphColorSwatches}>
+        <GlyphColorSwatch name={null} value={value} label={label} onCommit={onCommit} />
+        {IDENTITY_COLOR_NAMES.map((name) => (
+          <GlyphColorSwatch
+            key={name}
+            name={name}
+            value={value}
+            label={label}
+            onCommit={onCommit}
+          />
+        ))}
       </View>
-    </View>
-  );
-}
-
-function HostGlyphSection({
-  serverId,
-  hostLabel,
-  initials,
-  color,
-  isCompact,
-  onInitialsCommit,
-  onColorCommit,
-}: {
-  serverId: string;
-  hostLabel: string;
-  initials: string;
-  color: IdentityColorName | null;
-  isCompact: boolean;
-  onInitialsCommit: (initials: string) => void;
-  onColorCommit: (color: IdentityColorName | null) => void;
-}) {
-  return (
-    <>
-      <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle} numberOfLines={1}>
-            Glyph
-          </Text>
-          <Text style={settingsStyles.rowHint}>
-            Host chip on the board and sidebar. Connection status shows as a ring when the host is
-            offline.
-          </Text>
-        </View>
-        <HostGlyph serverId={serverId} label={hostLabel} size={20} />
-      </View>
-      <HostGlyphInitialsRow
-        label={hostLabel}
-        initials={initials}
-        isCompact={isCompact}
-        onCommit={onInitialsCommit}
-      />
-      <HostGlyphColorRow label={hostLabel} value={color} onCommit={onColorCommit} />
-    </>
+    </SettingsRow>
   );
 }
 
@@ -1335,39 +1262,40 @@ function MissionControlCard({ serverId }: { serverId: string }) {
 
   if (!isConnected) return null;
 
+  const hostLabel = host?.label ?? serverId;
   return (
-    <View style={settingsStyles.card} testID="host-page-mission-control-card">
-      <View style={settingsStyles.row}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>Mission Control on this host</Text>
-          <Text style={settingsStyles.rowHint}>
-            When off, this host leaves the board and will not boot or keep a Commander even if
-            designated.
-          </Text>
-        </View>
+    <SettingsCard testID="host-page-mission-control-card">
+      <SettingsRow
+        label="Mission Control on this host"
+        hint="When off, this host leaves the board and will not boot or keep a Commander even if designated."
+      >
         <Switch
           value={enabled}
           onValueChange={handleEnabledChange}
           accessibilityLabel="Mission Control enabled"
           testID="host-page-mission-control-enabled"
         />
-      </View>
+      </SettingsRow>
       <HostAliasRow
-        label={host?.label ?? serverId}
+        label={hostLabel}
         alias={hostAlias}
         isCompact={isCompact}
         onCommit={handleAliasCommit}
       />
-      <HostGlyphSection
-        serverId={serverId}
-        hostLabel={host?.label ?? serverId}
+      <SettingsRow
+        label="Glyph"
+        hint="Host chip on the board and sidebar. Connection status shows as a ring when the host is offline."
+      >
+        <HostGlyph serverId={serverId} label={hostLabel} size={20} />
+      </SettingsRow>
+      <HostGlyphInitialsRow
+        label={hostLabel}
         initials={glyphInitials}
-        color={glyphColor}
         isCompact={isCompact}
-        onInitialsCommit={handleGlyphInitialsCommit}
-        onColorCommit={handleGlyphColorCommit}
+        onCommit={handleGlyphInitialsCommit}
       />
-    </View>
+      <HostGlyphColorRow label={hostLabel} value={glyphColor} onCommit={handleGlyphColorCommit} />
+    </SettingsCard>
   );
 }
 
@@ -1391,23 +1319,19 @@ function EnableTerminalAgentHooksCard({ serverId }: { serverId: string }) {
   if (!isConnected) return null;
 
   return (
-    <View style={settingsStyles.card} testID="host-page-terminal-agent-hooks-card">
-      <View style={settingsStyles.row}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>Enable terminal agent hooks</Text>
-          <Text style={settingsStyles.rowHint}>
-            Get notifications and status from terminal agents. This installs hooks in your agent
-            config files.
-          </Text>
-        </View>
+    <SettingsCard testID="host-page-terminal-agent-hooks-card">
+      <SettingsRow
+        label="Enable terminal agent hooks"
+        hint="Get notifications and status from terminal agents. This installs hooks in your agent config files."
+      >
         <Switch
           value={config?.enableTerminalAgentHooks === true}
           onValueChange={handleValueChange}
           accessibilityLabel="Enable terminal agent hooks"
           testID="host-page-terminal-agent-hooks-switch"
         />
-      </View>
-    </View>
+      </SettingsRow>
+    </SettingsCard>
   );
 }
 
@@ -1565,15 +1489,9 @@ function TerminalProfileRow({
       ? `${profile.command} ${profile.args.join(" ")}`
       : profile.command;
 
-  const rowStyle = useMemo(
-    () => [settingsStyles.row, !isFirst && settingsStyles.rowBorder, terminalProfileStyles.row],
-    [isFirst],
-  );
-
   const icon = getTerminalProfileIcon(profile);
-
-  return (
-    <View style={rowStyle} testID={`terminal-profile-row-${profile.id}`}>
+  const leading = useMemo(
+    () => (
       <View style={terminalProfileStyles.iconWrapper}>
         {icon ? (
           <ThemedDynamicProviderIcon
@@ -1585,14 +1503,17 @@ function TerminalProfileRow({
           <ThemedProfileSquareTerminal size={ICON_SIZE.md} uniProps={mutedColorMapping} />
         )}
       </View>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle} numberOfLines={1}>
-          {profile.name}
-        </Text>
-        <Text style={settingsStyles.rowHint} numberOfLines={1}>
-          {commandText}
-        </Text>
-      </View>
+    ),
+    [icon],
+  );
+
+  return (
+    <SettingsRow
+      leading={leading}
+      label={profile.name}
+      hint={commandText}
+      testID={`terminal-profile-row-${profile.id}`}
+    >
       <View style={terminalProfileStyles.rowActions}>
         <Button
           variant="ghost"
@@ -1625,7 +1546,7 @@ function TerminalProfileRow({
           testID={`terminal-profile-remove-${profile.id}`}
         />
       </View>
-    </View>
+    </SettingsRow>
   );
 }
 
@@ -1812,7 +1733,7 @@ function TerminalProfilesSection({ serverId }: { serverId: string }) {
         trailing={addButton}
         testID="terminal-profiles-section"
       >
-        <View style={settingsStyles.card} testID="terminal-profiles-card">
+        <SettingsCard testID="terminal-profiles-card">
           {profiles && profiles.length > 0 ? (
             profiles.map((profile, index) => (
               <TerminalProfileRow
@@ -1833,7 +1754,7 @@ function TerminalProfilesSection({ serverId }: { serverId: string }) {
               </Text>
             </View>
           )}
-        </View>
+        </SettingsCard>
       </SettingsSection>
 
       <TerminalProfileEditModal
@@ -1876,10 +1797,6 @@ export function HostTerminalsPage({ serverId }: { serverId: string }) {
 }
 
 const terminalProfileStyles = StyleSheet.create((theme) => ({
-  row: {
-    gap: theme.spacing[2],
-    minHeight: 56,
-  },
   iconWrapper: {
     width: theme.iconSize.md,
     alignItems: "center",
@@ -1950,11 +1867,15 @@ const styles = StyleSheet.create((theme) => ({
   numberInput: {
     width: 88,
   },
+  rowActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
   glyphColorSwatches: {
     flexDirection: "row",
     flexWrap: "wrap",
     gap: theme.spacing[1],
-    marginTop: theme.spacing[1.5],
   },
   // Fixed 2px border in both states so selecting a swatch never moves the row
   // (design §11: changing state must not move the layout).

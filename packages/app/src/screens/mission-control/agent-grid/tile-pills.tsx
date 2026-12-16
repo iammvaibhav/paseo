@@ -4,10 +4,8 @@ import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useShallow } from "zustand/react/shallow";
 import { WorkspaceDiffStatPill } from "@/composer/diff-stat-pill";
-import {
-  COMPOSER_PILL_MIN_HEIGHT,
-  resolveComposerTrackTailClearance,
-} from "@/composer/pill-styles";
+import { PILL_HEIGHT } from "@/components/ui/pill";
+import { resolveComposerTrackTailClearance } from "@/composer/pill-styles";
 import {
   useVisibleWorkspaceDiffStat,
   useWorkspaceHasDiffStat,
@@ -24,7 +22,7 @@ import { useAgentGridStore } from "./store";
  * Maximum vertical reserve allocated to the in-flow pills row so it cannot push
  * the composer out of the tile on height-constrained viewports.
  */
-export const TILE_PILLS_MAX_HEIGHT = COMPOSER_PILL_MIN_HEIGHT + 8; // 40px
+export const TILE_PILLS_MAX_HEIGHT = PILL_HEIGHT + 8; // 40px
 
 /**
  * Maximum height allocated to the docked composer column reserve in a grid tile.
@@ -205,6 +203,7 @@ export const TilePills = memo(function TilePills({
       {hasSubagents ? (
         <SubagentsTrack
           serverId={serverId}
+          workspaceId={workspaceId ?? ""}
           rows={subagentRows}
           onOpenSubagent={handleOpenSubagent}
           onOpenProviderSubagent={handleOpenProviderSubagent}
@@ -225,7 +224,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[2],
     paddingTop: theme.spacing[1],
     paddingBottom: theme.spacing[1],
-    minHeight: COMPOSER_PILL_MIN_HEIGHT,
+    minHeight: PILL_HEIGHT,
     maxHeight: TILE_PILLS_MAX_HEIGHT,
     overflow: "hidden",
     flexShrink: 0,
