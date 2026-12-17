@@ -1,7 +1,24 @@
+import type { LucideIcon } from "lucide-react-native";
+import Plus from "lucide-react-native/icons/plus";
+import Search from "lucide-react-native/icons/search";
 import type { PluginSidebarGroup } from "@/plugins/sidebar-groups";
+import type { PluginSidebarSection } from "@/plugins/types";
 
-export const BUILTIN_SIDEBAR_NAV_IDS = ["new-workspace", "history", "search", "schedules"] as const;
-export type BuiltinSidebarNavId = (typeof BUILTIN_SIDEBAR_NAV_IDS)[number];
+export type SidebarSection = PluginSidebarSection;
+
+/**
+ * Each section's built-in items in their default order. The footer has none: its rows come from
+ * plugins, and its bottom line (Add project and the Usage, Hosts, Archived, Help and support,
+ * Settings icons) is fixed. History, itsaplan and the Agent grid are fixed rows of the fork's
+ * sidebar, not arrangeable items.
+ */
+export const BUILTIN_SIDEBAR_ITEM_IDS = {
+  header: ["new-workspace", "search"],
+  footer: [],
+} as const satisfies Record<SidebarSection, readonly string[]>;
+
+export type BuiltinSidebarItemId<Section extends SidebarSection = SidebarSection> =
+  (typeof BUILTIN_SIDEBAR_ITEM_IDS)[Section][number];
 
 /** Persisted shape. Array order is the display order. */
 export interface SidebarNavPreference {
@@ -9,10 +26,10 @@ export interface SidebarNavPreference {
   visible: boolean;
 }
 
-export interface BuiltinSidebarNavItem {
+export interface BuiltinSidebarNavItem<Section extends SidebarSection = SidebarSection> {
   kind: "builtin";
-  key: BuiltinSidebarNavId;
-  id: BuiltinSidebarNavId;
+  key: BuiltinSidebarItemId<Section>;
+  id: BuiltinSidebarItemId<Section>;
   visible: boolean;
 }
 
@@ -23,33 +40,45 @@ export interface PluginSidebarNavItem {
   visible: boolean;
 }
 
-export type SidebarNavItem = BuiltinSidebarNavItem | PluginSidebarNavItem;
+export type SidebarNavItem<Section extends SidebarSection = SidebarSection> =
+  | BuiltinSidebarNavItem<Section>
+  | PluginSidebarNavItem;
 
-const BUILTIN_LABEL_KEYS: Record<BuiltinSidebarNavId, string> = {
+const BUILTIN_LABEL_KEYS: Record<BuiltinSidebarItemId, string> = {
   "new-workspace": "sidebar.actions.newWorkspace",
-  history: "sidebar.sections.sessions",
   search: "sidebar.sections.search",
-  schedules: "sidebar.sections.schedules",
 };
 
-export function builtinSidebarNavLabelKey(id: BuiltinSidebarNavId): string {
+export function builtinSidebarNavLabelKey(id: BuiltinSidebarItemId): string {
   return BUILTIN_LABEL_KEYS[id];
 }
 
+/** Each built-in's icon, wherever the item is drawn or named: the sidebar, More, and Settings. */
+const BUILTIN_ICONS: Record<BuiltinSidebarItemId, LucideIcon> = {
+  "new-workspace": Plus,
+  search: Search,
+};
+
+export function builtinSidebarNavIcon(id: BuiltinSidebarItemId): LucideIcon {
+  return BUILTIN_ICONS[id];
+}
+
 /**
- * Shortcut action ids (`resolveShortcutKeysForAction`) for the builtins that have one.
+ * Action ids whose shortcut badge the builtins show, for the builtins that have one.
  * Both the sidebar row and the Appearance settings row read the badge from here so the
  * two never disagree about which shortcut belongs to which item.
  */
-const BUILTIN_SHORTCUT_ACTIONS: Record<BuiltinSidebarNavId, string | null> = {
-  "new-workspace": "new-workspace",
-  history: null,
-  search: "toggle-command-center",
-  schedules: null,
+const BUILTIN_SHORTCUT_ACTIONS: Record<BuiltinSidebarItemId, string | null> = {
+  "new-workspace": "paseo/workspace.new",
+  search: "paseo/command-center.toggle",
 };
 
-export function builtinSidebarNavShortcutAction(id: BuiltinSidebarNavId): string | null {
+export function builtinSidebarNavShortcutAction(id: BuiltinSidebarItemId): string | null {
   return BUILTIN_SHORTCUT_ACTIONS[id];
+}
+
+function builtinVisibleByDefault(_id: BuiltinSidebarItemId): boolean {
+  return true;
 }
 
 export function pluginSidebarNavKey(
@@ -58,18 +87,25 @@ export function pluginSidebarNavKey(
   return `plugin:${group.pluginId}:${group.contributionId}`;
 }
 
-function isBuiltinSidebarNavId(key: string): key is BuiltinSidebarNavId {
-  return (BUILTIN_SIDEBAR_NAV_IDS as readonly string[]).includes(key);
+export function isBuiltinSidebarItemId<Section extends SidebarSection>(
+  section: Section,
+  key: string,
+): key is BuiltinSidebarItemId<Section> {
+  const ids: readonly string[] = BUILTIN_SIDEBAR_ITEM_IDS[section];
+  return ids.includes(key);
 }
 
-export function resolveSidebarNavItems(input: {
+export function resolveSidebarNavItems<Section extends SidebarSection>(input: {
+  section: Section;
   pluginGroups: readonly PluginSidebarGroup[];
   preferences: readonly SidebarNavPreference[];
-}): SidebarNavItem[] {
+}): SidebarNavItem<Section>[] {
+  const builtinIds: readonly BuiltinSidebarItemId<Section>[] =
+    BUILTIN_SIDEBAR_ITEM_IDS[input.section];
   const groupsByKey = new Map(
     input.pluginGroups.map((group) => [pluginSidebarNavKey(group), group] as const),
   );
-  const items: SidebarNavItem[] = [];
+  const items: SidebarNavItem<Section>[] = [];
   const placed = new Set<string>();
 
   for (const preference of input.preferences) {
@@ -78,7 +114,7 @@ export function resolveSidebarNavItems(input: {
     if (group) {
       placed.add(preference.key);
       items.push({ kind: "plugin", key: preference.key, group, visible: preference.visible });
-    } else if (isBuiltinSidebarNavId(preference.key)) {
+    } else if (isBuiltinSidebarItemId(input.section, preference.key)) {
       placed.add(preference.key);
       items.push({
         kind: "builtin",
@@ -89,9 +125,14 @@ export function resolveSidebarNavItems(input: {
     }
   }
 
-  for (const id of BUILTIN_SIDEBAR_NAV_IDS) {
+  for (const id of builtinIds) {
     if (placed.has(id)) continue;
-    items.push({ kind: "builtin", key: id, id, visible: true });
+    items.push({
+      kind: "builtin",
+      key: id,
+      id,
+      visible: builtinVisibleByDefault(id),
+    });
   }
   for (const [key, group] of groupsByKey) {
     if (placed.has(key)) continue;
@@ -142,20 +183,29 @@ export function setSidebarNavItemVisible(input: {
   return toPreferences(items, input.previous);
 }
 
+/**
+ * Swaps the item with its neighbour among `among`, the keys it is ordered with where it is drawn.
+ * Items outside `among` keep their positions, so a move is always visible where the item shows.
+ */
 export function moveSidebarNavItem(input: {
   items: readonly SidebarNavItem[];
+  among: readonly string[];
   key: string;
   direction: "up" | "down";
   previous: readonly SidebarNavPreference[];
 }): SidebarNavPreference[] {
-  const from = input.items.findIndex((item) => item.key === input.key);
-  const to = input.direction === "up" ? from - 1 : from + 1;
-  const canMove = from !== -1 && to >= 0 && to < input.items.length;
-  if (!canMove) {
+  const at = input.among.indexOf(input.key);
+  const neighbourKey =
+    at === -1 ? undefined : input.among[input.direction === "up" ? at - 1 : at + 1];
+  const moved = input.items.find((item) => item.key === input.key);
+  const neighbour = input.items.find((item) => item.key === neighbourKey);
+  if (!moved || !neighbour) {
     return toPreferences(input.items, input.previous);
   }
-  const items = [...input.items];
-  const [moved] = items.splice(from, 1);
-  items.splice(to, 0, moved);
+  const items = input.items.map((item) => {
+    if (item.key === moved.key) return neighbour;
+    if (item.key === neighbour.key) return moved;
+    return item;
+  });
   return toPreferences(items, input.previous);
 }

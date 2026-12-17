@@ -158,6 +158,95 @@ describe("commit diff tab identity", () => {
   });
 });
 
+describe("draft fork source tab identity", () => {
+  test("normalizes a persisted fork source and drops unknown junk", () => {
+    const target = normalizeWorkspaceTabTarget({
+      kind: "draft",
+      draftId: " draft-1 ",
+      forkSource: {
+        sourceAgentId: " agent-src ",
+        boundaryCursor: { epoch: " epoch-1 ", seq: 0 },
+        boundaryMessageId: " assistant-msg-1 ",
+        somethingElse: "junk",
+      },
+    } as never);
+
+    expect(target).toEqual({
+      kind: "draft",
+      draftId: "draft-1",
+      forkSource: {
+        sourceAgentId: "agent-src",
+        boundaryCursor: { epoch: "epoch-1", seq: 0 },
+        boundaryMessageId: "assistant-msg-1",
+      },
+    });
+  });
+
+  test("drops a fork source without a source agent id", () => {
+    expect(
+      normalizeWorkspaceTabTarget({
+        kind: "draft",
+        draftId: "draft-1",
+        forkSource: { sourceAgentId: "   " },
+      } as never),
+    ).toEqual({ kind: "draft", draftId: "draft-1" });
+  });
+
+  test("drops a non-record fork source and a malformed boundary cursor", () => {
+    expect(
+      normalizeWorkspaceTabTarget({
+        kind: "draft",
+        draftId: "draft-1",
+        forkSource: "agent-src",
+      } as never),
+    ).toEqual({ kind: "draft", draftId: "draft-1" });
+    expect(
+      normalizeWorkspaceTabTarget({
+        kind: "draft",
+        draftId: "draft-1",
+        forkSource: {
+          sourceAgentId: "agent-src",
+          boundaryCursor: { epoch: "epoch-1", seq: 1.5 },
+        },
+      } as never),
+    ).toEqual({ kind: "draft", draftId: "draft-1", forkSource: { sourceAgentId: "agent-src" } });
+  });
+
+  test("treats a fork draft and a plain draft with the same id as different targets", () => {
+    const forkSource = { sourceAgentId: "agent-src", boundaryMessageId: "assistant-msg-1" };
+
+    expect(
+      workspaceTabTargetsEqual(
+        { kind: "draft", draftId: "draft-1", forkSource },
+        { kind: "draft", draftId: "draft-1" },
+      ),
+    ).toBe(false);
+    expect(
+      workspaceTabTargetsEqual(
+        { kind: "draft", draftId: "draft-1", forkSource },
+        { kind: "draft", draftId: "draft-1", forkSource: { ...forkSource } },
+      ),
+    ).toBe(true);
+  });
+
+  test("compares the whole fork boundary, not just the source agent", () => {
+    expect(
+      workspaceTabTargetsEqual(
+        {
+          kind: "draft",
+          draftId: "draft-1",
+          forkSource: { sourceAgentId: "agent-src", boundaryCursor: { epoch: "epoch-1", seq: 7 } },
+        },
+        {
+          kind: "draft",
+          draftId: "draft-1",
+          forkSource: { sourceAgentId: "agent-src", boundaryCursor: { epoch: "epoch-1", seq: 8 } },
+        },
+      ),
+    ).toBe(false);
+  });
+});
+
 describe("plugin panel tab identity", () => {
   it("normalizes exact workspace and agent context", () => {
     expect(
@@ -194,5 +283,61 @@ describe("plugin panel tab identity", () => {
 
     expect(workspace).toBe("plugin_workspace_6_review_7_details");
     expect(agent).toBe("plugin_agent_6_review_7_details_7_agent-1");
+  });
+
+  it("preserves legacy targets without params or identityKey and distinguishes keyed targets", () => {
+    const legacy = normalizeWorkspaceTabTarget({
+      kind: "plugin",
+      pluginId: "review",
+      panelId: "details",
+      context: "workspace",
+    });
+    expect(legacy).toEqual({
+      kind: "plugin",
+      pluginId: "review",
+      panelId: "details",
+      context: "workspace",
+    });
+
+    const pr1a = normalizeWorkspaceTabTarget({
+      kind: "plugin",
+      pluginId: "review",
+      panelId: "pr",
+      context: "workspace",
+      params: { prNumber: 1, commentId: "a" },
+      identityKey: "1",
+    });
+    const pr1b = normalizeWorkspaceTabTarget({
+      kind: "plugin",
+      pluginId: "review",
+      panelId: "pr",
+      context: "workspace",
+      params: { prNumber: 1, commentId: "b" },
+      identityKey: "1",
+    });
+    const pr2 = normalizeWorkspaceTabTarget({
+      kind: "plugin",
+      pluginId: "review",
+      panelId: "pr",
+      context: "workspace",
+      params: { prNumber: 2, commentId: "a" },
+      identityKey: "2",
+    });
+
+    expect(pr1a).toEqual({
+      kind: "plugin",
+      pluginId: "review",
+      panelId: "pr",
+      context: "workspace",
+      params: { prNumber: 1, commentId: "a" },
+      identityKey: "1",
+    });
+    expect(pr1a && pr1b && workspaceTabTargetsEqual(pr1a, pr1b)).toBe(false);
+    expect(pr1a && pr2 && buildDeterministicWorkspaceTabId(pr1a)).not.toBe(
+      pr2 && buildDeterministicWorkspaceTabId(pr2),
+    );
+    expect(pr1a && pr1b && buildDeterministicWorkspaceTabId(pr1a)).toBe(
+      pr1b && buildDeterministicWorkspaceTabId(pr1b),
+    );
   });
 });

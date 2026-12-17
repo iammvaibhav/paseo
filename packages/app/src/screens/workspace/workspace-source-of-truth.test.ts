@@ -14,6 +14,8 @@ import type { WorkspaceDescriptor } from "@/stores/session-store";
 
 function createWorkspaceDescriptor(input: Partial<WorkspaceDescriptor> = {}): WorkspaceDescriptor {
   return {
+    createdAt: null,
+    lastUserMessageAt: null,
     id: "/repo/main",
     projectId: "remote:github.com/getpaseo/paseo",
     projectDisplayName: "getpaseo/paseo",
@@ -26,6 +28,7 @@ function createWorkspaceDescriptor(input: Partial<WorkspaceDescriptor> = {}): Wo
     diffStat: null,
     scripts: [],
     statusEnteredAt: null,
+    activityAt: null,
     ...input,
     archivingAt: input.archivingAt ?? null,
   };
@@ -108,6 +111,30 @@ describe("workspace source of truth consumption", () => {
       isSubtitleDistinct: true,
       isGitCheckout: false,
       currentBranchName: null,
+    });
+  });
+
+  it("shows no project line for a workspace that belongs to no project", () => {
+    expect(
+      resolveWorkspaceHeaderRenderState({
+        workspace: createWorkspaceDescriptor({
+          projectId: null,
+          projectDisplayName: null,
+          projectRootPath: null,
+          projectKind: null,
+          workspaceKind: "directory",
+          workspaceDirectory: "/home/me/.paseo/workspaces/scratch",
+          name: "scratch",
+        }),
+        checkoutState: { kind: "ready", checkout: { isGit: true, currentBranch: "main" } },
+      }),
+    ).toEqual({
+      kind: "ready",
+      title: "scratch",
+      subtitle: null,
+      isSubtitleDistinct: false,
+      isGitCheckout: true,
+      currentBranchName: "main",
     });
   });
 

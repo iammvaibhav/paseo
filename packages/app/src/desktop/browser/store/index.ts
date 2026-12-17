@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { BrowserAutomationBrowserIdSchema } from "@getpaseo/protocol/browser-automation/rpc-schemas";
 import { create } from "zustand";
@@ -7,32 +8,56 @@ import {
   applyBrowserPatch,
   BrowserIndexStateSchema,
   type BrowserIndexState,
+  type BrowserChromeMode,
   type BrowserRecord,
   type BrowserRecordPatch,
+  type BrowserRoutingMode,
   type BrowserViewport,
   createBrowserRecord,
   normalizeBrowserIndexState,
   normalizeBrowserUrl,
   removeBrowserFromIndex,
+  resolveBrowserRoutingMode,
   sanitizeBrowsersForPersist,
   trimNonEmpty,
 } from "./state";
 
+export type { BrowserChromeMode } from "./state";
 export {
   createFixedBrowserViewport,
+  isChromeLessMode,
+  isPersistentEmbeddedChrome,
+  resolveBrowserChromeMode,
+  resolveBrowserRoutingMode,
   RESPONSIVE_BROWSER_VIEWPORT,
   type BrowserRecord,
+  type BrowserRoutingMode,
   type BrowserViewport,
 } from "./state";
 
-interface BrowserStoreState extends BrowserIndexState {
-  createBrowser: (input?: { initialUrl?: string }) => string;
-  updateBrowser: (browserId: string, patch: BrowserRecordPatch) => void;
-  setBrowserViewport: (browserId: string, viewport: BrowserViewport) => void;
-  removeBrowser: (browserId: string) => void;
+export interface BrowserNavigationRequest {
+  url: string;
+  requestId: number;
 }
 
-function createBrowserId(): string {
+interface BrowserStoreState extends BrowserIndexState {
+  navigationRequestByBrowserId: Record<string, BrowserNavigationRequest>;
+  createBrowser: (input?: {
+    browserId?: string;
+    initialUrl?: string;
+    chrome?: BrowserChromeMode;
+    routingMode?: BrowserRoutingMode;
+    profileSlug?: string;
+  }) => string;
+  updateBrowser: (browserId: string, patch: BrowserRecordPatch) => void;
+  setBrowserViewport: (browserId: string, viewport: BrowserViewport) => void;
+  setBrowserRoutingMode: (browserId: string, routingMode: BrowserRoutingMode) => void;
+  removeBrowser: (browserId: string) => void;
+  requestNavigation: (browserId: string, url: string) => void;
+  clearNavigationRequest: (browserId: string, requestId: number) => void;
+}
+
+export function createBrowserId(): string {
   let browserId: string;
   if (typeof globalThis.crypto?.randomUUID === "function") {
     browserId = globalThis.crypto.randomUUID();
@@ -47,11 +72,17 @@ export const useBrowserStore = create<BrowserStoreState>()(
   persist(
     (set) => ({
       browsersById: {},
+      navigationRequestByBrowserId: {},
       createBrowser: (input) => {
-        const browserId = createBrowserId();
+        const browserId = input?.browserId
+          ? BrowserAutomationBrowserIdSchema.parse(input.browserId)
+          : createBrowserId();
         const record = createBrowserRecord({
           browserId,
           initialUrl: input?.initialUrl,
+          chrome: input?.chrome,
+          routingMode: input?.routingMode,
+          profileSlug: input?.profileSlug,
           now: Date.now(),
         });
 
@@ -70,8 +101,52 @@ export const useBrowserStore = create<BrowserStoreState>()(
       setBrowserViewport: (browserId, viewport) => {
         set((state) => applyBrowserPatch(state, browserId, { viewport }));
       },
+      setBrowserRoutingMode: (browserId, routingMode) => {
+        set((state) => applyBrowserPatch(state, browserId, { routingMode }));
+      },
       removeBrowser: (browserId) => {
-        set((state) => removeBrowserFromIndex(state, browserId));
+        set((state) => {
+          const nextRequests = { ...state.navigationRequestByBrowserId };
+          delete nextRequests[browserId];
+          return {
+            ...removeBrowserFromIndex(state, browserId),
+            navigationRequestByBrowserId: nextRequests,
+          };
+        });
+      },
+      requestNavigation: (browserId, url) => {
+        const normalizedBrowserId = trimNonEmpty(browserId);
+        const normalizedUrl = normalizeBrowserUrl(url);
+        if (!normalizedBrowserId) {
+          return;
+        }
+        set((state) => {
+          const previous = state.navigationRequestByBrowserId[normalizedBrowserId];
+          return {
+            navigationRequestByBrowserId: {
+              ...state.navigationRequestByBrowserId,
+              [normalizedBrowserId]: {
+                url: normalizedUrl,
+                requestId: (previous?.requestId ?? 0) + 1,
+              },
+            },
+          };
+        });
+      },
+      clearNavigationRequest: (browserId, requestId) => {
+        const normalizedBrowserId = trimNonEmpty(browserId);
+        if (!normalizedBrowserId) {
+          return;
+        }
+        set((state) => {
+          const current = state.navigationRequestByBrowserId[normalizedBrowserId];
+          if (!current || current.requestId !== requestId) {
+            return state;
+          }
+          const nextRequests = { ...state.navigationRequestByBrowserId };
+          delete nextRequests[normalizedBrowserId];
+          return { navigationRequestByBrowserId: nextRequests };
+        });
       },
     }),
     {
@@ -80,7 +155,12 @@ export const useBrowserStore = create<BrowserStoreState>()(
       partialize: (state) => sanitizeBrowsersForPersist(state),
       merge: (persistedState, currentState) => ({
         ...currentState,
-        ...normalizeBrowserIndexState(persistedState),
+        // The first browser action can load this module and create a tab in the
+        // same turn, before AsyncStorage returns the previously saved tabs.
+        browsersById: {
+          ...normalizeBrowserIndexState(persistedState).browsersById,
+          ...currentState.browsersById,
+        },
       }),
     },
   ),
@@ -94,7 +174,13 @@ export function getBrowserRecord(browserId: string): BrowserRecord | null {
   return useBrowserStore.getState().browsersById[normalizedBrowserId] ?? null;
 }
 
-export function createWorkspaceBrowser(input?: { initialUrl?: string }): {
+export function createWorkspaceBrowser(input?: {
+  browserId?: string;
+  initialUrl?: string;
+  chrome?: BrowserChromeMode;
+  routingMode?: BrowserRoutingMode;
+  profileSlug?: string;
+}): {
   browserId: string;
   url: string;
 } {
@@ -108,4 +194,22 @@ export function createWorkspaceBrowser(input?: { initialUrl?: string }): {
 
 export function normalizeWorkspaceBrowserUrl(value: string | null | undefined): string {
   return normalizeBrowserUrl(value);
+}
+
+export function waitForBrowserHydration(): Promise<void> {
+  if (useBrowserStore.persist.hasHydrated()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const unsubscribe = useBrowserStore.persist.onFinishHydration(() => {
+      unsubscribe();
+      resolve();
+    });
+  });
+}
+
+function subscribeToBrowserHydration(onChange: () => void): () => void {
+  return useBrowserStore.persist.onFinishHydration(onChange);
+}
+
+export function useBrowserHydrated(): boolean {
+  return useSyncExternalStore(subscribeToBrowserHydration, useBrowserStore.persist.hasHydrated);
 }

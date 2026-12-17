@@ -8,8 +8,6 @@ import {
 import {
   expectNewWorkspaceProjectSelected,
   openGlobalNewWorkspaceComposer,
-  selectNewWorkspaceHost,
-  selectNewWorkspaceProject,
 } from "../support/helpers/new-workspace";
 import { connectSeedClient, type SeedDaemonClient } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
@@ -32,7 +30,6 @@ interface CrossHostProjectScenario {
   contextWorkspaceId: string;
   primarySharedWorkspaceId: string;
   selectedProjectViewKey: string;
-  sharedProjectKey: string;
   secondaryHost: {
     serverId: string;
     label: string;
@@ -156,7 +153,6 @@ const test = base.extend<{ crossHostProject: CrossHostProjectScenario }>({
           getServerId(),
           primarySharedProject.projectId,
         ),
-        sharedProjectKey: primarySharedProject.projectKey,
         secondaryHost: {
           serverId: secondaryDaemon.serverId,
           label: SECONDARY_HOST_LABEL,
@@ -182,28 +178,37 @@ const test = base.extend<{ crossHostProject: CrossHostProjectScenario }>({
   },
 });
 
-test.describe("New workspace host project preservation", () => {
+test.describe("New workspace project rows across hosts", () => {
   test.describe.configure({ timeout: 180_000 });
 
-  test("keeps the equivalent project selected when one host has another clone", async ({
+  test("lists the shared project on each host and picking a row selects that host", async ({
     page,
     crossHostProject,
   }) => {
     await openNewWorkspaceFromContextProject(page, crossHostProject);
-    await selectNewWorkspaceProject(page, {
-      projectKey: crossHostProject.sharedProjectKey,
-      projectViewKey: crossHostProject.selectedProjectViewKey,
-      projectDisplayName: SHARED_PROJECT_NAME,
-    });
-    await selectNewWorkspaceHost(page, SECONDARY_HOST_LABEL);
+    const trigger = page.getByTestId("new-workspace-project-picker-trigger");
+    await trigger.click();
 
-    await expectNewWorkspaceProjectSelected(page, SHARED_PROJECT_NAME);
+    const rows = page.getByTestId(/^new-workspace-project-picker-option-/);
+    const sharedRows = rows.filter({ hasText: SHARED_PROJECT_NAME });
+    await expect(sharedRows.filter({ hasText: PRIMARY_HOST_LABEL }).first()).toBeVisible({
+      timeout: 30_000,
+    });
+    const secondaryRow = rows
+      .filter({ hasText: SECONDARY_HOST_LABEL })
+      .filter({ hasText: SHARED_PROJECT_NAME });
+    await expect(secondaryRow).toHaveCount(1);
+    await expect(page.getByTestId("host-picker-trigger")).toHaveCount(0);
+
+    await secondaryRow.click();
+
+    await expectNewWorkspaceProjectSelected(
+      page,
+      `${SHARED_PROJECT_NAME} · ${SECONDARY_HOST_LABEL}`,
+    );
   });
 
-  test("keeps the active workspace project selected when switching hosts", async ({
-    page,
-    crossHostProject,
-  }) => {
+  test("opens on the active workspace's project", async ({ page, crossHostProject }) => {
     await openProjectDirectoryWithHosts(page, {
       hosts: [crossHostProject.secondaryHost],
       primaryLabel: PRIMARY_HOST_LABEL,
@@ -216,16 +221,9 @@ test.describe("New workspace host project preservation", () => {
     await openGlobalNewWorkspaceComposer(page);
     await expectNewWorkspaceProjectSelected(page, SHARED_PROJECT_NAME);
 
-    await selectNewWorkspaceHost(page, SECONDARY_HOST_LABEL);
-
-    await expectNewWorkspaceProjectSelected(page, SHARED_PROJECT_NAME);
-
     await addConnectedHostsAndReload(page, [crossHostProject.secondaryHost], {
       primaryLabel: PRIMARY_HOST_LABEL,
     });
-    await expectNewWorkspaceProjectSelected(page, SHARED_PROJECT_NAME);
-    await selectNewWorkspaceHost(page, SECONDARY_HOST_LABEL);
-
     await expectNewWorkspaceProjectSelected(page, SHARED_PROJECT_NAME);
   });
 });

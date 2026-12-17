@@ -1,4 +1,4 @@
-import { RefreshCw } from "lucide-react-native";
+import RefreshCw from "lucide-react-native/icons/refresh-cw";
 import { useMemo } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -79,7 +79,9 @@ function ProviderUsageBody({
     );
   }
 
-  return <ProviderUsageList providers={view.payload.providers} />;
+  return (
+    <ProviderUsageList providers={view.payload.providers} listFetchedAt={view.payload.fetchedAt} />
+  );
 }
 
 const styles = StyleSheet.create((theme) => ({

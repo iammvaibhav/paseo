@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   resolveSendTooltipLabel,
+  resolveSubmitAccessibilityHint,
   resolveSubmitAccessibilityLabel,
   resolveVoiceAccessibilityLabel,
   resolveVoiceTooltipText,
@@ -12,6 +13,8 @@ const translations: Record<string, string> = {
   "composer.input.sendAndInterrupt": "Send and interrupt",
   "composer.input.sendAndSteer": "Send and steer",
   "composer.input.sendMessage": "Send message",
+  "composer.input.longPressToQueue": "Long press to queue",
+  "composer.input.longPressToSendNow": "Long press to send now",
   "composer.input.queue": "Queue",
   "composer.input.send": "Send",
   "composer.voice.unmuteVoiceMode": "Unmute Voice mode",
@@ -21,11 +24,45 @@ const translations: Record<string, string> = {
   "composer.voice.unmuteVoice": "Unmute voice",
   "composer.voice.muteVoice": "Mute voice",
   "composer.voice.dictation": "Dictation",
+  "composer.voice.enableVoiceMode": "Enable Voice mode",
+  "composer.voice.voiceMode": "Voice mode",
+  "composer.voice.liveStop": "Stop voice",
 };
 
 const t = ((key: string) => translations[key] ?? key) as never;
 
 describe("composer input labels", () => {
+  it("names the long-press action in the submit hint only when one exists", () => {
+    expect(
+      resolveSubmitAccessibilityHint({
+        canPressLoadingButton: false,
+        alternateSendAction: "queue",
+        t,
+      }),
+    ).toBe("Long press to queue");
+    expect(
+      resolveSubmitAccessibilityHint({
+        canPressLoadingButton: false,
+        alternateSendAction: "steer",
+        t,
+      }),
+    ).toBe("Long press to send now");
+    expect(
+      resolveSubmitAccessibilityHint({
+        canPressLoadingButton: false,
+        alternateSendAction: null,
+        t,
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveSubmitAccessibilityHint({
+        canPressLoadingButton: true,
+        alternateSendAction: "queue",
+        t,
+      }),
+    ).toBeUndefined();
+  });
+
   it("resolves submit accessibility labels from translations", () => {
     expect(
       resolveSubmitAccessibilityLabel({
@@ -33,6 +70,7 @@ describe("composer input labels", () => {
         canPressLoadingButton: true,
         defaultActionQueues: false,
         defaultSendBehavior: "interrupt",
+        sendsOutOfBand: false,
         isAgentRunning: true,
         t,
       }),
@@ -43,6 +81,7 @@ describe("composer input labels", () => {
         canPressLoadingButton: false,
         defaultActionQueues: true,
         defaultSendBehavior: "queue",
+        sendsOutOfBand: false,
         isAgentRunning: true,
         t,
       }),
@@ -53,6 +92,7 @@ describe("composer input labels", () => {
         canPressLoadingButton: false,
         defaultActionQueues: false,
         defaultSendBehavior: "interrupt",
+        sendsOutOfBand: false,
         isAgentRunning: true,
         t,
       }),
@@ -63,6 +103,7 @@ describe("composer input labels", () => {
         canPressLoadingButton: false,
         defaultActionQueues: false,
         defaultSendBehavior: "steer",
+        sendsOutOfBand: false,
         isAgentRunning: true,
         t,
       }),
@@ -73,7 +114,22 @@ describe("composer input labels", () => {
         canPressLoadingButton: false,
         defaultActionQueues: false,
         defaultSendBehavior: "interrupt",
+        sendsOutOfBand: false,
         isAgentRunning: false,
+        t,
+      }),
+    ).toBe("Send message");
+  });
+
+  it("does not promise an interrupt for out-of-band commands", () => {
+    expect(
+      resolveSubmitAccessibilityLabel({
+        submitButtonAccessibilityLabel: undefined,
+        canPressLoadingButton: false,
+        defaultActionQueues: false,
+        defaultSendBehavior: "interrupt",
+        sendsOutOfBand: true,
+        isAgentRunning: true,
         t,
       }),
     ).toBe("Send message");
@@ -86,6 +142,7 @@ describe("composer input labels", () => {
         canPressLoadingButton: false,
         defaultActionQueues: false,
         defaultSendBehavior: "interrupt",
+        sendsOutOfBand: false,
         isAgentRunning: false,
         t,
       }),
@@ -149,5 +206,30 @@ describe("composer input labels", () => {
         t,
       }),
     ).toBe("Send");
+  });
+
+  it("labels the button as the voice mode button on a live host", () => {
+    const off = { isRealtimeVoiceForCurrentAgent: false, isMuted: false, isLiveVoice: true, t };
+    const on = { ...off, isRealtimeVoiceForCurrentAgent: true };
+    expect(resolveVoiceAccessibilityLabel({ ...off, isDictating: false })).toBe(
+      "Enable Voice mode",
+    );
+    expect(resolveVoiceAccessibilityLabel({ ...on, isDictating: false })).toBe("Stop voice");
+    expect(resolveVoiceTooltipText(off)).toBe("Voice mode");
+    expect(resolveVoiceTooltipText(on)).toBe("Stop voice");
+  });
+
+  it("keeps the dictation labels without live voice", () => {
+    expect(
+      resolveVoiceAccessibilityLabel({
+        isRealtimeVoiceForCurrentAgent: false,
+        isMuted: false,
+        isDictating: false,
+        t,
+      }),
+    ).toBe("Start dictation");
+    expect(
+      resolveVoiceTooltipText({ isRealtimeVoiceForCurrentAgent: false, isMuted: false, t }),
+    ).toBe("Dictation");
   });
 });

@@ -7,8 +7,8 @@ import {
   clipboard,
   ipcMain,
   nativeTheme,
-  shell,
 } from "electron";
+import { classifyLink } from "@getpaseo/protocol/link-classification";
 
 import type { WindowState, WindowStateStore } from "../settings/window-state.js";
 import type { DesktopWindowChromeMode } from "./chrome.js";
@@ -29,6 +29,7 @@ export type WindowTheme = "light" | "dark";
 export interface WindowChromeUpdate {
   backgroundColor?: string;
   trafficLightOffsetY?: number;
+  vibrancy?: boolean;
 }
 
 export function readWindowTheme(input: unknown): WindowTheme | null {
@@ -51,13 +52,27 @@ export function getMainWindowChromeOptions(input: {
   mode: DesktopWindowChromeMode;
 }): Pick<
   Electron.BrowserWindowConstructorOptions,
-  "titleBarStyle" | "trafficLightPosition" | "frame" | "titleBarOverlay" | "autoHideMenuBar"
+  | "titleBarStyle"
+  | "trafficLightPosition"
+  | "frame"
+  | "titleBarOverlay"
+  | "autoHideMenuBar"
+  | "visualEffectState"
+  | "vibrancy"
 > {
   if (input.mode === "native-mac") {
     return {
       titleBarStyle: "hidden",
       titleBarOverlay: true,
       trafficLightPosition: MAC_TRAFFIC_LIGHT_POSITION,
+      // Keep the glass theme's vibrancy translucent when the window is not focused. By default
+      // macOS swaps it for a flat grey material on inactive windows.
+      visualEffectState: "active",
+      // Electron makes the compositor translucent only when the window is created with
+      // vibrancy; `setVibrancy` later adds the material but leaves the compositor opaque. The
+      // glass theme's frosted menus need a translucent compositor, or the window renders over
+      // black while one is open. The renderer removes the material again for opaque themes.
+      vibrancy: "sidebar",
     };
   }
 
@@ -120,14 +135,16 @@ export function readWindowChromeUpdate(input: unknown): WindowChromeUpdate | nul
   const candidate = input as Record<string, unknown>;
   const backgroundColor = readOverlayColor(candidate.backgroundColor);
   const trafficLightOffsetY = readTrafficLightOffsetY(candidate.trafficLightOffsetY);
+  const vibrancy = typeof candidate.vibrancy === "boolean" ? candidate.vibrancy : null;
 
-  if (backgroundColor === null && trafficLightOffsetY === null) {
+  if (backgroundColor === null && trafficLightOffsetY === null && vibrancy === null) {
     return null;
   }
 
   return {
     ...(backgroundColor !== null ? { backgroundColor } : {}),
     ...(trafficLightOffsetY !== null ? { trafficLightOffsetY } : {}),
+    ...(vibrancy !== null ? { vibrancy } : {}),
   };
 }
 
@@ -143,6 +160,20 @@ export function applyMacWindowControlsUpdate(input: {
     x: MAC_TRAFFIC_LIGHT_POSITION.x,
     y: MAC_TRAFFIC_LIGHT_POSITION.y + input.update.trafficLightOffsetY,
   });
+}
+
+/**
+ * The sidebar material only shows through where the page is transparent, so the renderer
+ * turns it on together with a transparent background color and off with an opaque one.
+ */
+export function applyMacWindowVibrancy(input: {
+  win: Pick<BrowserWindow, "setVibrancy">;
+  update: WindowChromeUpdate;
+  platform?: NodeJS.Platform;
+}): void {
+  if ((input.platform ?? process.platform) !== "darwin") return;
+  if (input.update.vibrancy === undefined) return;
+  input.win.setVibrancy(input.update.vibrancy ? "sidebar" : null);
 }
 
 export function registerWindowManager(input: { mode: DesktopWindowChromeMode }): void {
@@ -204,6 +235,7 @@ export function registerWindowManager(input: { mode: DesktopWindowChromeMode }):
       return;
     }
 
+    applyMacWindowVibrancy({ win, update: nextUpdate });
     if (nextUpdate.backgroundColor) {
       win.setBackgroundColor(nextUpdate.backgroundColor);
     }
@@ -320,9 +352,26 @@ export function setupWindowStatePersistence(win: BrowserWindow, store: WindowSta
   });
 }
 
+export interface StandardContextMenuOptions {
+  onOpenLink?: (url: string) => void;
+  /** Restrict context-menu link actions to HTTP(S) only (used for untrusted browser webviews). */
+  httpOnlyLinks?: boolean;
+}
+
+function getContextMenuOpenLinkLabel(kind: "web" | "external-protocol" | "internal"): string {
+  if (kind === "internal") {
+    return "Open Link in Paseo";
+  }
+  if (kind === "external-protocol") {
+    return "Open Link in External App";
+  }
+  return "Open Link in Browser";
+}
+
 export function buildStandardContextMenuItems(
   contents: WebContents,
   params: Electron.ContextMenuParams,
+  options: StandardContextMenuOptions = {},
 ): MenuItemConstructorOptions[] {
   const items: MenuItemConstructorOptions[] = [];
 
@@ -345,18 +394,30 @@ export function buildStandardContextMenuItems(
     items.push({ type: "separator" });
   }
 
-  if (params.linkURL && /^https?:/i.test(params.linkURL)) {
-    items.push({
-      label: "Open Link in Browser",
-      click: () => {
-        void shell.openExternal(params.linkURL);
-      },
-    });
-    items.push({
-      label: "Copy Link Address",
-      click: () => clipboard.writeText(params.linkURL),
-    });
-    items.push({ type: "separator" });
+  if (params.linkURL) {
+    const classified = classifyLink(params.linkURL);
+    const allowedLink =
+      classified.kind === "web" ||
+      (!options.httpOnlyLinks &&
+        (classified.kind === "external-protocol" || classified.kind === "internal"));
+    if (allowedLink) {
+      const openLabel = getContextMenuOpenLinkLabel(classified.kind);
+      if (options.onOpenLink) {
+        const targetUrl = classified.url;
+        const onOpenLink = options.onOpenLink;
+        items.push({
+          label: openLabel,
+          click: () => {
+            onOpenLink(targetUrl);
+          },
+        });
+      }
+      items.push({
+        label: "Copy Link Address",
+        click: () => clipboard.writeText(classified.url),
+      });
+      items.push({ type: "separator" });
+    }
   }
 
   if (params.hasImageContents && params.srcURL) {
@@ -387,23 +448,43 @@ export function buildStandardContextMenuItems(
   return items;
 }
 
-export function setupDefaultContextMenu(win: BrowserWindow): void {
-  win.webContents.on("context-menu", (_event, params) => {
-    const menu = Menu.buildFromTemplate(buildStandardContextMenuItems(win.webContents, params));
-    menu.popup({ window: win });
-  });
+/**
+ * Event the app listens for to open the selection Ask popover on the current selection
+ * (packages/app/src/selection-ask/selection-popover.web.tsx). The popover only opens from this
+ * menu item, never on a plain text selection.
+ */
+export const SELECTION_ASK_EVENT = "paseo:selection-ask";
+
+/** "Ask" for selected, non-editable text in the app window; the app decides if it applies. */
+export function buildSelectionAskContextMenuItems(
+  contents: Pick<WebContents, "executeJavaScript">,
+  params: Pick<Electron.ContextMenuParams, "isEditable" | "selectionText">,
+): MenuItemConstructorOptions[] {
+  if (params.isEditable || params.selectionText.trim().length === 0) return [];
+  return [
+    {
+      label: "Ask",
+      click: () => {
+        void contents
+          .executeJavaScript(
+            `window.dispatchEvent(new CustomEvent(${JSON.stringify(SELECTION_ASK_EVENT)}))`,
+          )
+          .catch(() => undefined);
+      },
+    },
+    { type: "separator" },
+  ];
 }
 
-/**
- * Prevent Electron from navigating to files dragged onto the window.
- * The renderer handles drag-drop via standard HTML5 APIs instead.
- */
-export function setupDragDropPrevention(win: BrowserWindow): void {
-  win.webContents.on("will-navigate", (event, url) => {
-    // Allow normal navigation (e.g. dev server hot-reload) but block file:// URLs
-    // that result from dropping files onto the window.
-    if (url.startsWith("file://")) {
-      event.preventDefault();
-    }
+export function setupDefaultContextMenu(
+  win: BrowserWindow,
+  options: StandardContextMenuOptions = {},
+): void {
+  win.webContents.on("context-menu", (_event, params) => {
+    const menu = Menu.buildFromTemplate([
+      ...buildSelectionAskContextMenuItems(win.webContents, params),
+      ...buildStandardContextMenuItems(win.webContents, params, options),
+    ]);
+    menu.popup({ window: win });
   });
 }

@@ -1,26 +1,28 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { setSelectedSubmoduleEntry } from "../explorer-submodule-memory";
 import {
-  buildExplorerCheckoutKey,
-  coerceExplorerTabForCheckout,
-  resolveExplorerTabForCheckout,
-  type ExplorerTab,
-} from "../explorer-tab-memory";
-import { type ExplorerCheckoutContext } from "../explorer-checkout-context";
-import {
-  buildOpenFileExplorerPatch,
-  buildToggleFileExplorerPatch,
+  clampBoardRailWidth,
   clampTreeRailWidth,
+  clampInspectorWidth,
   clampSidebarWidth,
+  DEFAULT_BOARD_RAIL_WIDTH,
   DEFAULT_TREE_RAIL_WIDTH,
+  DEFAULT_INSPECTOR_WIDTH,
+  dropOverlayAgentList,
   DEFAULT_SIDEBAR_WIDTH,
+  MAX_BOARD_RAIL_WIDTH,
   MAX_TREE_RAIL_WIDTH,
+  MAX_INSPECTOR_WIDTH,
   MAX_SIDEBAR_WIDTH,
+  MIN_BOARD_RAIL_WIDTH,
   MIN_TREE_RAIL_WIDTH,
+  MIN_INSPECTOR_WIDTH,
   MIN_SIDEBAR_WIDTH,
   migratePanelState,
   PanelPersistedStateSchema,
+  reconcileOverlayTarget,
   selectIsAgentListOpen,
   selectIsCompactFileExplorerOpen,
   setMobilePanelTarget,
@@ -32,10 +34,11 @@ import {
 } from "./state";
 import { isWeb } from "@/constants/platform";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
-export type { ExplorerTab } from "../explorer-tab-memory";
-export type { ExplorerCheckoutContext } from "../explorer-checkout-context";
+import type { WorkspaceRef } from "@/workspace/ref";
+export { selectPresentedMobilePanel } from "./state";
 export type {
   DesktopSidebarState,
+  LeftSidebarPresentation,
   MobilePanelView,
   MobilePanelSelection,
   PanelLayoutInput,
@@ -48,12 +51,39 @@ export {
   MAX_SIDEBAR_WIDTH,
   MIN_TREE_RAIL_WIDTH,
   MIN_SIDEBAR_WIDTH,
+  DEFAULT_BOARD_RAIL_WIDTH,
+  MIN_BOARD_RAIL_WIDTH,
+  MAX_BOARD_RAIL_WIDTH,
+  clampBoardRailWidth,
+  DEFAULT_INSPECTOR_WIDTH,
+  MIN_INSPECTOR_WIDTH,
+  MAX_INSPECTOR_WIDTH,
+  clampInspectorWidth,
   clampTreeRailWidth,
   selectIsAgentListOpen,
   selectIsCompactFileExplorerOpen,
 };
 
 export type ExpandedPathsUpdate = string[] | ((currentPaths: string[]) => string[]);
+
+// COMPAT(workspaceExplorerStateKey): added 2026-12-15, remove after 2027-06-15 once persisted
+// `workspace:${workspaceId}` entries have migrated to `WorkspaceRef.key`.
+function legacyWorkspaceExpandedPathsKey(workspaceId: string): string {
+  return `workspace:${workspaceId}`;
+}
+
+export function selectExpandedPathsForWorkspace(
+  state: Pick<PanelState, "expandedPathsByWorkspace">,
+  workspace: WorkspaceRef,
+): string[] | undefined {
+  const current = state.expandedPathsByWorkspace[workspace.key];
+  if (current !== undefined) {
+    return current;
+  }
+  // COMPAT(workspaceExplorerStateKey): read-side fallback for persisted `workspace:${workspaceId}`
+  // keys; remove after 2027-06-15.
+  return state.expandedPathsByWorkspace[legacyWorkspaceExpandedPathsKey(workspace.workspaceId)];
+}
 
 export interface PanelState {
   // Mobile: React's durable target plus the generation that owns it.
@@ -63,9 +93,14 @@ export interface PanelState {
   desktop: DesktopSidebarState;
 
   // File explorer settings (shared between mobile/desktop)
-  explorerTab: ExplorerTab;
-  explorerTabByCheckout: Record<string, ExplorerTab>;
+  selectedSubmoduleByCheckout: Record<string, string>;
   expandedPathsByWorkspace: Record<string, string[]>;
+  /**
+   * Files view root when it browses away from the workspace root (an ancestor
+   * folder, or a folder opened from a chat link), keyed by workspace tab key.
+   * Session-only: absent means the workspace root.
+   */
+  explorerBrowseRootByWorkspace: Record<string, string>;
   // Changes-view folder tree. Inverted semantics vs the fields above:
   // this stores COLLAPSED directory paths (empty = all folders expanded), keyed
   // by full uncompressed dir path, so folders default to expanded and new
@@ -76,6 +111,10 @@ export interface PanelState {
   explorerSortOption: SortOption;
   explorerShowHiddenFiles: boolean;
   treeRailWidth: number;
+  boardRailWidth: number;
+  inspectorWidth: number;
+  /** Mission Control board rail collapsed (persisted). */
+  boardRailCollapsed: boolean;
   // File panel's tree rail. The changes panel keeps its own flag in
   // `useChangesPreferences`; the two rails open and close independently.
   fileTreeVisible: boolean;
@@ -83,8 +122,12 @@ export interface PanelState {
   // Actions
   toggleFocusMode: () => void;
   exitFocusMode: () => void;
+  closeWorkspaceSidebar: () => void;
+  finishWorkspaceClose: (revision: number) => void;
   showMobileAgent: () => void;
   showMobileAgentList: () => void;
+  snapMobileAgentList: () => void;
+  showMobileFileExplorer: () => void;
   toggleMobileAgentList: () => void;
   openDesktopAgentList: () => void;
   closeDesktopAgentList: () => void;
@@ -92,20 +135,30 @@ export interface PanelState {
   openAgentListForLayout: (input: PanelLayoutInput) => void;
   closeAgentListForLayout: (input: PanelLayoutInput) => void;
   toggleAgentListForLayout: (input: PanelLayoutInput) => void;
-  openCompactFileExplorer: (checkout: ExplorerCheckoutContext) => void;
-  toggleCompactFileExplorer: (checkout: ExplorerCheckoutContext) => void;
+  reconcileOverlayTarget: (input: {
+    allowLeading: boolean;
+    allowTrailing: boolean;
+    invalidateLeadingGesture: boolean;
+  }) => void;
 
   // File explorer settings actions
-  setExplorerTab: (tab: ExplorerTab) => void;
-  setExplorerTabForCheckout: (params: ExplorerCheckoutContext & { tab: ExplorerTab }) => void;
-  setExpandedPathsForWorkspace: (workspaceKey: string, paths: ExpandedPathsUpdate) => void;
+  setSelectedSubmoduleForCheckout: (params: {
+    serverId: string;
+    cwd: string;
+    submodulePath: string | null;
+  }) => void;
+  setExpandedPathsForWorkspace: (workspace: WorkspaceRef, paths: ExpandedPathsUpdate) => void;
+  setExplorerBrowseRoot: (workspaceKey: string, root: string | null) => void;
   setDiffCollapsedFoldersForWorkspace: (workspaceKey: string, dirPaths: string[]) => void;
   setCollapsedFilePathsForWorkspace: (workspaceKey: string, paths: string[]) => void;
-  activateExplorerTabForCheckout: (checkout: ExplorerCheckoutContext) => void;
   setSidebarWidth: (width: number) => void;
   setExplorerSortOption: (option: SortOption) => void;
   toggleExplorerShowHiddenFiles: () => void;
   setTreeRailWidth: (width: number) => void;
+  setBoardRailWidth: (width: number) => void;
+  setInspectorWidth: (width: number) => void;
+  setBoardRailCollapsed: (collapsed: boolean) => void;
+  toggleBoardRailCollapsed: () => void;
   toggleFileTreeVisible: () => void;
 }
 
@@ -114,9 +167,17 @@ const DEFAULT_DESKTOP_OPEN = isWeb;
 function setMobilePanelTargetPatch(
   state: PanelState,
   target: MobilePanelView,
+  options?: { immediate?: boolean },
 ): PanelState | Pick<PanelState, "mobilePanel"> {
-  const mobilePanel = setMobilePanelTarget(state.mobilePanel, target);
+  const mobilePanel = setMobilePanelTarget(state.mobilePanel, target, options);
   return mobilePanel === state.mobilePanel ? state : { mobilePanel };
+}
+
+function dockAgentListPatch(state: PanelState): Pick<PanelState, "desktop" | "mobilePanel"> {
+  return {
+    desktop: { ...state.desktop, agentListOpen: true },
+    mobilePanel: dropOverlayAgentList(state.mobilePanel),
+  };
 }
 
 export const usePanelStore = create<PanelState>()(
@@ -132,15 +193,18 @@ export const usePanelStore = create<PanelState>()(
       },
 
       // File explorer defaults
-      explorerTab: "changes",
-      explorerTabByCheckout: {},
+      selectedSubmoduleByCheckout: {},
       expandedPathsByWorkspace: {},
+      explorerBrowseRootByWorkspace: {},
       diffCollapsedFoldersByWorkspace: {},
       collapsedFilePathsByWorkspace: {},
       sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
       explorerSortOption: "name",
       explorerShowHiddenFiles: true,
       treeRailWidth: DEFAULT_TREE_RAIL_WIDTH,
+      boardRailWidth: DEFAULT_BOARD_RAIL_WIDTH,
+      inspectorWidth: DEFAULT_INSPECTOR_WIDTH,
+      boardRailCollapsed: false,
       fileTreeVisible: true,
 
       toggleFocusMode: () =>
@@ -155,9 +219,29 @@ export const usePanelStore = create<PanelState>()(
             : state,
         ),
 
+      closeWorkspaceSidebar: () =>
+        set((state) => {
+          if (state.mobilePanel.target !== "agent-list") return state;
+          return {
+            mobilePanel: {
+              ...setMobilePanelTarget(state.mobilePanel, "agent"),
+              closingWorkspaceSidebar: true,
+            },
+          };
+        }),
+      finishWorkspaceClose: (revision) =>
+        set((state) => {
+          if (!state.mobilePanel.closingWorkspaceSidebar || state.mobilePanel.revision !== revision)
+            return state;
+          return { mobilePanel: { target: "agent", revision } };
+        }),
       showMobileAgent: () => set((state) => setMobilePanelTargetPatch(state, "agent")),
 
       showMobileAgentList: () => set((state) => setMobilePanelTargetPatch(state, "agent-list")),
+      snapMobileAgentList: () =>
+        set((state) => setMobilePanelTargetPatch(state, "agent-list", { immediate: true })),
+      showMobileFileExplorer: () =>
+        set((state) => setMobilePanelTargetPatch(state, "file-explorer")),
 
       toggleMobileAgentList: () =>
         set((state) =>
@@ -168,12 +252,7 @@ export const usePanelStore = create<PanelState>()(
         ),
 
       openDesktopAgentList: () =>
-        set((state) => {
-          if (state.desktop.agentListOpen) {
-            return state;
-          }
-          return { desktop: { ...state.desktop, agentListOpen: true } };
-        }),
+        set((state) => (state.desktop.agentListOpen ? state : dockAgentListPatch(state))),
 
       closeDesktopAgentList: () =>
         set((state) => {
@@ -184,18 +263,18 @@ export const usePanelStore = create<PanelState>()(
         }),
 
       toggleDesktopAgentList: () =>
-        set((state) => ({
-          desktop: { ...state.desktop, agentListOpen: !state.desktop.agentListOpen },
-        })),
+        set((state) =>
+          state.desktop.agentListOpen
+            ? { desktop: { ...state.desktop, agentListOpen: false } }
+            : dockAgentListPatch(state),
+        ),
 
       openAgentListForLayout: ({ isCompact }) =>
         set((state) => {
           if (isCompact) {
             return setMobilePanelTargetPatch(state, "agent-list");
           }
-          return state.desktop.agentListOpen
-            ? state
-            : { desktop: { ...state.desktop, agentListOpen: true } };
+          return state.desktop.agentListOpen ? state : dockAgentListPatch(state);
         }),
 
       closeAgentListForLayout: ({ isCompact }) =>
@@ -216,44 +295,49 @@ export const usePanelStore = create<PanelState>()(
               state.mobilePanel.target === "agent-list" ? "agent" : "agent-list",
             );
           }
-          return {
-            desktop: { ...state.desktop, agentListOpen: !state.desktop.agentListOpen },
-          };
+          return state.desktop.agentListOpen
+            ? { desktop: { ...state.desktop, agentListOpen: false } }
+            : dockAgentListPatch(state);
         }),
 
-      openCompactFileExplorer: (checkout) =>
-        set((state) => buildOpenFileExplorerPatch(state, checkout)),
-
-      toggleCompactFileExplorer: (checkout) =>
-        set((state) => buildToggleFileExplorerPatch(state, checkout)),
-
-      setExplorerTab: (tab) => set({ explorerTab: tab }),
-      setExplorerTabForCheckout: ({ serverId, cwd, isGit, tab }) =>
+      reconcileOverlayTarget: (input) =>
         set((state) => {
-          const resolvedTab = coerceExplorerTabForCheckout(tab, isGit);
-          const key = buildExplorerCheckoutKey(serverId, cwd);
-          const nextState: Partial<PanelState> = { explorerTab: resolvedTab };
-          if (key) {
-            const current = state.explorerTabByCheckout[key];
-            if (current !== resolvedTab) {
-              nextState.explorerTabByCheckout = {
-                ...state.explorerTabByCheckout,
-                [key]: resolvedTab,
-              };
-            }
-          }
-          return nextState;
+          const next = reconcileOverlayTarget(state.mobilePanel, input);
+          return next === state.mobilePanel ? state : { mobilePanel: next };
         }),
-      setExpandedPathsForWorkspace: (workspaceKey, paths) =>
+
+      setSelectedSubmoduleForCheckout: (params) =>
         set((state) => {
-          const currentPaths = state.expandedPathsByWorkspace[workspaceKey] ?? ["."];
+          const next = setSelectedSubmoduleEntry(state.selectedSubmoduleByCheckout, params);
+          return next === state.selectedSubmoduleByCheckout
+            ? state
+            : { selectedSubmoduleByCheckout: next };
+        }),
+      setExpandedPathsForWorkspace: (workspace, paths) =>
+        set((state) => {
+          const currentPaths = selectExpandedPathsForWorkspace(state, workspace) ?? ["."];
           const nextPaths = typeof paths === "function" ? paths(currentPaths) : paths;
-          return {
-            expandedPathsByWorkspace: {
-              ...state.expandedPathsByWorkspace,
-              [workspaceKey]: nextPaths,
-            },
+          const expandedPathsByWorkspace = {
+            ...state.expandedPathsByWorkspace,
+            [workspace.key]: nextPaths,
           };
+          // COMPAT(workspaceExplorerStateKey): drop the legacy unscoped key once migrated on write;
+          // remove after 2027-06-15.
+          const legacyKey = legacyWorkspaceExpandedPathsKey(workspace.workspaceId);
+          if (legacyKey in expandedPathsByWorkspace) {
+            delete expandedPathsByWorkspace[legacyKey];
+          }
+          return { expandedPathsByWorkspace };
+        }),
+      setExplorerBrowseRoot: (workspaceKey, root) =>
+        set((state) => {
+          const next = { ...state.explorerBrowseRootByWorkspace };
+          if (root) {
+            next[workspaceKey] = root;
+          } else {
+            delete next[workspaceKey];
+          }
+          return { explorerBrowseRootByWorkspace: next };
         }),
       setDiffCollapsedFoldersForWorkspace: (workspaceKey, dirPaths) =>
         set((state) => ({
@@ -269,16 +353,12 @@ export const usePanelStore = create<PanelState>()(
             [workspaceKey]: paths,
           },
         })),
-      activateExplorerTabForCheckout: (checkout) =>
-        set((state) => ({
-          explorerTab: resolveExplorerTabForCheckout({
-            serverId: checkout.serverId,
-            cwd: checkout.cwd,
-            isGit: checkout.isGit,
-            explorerTabByCheckout: state.explorerTabByCheckout,
-          }),
-        })),
       setSidebarWidth: (width) => set({ sidebarWidth: clampSidebarWidth(width) }),
+      setBoardRailWidth: (width) => set({ boardRailWidth: clampBoardRailWidth(width) }),
+      setInspectorWidth: (width) => set({ inspectorWidth: clampInspectorWidth(width) }),
+      setBoardRailCollapsed: (collapsed) => set({ boardRailCollapsed: collapsed }),
+      toggleBoardRailCollapsed: () =>
+        set((state) => ({ boardRailCollapsed: !state.boardRailCollapsed })),
       setExplorerSortOption: (option) => set({ explorerSortOption: option }),
       toggleExplorerShowHiddenFiles: () =>
         set((state) => ({ explorerShowHiddenFiles: !state.explorerShowHiddenFiles })),
@@ -287,13 +367,12 @@ export const usePanelStore = create<PanelState>()(
     }),
     {
       name: "panel-state",
-      version: 16,
+      version: 17,
       storage: createValidatedPersistStorage(AsyncStorage, PanelPersistedStateSchema),
       migrate: (persistedState, version) => migratePanelState(persistedState, version),
       partialize: (state) => ({
         desktop: state.desktop,
-        explorerTab: state.explorerTab,
-        explorerTabByCheckout: state.explorerTabByCheckout,
+        selectedSubmoduleByCheckout: state.selectedSubmoduleByCheckout,
         expandedPathsByWorkspace: state.expandedPathsByWorkspace,
         diffCollapsedFoldersByWorkspace: state.diffCollapsedFoldersByWorkspace,
         collapsedFilePathsByWorkspace: state.collapsedFilePathsByWorkspace,
@@ -301,6 +380,9 @@ export const usePanelStore = create<PanelState>()(
         explorerSortOption: state.explorerSortOption,
         explorerShowHiddenFiles: state.explorerShowHiddenFiles,
         treeRailWidth: state.treeRailWidth,
+        boardRailWidth: state.boardRailWidth,
+        inspectorWidth: state.inspectorWidth,
+        boardRailCollapsed: state.boardRailCollapsed,
         fileTreeVisible: state.fileTreeVisible,
       }),
     },

@@ -10,6 +10,8 @@ category: Orchestration
 
 Paseo lets your coding agents coordinate other agents, split work across providers and machines, and keep tasks moving automatically.
 
+You can also start and supervise each task yourself in the desktop app. [Run parallel tasks in separate worktrees](/docs/parallel-development), inspect their diffs, and test each app in a terminal and browser before choosing what to merge.
+
 ## What your agents can do
 
 - **Choose providers and models:** launch other agents using any provider and model configured on the host.
@@ -30,8 +32,8 @@ Use built-in Paseo tools or the CLI. Both let an agent launch and coordinate wor
 
 Enable Paseo tools so agents running inside Paseo can manage agents and workspaces on their host directly.
 
-1. Open **Settings → your host → Agents**.
-2. Turn on **Enable Paseo tools**. Tool injection is off by default.
+1. Open **Settings → Host → Tools & prompts**.
+2. Make sure that **Enable tools** is on. It is on by default.
 3. Start a new agent, or reload an existing agent so it receives the tools.
 4. Ask:
 
@@ -43,15 +45,15 @@ See the [MCP reference](/docs/mcp) for tool configuration and the full catalog. 
 
 ### CLI
 
-Agents with shell access can also use the Paseo CLI. This route does not require enabling tool injection. With Paseo installed, a running host, and Codex configured:
+Agents with shell access can also use the Paseo CLI. This route does not require **Enable tools**. With Paseo installed, a running host, and Codex configured:
 
 ```bash
-paseo run --provider codex --background \
+paseo run --provider codex --no-wait \
   "Review this branch without changing files"
 paseo ls -a
 ```
 
-The first command starts a worker and returns immediately; the second lists agents from active workspaces, including archived agents. When a Paseo agent runs the command, the worker becomes its subagent in the same workspace. From your own terminal, it starts in a new local workspace.
+The first command starts a worker and returns immediately; the second lists archived and background agents as well. When a Paseo agent runs the command, the worker becomes its subagent in the same workspace. From your own terminal, it starts in a new local workspace.
 
 See the [CLI reference](/docs/cli) for follow-ups, output, worktrees, and remote hosts.
 

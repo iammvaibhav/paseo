@@ -1,4 +1,5 @@
 export const BUILTIN_PROVIDER_ICON_NAMES = [
+  "antigravity",
   "claude",
   "codex",
   "copilot",
@@ -10,7 +11,6 @@ export const BUILTIN_PROVIDER_ICON_NAMES = [
 ];
 
 export const ACP_PROVIDER_ICON_NAMES = [
-  "agoragentic-acp",
   "amp-acp",
   "auggie",
   "autohand",
@@ -22,15 +22,19 @@ export const ACP_PROVIDER_ICON_NAMES = [
   "crow-cli",
   "cursor",
   "deepagents",
+  "devin",
   "dimcode",
   "dirac",
   "factory-droid",
   "fast-agent",
+  "fx",
   "gemini",
   "gjc",
   "glm-acp-agent",
   "goose",
   "grok",
+  "hermes",
+  "hoplite",
   "junie",
   "kilo",
   "kimi",

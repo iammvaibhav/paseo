@@ -3,34 +3,123 @@ import path from "node:path";
 import { PluginIdSchema } from "@getpaseo/protocol/messages";
 import { resolveCliVersion } from "../../version.js";
 
-const TSCONFIG = {
-  compilerOptions: {
-    target: "ES2020",
-    module: "ESNext",
-    moduleResolution: "Bundler",
-    lib: ["ES2023"],
-    types: ["react"],
-    jsx: "react-jsx",
-    strict: true,
-    skipLibCheck: true,
-    noEmit: true,
-    esModuleInterop: true,
-    allowSyntheticDefaultImports: true,
-  },
-  include: ["**/*.ts", "**/*.tsx"],
-};
+const OVERVIEW = `<!--
+OVERVIEW.md is required to list your plugin in the registry. Keep it beside
+paseo-plugin.json in your repository at the pinned commit and in your npm package.
+Replace this comment with useful facts before publishing.
 
-const CLIENT_ENTRY = `import type { PluginClientContext } from "@getpaseo/plugin/client";
-import { GreetingSurface } from "./client/greeting";
+This overview is for people choosing a plugin in Paseo, on the plugin page under
+its install command. README assumes a GitHub audience and includes technical
+details, installation instructions, and badges. Long, AI-generated READMEs leave
+people reading past that material to understand what the plugin does.
+
+Write these parts in order, including only what helps someone decide to install:
+
+1. Describe what your plugin is and does in plain terms first.
+2. Explain how it works only when it is not obvious.
+3. Explain setup when needed: settings, accounts, tokens, providers, tools, or
+   other plugins. Include applicable daemon version and operating system
+   requirements. Setup guidance is allowed; installation instructions are not.
+4. Explain capabilities and settings worth understanding, what each option does,
+   what the plugin reads or sends and where, permissions, and known limits.
+
+Length follows complexity; a theme needs one paragraph. Choose headings only
+when they help. Use sentence case and plain factual language, with no em dashes.
+Omit installation commands, badges, changelog, contributing or license sections,
+marketing, and unsupported claims. Avoid implementation filler such as empty
+cleanup functions, theme-token field lists, or lists of absent features.
+
+To translate the overview, add a whole copy beside this file named for the
+language, such as OVERVIEW.zh-CN.md. Readers in that language see it instead.
+-->
+`;
+
+const GITIGNORE = "node_modules/\n";
+
+function createTsConfig(serverOnly: boolean) {
+  return {
+    compilerOptions: {
+      target: "ES2020",
+      module: "ESNext",
+      moduleResolution: "Bundler",
+      lib: ["ES2023"],
+      types: serverOnly ? ["node"] : ["react", "node"],
+      ...(serverOnly ? {} : { jsx: "react-jsx" }),
+      strict: true,
+      skipLibCheck: true,
+      noEmit: true,
+      esModuleInterop: true,
+      allowSyntheticDefaultImports: true,
+    },
+    include: serverOnly ? ["**/*.ts"] : ["**/*.ts", "**/*.tsx"],
+  };
+}
+
+function createPackageJson(id: string, version: string, serverOnly: boolean) {
+  return {
+    name: id,
+    private: true,
+    version: "0.0.0",
+    files: serverOnly
+      ? [
+          "paseo-plugin.json",
+          "OVERVIEW.md",
+          "OVERVIEW.*.md",
+          "index.server.ts",
+          "index.server.tsx",
+          "server/",
+        ]
+      : [
+          "paseo-plugin.json",
+          "OVERVIEW.md",
+          "OVERVIEW.*.md",
+          "index.client.ts",
+          "index.client.tsx",
+          "index.server.ts",
+          "index.server.tsx",
+          "client/",
+          "server/",
+          "shared/",
+        ],
+    scripts: { typecheck: "tsc --noEmit" },
+    devDependencies: {
+      "@getpaseo/plugin": version,
+      ...(serverOnly
+        ? {}
+        : {
+            "@tanstack/react-query": "^5.90.11",
+          }),
+      "@types/node": "^20.9.0",
+      ...(serverOnly
+        ? {}
+        : {
+            "@types/react": "~19.2.0",
+            react: "19.1.0",
+            "react-native": "0.81.5",
+          }),
+      typescript: "^5.9.3",
+      zod: "^4.4.3",
+    },
+  };
+}
+
+const CLIENT_ENTRY = `import type { PluginClientContext, PluginSidebarItemProps } from "@getpaseo/plugin/client";
+import { SidebarRow } from "@getpaseo/plugin/client/ui";
+import { GreetingScreen } from "./client/greeting";
+
+function GreetingItem({ currentScreen, openScreen }: PluginSidebarItemProps) {
+  return (
+    <SidebarRow
+      icon="MessageCircle"
+      active={currentScreen?.screenId === "greeting"}
+      onPress={() => openScreen({ screenId: "greeting" })}
+    />
+  );
+}
 
 export default function contribute(client: PluginClientContext) {
-  client.addSurface("greeting", GreetingSurface);
-  client.addSidebarItem({
-    id: "greeting",
-    title: "Greeting",
-    icon: "MessageCircle",
-    surface: "greeting",
-  });
+  client.addScreen({ id: "greeting", title: "Greeting", Component: GreetingScreen });
+  client.addSidebarHeaderItem({ id: "greeting", title: "Greeting", Component: GreetingItem });
   return () => {};
 }
 `;
@@ -63,7 +152,7 @@ export function createGreeting({ name }: RpcInput<typeof greetingRpc>) {
 }
 `;
 
-const CLIENT_GREETING = `import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
+const CLIENT_GREETING = `import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { useRpc } from "@getpaseo/plugin/client";
 import { useMutation } from "@tanstack/react-query";
 import { useMemo } from "react";
@@ -71,7 +160,7 @@ import { Pressable, Text, View } from "react-native";
 import { greetingRpc } from "../shared/greeting";
 import { openExternal } from "./web";
 
-export function GreetingSurface({ theme, layout }: PluginSurfaceProps) {
+export function GreetingScreen({ theme, layout }: PluginScreenProps) {
   const createGreeting = useRpc(greetingRpc);
   const greeting = useMutation({ mutationFn: createGreeting });
   const styles = useMemo(
@@ -125,17 +214,39 @@ export async function openExternal(url: string): Promise<void> {
 }
 `;
 
+const SERVER_ONLY_ENTRY = `import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { createGreeting } from "./server/greeting";
+
+export default function contribute(server: PluginServerContext) {
+  server.addHook("agent.create.after", async ({ agent }) => {
+    console.log(createGreeting(agent.id));
+  });
+  return () => {};
+}
+`;
+
+const SERVER_ONLY_GREETING = `export function createGreeting(name: string) {
+  return "Hello, " + name + "!";
+}
+`;
+
 export interface PluginScaffold {
   id: string;
   directory: string;
 }
 
+export interface ScaffoldPluginOptions {
+  id?: string;
+  serverOnly?: boolean;
+}
+
 export async function scaffoldPluginDirectory(
   targetDirectory: string,
-  requestedId?: string,
+  options: ScaffoldPluginOptions = {},
 ): Promise<PluginScaffold> {
   const directory = path.resolve(targetDirectory);
-  const id = PluginIdSchema.parse(requestedId ?? path.basename(directory));
+  const id = PluginIdSchema.parse(options.id ?? path.basename(directory));
+  const serverOnly = options.serverOnly === true;
   await mkdir(directory, { recursive: true });
   const existing = await readdir(directory);
   if (existing.length > 0) {
@@ -143,48 +254,43 @@ export async function scaffoldPluginDirectory(
   }
 
   const version = resolveCliVersion();
-  const packageJson = {
-    name: id,
-    private: true,
-    version: "0.0.0",
-    files: [
-      "paseo-plugin.json",
-      "index.client.ts",
-      "index.client.tsx",
-      "index.server.ts",
-      "index.server.tsx",
-      "client/",
-      "server/",
-      "shared/",
-    ],
-    scripts: { typecheck: "tsc --noEmit" },
-    devDependencies: {
-      "@getpaseo/plugin": version,
-      "@tanstack/react-query": "^5.90.11",
-      "@types/react": "~19.2.0",
-      react: "19.1.0",
-      "react-native": "0.81.5",
-      typescript: "^5.9.3",
-      zod: "^4.4.3",
-    },
-  };
+  const packageJson = createPackageJson(id, version, serverOnly);
+  const tsconfig = createTsConfig(serverOnly);
   const files = new Map<string, string>([
     [
       "paseo-plugin.json",
-      `${JSON.stringify({ id, requirements: { paseo: `>=${version}` } }, null, 2)}\n`,
+      `${JSON.stringify(
+        {
+          id,
+          $comment:
+            'Add "name": "My plugin" to set a display name. Add "icon": "assets/icon.png" for a PNG inside the package. Capture default media screenshots in English (Settings -> Language -> English) using paths relative to this manifest or HTTPS URLs, and put localized screenshots in translations.<locale>.media. Include local assets in package.json files.',
+          media: [],
+          requirements: { paseo: `>=${version}` },
+        },
+        null,
+        2,
+      )}\n`,
     ],
+    ["OVERVIEW.md", OVERVIEW],
     ["package.json", `${JSON.stringify(packageJson, null, 2)}\n`],
-    ["tsconfig.json", `${JSON.stringify(TSCONFIG, null, 2)}\n`],
-    ["index.client.tsx", CLIENT_ENTRY],
-    ["index.server.ts", SERVER_ENTRY],
-    ["shared/greeting.ts", SHARED_GREETING],
-    ["server/greeting.ts", SERVER_GREETING],
-    ["client/greeting.tsx", CLIENT_GREETING],
-    ["client/web.ts", CLIENT_WEB],
+    ["tsconfig.json", `${JSON.stringify(tsconfig, null, 2)}\n`],
+    [".gitignore", GITIGNORE],
+    ...(serverOnly
+      ? ([
+          ["index.server.ts", SERVER_ONLY_ENTRY],
+          ["server/greeting.ts", SERVER_ONLY_GREETING],
+        ] as const)
+      : ([
+          ["index.client.tsx", CLIENT_ENTRY],
+          ["index.server.ts", SERVER_ENTRY],
+          ["shared/greeting.ts", SHARED_GREETING],
+          ["server/greeting.ts", SERVER_GREETING],
+          ["client/greeting.tsx", CLIENT_GREETING],
+          ["client/web.ts", CLIENT_WEB],
+        ] as const)),
   ]);
-  await Promise.all(
-    ["shared", "server", "client"].map((name) => mkdir(path.join(directory, name))),
-  );
+  const subdirectories = serverOnly ? ["server"] : ["shared", "server", "client"];
+  await Promise.all(subdirectories.map((name) => mkdir(path.join(directory, name))));
   await Promise.all(
     [...files].map(([filename, contents]) =>
       writeFile(path.join(directory, filename), contents, { flag: "wx" }),
