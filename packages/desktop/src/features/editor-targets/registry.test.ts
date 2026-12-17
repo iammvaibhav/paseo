@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { listAvailableEditorTargets, openEditorTarget, openInDefaultApp } from "./registry.js";
+import {
+  listAvailableEditorTargets,
+  openEditorTarget,
+  openInDefaultApp,
+  openRemoteEditorTarget,
+} from "./registry.js";
 import type {
   EditorTargetDirectoryEntry,
   EditorTargetIcon,
@@ -224,6 +229,40 @@ describe("editor target registry", () => {
         args: ["--line", "7", "--column", "2", "/repo", "/repo/src/app.ts"],
       },
       { command: "/bin/idea", args: ["/repo"] },
+    ]);
+  });
+
+  it("opens a remote workspace in Zed as ssh:// URLs, folder first, from the CLI or the app", async () => {
+    const runtime = new FakeEditorTargets();
+    runtime.installCommand("zed");
+    expect((await zedTarget.describe(runtime)).supportsRemote).toBe(true);
+
+    await openRemoteEditorTarget(
+      {
+        editorId: "zed",
+        path: "/home/me/my repo/src/a#b.ts",
+        cwd: "/home/me/my repo",
+        sshHost: "me@dev",
+      },
+      runtime,
+      [zedTarget],
+    );
+    expect(runtime.launches).toEqual([
+      {
+        command: "/bin/zed",
+        args: ["ssh://me@dev/home/me/my%20repo", "ssh://me@dev/home/me/my%20repo/src/a%23b.ts"],
+      },
+    ]);
+
+    // No `zed` on PATH: macOS hands the URL to Zed.app.
+    const mac = new FakeEditorTargets("darwin");
+    mac.installMacApplication("Zed");
+    await openRemoteEditorTarget({ editorId: "zed", path: "/srv/app", sshHost: "dev" }, mac, [
+      zedTarget,
+    ]);
+    expect(mac.launches).toEqual([]);
+    expect(mac.openedMacApplications).toEqual([
+      { applicationName: "Zed", paths: ["ssh://dev/srv/app"] },
     ]);
   });
 

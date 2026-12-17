@@ -4051,7 +4051,7 @@ export const ja: TranslationResources = {
         },
         sshHost: {
           title: "SSH ホスト",
-          hint: "「エディタで開く」でこのホストのワークスペースを Remote SSH 経由で Cursor や VS Code で開けるようにします",
+          hint: "「エディタで開く」でこのホストのワークスペースを SSH 経由で Cursor、VS Code、Zed で開けるようにします",
           notConfigured: "未設定",
           edit: "編集",
           configure: "設定",

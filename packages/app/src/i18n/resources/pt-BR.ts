@@ -4078,7 +4078,7 @@ export const ptBR: TranslationResources = {
         },
         sshHost: {
           title: "Host SSH",
-          hint: "Permite que “Abrir no editor” abra os espaços de trabalho deste host no Cursor ou VS Code via Remote SSH",
+          hint: "Permite que “Abrir no editor” abra os espaços de trabalho deste host no Cursor, VS Code ou Zed via SSH",
           notConfigured: "Não configurado",
           edit: "Editar",
           configure: "Configurar",

@@ -4094,7 +4094,7 @@ export const ru: TranslationResources = {
         },
         sshHost: {
           title: "SSH-хост",
-          hint: "Позволяет «Открыть в редакторе» открывать рабочие пространства этого хоста в Cursor или VS Code через Remote SSH",
+          hint: "Позволяет «Открыть в редакторе» открывать рабочие пространства этого хоста в Cursor, VS Code или Zed через SSH",
           notConfigured: "Не настроено",
           edit: "Изменить",
           configure: "Настроить",

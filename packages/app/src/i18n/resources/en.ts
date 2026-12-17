@@ -4709,7 +4709,7 @@ export const en = {
         },
         sshHost: {
           title: "SSH host",
-          hint: "Lets “Open in editor” open this host's workspaces in Cursor or VS Code over Remote SSH",
+          hint: "Lets “Open in editor” open this host's workspaces in Cursor, VS Code, or Zed over SSH",
           notConfigured: "Not configured",
           edit: "Edit",
           configure: "Configure",

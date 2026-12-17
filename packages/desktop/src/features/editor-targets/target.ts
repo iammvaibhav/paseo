@@ -14,7 +14,7 @@ export interface EditorTargetDescriptor {
   label: string;
   kind: EditorTargetKind;
   icon: EditorTargetIcon;
-  /** Editor CLI accepts `--remote ssh-remote+<host>` to open paths on a remote machine. */
+  /** The target implements `launchRemote`: it opens paths on a remote machine over SSH. */
   supportsRemote?: boolean;
 }
 

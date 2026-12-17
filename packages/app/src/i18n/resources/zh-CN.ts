@@ -3973,7 +3973,7 @@ export const zhCN: TranslationResources = {
         },
         sshHost: {
           title: "SSH 主机",
-          hint: "允许“在编辑器中打开”通过 Remote SSH 在 Cursor 或 VS Code 中打开此主机的工作区",
+          hint: "允许“在编辑器中打开”通过 SSH 在 Cursor、VS Code 或 Zed 中打开此主机的工作区",
           notConfigured: "未配置",
           edit: "编辑",
           configure: "配置",

@@ -4097,7 +4097,7 @@ export const es: TranslationResources = {
         },
         sshHost: {
           title: "Host SSH",
-          hint: "Permite que «Abrir en el editor» abra los espacios de trabajo de este host en Cursor o VS Code mediante Remote SSH",
+          hint: "Permite que «Abrir en el editor» abra los espacios de trabajo de este host en Cursor, VS Code o Zed mediante SSH",
           notConfigured: "Sin configurar",
           edit: "Editar",
           configure: "Configurar",

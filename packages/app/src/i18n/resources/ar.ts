@@ -4070,7 +4070,7 @@ export const ar: TranslationResources = {
         },
         sshHost: {
           title: "مضيف SSH",
-          hint: "يتيح لـ «فتح في المحرر» فتح مساحات عمل هذا المضيف في Cursor أو VS Code عبر Remote SSH",
+          hint: "يتيح لـ «فتح في المحرر» فتح مساحات عمل هذا المضيف في Cursor أو VS Code أو Zed عبر SSH",
           notConfigured: "غير مُكوَّن",
           edit: "تحرير",
           configure: "تكوين",

@@ -232,7 +232,7 @@ This checkout is maintained as a **personal fork** of the official repo, not as 
 All local customizations live on **`vaibhav/customizations`**, branched from `upstream/main`. Current additions include:
 
 - ACP **Allow All** mode for generic ACP providers (Cursor, Grok, etc.)
-- **Open in editor over SSH** for remote workspaces (`HostProfile.sshHost`)
+- **Open in editor over SSH** for remote workspaces in VS Code, Cursor, or Zed (`HostProfile.sshHost`)
 - **Open → VS Code Web** via always-on code-server on each host (`HostProfile.browserEditorUrl`) — see [docs/code-server.md](docs/code-server.md)
   - Background **preload** so it opens instantly, and in-place file opens with no reload via the `scripts/code-server/paseo-bridge/` extension
   - Desktop file opens go to VS Code by default (chat links incl. `~/…` and folder links, Files sidebar, Changes; Settings → Editor → **Default file opener** switches them to Paseo), Cmd+P opens VS Code's Quick Open, and the Files sidebar browses outside the workspace
