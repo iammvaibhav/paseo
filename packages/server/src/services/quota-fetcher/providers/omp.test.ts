@@ -536,9 +536,10 @@ describe("OmpQuotaProvider", () => {
     const provider = new OmpQuotaProvider({
       logger: createTestLogger(),
       agentDbPath: dbPath,
-      usageCommandRunner: async () => {
-        throw new Error("omp binary missing");
-      },
+      usageCommandRunner: async () => ({
+        stdout: JSON.stringify({ reports: [], accountsWithoutUsage: [] }),
+        stderr: "",
+      }),
     });
 
     await expect(provider.fetchUsage()).resolves.toMatchObject({
@@ -1250,10 +1251,10 @@ describe("OmpQuotaProvider", () => {
 });
 
 describe("OmpQuotaProvider Claude rate limit", () => {
-  async function pausedAfter(output: unknown): Promise<boolean> {
+  function providerFor(output: unknown): OmpQuotaProvider {
     const homeDir = mkdtempSync(join(tmpdir(), "paseo-omp-claude-limit-"));
     tempDirs.push(homeDir);
-    const provider = new OmpQuotaProvider({
+    return new OmpQuotaProvider({
       logger: createTestLogger(),
       homeDir,
       usageCommandRunner: async ({ args }) => ({
@@ -1261,8 +1262,11 @@ describe("OmpQuotaProvider Claude rate limit", () => {
         stderr: "",
       }),
     });
+  }
+  async function failingAfter(output: unknown): Promise<boolean> {
+    const provider = providerFor(output);
     await provider.fetchUsage();
-    return provider.isBackgroundRefreshPaused();
+    return provider.isUpstreamFailing();
   }
   const claudeReport = (fetchedAt: number) => ({
     provider: "anthropic",
@@ -1274,23 +1278,61 @@ describe("OmpQuotaProvider Claude rate limit", () => {
         amount: { usedFraction: 0.1, unit: "percent" },
       },
     ],
-    metadata: { email: "user@example.com" },
+    metadata: { email: "user@example.com", accountId: "acct-1" },
   });
 
-  it("pauses background polling while OMP serves a stale or missing Claude report", async () => {
+  it("reports a failing upstream while OMP serves a stale or missing Claude report", async () => {
     // OMP's report is 3.6 hours old: it keeps returning its last good copy through 429s.
-    expect(await pausedAfter({ reports: [claudeReport(Date.now() - 216 * 60_000)] })).toBe(true);
+    expect(await failingAfter({ reports: [claudeReport(Date.now() - 216 * 60_000)] })).toBe(true);
     // On broker clients the same throttle shows up as a login with no usage at all.
     expect(
-      await pausedAfter({ reports: [], accountsWithoutUsage: [{ provider: "anthropic" }] }),
+      await failingAfter({
+        reports: [],
+        accountsWithoutUsage: [{ provider: "anthropic", email: "user@example.com" }],
+      }),
     ).toBe(true);
   });
 
-  it("keeps polling when Claude refreshed or another provider has no usage", async () => {
-    expect(await pausedAfter({ reports: [claudeReport(Date.now() - 60_000)] })).toBe(false);
+  // Regression: OMP 19 also lists an account that has a fresh report under
+  // accountsWithoutUsage. Counting that as a failure kept OMP refreshes off for a day.
+  it("is healthy when the Claude login without usage has a fresh report", async () => {
     expect(
-      await pausedAfter({ reports: [], accountsWithoutUsage: [{ provider: "opencode-go" }] }),
+      await failingAfter({
+        reports: [claudeReport(Date.now() - 60_000)],
+        accountsWithoutUsage: [
+          { provider: "anthropic", email: "user@example.com", accountId: "acct-1" },
+        ],
+      }),
     ).toBe(false);
+    expect(
+      await failingAfter({ reports: [], accountsWithoutUsage: [{ provider: "opencode-go" }] }),
+    ).toBe(false);
+  });
+
+  it("labels a stale Claude card with the rate limit and keeps when it was fetched", async () => {
+    const fetchedAt = Date.now() - 216 * 60_000;
+    const usage = await providerFor({ reports: [claudeReport(fetchedAt)] }).fetchUsage();
+    expect(usage).toMatchObject({
+      groupId: "omp-claude",
+      fetchedAt: new Date(fetchedAt).toISOString(),
+      refreshError: "Anthropic is rate-limiting usage checks",
+    });
+    const fresh = await providerFor({ reports: [claudeReport(Date.now() - 60_000)] }).fetchUsage();
+    expect(fresh).not.toHaveProperty("refreshError");
+  });
+
+  it("fails the fetch when omp usage itself fails, instead of returning no cards", async () => {
+    const homeDir = mkdtempSync(join(tmpdir(), "paseo-omp-claude-limit-"));
+    tempDirs.push(homeDir);
+    const provider = new OmpQuotaProvider({
+      logger: createTestLogger(),
+      homeDir,
+      usageCommandRunner: async ({ args }) => {
+        if (args[0] === "usage") throw new Error("spawn omp ENOENT");
+        return { stdout: "", stderr: "" };
+      },
+    });
+    await expect(provider.fetchUsage()).rejects.toThrow("omp usage failed: spawn omp ENOENT");
   });
 });
 

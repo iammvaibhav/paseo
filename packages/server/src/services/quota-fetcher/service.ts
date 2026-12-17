@@ -46,6 +46,10 @@ const DEFAULT_PROVIDER_USAGE_CACHE_TTL_MS = 5 * 60 * 1000;
 // cache: polling faster only re-runs `omp usage` against a cached report, and
 // Claude's usage endpoint rate-limits for up to an hour when polled too often.
 const BACKGROUND_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
+// A fetcher whose last refresh failed (or served data its upstream would not refresh) waits
+// twice as long per failure before the next background attempt, capped here. Opening Plan
+// usage forces a refresh regardless.
+const MAX_BACKGROUND_BACKOFF_MS = 30 * 60 * 1000;
 // A card its fetcher stopped reporting (a removed login) leaves the cache after this long.
 // The grace keeps one failed `omp usage` run from blanking cards that come straight back.
 const MISSING_CARD_GRACE_MS = 5 * 60 * 1000;
@@ -61,6 +65,11 @@ export class ProviderUsageService {
   private inFlight: Promise<ProviderUsageListResult> | null = null;
   private readonly providerInFlight = new Map<string, Promise<ProviderUsage[]>>();
   private readonly providerLastRefreshMs = new Map<string, number>();
+  // Consecutive failed refreshes per fetcher and when background refreshes may try again.
+  private readonly providerHealth = new Map<
+    string,
+    { failures: number; nextAttemptAtMs: number }
+  >();
   // Which fetcher produced each cached card and when it last reported it, so a card-level
   // action reaches its owner and a card the owner stopped reporting can be evicted.
   private readonly cardOwners = new Map<
@@ -93,18 +102,18 @@ export class ProviderUsageService {
     const scope = options?.providerId?.trim() || undefined;
     const cached = this.cached;
     if (cached && this.isFresh(cached, nowMs) && !options?.forceRefresh) {
-      return this.applyScope(cached.result, scope);
+      return this.applyScope(this.withRefreshState(cached.result), scope);
     }
     // Stale-while-revalidate: serve the cached snapshot instantly and refresh
     // each provider independently in the background; per-provider pushes stream
-    // the fresh cards as they land.
+    // the fresh cards as they land. Cards whose refresh is running say so.
     if (cached && !options?.forceRefresh) {
       this.refreshInBackground();
-      return this.applyScope(cached.result, scope);
+      return this.applyScope(this.withRefreshState(cached.result), scope);
     }
     if (cached && options?.forceRefresh && !scope) {
       this.refreshInBackground({ force: true });
-      return cached.result;
+      return this.withRefreshState(cached.result);
     }
 
     if (this.inFlight) {
@@ -133,6 +142,42 @@ export class ProviderUsageService {
     nowMs: number,
   ): boolean {
     return nowMs - cached.fetchedAtMs < this.cacheTtlMs;
+  }
+
+  /** Marks the cards whose fetcher is refreshing right now; their push clears the mark. */
+  private withRefreshState(result: ProviderUsageListResult): ProviderUsageListResult {
+    if (this.providerInFlight.size === 0) return result;
+    return {
+      fetchedAt: result.fetchedAt,
+      providers: result.providers.map((usage) => {
+        const ownerId =
+          this.cardOwners.get(providerCardKey(usage))?.fetcher.providerId ?? usage.providerId;
+        return this.providerInFlight.has(ownerId) ? { ...usage, refreshing: true } : usage;
+      }),
+    };
+  }
+
+  /**
+   * Records how a refresh of `fetcher` went. Each consecutive failure doubles the wait before
+   * the next background attempt, up to MAX_BACKGROUND_BACKOFF_MS; a clean refresh resets it.
+   */
+  private recordAttempt(fetcher: ProviderUsageFetcher, failed: boolean): void {
+    const failures = failed ? (this.providerHealth.get(fetcher.providerId)?.failures ?? 0) + 1 : 0;
+    const delayMs = failed
+      ? Math.min(BACKGROUND_REFRESH_INTERVAL_MS * 2 ** failures, MAX_BACKGROUND_BACKOFF_MS)
+      : 0;
+    this.providerHealth.set(fetcher.providerId, {
+      failures,
+      nextAttemptAtMs: this.now() + delayMs,
+    });
+  }
+
+  /** Cards showing old data get the time the daemon will try again on its own. */
+  private withRetryTime(cards: ProviderUsage[], fetcher: ProviderUsageFetcher): ProviderUsage[] {
+    const health = this.providerHealth.get(fetcher.providerId);
+    if (!health || health.failures === 0) return cards;
+    const nextRefreshAt = new Date(health.nextAttemptAtMs).toISOString();
+    return cards.map((usage) => (usage.refreshError ? { ...usage, nextRefreshAt } : usage));
   }
 
   private applyScope(
@@ -240,9 +285,11 @@ export class ProviderUsageService {
   private refreshInBackground(options?: { force?: boolean }): void {
     this.ensureBackgroundTimer();
     const activeFetchers = this.fetchers.filter((fetcher) => this.isFetcherEnabled(fetcher));
+    const nowMs = this.now();
     for (const fetcher of activeFetchers) {
-      // A rate-limited upstream waits for a forced refresh (the user opening usage).
-      if (!options?.force && fetcher.isBackgroundRefreshPaused?.()) continue;
+      // A failing fetcher backs off in the background; opening usage still forces it.
+      const health = this.providerHealth.get(fetcher.providerId);
+      if (!options?.force && health && nowMs < health.nextAttemptAtMs) continue;
       void this.refreshOneProvider(fetcher, { force: options?.force });
     }
   }
@@ -329,6 +376,40 @@ export class ProviderUsageService {
     return [...kept, ...fresh];
   }
 
+  /**
+   * A failed refresh keeps the fetcher's last cards, labelled with why the refresh failed,
+   * so the user sees old numbers as old instead of losing them or trusting them. A fetcher
+   * with no cards yet gets one error card.
+   */
+  private failedRefreshCards(
+    fetcher: ProviderUsageFetcher,
+    message: string,
+    fetchedAt: string,
+  ): ProviderUsage[] {
+    const previous = (this.cached?.result.providers ?? []).filter(
+      (usage) => this.cardOwners.get(providerCardKey(usage))?.fetcher === fetcher,
+    );
+    if (previous.length > 0) {
+      // Copies: the cached cards stay as they were until the merge replaces them.
+      const labelled: ProviderUsage[] = [];
+      for (const usage of previous) labelled.push({ ...usage, refreshError: message });
+      return labelled;
+    }
+    return [
+      withHeadroom(
+        {
+          ...unavailableUsage({
+            providerId: fetcher.providerId,
+            displayName: fetcher.displayName,
+            error: message,
+          }),
+          fetchedAt,
+        },
+        this.now(),
+      ),
+    ];
+  }
+
   private async fetchOneProvider(fetcher: ProviderUsageFetcher): Promise<ProviderUsage[]> {
     const fetchedAt = new Date(this.now()).toISOString();
     let cards: ProviderUsage[];
@@ -338,25 +419,17 @@ export class ProviderUsageService {
       cards = this.normalizeCards(value, fetchedAt);
       this.recordCardOwner(cards, fetcher);
       reporter = fetcher;
+      this.recordAttempt(fetcher, fetcher.isUpstreamFailing?.() === true);
     } catch (error) {
-      this.logger.debug(
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(
         { err: error, providerId: fetcher.providerId },
         "Provider usage fetch failed",
       );
-      cards = [
-        withHeadroom(
-          {
-            ...unavailableUsage({
-              providerId: fetcher.providerId,
-              displayName: fetcher.displayName,
-              error: error instanceof Error ? error.message : String(error),
-            }),
-            fetchedAt,
-          },
-          this.now(),
-        ),
-      ];
+      this.recordAttempt(fetcher, true);
+      cards = this.failedRefreshCards(fetcher, message, fetchedAt);
     }
+    cards = this.withRetryTime(cards, fetcher);
     this.providerLastRefreshMs.set(fetcher.providerId, this.now());
     const previous = this.cached?.result.providers ?? [];
     const merged = markBestAlternative(this.mergeProviders(previous, cards, reporter), this.now());
@@ -382,15 +455,17 @@ export class ProviderUsageService {
       if (result.status === "fulfilled") {
         const value = result.value;
         const cards = this.normalizeCards(value, fetchedAt);
-        providers.push(...cards);
         this.recordCardOwner(cards, fetcher);
+        this.recordAttempt(fetcher, fetcher.isUpstreamFailing?.() === true);
+        providers.push(...this.withRetryTime(cards, fetcher));
         this.providerLastRefreshMs.set(fetcher.providerId, nowMs);
         continue;
       }
-      this.logger.debug(
+      this.logger.warn(
         { err: result.reason, providerId: fetcher.providerId },
         "Provider usage fetch failed",
       );
+      this.recordAttempt(fetcher, true);
       providers.push(
         withHeadroom(
           {

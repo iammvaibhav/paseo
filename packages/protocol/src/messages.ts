@@ -8744,8 +8744,16 @@ export const ProviderUsageSchema = z.object({
   status: ProviderUsageStatusSchema,
   planLabel: z.string().nullable(),
   sourceLabel: z.string().nullable().optional(),
+  // When the numbers on this card were fetched: the last successful fetch, never a failed
+  // attempt.
   fetchedAt: z.string().nullable().optional(),
+  // When the daemon will try again on its own; set while this card's refresh keeps failing.
   nextRefreshAt: z.string().nullable().optional(),
+  // A refresh of this card is running now. Added 2026-12-17 (fork).
+  refreshing: z.boolean().optional(),
+  // Why the last refresh of this card failed; the numbers are from `fetchedAt`. Cleared by the
+  // next successful refresh. Added 2026-12-17 (fork).
+  refreshError: z.string().nullable().optional(),
   windows: z.array(ProviderUsageWindowSchema),
   balances: z.array(ProviderUsageBalanceSchema).optional(),
   details: z.array(ProviderUsageDetailSchema).optional(),

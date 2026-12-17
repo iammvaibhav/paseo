@@ -1812,12 +1812,23 @@ describe("ClaudeQuotaProvider scoped weekly limits", () => {
   });
 });
 
-describe("ProviderUsageService rate-limited fetchers", () => {
-  it("skips a paused fetcher in the background but runs it on a forced refresh", async () => {
-    let now = Date.parse("2026-11-30T16:00:00.000Z");
+describe("ProviderUsageService refresh status", () => {
+  const claudeCard = (overrides: Partial<ProviderUsage> = {}): ProviderUsage => ({
+    providerId: "omp-claude",
+    groupId: "omp-claude",
+    accountEmail: "user@example.com",
+    displayName: "Claude",
+    status: "available",
+    planLabel: null,
+    windows: [{ id: "five_hour", label: "5 Hour", usedPct: 10 }],
+    ...overrides,
+  });
+
+  it("backs off a rate-limited fetcher in the background, boundedly, and still runs it when forced", async () => {
+    let now = Date.parse("2026-12-17T06:00:00.000Z");
     let calls = 0;
-    let paused = false;
-    const refreshes: unknown[] = [];
+    let upstreamFailing = false;
+    const refreshes: Array<{ providers: ProviderUsage[] }> = [];
     const service = new ProviderUsageService({
       logger: createLogger(),
       now: () => now,
@@ -1827,10 +1838,12 @@ describe("ProviderUsageService rate-limited fetchers", () => {
         {
           providerId: "omp",
           displayName: "OMP",
-          isBackgroundRefreshPaused: () => paused,
+          isUpstreamFailing: () => upstreamFailing,
           fetchUsage: async () => {
             calls += 1;
-            return [];
+            return upstreamFailing
+              ? [claudeCard({ refreshError: "Anthropic is rate-limiting usage checks" })]
+              : [claudeCard()];
           },
         },
       ],
@@ -1838,17 +1851,161 @@ describe("ProviderUsageService rate-limited fetchers", () => {
     await service.listUsage();
     expect(calls).toBe(1);
 
-    // Stale cache: a plain read revalidates in the background, unless the fetcher is paused.
-    paused = true;
-    now += 10 * 60_000;
-    // A background refresh would call fetchUsage synchronously inside listUsage.
+    // Anthropic starts rate-limiting: the next background refresh returns OMP's old report.
+    upstreamFailing = true;
+    now += 6 * 60_000;
     await service.listUsage();
-    expect(calls).toBe(1);
-
-    // Opening usage forces a refresh, which runs even while paused.
-    await service.listUsage({ forceRefresh: true });
     await vi.waitFor(() => expect(refreshes).toHaveLength(1));
     expect(calls).toBe(2);
+    expect(refreshes[0]!.providers[0]).toMatchObject({
+      refreshError: "Anthropic is rate-limiting usage checks",
+      nextRefreshAt: new Date(now + 10 * 60_000).toISOString(),
+    });
+
+    // Inside the backoff a background refresh adds no probe (it would call fetchUsage
+    // synchronously inside listUsage).
+    now += 6 * 60_000;
+    await service.listUsage();
+    expect(calls).toBe(2);
+
+    // Opening Plan usage forces a refresh even inside the backoff.
+    await service.listUsage({ forceRefresh: true });
+    await vi.waitFor(() => expect(refreshes).toHaveLength(2));
+    expect(calls).toBe(3);
+
+    // The backoff doubles per failure (10, then 20 minutes) and background refreshes resume
+    // once it passes; the third failure would wait 40 minutes but is capped at 30.
+    now += 21 * 60_000;
+    await service.listUsage();
+    await vi.waitFor(() => expect(refreshes).toHaveLength(3));
+    expect(calls).toBe(4);
+    expect(refreshes[2]!.providers[0]!.nextRefreshAt).toBe(
+      new Date(now + 30 * 60_000).toISOString(),
+    );
+    service.dispose();
+  });
+
+  it("marks cards refreshing while a forced refresh runs and clears it with the push", async () => {
+    let finish: (cards: ProviderUsage[]) => void = () => {};
+    let first = true;
+    const refreshes: Array<{ providers: ProviderUsage[] }> = [];
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      onProviderRefreshed: (result) => refreshes.push(result),
+      fetchers: [
+        {
+          providerId: "omp",
+          displayName: "OMP",
+          fetchUsage: () => {
+            if (first) {
+              first = false;
+              return Promise.resolve([claudeCard()]);
+            }
+            return new Promise<ProviderUsage[]>((resolve) => {
+              finish = resolve;
+            });
+          },
+        },
+      ],
+    });
+    await service.listUsage();
+
+    const opened = await service.listUsage({ forceRefresh: true });
+    expect(opened.providers).toEqual([expect.objectContaining({ refreshing: true })]);
+
+    finish([claudeCard({ windows: [{ id: "five_hour", label: "5 Hour", usedPct: 40 }] })]);
+    await vi.waitFor(() => expect(refreshes).toHaveLength(1));
+    expect(refreshes[0]!.providers[0]!.refreshing).toBeUndefined();
+    await vi.waitFor(async () => {
+      const after = await service.listUsage();
+      expect(after.providers[0]).toMatchObject({
+        windows: [expect.objectContaining({ usedPct: 40 })],
+      });
+      expect(after.providers[0]!.refreshing).toBeUndefined();
+    });
+    service.dispose();
+  });
+
+  it("keeps the last cards with the error when a refresh fails, and pushes them", async () => {
+    let failure: Error | null = null;
+    const refreshes: Array<{ providers: ProviderUsage[] }> = [];
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      onProviderRefreshed: (result) => refreshes.push(result),
+      fetchers: [
+        {
+          providerId: "omp",
+          displayName: "OMP",
+          fetchUsage: async () => {
+            if (failure) throw failure;
+            return [claudeCard({ fetchedAt: "2026-12-16T06:53:00.000Z" })];
+          },
+        },
+      ],
+    });
+    await service.listUsage();
+
+    failure = new Error("omp usage failed: spawn omp ENOENT");
+    await service.listUsage({ forceRefresh: true });
+    await vi.waitFor(() => expect(refreshes).toHaveLength(1));
+    // The Claude card stays, with the time of its last good data and why it is not newer;
+    // no bare OMP placeholder replaces it.
+    expect(refreshes[0]!.providers).toEqual([
+      expect.objectContaining({
+        providerId: "omp-claude",
+        fetchedAt: "2026-12-16T06:53:00.000Z",
+        refreshError: "omp usage failed: spawn omp ENOENT",
+        nextRefreshAt: expect.any(String),
+      }),
+    ]);
+    expect((await service.listUsage()).providers).toEqual([
+      expect.objectContaining({ refreshError: "omp usage failed: spawn omp ENOENT" }),
+    ]);
+
+    // The next good refresh clears the error.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    failure = null;
+    await service.listUsage({ forceRefresh: true });
+    await vi.waitFor(() => expect(refreshes).toHaveLength(2));
+    expect(refreshes[1]!.providers[0]!.refreshError).toBeUndefined();
+    service.dispose();
+  });
+
+  // Regression for a stuck in-flight lock: a fetch that never settles must not block every
+  // later refresh of that provider.
+  it("times out a hung fetch, reports it, and lets the next forced refresh run", async () => {
+    let calls = 0;
+    const refreshes: Array<{ providers: ProviderUsage[] }> = [];
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      onProviderRefreshed: (result) => refreshes.push(result),
+      fetchers: [
+        {
+          providerId: "omp",
+          displayName: "OMP",
+          fetchTimeoutMs: 20,
+          fetchUsage: () => {
+            calls += 1;
+            if (calls === 1) return Promise.resolve([claudeCard()]);
+            return new Promise<ProviderUsage[]>(() => {});
+          },
+        },
+      ],
+    });
+    await service.listUsage();
+
+    await service.listUsage({ forceRefresh: true });
+    await vi.waitFor(() => expect(refreshes).toHaveLength(1));
+    expect(refreshes[0]!.providers[0]).toMatchObject({
+      providerId: "omp-claude",
+      refreshError: "Provider usage fetch timed out after 20ms",
+    });
+    // Let the timed-out run release its in-flight slot.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    await service.listUsage({ forceRefresh: true });
+    await vi.waitFor(() => expect(refreshes).toHaveLength(2));
+    expect(calls).toBe(3);
     service.dispose();
   });
 });
@@ -1899,13 +2056,17 @@ describe("ProviderUsageService removed logins", () => {
     await refresh();
     expect((await ids()).sort()).toEqual(["kept@example.com", "removed@example.com"]);
 
-    // A failed fetch evicts nothing, even past the grace.
+    // A failed fetch evicts nothing, even past the grace; the kept cards say why they are old.
     response = new Error("omp usage timed out");
     now += 10 * 60_000;
     await refresh();
-    expect((await ids()).sort()).toEqual(["kept@example.com", "omp", "removed@example.com"]);
+    expect((await ids()).sort()).toEqual(["kept@example.com", "removed@example.com"]);
+    expect((await service.listUsage()).providers.map((usage) => usage.refreshError)).toEqual([
+      "omp usage timed out",
+      "omp usage timed out",
+    ]);
 
-    // The next successful fetch drops the ghost and the failure placeholder.
+    // The next successful fetch drops the ghost.
     response = [card("kept@example.com")];
     now += 60_000;
     await refresh();

@@ -5,7 +5,8 @@ import { useProviderIcon } from "@/components/provider-icons";
 import { StatusBadge } from "@/components/ui/status-badge";
 import type { Theme } from "@/styles/theme";
 import { ProviderUsageBalanceBar } from "./balance-bar";
-import { formatAgo } from "./format";
+import { providerUsageCopy } from "./copy";
+import { formatAgo, formatIn } from "./format";
 import { ProviderUsageResetCredits } from "./reset-credits";
 import type { ProviderUsage } from "./types";
 import { ProviderUsageWindowBar } from "./window-bar";
@@ -43,8 +44,8 @@ function statusText(usage: ProviderUsage): string | null {
   return usage.status === "error" ? "Error" : "Unavailable";
 }
 
-// OMP refreshes usage about every 5 minutes. Older data means its refresh keeps failing
-// (Anthropic rate-limits its usage endpoint for hours) and it is showing its last good copy.
+// Usage refreshes about every 5 minutes. Older numbers mean refreshes keep failing; hosts
+// that report why (`refreshError`) say so, older hosts only get this age check.
 const STALE_USAGE_MS = 15 * 60_000;
 
 function UsageFooter({
@@ -54,21 +55,42 @@ function UsageFooter({
   usage: ProviderUsage;
   listFetchedAt?: string | null;
 }) {
-  // The card's own time wins: it is when the numbers were fetched, which for a cached OMP
-  // report can be hours before the list response that carried it.
+  // The card's own time wins: it is when the numbers were last fetched successfully, which
+  // can be hours before the list response that carried it.
   const fetchedAt = usage.fetchedAt ?? listFetchedAt;
   const updated = formatAgo(fetchedAt);
   const fetchedAtMs = fetchedAt ? Date.parse(fetchedAt) : Number.NaN;
   const stale = Number.isFinite(fetchedAtMs) && Date.now() - fetchedAtMs > STALE_USAGE_MS;
-  const parts = [
-    usage.sourceLabel,
-    updated ? `Updated ${updated}` : null,
-    stale ? "not refreshing" : null,
-  ].filter((part): part is string => typeof part === "string" && part.length > 0);
+  const copy = providerUsageCopy.card;
+  let state: string | null = null;
+  if (usage.refreshing) state = copy.refreshing;
+  else if (stale && !usage.refreshError) state = copy.notRefreshing;
+  const parts = [usage.sourceLabel, updated ? copy.updated(updated) : null, state].filter(
+    (part): part is string => typeof part === "string" && part.length > 0,
+  );
   if (parts.length === 0) return null;
   return (
-    <Text style={stale ? styles.footerStale : styles.footer} numberOfLines={1}>
+    <Text
+      style={stale && !usage.refreshing ? styles.footerStale : styles.footer}
+      numberOfLines={1}
+      testID="provider-usage-card-footer"
+    >
       {parts.join(" · ")}
+    </Text>
+  );
+}
+
+/** Why the numbers above are old, and when the host tries again on its own. */
+function RefreshFailure({ usage }: { usage: ProviderUsage }) {
+  if (!usage.refreshError || usage.refreshing) return null;
+  const copy = providerUsageCopy.card;
+  const retryIn = formatIn(usage.nextRefreshAt);
+  const text = [copy.refreshFailed(usage.refreshError), retryIn ? copy.retrying(retryIn) : null]
+    .filter((part): part is string => part !== null)
+    .join(" · ");
+  return (
+    <Text style={styles.refreshError} numberOfLines={3} testID="provider-usage-card-refresh-error">
+      {text}
     </Text>
   );
 }
@@ -191,6 +213,7 @@ export function ProviderUsageCard({
         </Text>
       ) : null}
 
+      <RefreshFailure usage={usage} />
       <UsageFooter usage={usage} listFetchedAt={listFetchedAt} />
     </View>
   );
@@ -297,6 +320,11 @@ const styles = StyleSheet.create((theme) => ({
   footerStale: {
     color: theme.colors.statusWarning,
     fontSize: theme.fontSize.sm,
+  },
+  refreshError: {
+    color: theme.colors.statusWarning,
+    fontSize: theme.fontSize.sm,
+    lineHeight: theme.fontSize.sm * 1.4,
   },
   alternative: {
     color: theme.colors.statusWarning,

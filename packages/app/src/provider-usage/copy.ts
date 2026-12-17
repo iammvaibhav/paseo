@@ -7,6 +7,14 @@ export const providerUsageCopy = {
   title: "Plan usage",
   refresh: "Refresh",
   refreshing: "Refreshing...",
+  card: {
+    updated: (ago: string) => `Updated ${ago}`,
+    refreshing: "Refreshing…",
+    // Shown only for hosts too old to report why a card stopped refreshing.
+    notRefreshing: "not refreshing",
+    refreshFailed: (error: string) => `Couldn't refresh: ${error}`,
+    retrying: (inLabel: string) => `retrying ${inLabel}`,
+  },
   loading: "Loading usage...",
   empty: "No usage data",
   errorTitle: "Unable to load usage",

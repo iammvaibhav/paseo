@@ -48,6 +48,17 @@ export function formatAgo(iso: string | null | undefined): string | null {
   return `${diffMinutes}m ago`;
 }
 
+/** "in 45s" / "in 4m" / "in 2h" until `iso`; null when it has passed or is unparseable. */
+export function formatIn(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const diffMs = new Date(iso).getTime() - Date.now();
+  if (!Number.isFinite(diffMs) || diffMs <= 0) return null;
+  if (diffMs < 60_000) return `in ${Math.ceil(diffMs / 1_000)}s`;
+  const minutes = Math.ceil(diffMs / 60_000);
+  if (minutes < 60) return `in ${minutes}m`;
+  return `in ${Math.round(minutes / 60)}h`;
+}
+
 export function formatAmount(value: number, unit: ProviderUsageBalanceUnit): string {
   switch (unit) {
     case "usd":

@@ -96,7 +96,9 @@ function isRetiredProviderUsage(usage: ProviderUsage): boolean {
   const effectiveId = effectiveGroupId(usage);
   const label = usage.displayName.trim().toLowerCase();
   return (
-    effectiveId === "omp" ||
+    // A bare `omp` card with data is a SuperGrok card from an old daemon. One with an error is
+    // the daemon saying OMP usage could not load at all, which must stay visible.
+    (effectiveId === "omp" && !usage.error) ||
     label === "supergrok" ||
     label.startsWith("supergrok ") ||
     label === "super grok"

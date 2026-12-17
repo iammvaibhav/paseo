@@ -797,7 +797,7 @@ function mapAntigravityReportToUsage(
     details,
     error: null,
     sourceLabel: "via OMP",
-    ...reportFetchedAt(report),
+    ...reportFreshness(report, Date.now()),
   };
 }
 
@@ -854,19 +854,8 @@ function mapOmpReportToUsage(
     ...(report.provider === "anthropic"
       ? optionalResetCredits(mapAnthropicResetCredits(report.resetCredits, Date.now()))
       : {}),
-    ...reportFetchedAt(report),
+    ...reportFreshness(report, Date.now()),
   };
-}
-
-/**
- * When OMP actually fetched a CLI report. OMP keeps serving its last good report while the
- * provider's usage endpoint fails (Anthropic rate-limits it for hours), so this can be far
- * older than the `omp usage` run. Without it the card would claim to be fresh.
- */
-function reportFetchedAt(report: z.infer<typeof OmpUsageReportSchema>): { fetchedAt?: string } {
-  const fetchedAt =
-    typeof report.fetchedAt === "number" ? toIsoStringOrNull(report.fetchedAt) : null;
-  return fetchedAt ? { fetchedAt } : {};
 }
 
 // OMP refetches a usage report once it is 5 minutes old (±25% jitter). A report older than
@@ -874,20 +863,60 @@ function reportFetchedAt(report: z.infer<typeof OmpUsageReportSchema>): { fetche
 // good copy.
 const OMP_STALE_REPORT_MS = 10 * 60_000;
 
+function isStaleReport(report: z.infer<typeof OmpUsageReportSchema>, nowMs: number): boolean {
+  return typeof report.fetchedAt === "number" && nowMs - report.fetchedAt > OMP_STALE_REPORT_MS;
+}
+
 /**
- * Whether `omp usage` failed to refresh Claude: a Claude login came back with no report, or
- * its report is OMP's stale last good copy. `omp usage --json` hides the 429 itself.
+ * When OMP actually fetched a CLI report, and why it is old. OMP keeps serving its last good
+ * report while the provider's usage endpoint fails (Anthropic rate-limits it for hours), so
+ * `fetchedAt` can be far older than the `omp usage` run. `omp usage --json` hides the failure
+ * itself, so an old report is the only sign of it.
  */
-function isClaudeRefreshFailing(
-  claudeReports: readonly z.infer<typeof OmpUsageReportSchema>[],
-  claudeLoginWithoutUsage: boolean,
+function reportFreshness(
+  report: z.infer<typeof OmpUsageReportSchema>,
+  nowMs: number,
+): { fetchedAt?: string; refreshError?: string } {
+  const fetchedAt =
+    typeof report.fetchedAt === "number" ? toIsoStringOrNull(report.fetchedAt) : null;
+  if (!fetchedAt) return {};
+  if (!isStaleReport(report, nowMs)) return { fetchedAt };
+  const refreshError =
+    report.provider === "anthropic"
+      ? "Anthropic is rate-limiting usage checks"
+      : "OMP couldn't refresh this account";
+  return { fetchedAt, refreshError };
+}
+
+/**
+ * Whether the last `omp usage` run served old data: a report OMP could not refresh, or a
+ * Claude login with no report at all (how a rate-limited Claude shows up on broker clients).
+ * OMP also lists an account that does have a report under `accountsWithoutUsage`, so a login
+ * counts only when no report names its account.
+ */
+function isOmpUpstreamFailing(
+  reports: readonly z.infer<typeof OmpUsageReportSchema>[],
+  claudeLoginsWithoutUsage: readonly OmpAccountIdentity[],
   nowMs: number,
 ): boolean {
-  if (claudeLoginWithoutUsage) return true;
-  return claudeReports.some(
-    (report) =>
-      typeof report.fetchedAt === "number" && nowMs - report.fetchedAt > OMP_STALE_REPORT_MS,
+  if (reports.some((report) => isStaleReport(report, nowMs))) return true;
+  const reported = new Set<string>();
+  for (const report of reports) {
+    if (report.provider !== "anthropic") continue;
+    for (const key of ["email", "accountId"] as const) {
+      const value = report.metadata?.[key];
+      if (typeof value === "string" && value.trim()) reported.add(value.trim().toLowerCase());
+    }
+  }
+  return claudeLoginsWithoutUsage.some(
+    (login) =>
+      ![login.email, login.accountId].some((key) => key && reported.has(key.toLowerCase())),
   );
+}
+
+interface OmpAccountIdentity {
+  email: string | null;
+  accountId: string | null;
 }
 
 function optionalResetCredits(resetCredits: ProviderUsageResetCredits | null): {
@@ -1443,8 +1472,8 @@ export class OmpQuotaProvider implements ProviderUsageFetcher {
   private readonly homeDir: string;
   private readonly usageCommandRunner: OmpUsageCommandRunner;
   private readonly ompBinary: string;
-  // Set when the last `omp usage` run could not refresh Claude (see isBackgroundRefreshPaused).
-  private claudeRefreshFailing = false;
+  // Set when the last `omp usage` run served old data (see isUpstreamFailing).
+  private upstreamFailing = false;
 
   constructor(options: OmpQuotaProviderOptions) {
     this.logger = options.logger;
@@ -1491,9 +1520,9 @@ export class OmpQuotaProvider implements ProviderUsageFetcher {
     const cliResult = await this.fetchFromOmpUsageReports();
     const cliReports = cliResult.reports;
     const cliReportsByProvider = groupCliReportsByProvider(cliReports);
-    this.claudeRefreshFailing = isClaudeRefreshFailing(
-      cliReportsByProvider.get("anthropic") ?? [],
-      cliResult.withoutUsageProviders.has("anthropic"),
+    this.upstreamFailing = isOmpUpstreamFailing(
+      cliReports,
+      cliResult.claudeLoginsWithoutUsage,
       Date.now(),
     );
     const providerAccountCounts = this.computeProviderAccountCounts(
@@ -1686,18 +1715,18 @@ export class OmpQuotaProvider implements ProviderUsageFetcher {
   /**
    * Anthropic rate-limits Claude's usage endpoint for up to an hour (HTTP 429 with a long
    * Retry-After), and every probe during that window keeps it limited. OMP retries every 60 s
-   * regardless and hides the 429 behind its last good report, so Paseo stops adding probes
-   * of its own while Claude is not refreshing: background refreshes skip this fetcher until
-   * a forced refresh (opening the Plan usage popup) finds Claude healthy again.
+   * regardless and hides the 429 behind its last good report, so the service backs off its
+   * background refreshes of this fetcher while a report is old. Opening Plan usage still
+   * refreshes at once.
    */
-  isBackgroundRefreshPaused(): boolean {
-    return this.claudeRefreshFailing;
+  isUpstreamFailing(): boolean {
+    return this.upstreamFailing;
   }
 
   private async fetchFromOmpUsageReports(): Promise<{
     reports: z.infer<typeof OmpUsageReportSchema>[];
     authFailureProviders: Set<string>;
-    withoutUsageProviders: Set<string>;
+    claudeLoginsWithoutUsage: OmpAccountIdentity[];
   }> {
     try {
       const { stdout } = await this.usageCommandRunner({
@@ -1706,19 +1735,27 @@ export class OmpQuotaProvider implements ProviderUsageFetcher {
       });
       const parsed = OmpUsageJsonSchema.parse(extractJsonObject(stdout));
       const authFailureProviders = new Set<string>();
-      const withoutUsageProviders = new Set<string>();
+      const claudeLoginsWithoutUsage: OmpAccountIdentity[] = [];
       for (const entry of parsed.accountsWithoutUsage ?? []) {
-        withoutUsageProviders.add(entry.provider);
         const record = entry as Record<string, unknown>;
+        if (entry.provider === "anthropic") {
+          const text = (key: string) =>
+            typeof record[key] === "string" && (record[key] as string).trim()
+              ? (record[key] as string).trim()
+              : null;
+          claudeLoginsWithoutUsage.push({ email: text("email"), accountId: text("accountId") });
+        }
         const reportsAuthFailure = ["error", "reason", "message"].some(
           (key) => typeof record[key] === "string" && (record[key] as string).trim().length > 0,
         );
         if (reportsAuthFailure) authFailureProviders.add(entry.provider);
       }
-      return { reports: parsed.reports ?? [], authFailureProviders, withoutUsageProviders };
+      return { reports: parsed.reports ?? [], authFailureProviders, claudeLoginsWithoutUsage };
     } catch (error) {
-      this.logger.debug({ err: error }, "OMP usage CLI fetch failed");
-      return { reports: [], authFailureProviders: new Set(), withoutUsageProviders: new Set() };
+      // Fail the whole fetch: the service then keeps the last cards and labels them with this
+      // error. Returning no reports instead would quietly drop or freeze every OMP card.
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`omp usage failed: ${message}`, { cause: error });
     }
   }
 

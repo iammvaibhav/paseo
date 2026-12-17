@@ -1,9 +1,10 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { providerUsagePushRoute } from "@/data/push-router";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { providerUsageCopy } from "./copy";
+import { forceProviderUsageRefresh } from "./force-refresh";
 import { providerUsageQueryKey } from "./query-key";
 import type { ProviderUsageView } from "./types";
 
@@ -58,15 +59,15 @@ export function useProviderUsage(serverId: string | null | undefined): {
     refetchOnWindowFocus: false,
   });
 
+  const [isForcing, setIsForcing] = useState(false);
   const refresh = useCallback(async () => {
     if (!canFetch || !client) return;
-    // Keep showing cached data while a forced refetch is in flight.
-    await queryClient.invalidateQueries({ queryKey });
-    await queryClient.fetchQuery({
-      queryKey,
-      queryFn: () => client.listProviderUsage({ forceRefresh: true }),
-      staleTime: PROVIDER_USAGE_STALE_TIME_MS,
-    });
+    setIsForcing(true);
+    try {
+      await forceProviderUsageRefresh({ queryClient, queryKey, client });
+    } finally {
+      setIsForcing(false);
+    }
   }, [canFetch, client, queryClient, queryKey]);
 
   const view = useMemo<ProviderUsageView>(() => {
@@ -80,7 +81,8 @@ export function useProviderUsage(serverId: string | null | undefined): {
       return {
         kind: "ready",
         payload: query.data,
-        isRefreshing: query.isFetching,
+        isRefreshing:
+          query.isFetching || isForcing || query.data.providers.some((usage) => usage.refreshing),
       };
     }
     if (query.isError) {
@@ -97,9 +99,10 @@ export function useProviderUsage(serverId: string | null | undefined): {
     query.error,
     query.isError,
     query.isFetching,
+    isForcing,
     serverId,
     supportsProviderUsage,
   ]);
 
-  return { view, refresh, canFetch, isRefreshing: query.isFetching };
+  return { view, refresh, canFetch, isRefreshing: query.isFetching || isForcing };
 }

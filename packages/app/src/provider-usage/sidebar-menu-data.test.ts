@@ -131,6 +131,23 @@ describe("mergeProviderUsageReports", () => {
     expect(merged.map((entry) => entry.providerId)).toEqual(["omp-grok-build:user@example.com"]);
   });
 
+  it("keeps the bare-omp card when it reports that OMP usage could not load", () => {
+    const failed = usage({
+      providerId: "omp",
+      displayName: "OMP",
+      status: "error",
+      error: "omp usage failed: spawn omp ENOENT",
+    });
+
+    const merged = mergeProviderUsageReports([
+      readyReport("host-a", "2026-08-18T08:00:00.000Z", [failed], ["omp"]),
+    ]);
+
+    expect(merged).toEqual([
+      expect.objectContaining({ providerId: "omp", error: "omp usage failed: spawn omp ENOENT" }),
+    ]);
+  });
+
   it("holds back every card from a host until its provider snapshot is loaded", () => {
     const heldOmp = usage({
       providerId: "omp-codex:a@b",
