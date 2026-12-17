@@ -2838,6 +2838,7 @@ export const es: TranslationResources = {
       },
       directoryMissing: "No se encontró el directorio de Workspace.",
       notFoundOnHost: "Archivo no encontrado en el host: {{path}}",
+      openInVsCodeFailed: "No se pudo abrir {{path}} en VS Code: {{error}}",
       loading: "Cargando archivo...",
       noPreview: "No hay vista previa disponible",
       binaryPreviewUnavailable: "Vista previa binaria no disponible",

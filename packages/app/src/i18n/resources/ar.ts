@@ -2794,6 +2794,7 @@ export const ar: TranslationResources = {
       },
       directoryMissing: "لم يتم العثور على دليل Workspace.",
       notFoundOnHost: "لم يتم العثور على الملف على المضيف: {{path}}",
+      openInVsCodeFailed: "تعذر فتح {{path}} في VS Code: {{error}}",
       loading: "جارٍ تحميل الملف...",
       noPreview: "لا تتوفر معاينة",
       binaryPreviewUnavailable: "المعاينة الثنائية غير متاحة",

@@ -8,11 +8,12 @@ const HOST = "127.0.0.1";
 // The trial instance in multiroot-trial.sh sets its own so it never registers
 // with the live code-server's broker.
 const BROKER_PORT = Number(process.env.PASEO_BRIDGE_BROKER_PORT) || 8766;
-const OPEN_TIMEOUT_MS = 2500;
-// Must stay under REQUEST_TIMEOUT_MS: the broker gives up on the worker first.
-const DIFF_TIMEOUT_MS = 3000;
-const REQUEST_TIMEOUT_MS = 4000;
-const RESTORE_TIMEOUT_MS = 30_000;
+// How long the broker holds a request open while a window works on it. Whether a
+// window is alive is the heartbeat's call (REGISTRATION_TTL_MS), never this: a
+// slow window (a large file, a switch restoring many tabs) is not a dead one.
+const WINDOW_REQUEST_TIMEOUT_MS = 60_000;
+// How long a diff open waits for its tab to appear (see openDiffInEditor).
+const DIFF_TAB_TIMEOUT_MS = 30_000;
 const HEARTBEAT_INTERVAL_MS = 1000;
 const REGISTRATION_TTL_MS = 10_000;
 const SESSION_VERSION = 1;
@@ -98,6 +99,27 @@ function expandHomePath(target, homeDir = require("node:os").homedir()) {
   return target.startsWith("~/") ? path.join(homeDir, target.slice(2)) : target;
 }
 
+/**
+ * Which window a request from a VS Code page is for: the page's own. `windowId`
+ * once a reply has told the page which window it has, `pageAgeMs` before that.
+ * See selectPageWindow.
+ */
+function parsePageIdentity(parsed) {
+  const identity = {};
+  if (Number.isFinite(parsed.pageAgeMs) && parsed.pageAgeMs >= 0) {
+    identity.pageAgeMs = parsed.pageAgeMs;
+  }
+  if (typeof parsed.windowId === "string" && parsed.windowId.trim()) {
+    identity.windowId = parsed.windowId.trim();
+    identity.windowStartedAt = Number.isFinite(parsed.windowStartedAt) ? parsed.windowStartedAt : 0;
+  }
+  return identity;
+}
+
+function isPageRequest(payload) {
+  return payload.windowId !== undefined || payload.pageAgeMs !== undefined;
+}
+
 function parseOpenPayload(body) {
   let parsed;
   try {
@@ -114,6 +136,7 @@ function parseOpenPayload(body) {
     line: positiveIntegerOrNull(parsed.line),
     column: positiveIntegerOrNull(parsed.column),
     mode: parsed.mode === "diff" ? "diff" : "file",
+    ...parsePageIdentity(parsed),
   };
   const baseRef = typeof parsed.baseRef === "string" ? parsed.baseRef.trim() : "";
   if (baseRef) {
@@ -155,7 +178,7 @@ function parseFolderPayload(body) {
   if (!folder) {
     return { error: "missing folder" };
   }
-  return { path: folder, folder };
+  return { path: folder, folder, ...parsePageIdentity(parsed) };
 }
 
 function parseSwitchPayload(body) {
@@ -198,7 +221,7 @@ function parseRegistrationPayload(body) {
   };
 }
 
-async function withTimeout(promise, message, timeoutMs = OPEN_TIMEOUT_MS) {
+async function withTimeout(promise, message, timeoutMs) {
   let timeout;
   try {
     await Promise.race([
@@ -213,17 +236,27 @@ async function withTimeout(promise, message, timeoutMs = OPEN_TIMEOUT_MS) {
   }
 }
 
-async function openFileWithTimeout(filePath, line, column) {
+/**
+ * Opens a file the way an Explorer click does: `vscode.open` picks the editor
+ * (text, image preview, a custom editor, VS Code's own "binary file" notice).
+ * `showTextDocument` only opens text, so an image failed, and it also loads the
+ * whole document into this extension host first.
+ *
+ * A link to a line asks for a text position, so it opens the text editor even
+ * when the user's `workbench.editorAssociations` sends the file type to a custom
+ * editor (Markdown preview has no lines to go to).
+ */
+async function openFileInEditor(filePath, line, column) {
   const vscode = require("vscode");
+  const uri = vscode.Uri.file(filePath);
   const options = { preview: false };
-  if (line) {
-    const position = new vscode.Position(line - 1, (column ?? 1) - 1);
-    options.selection = new vscode.Range(position, position);
+  if (!line) {
+    await vscode.commands.executeCommand("vscode.open", uri, options);
+    return;
   }
-  await withTimeout(
-    vscode.window.showTextDocument(vscode.Uri.file(filePath), options),
-    "showTextDocument timed out",
-  );
+  const position = new vscode.Position(line - 1, (column ?? 1) - 1);
+  options.selection = new vscode.Range(position, position);
+  await vscode.commands.executeCommand("vscode.openWith", uri, "default", options);
 }
 
 /**
@@ -331,12 +364,10 @@ function hasDiffTab(vscode, left, right) {
  *
  * Success is "the diff tab exists", not "the `vscode.diff` command resolved".
  * That command settles only once the diff has been *computed*, and VS Code caps
- * its own diff algorithm at `diffEditor.maxComputationTime` (5s by default) —
- * so a heavily rewritten file resolved after any timeout small enough to fit
- * the broker's request budget, and the caller reloaded away from an editor that
- * was already on screen.
+ * its own diff algorithm at `diffEditor.maxComputationTime` (5s by default), so
+ * waiting for it would report a diff that is already on screen as slow.
  */
-async function openDiffWithTimeout(filePath, baseRef) {
+async function openDiffInEditor(filePath, baseRef) {
   const vscode = require("vscode");
   const repo = await gitRepoRoot(filePath);
   const relativePath = path.relative(repo, filePath);
@@ -359,7 +390,7 @@ async function openDiffWithTimeout(filePath, baseRef) {
       failure = error;
     });
 
-  const deadline = Date.now() + DIFF_TIMEOUT_MS;
+  const deadline = Date.now() + DIFF_TAB_TIMEOUT_MS;
   while (Date.now() < deadline) {
     if (failure) {
       throw failure;
@@ -375,22 +406,29 @@ async function openDiffWithTimeout(filePath, baseRef) {
   throw new Error("openDiff timed out");
 }
 
-async function closeAllEditors() {
-  const vscode = require("vscode");
-  await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+/**
+ * Closes every editor that has no unsaved changes. Closing a dirty editor makes
+ * VS Code ask whether to save, and a project switch runs while nobody may be
+ * looking at the window, so it would wait on that question forever. Dirty
+ * editors stay open across the switch instead.
+ */
+async function closeSavedEditors(vscode = require("vscode")) {
+  const tabs = (vscode.window.tabGroups.all ?? [])
+    .flatMap((group) => group.tabs ?? [])
+    .filter((tab) => !tab.isDirty);
+  if (tabs.length > 0) {
+    await vscode.window.tabGroups.close(tabs, true);
+  }
 }
 
 // Shows the folder in VS Code's Explorer (which also makes the sidebar visible).
-async function revealFolderWithTimeout(folderPath) {
+async function revealFolderInExplorer(folderPath) {
   const vscode = require("vscode");
-  await withTimeout(
-    vscode.commands.executeCommand("revealInExplorer", vscode.Uri.file(folderPath)),
-    "revealInExplorer timed out",
-  );
+  await vscode.commands.executeCommand("revealInExplorer", vscode.Uri.file(folderPath));
 }
 
 // Not awaited: Quick Open and the Open File dialog settle only when the user
-// closes them, which would hold the request open past every timeout.
+// closes them, which would hold the request open until then.
 function runBridgeCommand(command) {
   const vscode = require("vscode");
   Promise.resolve(vscode.commands.executeCommand(BRIDGE_COMMANDS[command])).catch((error) => {
@@ -422,11 +460,15 @@ function captureEditorSession(vscode = require("vscode")) {
   return { version: SESSION_VERSION, files };
 }
 
-async function restoreEditorSession(session, vscode = require("vscode")) {
+async function restoreEditorSession(
+  session,
+  vscode = require("vscode"),
+  fileExists = (target) => fs.existsSync(target),
+) {
   const files = Array.isArray(session?.files)
     ? session.files.filter((file) => typeof file?.path === "string" && file.path.trim())
     : [];
-  await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+  await closeSavedEditors(vscode);
   const activeFile = files.find((file) => file.active === true) ?? null;
   const orderedFiles = activeFile
     ? [...files.filter((file) => file !== activeFile), activeFile]
@@ -434,8 +476,14 @@ async function restoreEditorSession(session, vscode = require("vscode")) {
   let restored = 0;
   let failed = 0;
   for (const file of orderedFiles) {
+    // `vscode.open` shows an error editor for a path that is gone; skip it instead.
+    if (!fileExists(file.path)) {
+      failed += 1;
+      writeLog(`session restore skipped path=${file.path}: not on disk`);
+      continue;
+    }
     try {
-      await vscode.window.showTextDocument(vscode.Uri.file(file.path), {
+      await vscode.commands.executeCommand("vscode.open", vscode.Uri.file(file.path), {
         preview: false,
         preserveFocus: file !== activeFile,
         ...(positiveIntegerOrNull(file.viewColumn)
@@ -551,7 +599,7 @@ async function switchProjectFolder(nextFolder) {
   lap("save");
   restoringSession = true;
   try {
-    await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+    await closeSavedEditors(vscode);
     lap("closeEditors");
     let subscription = null;
     const changed = new Promise((resolve) => {
@@ -748,13 +796,13 @@ async function handleWorkerOpen({ res, parsed, deps, log }) {
     `worker ${parsed.mode} path=${parsed.path} line=${parsed.line ?? "-"} col=${parsed.column ?? "-"} base=${parsed.baseRef ?? "-"}`,
   );
   // Opening a path that does not exist would leave VS Code showing an empty
-  // editor named after it, and the caller retrying with a `?payload` reload
-  // makes that phantom editor survive. Report it instead.
+  // editor named after it. Report it instead.
   if (!deps.fileExists(parsed.path)) {
     log(`worker ${parsed.mode} MISSING path=${parsed.path}`);
     sendJson(res, 404, { ok: false, error: "file not found" });
     return;
   }
+  const started = Date.now();
   try {
     if (parsed.mode === "diff") {
       await deps.openDiff(parsed.path, parsed.baseRef ?? null);
@@ -763,9 +811,13 @@ async function handleWorkerOpen({ res, parsed, deps, log }) {
     } else {
       await deps.openFile(parsed.path, parsed.line, parsed.column);
     }
-    await deps.saveSession(parsed.folder);
-    log(`worker ${parsed.mode} OK path=${parsed.path}`);
+    log(`worker ${parsed.mode} OK path=${parsed.path} ms=${Date.now() - started}`);
     sendJson(res, 200, { ok: true });
+    // After the reply: the editor is already on screen, and saving the window's
+    // tabs is a round trip to the page that the user should not wait for.
+    void deps.saveSession().catch((error) => {
+      log(`session save FAILED: ${String(error?.message ?? error)}`);
+    });
   } catch (error) {
     const message = String(error?.message ?? error);
     log(`worker ${parsed.mode} FAILED path=${parsed.path}: ${message}`);
@@ -788,13 +840,13 @@ async function handleWorkerRestore({ res, parsed, restoreSession, log }) {
 }
 
 function createRequestHandler({
-  openFile = openFileWithTimeout,
-  openDiff = openDiffWithTimeout,
-  revealFolder = revealFolderWithTimeout,
+  openFile = openFileInEditor,
+  openDiff = openDiffInEditor,
+  revealFolder = revealFolderInExplorer,
   runCommand = runBridgeCommand,
   fileExists = (target) => fs.existsSync(target),
   isDirectory = (target) => fs.statSync(target, { throwIfNoEntry: false })?.isDirectory() === true,
-  closeEditors = closeAllEditors,
+  closeEditors = closeSavedEditors,
   saveSession = persistCurrentEditorSession,
   restoreSession = restoreSavedEditorSession,
   switchFolder = switchProjectFolder,
@@ -835,7 +887,12 @@ function createRequestHandler({
     }
     if (!acceptsPayload(parsed)) {
       log(`worker rejected path=${parsed.path} folder=${parsed.folder ?? "-"}`);
-      sendJson(res, 409, { ok: false, error: "workspace folder mismatch" });
+      sendJson(res, 409, {
+        ok: false,
+        error: parsed.workspaceFile
+          ? "this window does not have the workspace file open"
+          : "workspace folder mismatch",
+      });
       return;
     }
     switch (req.url) {
@@ -866,12 +923,19 @@ function createRequestHandler({
 
 function workerAcceptsPayload(payload) {
   const registration = currentRegistration();
+  // A switch needs a window opened on its workspace file, whoever asks.
   if (payload.workspaceFile) {
     return (
       registration.workspaceFile !== null &&
       path.resolve(registration.workspaceFile) === path.resolve(payload.workspaceFile)
     );
   }
+  // A page's request is for its own window, whatever project that window shows.
+  if (isPageRequest(payload)) {
+    return true;
+  }
+  // COMPAT(bridge-page-routing): added 2026-12-17, remove after 2027-02-01. A request
+  // without page identity comes from an app that predates it, routed by folder.
   const folders = registration.folders;
   if (payload.folder) {
     return folders.some((folder) => path.resolve(folder) === path.resolve(payload.folder));
@@ -884,10 +948,49 @@ function pathIsInside(root, candidate) {
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
 }
 
+/**
+ * The window of the VS Code page that sent the request: at most one target.
+ *
+ * An extension host outlives its page. After a reload the old one keeps
+ * heartbeating for minutes (for hours after the client slept) with no page left
+ * to show an editor, so anything routed to it hangs. Folder and recency cannot
+ * tell it from the page's own window: right after a reload it is the only
+ * window there is. So the page names its window. Before a reply has told it
+ * which window it has, it sends its age, and only a worker that started after
+ * the page did can belong to it. After that it sends the worker's id. If that
+ * worker is gone, the page's extension host restarted (its new worker started
+ * later than the old one did) or the window's session is gone (nothing: 503).
+ */
+function selectPageWindow(live, payload, now) {
+  const newestFirst = (left, right) => right.startedAt - left.startedAt;
+  if (payload.windowId) {
+    const own = live.find((registration) => registration.id === payload.windowId);
+    if (own) {
+      return [own];
+    }
+    return live
+      .filter((registration) => registration.startedAt > payload.windowStartedAt)
+      .sort(newestFirst)
+      .slice(0, 1);
+  }
+  const pageStartedAt = now - payload.pageAgeMs;
+  return live
+    .filter((registration) => registration.startedAt >= pageStartedAt)
+    .sort(newestFirst)
+    .slice(0, 1);
+}
+
 function selectBrokerTargets(registrations, payload, now = Date.now()) {
   const live = Array.from(registrations.values()).filter(
     (registration) => now - registration.lastSeen <= REGISTRATION_TTL_MS,
   );
+  if (isPageRequest(payload)) {
+    return selectPageWindow(live, payload, now);
+  }
+  // COMPAT(bridge-page-routing): added 2026-12-17, remove after 2027-02-01, with
+  // the rest of this function. Requests without page identity come from an app
+  // that predates it; they go to the newest window showing the folder.
+  //
   // A switch targets the window by its workspace file: the folder it is about
   // to show is not in any window yet.
   if (payload.workspaceFile) {
@@ -924,7 +1027,7 @@ function selectBrokerTargets(registrations, payload, now = Date.now()) {
   );
 }
 
-function requestLoopback({ port, method, route, body, timeoutMs = REQUEST_TIMEOUT_MS }) {
+function requestLoopback({ port, method, route, body, timeoutMs = WINDOW_REQUEST_TIMEOUT_MS }) {
   return new Promise((resolve, reject) => {
     const request = http.request(
       {
@@ -951,7 +1054,9 @@ function requestLoopback({ port, method, route, body, timeoutMs = REQUEST_TIMEOU
       },
     );
     request.setTimeout(timeoutMs, () => {
-      request.destroy(new Error(`request timed out after ${timeoutMs}ms`));
+      const error = new Error(`no answer within ${timeoutMs}ms`);
+      error.timedOut = true;
+      request.destroy(error);
     });
     request.on("error", reject);
     if (body) {
@@ -1011,34 +1116,72 @@ async function handleBrokerOpen({
     return;
   }
 
+  const pageRequest = isPageRequest(payload);
   const targets = selectBrokerTargets(registrations, payload, now());
   if (targets.length === 0) {
-    log(`broker ${action} FAILED path=${payload.path}: no registered windows`);
-    sendJson(res, 503, { ok: false, error: "no registered VS Code windows" });
+    log(
+      `broker ${action} FAILED path=${payload.path}: no window${pageRequest ? " for the page" : "s"}`,
+    );
+    sendJson(res, 503, {
+      ok: false,
+      error: pageRequest ? "no VS Code window for this page" : "no registered VS Code windows",
+    });
     return;
   }
+  await forwardToWindows({
+    res,
+    targets,
+    payload,
+    pageRequest,
+    registrations,
+    forward,
+    log,
+    workerRoute,
+    action,
+  });
+}
+
+async function forwardToWindows({
+  res,
+  targets,
+  payload,
+  pageRequest,
+  registrations,
+  forward,
+  log,
+  workerRoute,
+  action,
+}) {
   for (const target of targets) {
     log(
-      `broker ${action} path=${payload.path} folder=${payload.folder ?? "-"} worker=${target.id} port=${target.port}`,
+      `broker ${action} path=${payload.path} folder=${payload.folder ?? "-"} worker=${target.id} port=${target.port}${pageRequest ? ` page=${payload.windowId ? "known" : `age:${payload.pageAgeMs}ms`}` : ""}`,
     );
     try {
       const result = await forward({ port: target.port, payload, route: workerRoute });
-      if (result.status === 409) {
+      // COMPAT(bridge-page-routing): only a request without page identity may
+      // move on to another window; a page's request is for its own.
+      if (!pageRequest && result.status === 409) {
         registrations.delete(target.id);
         log(`broker worker rejected workspace worker=${target.id}`);
         continue;
       }
-      res.writeHead(result.status, {
-        "Content-Type": "application/json",
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type",
+      // Tell the page which window answered, so it names that one from now on.
+      const reply = JSON.parse(result.body);
+      sendJson(res, result.status, {
+        ...reply,
+        window: { id: target.id, startedAt: target.startedAt },
       });
-      res.end(result.body);
       return;
     } catch (error) {
+      const message = String(error?.message ?? error);
+      if (error?.timedOut) {
+        // Busy is not dead: the heartbeat keeps deciding whether it is alive.
+        log(`broker worker slow worker=${target.id}: ${message}`);
+        sendJson(res, 504, { ok: false, error: `the VS Code window gave ${message}` });
+        return;
+      }
       registrations.delete(target.id);
-      log(`broker worker unavailable worker=${target.id}: ${String(error?.message ?? error)}`);
+      log(`broker worker unavailable worker=${target.id}: ${message}`);
     }
   }
   sendJson(res, 503, { ok: false, error: "all registered VS Code windows are unavailable" });
@@ -1048,13 +1191,7 @@ function createBrokerHandler({
   registrations = brokerRegistrations,
   now = Date.now,
   forward = ({ port, payload, route }) =>
-    requestLoopback({
-      port,
-      method: "POST",
-      route,
-      body: JSON.stringify(payload),
-      timeoutMs: route === "/restore" ? RESTORE_TIMEOUT_MS : REQUEST_TIMEOUT_MS,
-    }),
+    requestLoopback({ port, method: "POST", route, body: JSON.stringify(payload) }),
   log = writeLog,
 } = {}) {
   return async (req, res) => {

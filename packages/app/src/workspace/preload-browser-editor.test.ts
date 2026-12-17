@@ -11,18 +11,29 @@ vi.mock("@/constants/platform", () => ({
 vi.mock("@/desktop/browser/resident-webviews", () => ({
   ensurePersistentBrowserWebview: vi.fn(),
   getPersistentBrowserWebview: vi.fn(() => null),
-  isBrowserWebviewDomReady: vi.fn(() => true),
-  hidePersistentBrowserWebview: vi.fn(() => true),
+  isBrowserWebviewDomReady: vi.fn(() => false),
   navigatePersistentBrowserWebview: vi.fn(() => true),
+  reloadPersistentBrowserWebview: vi.fn(() => true),
   removePersistentBrowserWebview: vi.fn(),
 }));
 
 let nextBrowserId = 0;
+let hydrated = true;
 vi.mock("@/desktop/browser/store", () => ({
   createBrowserId: vi.fn(() => `vscode-web-${(nextBrowserId += 1)}`),
   getBrowserRecord: vi.fn(() => null),
-  useBrowserStore: {
-    getState: vi.fn(() => ({ updateBrowser: vi.fn(), requestNavigation: vi.fn() })),
+  useBrowserHydrated: vi.fn(() => hydrated),
+  useBrowserStore: Object.assign(
+    { getState: vi.fn(() => ({ updateBrowser: vi.fn() })) },
+    { persist: { hasHydrated: () => hydrated } },
+  ),
+}));
+
+vi.mock("@/desktop/host", () => ({ getDesktopHost: () => null }));
+
+vi.mock("@/i18n/i18next", () => ({
+  i18n: {
+    t: (key: string, options: Record<string, unknown>) => `${key} ${JSON.stringify(options)}`,
   },
 }));
 
@@ -38,98 +49,150 @@ import {
   ensurePersistentBrowserWebview,
   getPersistentBrowserWebview,
   navigatePersistentBrowserWebview,
+  reloadPersistentBrowserWebview,
 } from "@/desktop/browser/resident-webviews";
-import { createBrowserId, getBrowserRecord, useBrowserStore } from "@/desktop/browser/store";
-import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { createBrowserId, useBrowserStore } from "@/desktop/browser/store";
 import {
+  type BrowserEditorInstance,
   ensureBrowserEditorInstance,
   isBrowserEditorInstance,
+  openInBrowserEditor,
   resetBrowserEditorInstancesForTests,
   usePreloadBrowserEditor,
 } from "./preload-browser-editor";
 
 const HOST = "http://blrofc3:8765";
 const WORKSPACE_FILE = "/home/u/.paseo/vscode/paseo.code-workspace";
+const WORKSPACE_URL = `${HOST}/?workspace=${encodeURIComponent(WORKSPACE_FILE)}`;
 
-/** A parked VS Code webview whose bridge answers every switch with `reply`. */
-function fakeEditorWebview(reply: Record<string, unknown>) {
-  const target = new EventTarget();
-  const scripts: string[] = [];
-  const webview = Object.assign(target, {
+type Reply = Record<string, unknown>;
+
+/**
+ * The VS Code page in the persistent webview. Each bridge call answers with
+ * `answer(route, payload)`; `calls` records them in order.
+ */
+function fakeEditorPage(answer: (route: string, payload: Reply) => Reply = () => ({ ok: true })) {
+  const calls: Array<{ route: string; payload: Reply }> = [];
+  let pageUrl = WORKSPACE_URL;
+  const webview = Object.assign(new EventTarget(), {
     isConnected: true,
+    focus: vi.fn(),
+    getURL: () => pageUrl,
     executeJavaScript: vi.fn(async (code: string) => {
-      scripts.push(code);
-      return reply;
+      const route = /fetch\("([^"]+)"/.exec(code)?.[1] ?? "";
+      const payload = JSON.parse(/const payload = (.*);/.exec(code)?.[1] ?? "{}") as Reply;
+      calls.push({ route: route.replace("/proxy/8766/broker/", ""), payload });
+      return answer(route.replace("/proxy/8766/broker/", ""), payload);
     }),
   });
   vi.mocked(getPersistentBrowserWebview).mockReturnValue(webview as never);
+  vi.mocked(ensurePersistentBrowserWebview).mockReturnValue(webview as never);
   return {
-    webview,
-    /** Payloads POSTed to the bridge's switch route, oldest first. */
-    switchPayloads: () =>
-      scripts
-        .filter((code) => code.includes("/broker/switch"))
-        .map((code) => JSON.parse(/const payload = (.*);/.exec(code)?.[1] ?? "null")),
+    calls,
+    routes: () => calls.map((call) => call.route),
+    /** A new document committed, then finished parsing. */
+    load(url = pageUrl) {
+      pageUrl = url;
+      webview.dispatchEvent(new Event("did-navigate"));
+      webview.dispatchEvent(new Event("dom-ready"));
+    },
+    log(message: string) {
+      webview.dispatchEvent(Object.assign(new Event("console-message"), { message }));
+    },
   };
 }
 
-async function flushSwitches(): Promise<void> {
-  for (let i = 0; i < 5; i += 1) {
+async function settle(): Promise<void> {
+  for (let i = 0; i < 20; i += 1) {
     await Promise.resolve();
   }
+}
+
+function workspaceInstance(folder = "/repo-a"): BrowserEditorInstance {
+  const instance = ensureBrowserEditorInstance({
+    browserEditorUrl: HOST,
+    folder,
+    workspaceFile: WORKSPACE_FILE,
+  });
+  if (!instance) throw new Error("no instance");
+  return instance;
+}
+
+function open(instance: BrowserEditorInstance, path: string, onError = vi.fn()) {
+  openInBrowserEditor(
+    instance,
+    { path, line: null, column: 1, mode: "file", baseRef: null, folder: instance.folder },
+    onError,
+  );
+  return onError;
 }
 
 beforeEach(() => {
   resetBrowserEditorInstancesForTests();
   nextBrowserId = 0;
+  hydrated = true;
   vi.clearAllMocks();
   vi.mocked(getIsElectron).mockReturnValue(true);
-  vi.mocked(navigatePersistentBrowserWebview).mockReturnValue(true);
   vi.mocked(getPersistentBrowserWebview).mockReturnValue(null);
-  vi.mocked(getBrowserRecord).mockReturnValue(null);
   vi.mocked(useBrowserStore.getState).mockReturnValue({
     browsersById: {},
     updateBrowser: vi.fn(),
-    requestNavigation: vi.fn(),
     removeBrowser: vi.fn(),
-  } as never);
-  vi.mocked(useWorkspaceLayoutStore.getState).mockReturnValue({
-    layoutByWorkspace: {},
-    closeTab: vi.fn(),
   } as never);
 });
 
 describe("ensureBrowserEditorInstance", () => {
   it("returns null off Electron", () => {
     vi.mocked(getIsElectron).mockReturnValue(false);
-    expect(ensureBrowserEditorInstance({ browserEditorUrl: HOST, folder: "/repo" })).toBeNull();
+    expect(
+      ensureBrowserEditorInstance({ browserEditorUrl: HOST, folder: "/repo", workspaceFile: null }),
+    ).toBeNull();
   });
 
-  it("creates exactly one instance per origin and reuses it", () => {
-    const first = ensureBrowserEditorInstance({ browserEditorUrl: HOST, folder: "/repo" });
+  it("creates nothing until the host has said which mode it supports", () => {
+    expect(
+      ensureBrowserEditorInstance({
+        browserEditorUrl: HOST,
+        folder: "/repo",
+        workspaceFile: undefined,
+      }),
+    ).toBeNull();
+    expect(ensurePersistentBrowserWebview).not.toHaveBeenCalled();
+
+    // Once known, the window loads that mode straight away: one load, no reload into the other.
+    workspaceInstance("/repo");
+    expect(ensurePersistentBrowserWebview).toHaveBeenCalledWith({
+      browserId: "vscode-web-1",
+      url: WORKSPACE_URL,
+    });
+    expect(navigatePersistentBrowserWebview).not.toHaveBeenCalled();
+  });
+
+  it("creates nothing before the saved browser records load, which would mint a second window", () => {
+    hydrated = false;
+    expect(
+      ensureBrowserEditorInstance({ browserEditorUrl: HOST, folder: "/repo", workspaceFile: null }),
+    ).toBeNull();
+    expect(createBrowserId).not.toHaveBeenCalled();
+  });
+
+  it("keeps one instance per origin, reused across folders, and one per distinct origin", () => {
+    const first = workspaceInstance("/repo");
     const second = ensureBrowserEditorInstance({
       browserEditorUrl: `${HOST}/some/deep/path`,
       folder: "/other",
+      workspaceFile: undefined,
+    });
+    const elsewhere = ensureBrowserEditorInstance({
+      browserEditorUrl: "http://host-b:8765",
+      folder: "/b",
+      workspaceFile: null,
     });
 
-    expect(first).not.toBeNull();
-    expect(second?.browserId).toBe(first?.browserId);
-    // A second browserId is never minted for the same origin.
-    expect(createBrowserId).toHaveBeenCalledTimes(1);
-    expect(isBrowserEditorInstance(first?.browserId ?? "")).toBe(true);
-    expect(second?.url).toContain("other");
-    expect(navigatePersistentBrowserWebview).toHaveBeenCalledWith(
-      first?.browserId,
-      expect.stringContaining("other"),
-    );
-    // The warm webview is (re-)ensured on both calls.
-    expect(ensurePersistentBrowserWebview).toHaveBeenCalledTimes(2);
-  });
-
-  it("keeps distinct instances per origin", () => {
-    const a = ensureBrowserEditorInstance({ browserEditorUrl: "http://host-a:8765", folder: "/a" });
-    const b = ensureBrowserEditorInstance({ browserEditorUrl: "http://host-b:8765", folder: "/b" });
-    expect(a?.browserId).not.toBe(b?.browserId);
+    expect(second).toBe(first);
+    expect(second?.folder).toBe("/other");
+    expect(elsewhere?.browserId).not.toBe(first.browserId);
+    expect(isBrowserEditorInstance(first.browserId)).toBe(true);
   });
 
   it("adopts the newest persisted embedded record and removes stale duplicates", () => {
@@ -137,12 +200,7 @@ describe("ensureBrowserEditorInstance", () => {
     const updateBrowser = vi.fn();
     vi.mocked(useBrowserStore.getState).mockReturnValue({
       browsersById: {
-        old: {
-          browserId: "old",
-          chrome: "embedded",
-          url: `${HOST}/?folder=%2Fold`,
-          createdAt: 1,
-        },
+        old: { browserId: "old", chrome: "embedded", url: `${HOST}/?folder=%2Fold`, createdAt: 1 },
         current: {
           browserId: "current",
           chrome: "embedded",
@@ -154,99 +212,205 @@ describe("ensureBrowserEditorInstance", () => {
       updateBrowser,
     } as never);
 
-    const instance = ensureBrowserEditorInstance({ browserEditorUrl: HOST, folder: "/repo" });
+    const instance = ensureBrowserEditorInstance({
+      browserEditorUrl: HOST,
+      folder: "/repo",
+      workspaceFile: null,
+    });
 
     expect(instance?.browserId).toBe("current");
     expect(createBrowserId).not.toHaveBeenCalled();
     expect(removeBrowser).toHaveBeenCalledWith("old");
-    expect(updateBrowser).toHaveBeenCalledWith("current", {
+    // The saved URL belonged to another project; the window loads this one.
+    expect(updateBrowser).toHaveBeenCalledWith("current", { url: `${HOST}/?folder=%2Frepo` });
+    expect(ensurePersistentBrowserWebview).toHaveBeenCalledWith({
+      browserId: "current",
       url: `${HOST}/?folder=%2Frepo`,
     });
   });
 });
 
-describe("workspace mode", () => {
-  it("opens the workspace file and switches projects in place, without a reload", async () => {
-    const editor = fakeEditorWebview({ ok: true, status: 200, switched: true });
-    const instance = ensureBrowserEditorInstance({
-      browserEditorUrl: HOST,
-      folder: "/repo-a",
-      workspaceFile: WORKSPACE_FILE,
-    });
-    expect(ensurePersistentBrowserWebview).toHaveBeenCalledWith({
-      browserId: instance?.browserId,
-      url: `${HOST}/?workspace=${encodeURIComponent(WORKSPACE_FILE)}`,
-    });
+describe("bridge calls", () => {
+  it("selects the project on every page load, before any open made during the load", async () => {
+    const page = fakeEditorPage();
+    const instance = workspaceInstance("/repo-a");
+    open(instance, "/repo-a/src/a.ts");
+    await settle();
+    // Nothing reaches a page that has not loaded.
+    expect(page.calls).toEqual([]);
 
-    ensureBrowserEditorInstance({ browserEditorUrl: HOST, folder: "/repo-b" });
-    await flushSwitches();
+    page.load();
+    await settle();
+    expect(page.routes()).toEqual(["switch", "open"]);
+    expect(page.calls[0]?.payload).toEqual({ folder: "/repo-a", workspaceFile: WORKSPACE_FILE });
+    expect(page.calls[1]?.payload).toMatchObject({ path: "/repo-a/src/a.ts", folder: "/repo-a" });
 
-    expect(navigatePersistentBrowserWebview).not.toHaveBeenCalled();
-    expect(editor.switchPayloads()).toEqual([{ folder: "/repo-b", workspaceFile: WORKSPACE_FILE }]);
+    // A later load (load recovery, a reload) opens whatever the file last held: switch again.
+    page.load();
+    await settle();
+    expect(page.routes()).toEqual(["switch", "open", "switch"]);
   });
 
-  it("selects the current project after every page load", async () => {
-    const editor = fakeEditorWebview({ ok: true, status: 200, switched: false });
+  it("switches projects in place and opens after the switch, without reloading", async () => {
+    const page = fakeEditorPage();
+    const instance = workspaceInstance("/repo-a");
+    page.load();
+    await settle();
+
     ensureBrowserEditorInstance({
       browserEditorUrl: HOST,
-      folder: "/repo-a",
-      workspaceFile: WORKSPACE_FILE,
+      folder: "/repo-b",
+      workspaceFile: undefined,
     });
+    open(instance, "/repo-b/README.md");
+    await settle();
 
-    editor.webview.dispatchEvent(new Event("dom-ready"));
-    await flushSwitches();
-    ensureBrowserEditorInstance({ browserEditorUrl: HOST, folder: "/repo-b" });
-    await flushSwitches();
-    // A reload (load recovery, fallback open) reopens whatever the file held.
-    editor.webview.dispatchEvent(new Event("dom-ready"));
-    await flushSwitches();
-
-    expect(editor.switchPayloads().map((payload) => payload.folder)).toEqual([
-      "/repo-a",
-      "/repo-b",
-      "/repo-b",
-    ]);
+    expect(page.routes()).toEqual(["switch", "switch", "open"]);
+    expect(page.calls[1]?.payload).toEqual({ folder: "/repo-b", workspaceFile: WORKSPACE_FILE });
+    expect(navigatePersistentBrowserWebview).not.toHaveBeenCalled();
+    expect(reloadPersistentBrowserWebview).not.toHaveBeenCalled();
   });
 
-  it("falls back to folder mode when the host's bridge can't switch", async () => {
-    fakeEditorWebview({ ok: false, status: 404, error: "not found" });
-    const instance = ensureBrowserEditorInstance({
-      browserEditorUrl: HOST,
-      folder: "/repo-a",
-      workspaceFile: WORKSPACE_FILE,
-    });
-    ensureBrowserEditorInstance({ browserEditorUrl: HOST, folder: "/repo-b" });
-    await flushSwitches();
-
-    expect(instance?.workspaceFile).toBeNull();
-    expect(navigatePersistentBrowserWebview).toHaveBeenLastCalledWith(
-      instance?.browserId,
-      `${HOST}/?folder=%2Frepo-b`,
+  it("reports a failed open and never reloads the window for it", async () => {
+    const page = fakeEditorPage((route) =>
+      route === "open" ? { ok: false, status: 500, error: "cannot open" } : { ok: true },
     );
-    // It stays in folder mode even when callers keep supplying the file.
+    const instance = workspaceInstance();
+    page.load();
+    const onError = open(instance, "/repo-a/huge.bin");
+    await settle();
+
+    expect(onError).toHaveBeenCalledWith(expect.stringContaining("cannot open"));
+    expect(navigatePersistentBrowserWebview).not.toHaveBeenCalled();
+    expect(reloadPersistentBrowserWebview).not.toHaveBeenCalled();
+  });
+
+  it("says a missing file is missing", async () => {
+    const page = fakeEditorPage((route) =>
+      route === "open" ? { ok: false, status: 404, error: "file not found" } : { ok: true },
+    );
+    const instance = workspaceInstance();
+    page.load();
+    const onError = open(instance, "/repo-a/gone.ts");
+    await settle();
+
+    expect(onError).toHaveBeenCalledWith(expect.stringContaining("workspace.file.notFoundOnHost"));
+  });
+
+  it.each([
+    { name: "a window still booting", reply: { ok: false, status: 503, error: "no window" } },
+    {
+      name: "a failed switch",
+      reply: { ok: false, status: 500, error: "folder change timed out" },
+    },
+    { name: "a slow window", reply: { ok: false, status: 504, error: "no answer within 60000ms" } },
+    { name: "the network", reply: { ok: false, error: "Failed to fetch" } },
+  ])("keeps switching in place after $name", async ({ reply }) => {
+    const page = fakeEditorPage((route) => (route === "switch" ? reply : { ok: true }));
+    const instance = workspaceInstance();
+    page.load();
+    await settle();
+
+    expect(instance.workspaceFile).toBe(WORKSPACE_FILE);
+    expect(navigatePersistentBrowserWebview).not.toHaveBeenCalled();
+  });
+
+  it("falls back to folder mode only when the host cannot switch in place", async () => {
+    const page = fakeEditorPage((route) =>
+      route === "switch" ? { ok: false, status: 404, error: "not found" } : { ok: true },
+    );
+    const instance = workspaceInstance("/repo-a");
+    page.load();
+    await settle();
+
+    expect(instance.workspaceFile).toBeNull();
+    expect(navigatePersistentBrowserWebview).toHaveBeenLastCalledWith(
+      instance.browserId,
+      `${HOST}/?folder=%2Frepo-a`,
+    );
+    // It stays there even when callers keep supplying the file.
     ensureBrowserEditorInstance({
       browserEditorUrl: HOST,
       folder: "/repo-c",
       workspaceFile: WORKSPACE_FILE,
     });
     expect(navigatePersistentBrowserWebview).toHaveBeenLastCalledWith(
-      instance?.browserId,
+      instance.browserId,
       `${HOST}/?folder=%2Frepo-c`,
+    );
+    expect(page.calls.at(-1)?.route).toBe("switch");
+  });
+
+  it("puts a page that left the workspace (VS Code's own Open Folder) back on it", async () => {
+    const page = fakeEditorPage((route) =>
+      route === "switch" ? { ok: false, status: 409, error: "no workspace file" } : { ok: true },
+    );
+    const instance = workspaceInstance("/repo-a");
+    page.load(`${HOST}/?folder=%2Ftmp%2Felsewhere`);
+    await settle();
+
+    expect(instance.workspaceFile).toBe(WORKSPACE_FILE);
+    expect(navigatePersistentBrowserWebview).toHaveBeenCalledWith(
+      instance.browserId,
+      WORKSPACE_URL,
     );
   });
 
-  it("keeps workspace mode on a transient bridge failure", async () => {
-    fakeEditorWebview({ ok: false, error: "Failed to fetch" });
-    const instance = ensureBrowserEditorInstance({
-      browserEditorUrl: HOST,
-      folder: "/repo-a",
-      workspaceFile: WORKSPACE_FILE,
-    });
-    ensureBrowserEditorInstance({ browserEditorUrl: HOST, folder: "/repo-b" });
-    await flushSwitches();
+  it("falls back to folder mode when the window could not open the workspace file", async () => {
+    const page = fakeEditorPage((route) =>
+      route === "switch" ? { ok: false, status: 409, error: "no workspace file" } : { ok: true },
+    );
+    const instance = workspaceInstance("/repo-a");
+    page.load(WORKSPACE_URL);
+    await settle();
 
-    expect(instance?.workspaceFile).toBe(WORKSPACE_FILE);
-    expect(navigatePersistentBrowserWebview).not.toHaveBeenCalled();
+    expect(instance.workspaceFile).toBeNull();
+  });
+
+  it("brings back a single-folder window's tabs on every page load", async () => {
+    const page = fakeEditorPage();
+    ensureBrowserEditorInstance({ browserEditorUrl: HOST, folder: "/repo", workspaceFile: null });
+    page.load(`${HOST}/?folder=%2Frepo`);
+    await settle();
+
+    expect(page.routes()).toEqual(["restore"]);
+  });
+});
+
+describe("a lost VS Code session", () => {
+  it("reloads the page once when VS Code gives up reconnecting", async () => {
+    const page = fakeEditorPage();
+    workspaceInstance();
+    page.load();
+    await settle();
+
+    page.log(
+      "[remote-connection][Management   ][b55a9…][reconnect][WebSocket(blrofc3:8765)] A permanent error occurred in the reconnecting loop! Will give up now! Error:",
+    );
+    page.log("[remote-connection][ExtensionHost][b9339…][reconnect] Will give up now! Error:");
+    page.log("[remote-connection][Management   ][b55a9…][reconnect] resolving connection...");
+
+    expect(reloadPersistentBrowserWebview).toHaveBeenCalledTimes(1);
+  });
+
+  it("reloads when the bridge no longer finds the page's window, and opens on the new page", async () => {
+    let lost = true;
+    const page = fakeEditorPage((route) =>
+      route === "open" && lost ? { ok: false, status: 503, windowLost: true } : { ok: true },
+    );
+    const instance = workspaceInstance();
+    page.load();
+    await settle();
+    const onError = open(instance, "/repo-a/a.ts");
+    await settle();
+    expect(reloadPersistentBrowserWebview).toHaveBeenCalledTimes(1);
+
+    lost = false;
+    page.load();
+    await settle();
+
+    expect(page.routes()).toEqual(["switch", "open", "switch", "open"]);
+    expect(onError).not.toHaveBeenCalled();
   });
 });
 
@@ -255,7 +419,7 @@ describe("usePreloadBrowserEditor", () => {
     browserEditorUrl: HOST,
     workspaceDirectory: "/repo-a",
     workspaceKey: "server-1:workspace-a",
-    homeDirectory: null as string | null,
+    workspaceFile: WORKSPACE_FILE as string | null | undefined,
     isActive: true,
   };
 
@@ -264,86 +428,37 @@ describe("usePreloadBrowserEditor", () => {
     expect(ensurePersistentBrowserWebview).not.toHaveBeenCalled();
   });
 
-  it("reloads the parked instance into the newly-active folder without a home directory", () => {
+  it("warms the window once the host's mode is known, and keeps it across a reconnect", () => {
     const { rerender } = renderHook((props) => usePreloadBrowserEditor(props), {
-      initialProps: base,
+      initialProps: { ...base, workspaceFile: undefined } as typeof base,
     });
-    expect(ensurePersistentBrowserWebview).toHaveBeenCalledTimes(1);
+    expect(ensurePersistentBrowserWebview).not.toHaveBeenCalled();
 
-    rerender({ ...base, workspaceDirectory: "/repo-b", workspaceKey: "server-1:workspace-b" });
+    rerender(base);
+    expect(ensurePersistentBrowserWebview).toHaveBeenCalledWith({
+      browserId: "vscode-web-1",
+      url: WORKSPACE_URL,
+    });
+
+    // A reconnect clears server_info for a moment: no reload into folder mode.
+    rerender({ ...base, workspaceFile: undefined });
+    rerender({ ...base, workspaceFile: undefined, workspaceDirectory: "/repo-b" });
+    expect(navigatePersistentBrowserWebview).not.toHaveBeenCalled();
+  });
+
+  it("reloads a single-folder window into the newly active folder", () => {
+    const { rerender } = renderHook((props) => usePreloadBrowserEditor(props), {
+      initialProps: { ...base, workspaceFile: null } as typeof base,
+    });
+    rerender({
+      ...base,
+      workspaceFile: null,
+      workspaceDirectory: "/repo-b",
+      workspaceKey: "server-1:workspace-b",
+    });
     expect(navigatePersistentBrowserWebview).toHaveBeenCalledWith(
       "vscode-web-1",
-      expect.stringContaining("repo-b"),
+      `${HOST}/?folder=%2Frepo-b`,
     );
-  });
-
-  it("moves into workspace mode once the host's home is known, and stays there", () => {
-    const { rerender } = renderHook((props) => usePreloadBrowserEditor(props), {
-      initialProps: base,
-    });
-    rerender({ ...base, homeDirectory: "/home/u" });
-    expect(navigatePersistentBrowserWebview).toHaveBeenLastCalledWith(
-      "vscode-web-1",
-      `${HOST}/?workspace=${encodeURIComponent(WORKSPACE_FILE)}`,
-    );
-
-    // A reconnect clears server_info for a moment: no reload back to folder mode.
-    rerender({ ...base, homeDirectory: null });
-    rerender({ ...base, homeDirectory: null, workspaceDirectory: "/repo-b" });
-    expect(navigatePersistentBrowserWebview).toHaveBeenCalledTimes(1);
-  });
-
-  it("navigates via the store when the webview is adopted (not parked)", () => {
-    const updateBrowser = vi.fn();
-    const requestNavigation = vi.fn();
-    vi.mocked(useBrowserStore.getState).mockReturnValue({
-      updateBrowser,
-      requestNavigation,
-    } as never);
-    vi.mocked(navigatePersistentBrowserWebview).mockReturnValue(false);
-    vi.mocked(getBrowserRecord).mockReturnValue({ browserId: "vscode-web-1" } as never);
-
-    const { rerender } = renderHook((props) => usePreloadBrowserEditor(props), {
-      initialProps: base,
-    });
-    rerender({ ...base, workspaceDirectory: "/repo-b", workspaceKey: "server-1:workspace-b" });
-
-    expect(requestNavigation).toHaveBeenCalledWith(
-      "vscode-web-1",
-      expect.stringContaining("repo-b"),
-    );
-    expect(updateBrowser).toHaveBeenCalledWith(
-      "vscode-web-1",
-      expect.objectContaining({ url: expect.stringContaining("repo-b") }),
-    );
-  });
-
-  it("retains the editor tab in inactive workspaces", () => {
-    const closeTab = vi.fn();
-    vi.mocked(useWorkspaceLayoutStore.getState).mockReturnValue({
-      layoutByWorkspace: {
-        "server-1:workspace-a": {
-          root: {
-            tabs: [
-              {
-                tabId: "browser-tab-a",
-                target: { kind: "browser", browserId: "vscode-web-1" },
-              },
-            ],
-          },
-        },
-      },
-      closeTab,
-    } as never);
-
-    renderHook(() =>
-      usePreloadBrowserEditor({
-        ...base,
-        workspaceDirectory: "/repo-b",
-        workspaceKey: "server-1:workspace-b",
-      }),
-    );
-
-    expect(closeTab).not.toHaveBeenCalled();
   });
 });

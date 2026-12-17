@@ -2835,6 +2835,7 @@ export const fr: TranslationResources = {
       },
       directoryMissing: "Répertoire de l’espace de travail introuvable.",
       notFoundOnHost: "Fichier introuvable sur l'hôte : {{path}}",
+      openInVsCodeFailed: "Impossible d'ouvrir {{path}} dans VS Code : {{error}}",
       loading: "Chargement du fichier…",
       noPreview: "Aucun aperçu disponible",
       binaryPreviewUnavailable: "Aperçu indisponible pour un fichier binaire",

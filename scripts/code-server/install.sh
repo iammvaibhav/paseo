@@ -111,7 +111,14 @@ deploy_files() {
   mkdir -p "$CONFIG_DIR" "$USER_DIR"
   # Port 8765 avoids common :8080 services. No auth: the bind address is
   # loopback or the host's NetBird IP, so only the VPN reaches it.
-  printf '# Managed by scripts/code-server/install.sh\nbind-addr: %s\nauth: none\ncert: false\n' \
+  #
+  # reconnection-grace-time: how long a window's session (its extension host,
+  # language servers, editor state) waits for a client that disconnected. The
+  # default 3 h is shorter than a night of the Mac asleep, after which VS Code
+  # can only say "Cannot reconnect. Please reload the window." Seven days. A
+  # window that is gone for good (its page reloaded, or the app relaunched) does
+  # not wait that long: the next window that connects cuts it to 5 minutes.
+  printf '# Managed by scripts/code-server/install.sh\nbind-addr: %s\nauth: none\ncert: false\nreconnection-grace-time: 604800\n' \
     "$BIND_ADDR" >"${CONFIG_DIR}/config.yaml"
 
   # Live settings already at the destination — keep them (don't clobber with repo).

@@ -7,40 +7,43 @@ vi.mock("@/constants/platform", () => ({
 vi.mock("@/desktop/browser/store", () => ({
   createWorkspaceBrowser: vi.fn(() => ({ browserId: "vscode-web-1", url: "http://x" })),
   getBrowserRecord: vi.fn(() => null),
-  useBrowserStore: {
-    getState: vi.fn(() => ({ requestBridgeOpen: vi.fn() })),
-  },
 }));
 
-const INSTANCE: BrowserEditorInstance = {
+const INSTANCE = {
   browserId: "vscode-web-1",
   origin: "http://blrofc3:8765",
   baseUrl: "http://blrofc3:8765",
   url: "http://blrofc3:8765/?folder=%2Frepo",
   folder: "/repo",
   workspaceFile: null,
-  workspaceModeUnsupported: false,
-  switchChain: Promise.resolve(),
-};
+} as unknown as BrowserEditorInstance;
 
 vi.mock("@/workspace/preload-browser-editor", () => ({
   ensureBrowserEditorInstance: vi.fn(() => INSTANCE),
+  openInBrowserEditor: vi.fn(),
+  runInBrowserEditor: vi.fn(),
 }));
 
 import { getIsElectron } from "@/constants/platform";
-import { createWorkspaceBrowser, getBrowserRecord, useBrowserStore } from "@/desktop/browser/store";
+import { createWorkspaceBrowser, getBrowserRecord } from "@/desktop/browser/store";
 import {
   type BrowserEditorInstance,
   ensureBrowserEditorInstance,
+  openInBrowserEditor,
 } from "@/workspace/preload-browser-editor";
 import { openBrowserEditorTab, tryOpenFileInBrowserEditor } from "./open-file-in-browser-editor";
 
+const HOST = {
+  browserEditorUrl: "http://blrofc3:8765",
+  workspaceDirectory: "/repo",
+  workspaceFile: null,
+};
+
 beforeEach(() => {
+  vi.clearAllMocks();
   vi.mocked(getIsElectron).mockReturnValue(true);
   vi.mocked(getBrowserRecord).mockReturnValue(null);
-  vi.mocked(createWorkspaceBrowser).mockClear();
   vi.mocked(ensureBrowserEditorInstance).mockReturnValue(INSTANCE);
-  vi.mocked(useBrowserStore.getState).mockReturnValue({ requestBridgeOpen: vi.fn() } as never);
 });
 
 describe("openBrowserEditorTab", () => {
@@ -48,9 +51,7 @@ describe("openBrowserEditorTab", () => {
     vi.mocked(getIsElectron).mockReturnValue(false);
     expect(
       openBrowserEditorTab({
-        browserEditorUrl: "http://blrofc3:8765",
-        workspaceDirectory: "/repo",
-        workspaceKey: "server-1:workspace-1",
+        ...HOST,
         workspaceTabs: [],
         openWorkspaceTabFocused: vi.fn(),
         navigateToTabId: vi.fn(),
@@ -64,9 +65,7 @@ describe("openBrowserEditorTab", () => {
 
     expect(
       openBrowserEditorTab({
-        browserEditorUrl: "http://blrofc3:8765",
-        workspaceDirectory: "/repo",
-        workspaceKey: "server-1:workspace-1",
+        ...HOST,
         workspaceTabs: [],
         openWorkspaceTabFocused,
         navigateToTabId,
@@ -91,9 +90,7 @@ describe("openBrowserEditorTab", () => {
     const navigateToTabId = vi.fn();
 
     openBrowserEditorTab({
-      browserEditorUrl: "http://blrofc3:8765",
-      workspaceDirectory: "/repo",
-      workspaceKey: "server-1:workspace-1",
+      ...HOST,
       workspaceTabs: [
         { tabId: "tab-existing", target: { kind: "browser", browserId: "vscode-web-1" } },
       ],
@@ -105,100 +102,13 @@ describe("openBrowserEditorTab", () => {
     expect(openWorkspaceTabFocused).not.toHaveBeenCalled();
     expect(navigateToTabId).toHaveBeenCalledWith("tab-existing");
   });
-});
 
-describe("tryOpenFileInBrowserEditor", () => {
-  it("reveals the persistent instance and opens the file via the bridge", () => {
-    const requestBridgeOpen = vi.fn();
-    vi.mocked(useBrowserStore.getState).mockReturnValue({ requestBridgeOpen } as never);
-    const openWorkspaceTabFocused = vi.fn(() => "tab-1");
-    const navigateToTabId = vi.fn();
-
+  it("declines while the host has not said which mode its window uses", () => {
+    vi.mocked(ensureBrowserEditorInstance).mockReturnValue(null);
     expect(
-      tryOpenFileInBrowserEditor({
-        browserEditorUrl: "http://blrofc3:8765",
-        workspaceDirectory: "/repo",
-        workspaceKey: "server-1:workspace-1",
-        location: { path: "src/a.ts", lineStart: 4 },
-        workspaceTabs: [],
-        openWorkspaceTabFocused,
-        navigateToTabId,
-      }),
-    ).toBe(true);
-
-    expect(openWorkspaceTabFocused).toHaveBeenCalledWith({
-      kind: "browser",
-      browserId: "vscode-web-1",
-    });
-    expect(requestBridgeOpen).toHaveBeenCalledWith(
-      "vscode-web-1",
-      expect.objectContaining({
-        path: "/repo/src/a.ts",
-        line: 4,
-        targetWorkspaceKey: "server-1:workspace-1",
-        fallbackUrl: expect.stringContaining("payload="),
-      }),
-    );
-  });
-
-  it("keeps a workspace-mode window on its workspace file when falling back to a reload", () => {
-    const requestBridgeOpen = vi.fn();
-    vi.mocked(useBrowserStore.getState).mockReturnValue({ requestBridgeOpen } as never);
-    vi.mocked(ensureBrowserEditorInstance).mockReturnValue({
-      ...INSTANCE,
-      workspaceFile: "/home/u/.paseo/vscode/paseo.code-workspace",
-    });
-
-    tryOpenFileInBrowserEditor({
-      browserEditorUrl: "http://blrofc3:8765",
-      workspaceDirectory: "/repo",
-      workspaceKey: "server-1:workspace-1",
-      location: { path: "src/a.ts" },
-      workspaceTabs: [],
-      openWorkspaceTabFocused: vi.fn(() => "tab-1"),
-      navigateToTabId: vi.fn(),
-    });
-
-    const fallbackUrl = new URL(requestBridgeOpen.mock.calls[0]?.[1].fallbackUrl);
-    expect(fallbackUrl.searchParams.get("workspace")).toBe(
-      "/home/u/.paseo/vscode/paseo.code-workspace",
-    );
-    expect(fallbackUrl.searchParams.get("folder")).toBeNull();
-    expect(fallbackUrl.searchParams.get("payload")).toContain("/repo/src/a.ts");
-  });
-
-  it("asks the bridge for a diff against the pane's base ref", () => {
-    const requestBridgeOpen = vi.fn();
-    vi.mocked(useBrowserStore.getState).mockReturnValue({ requestBridgeOpen } as never);
-
-    expect(
-      tryOpenFileInBrowserEditor({
-        browserEditorUrl: "http://blrofc3:8765",
-        workspaceDirectory: "/repo",
-        workspaceKey: "server-1:workspace-1",
-        location: { path: "src/a.ts" },
-        mode: "diff",
-        baseRef: "master",
-        workspaceTabs: [],
-        openWorkspaceTabFocused: vi.fn(() => "tab-1"),
-        navigateToTabId: vi.fn(),
-      }),
-    ).toBe(true);
-
-    expect(requestBridgeOpen).toHaveBeenCalledWith(
-      "vscode-web-1",
-      expect.objectContaining({ path: "/repo/src/a.ts", mode: "diff", baseRef: "master" }),
-    );
-  });
-
-  it("returns false when not Electron", () => {
-    vi.mocked(getIsElectron).mockReturnValue(false);
-    expect(
-      tryOpenFileInBrowserEditor({
-        browserEditorUrl: "http://blrofc3:8765",
-        workspaceDirectory: "/repo",
-        workspaceKey: "server-1:workspace-1",
-        location: { path: "src/a.ts" },
+      openBrowserEditorTab({
+        ...HOST,
+        workspaceFile: undefined,
         workspaceTabs: [],
         openWorkspaceTabFocused: vi.fn(),
         navigateToTabId: vi.fn(),
@@ -207,37 +117,61 @@ describe("tryOpenFileInBrowserEditor", () => {
   });
 });
 
-describe("tryOpenFileInBrowserEditor outside the workspace", () => {
-  const open = (path: string) => {
-    const requestBridgeOpen = vi.fn();
-    vi.mocked(useBrowserStore.getState).mockReturnValue({ requestBridgeOpen } as never);
+describe("tryOpenFileInBrowserEditor", () => {
+  const open = (input: { path: string; lineStart?: number; mode?: "diff"; baseRef?: string }) => {
+    const onError = vi.fn();
     const opened = tryOpenFileInBrowserEditor({
-      browserEditorUrl: "http://blrofc3:8765",
-      workspaceDirectory: "/repo",
-      workspaceKey: "server-1:workspace-1",
-      location: { path },
+      ...HOST,
+      location: { path: input.path, lineStart: input.lineStart },
+      mode: input.mode,
+      baseRef: input.baseRef,
       workspaceTabs: [],
       openWorkspaceTabFocused: vi.fn(() => "tab-1"),
       navigateToTabId: vi.fn(),
+      onError,
     });
-    return { opened, request: requestBridgeOpen.mock.calls[0]?.[1] };
+    return { opened, request: vi.mocked(openInBrowserEditor).mock.calls[0]?.[1], onError };
   };
 
+  it("reveals the persistent instance and opens a workspace file by absolute path", () => {
+    const { opened, request } = open({ path: "src/a.ts", lineStart: 4 });
+    expect(opened).toBe(true);
+    expect(request).toEqual({
+      path: "/repo/src/a.ts",
+      line: 4,
+      column: 1,
+      mode: "file",
+      baseRef: null,
+      folder: "/repo",
+    });
+  });
+
+  it("asks for a diff against the pane's base ref", () => {
+    const { request } = open({ path: "src/a.ts", mode: "diff", baseRef: "master" });
+    expect(request).toEqual(
+      expect.objectContaining({ path: "/repo/src/a.ts", mode: "diff", baseRef: "master" }),
+    );
+  });
+
   it("opens an absolute host path in the editor that stays rooted at the workspace", () => {
-    const { opened, request } = open("/etc/hosts");
+    const { opened, request } = open({ path: "/etc/hosts" });
     expect(opened).toBe(true);
     expect(ensureBrowserEditorInstance).toHaveBeenLastCalledWith({
       browserEditorUrl: "http://blrofc3:8765",
       folder: "/repo",
+      workspaceFile: null,
     });
-    expect(request).toEqual(expect.objectContaining({ path: "/etc/hosts" }));
+    expect(request).toEqual(expect.objectContaining({ path: "/etc/hosts", folder: "/repo" }));
   });
 
-  it("passes a ~ path through for the host to expand, with no reload fallback", () => {
-    const { opened, request } = open("~/.omp/agent/config.yml");
-    expect(opened).toBe(true);
-    expect(request).toEqual(
-      expect.objectContaining({ path: "~/.omp/agent/config.yml", fallbackUrl: null }),
-    );
+  it("passes a ~ path through for the host to expand", () => {
+    const { request } = open({ path: "~/.omp/agent/config.yml" });
+    expect(request).toEqual(expect.objectContaining({ path: "~/.omp/agent/config.yml" }));
+  });
+
+  it("returns false when not Electron", () => {
+    vi.mocked(getIsElectron).mockReturnValue(false);
+    expect(open({ path: "src/a.ts" }).opened).toBe(false);
+    expect(openInBrowserEditor).not.toHaveBeenCalled();
   });
 });

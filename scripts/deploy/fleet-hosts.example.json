@@ -38,6 +38,7 @@
       "platform": "linux-arm64",
       "role": "target",
       "buildFrom": "iammvaibhav",
+      "codeServerPort": 8775,
       "services": ["code-server", "stall-cron", "omp-proxy"]
     },
     {

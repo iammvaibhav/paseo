@@ -29,6 +29,7 @@ interface PersistentBrowserWebview {
   updatePosition: (() => void) | null;
 }
 const persistentWebviewsByBrowserId = new Map<string, PersistentBrowserWebview>();
+const persistentWebviewListeners = new Set<() => void>();
 const presentedSurfaces = new WeakSet<HTMLElement>();
 const pointerSuspensions = new Set<symbol>();
 
@@ -186,11 +187,15 @@ function registerPersistentLoadRecovery(webview: BrowserWebviewElement): void {
   });
 }
 
+/**
+ * `did-navigate` fires when a main-frame navigation commits a new document. A
+ * navigation that turns into a download (VS Code's Download…) starts but never
+ * commits, and the page it started from stays loaded, so the start is not when
+ * the page goes away. `did-start-loading` is no signal either: it also fires for
+ * subframe loads (VS Code Web's iframes), with no `dom-ready` after them.
+ */
 function registerBrowserReadiness(webview: HTMLElement): void {
-  webview.addEventListener("did-start-navigation", (event) => {
-    if (!isMainFrameDocumentNavigation(event)) {
-      return;
-    }
+  webview.addEventListener("did-navigate", () => {
     readyResidentWebviews.delete(webview);
     webview.removeAttribute(DOM_READY_ATTRIBUTE);
   });
@@ -645,7 +650,26 @@ export function ensurePersistentBrowserWebview(input: {
   };
   persistentWebviewsByBrowserId.set(browserId, record);
   applyPersistentWrapperParking(record);
+  notifyPersistentBrowserWebviews();
   return webview;
+}
+
+/**
+ * Calls `listener` whenever a persistent webview is created or removed. A pane that shows one
+ * (VS Code Web) never creates it: the page's owner does, with the URL it decided on, and the
+ * pane waits for it here.
+ */
+export function subscribePersistentBrowserWebviews(listener: () => void): () => void {
+  persistentWebviewListeners.add(listener);
+  return () => {
+    persistentWebviewListeners.delete(listener);
+  };
+}
+
+function notifyPersistentBrowserWebviews(): void {
+  for (const listener of persistentWebviewListeners) {
+    listener();
+  }
 }
 
 export function showPersistentBrowserWebview(browserId: string, target: HTMLElement): boolean {
@@ -734,6 +758,17 @@ export function hidePersistentBrowserWebview(
   return true;
 }
 
+/** Reloads the persistent webview's current page, whether it shows or is parked. */
+export function reloadPersistentBrowserWebview(browserId: string): boolean {
+  const record = persistentWebviewsByBrowserId.get(browserId.trim());
+  const reload = (record?.webview as (HTMLElement & { reload?: () => void }) | undefined)?.reload;
+  if (!record || typeof reload !== "function") {
+    return false;
+  }
+  reload.call(record.webview);
+  return true;
+}
+
 export function navigatePersistentBrowserWebview(browserId: string, url: string): boolean {
   const normalizedBrowserId = trimNonEmpty(browserId);
   const normalizedUrl = trimNonEmpty(url);
@@ -764,6 +799,7 @@ export function removePersistentBrowserWebview(browserId: string): void {
   }
   applyPersistentWrapperParking(record);
   record.wrapper.remove();
+  notifyPersistentBrowserWebviews();
 }
 
 export function getResidentBrowserWebview(browserId: string): HTMLElement | null {

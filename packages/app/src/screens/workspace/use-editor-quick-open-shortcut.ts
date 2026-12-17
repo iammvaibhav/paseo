@@ -16,13 +16,14 @@ export function useEditorQuickOpenShortcut(input: {
   /** The host's VS Code Web URL; null disables the handler. Desktop only. */
   browserEditorUrl: string | null;
   workspaceDirectory: string | null;
-  workspaceKey: string;
+  /** The host's workspace file; see ensureBrowserEditorInstance. */
+  workspaceFile: string | null | undefined;
   workspaceTabs: ReadonlyArray<{ tabId: string; target: WorkspaceTabTarget }>;
   /** Opens (or focuses) a tab in this workspace and returns its tab id. */
   openWorkspaceTabFocused: (target: WorkspaceTabTarget) => string | null;
   navigateToTabId: (tabId: string) => void;
 }): void {
-  const { browserEditorUrl, workspaceDirectory, workspaceKey } = input;
+  const { browserEditorUrl, workspaceDirectory, workspaceFile } = input;
   useActionHandler(
     ["paseo/workspace.editor.quick-open", "paseo/workspace.editor.open-file"],
     ({ actionId }: ActionInvocation) => {
@@ -30,8 +31,8 @@ export function useEditorQuickOpenShortcut(input: {
       const ran = runBrowserEditorCommand({
         browserEditorUrl,
         workspaceDirectory,
+        workspaceFile,
         command: actionId === "paseo/workspace.editor.open-file" ? "openFile" : "quickOpen",
-        workspaceKey,
         workspaceTabs: input.workspaceTabs,
         openWorkspaceTabFocused: input.openWorkspaceTabFocused,
         navigateToTabId: input.navigateToTabId,

@@ -2828,6 +2828,7 @@ export const ru: TranslationResources = {
       },
       directoryMissing: "Каталог рабочего пространства не найден.",
       notFoundOnHost: "Файл не найден на хосте: {{path}}",
+      openInVsCodeFailed: "Не удалось открыть {{path}} в VS Code: {{error}}",
       loading: "Загрузка файла...",
       noPreview: "Предварительный просмотр недоступен",
       binaryPreviewUnavailable: "Предварительный просмотр двоичного файла недоступен.",

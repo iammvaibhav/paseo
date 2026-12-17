@@ -12,9 +12,11 @@ import {
   presentBrowserWebview,
   rememberBrowserWebviewSize,
   releaseResidentBrowserWebview,
+  removePersistentBrowserWebview,
   removeResidentBrowserWebview,
   resizeResidentBrowserWebview,
   showPersistentBrowserWebview,
+  subscribePersistentBrowserWebviews,
   suspendBrowserSurfacePointerEvents,
   takeResidentBrowserWebview,
 } from "./resident-webviews";
@@ -591,6 +593,46 @@ describe("resident browser webviews", () => {
     expect(wrapper?.style.height).toBe("1px");
     expect(wrapper?.style.zIndex).toBe("0");
     expect(isBrowserWebviewDomReady(webview as HTMLElement)).toBe(true);
+  });
+
+  it("keeps a page ready until a new document commits, so a download does not unload it", () => {
+    const webview = ensurePersistentBrowserWebview({
+      browserId: "browser-download",
+      url: "https://example.com",
+      profileHost,
+    });
+    webview?.dispatchEvent(new Event("dom-ready"));
+
+    // VS Code's Download… starts a main-frame navigation that becomes a download and never commits.
+    webview?.dispatchEvent(
+      Object.assign(new Event("did-start-navigation"), { isMainFrame: true, isInPlace: false }),
+    );
+    expect(isBrowserWebviewDomReady(webview as HTMLElement)).toBe(true);
+
+    webview?.dispatchEvent(new Event("did-navigate"));
+    expect(isBrowserWebviewDomReady(webview as HTMLElement)).toBe(false);
+  });
+
+  it("tells a pane waiting for a persistent webview when it is created and removed", () => {
+    const changes = vi.fn();
+    const unsubscribe = subscribePersistentBrowserWebviews(changes);
+
+    ensurePersistentBrowserWebview({
+      browserId: "browser-awaited",
+      url: "https://example.com",
+      profileHost,
+    });
+    expect(changes).toHaveBeenCalledTimes(1);
+    removePersistentBrowserWebview("browser-awaited");
+    expect(changes).toHaveBeenCalledTimes(2);
+
+    unsubscribe();
+    ensurePersistentBrowserWebview({
+      browserId: "browser-awaited",
+      url: "https://example.com",
+      profileHost,
+    });
+    expect(changes).toHaveBeenCalledTimes(2);
   });
 
   it("keeps the webview shown when a pane that no longer shows it cleans up", () => {

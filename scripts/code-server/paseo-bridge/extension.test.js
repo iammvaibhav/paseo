@@ -343,15 +343,21 @@ test("captureEditorSession records file order, groups, and the globally active t
   });
 });
 
-test("restoreEditorSession closes stale editors and focuses the saved active file last", async () => {
+test("restoreEditorSession keeps unsaved editors, skips missing files, and focuses the active file last", async () => {
   const calls = [];
+  const saved = { input: { uri: { fsPath: "/repo/stale.ts" } }, isDirty: false };
+  const dirty = { input: { uri: { fsPath: "/repo/editing.ts" } }, isDirty: true };
   const vscode = {
     Uri: { file: (filePath) => ({ fsPath: filePath }) },
     commands: {
-      executeCommand: async (command) => calls.push(["command", command]),
+      executeCommand: async (command, uri, options) =>
+        calls.push(["command", command, uri?.fsPath, options]),
     },
     window: {
-      showTextDocument: async (uri, options) => calls.push(["open", uri.fsPath, options]),
+      tabGroups: {
+        all: [{ tabs: [saved, dirty] }],
+        close: async (tabs) => calls.push(["close", tabs.map((tab) => tab.input.uri.fsPath)]),
+      },
     },
   };
 
@@ -359,18 +365,24 @@ test("restoreEditorSession closes stale editors and focuses the saved active fil
     {
       files: [
         { path: "/repo/active.ts", viewColumn: 1, active: true },
+        { path: "/repo/gone.ts", viewColumn: 1, active: false },
         { path: "/repo/other.ts", viewColumn: 2, active: false },
       ],
     },
     vscode,
+    (target) => target !== "/repo/gone.ts",
   );
 
-  assert.deepEqual(result, { restored: 2, failed: 0 });
-  assert.equal(calls[0][1], "workbench.action.closeAllEditors");
-  assert.equal(calls[1][1], "/repo/other.ts");
-  assert.equal(calls[1][2].preserveFocus, true);
-  assert.equal(calls[2][1], "/repo/active.ts");
-  assert.equal(calls[2][2].preserveFocus, false);
+  assert.deepEqual(result, { restored: 2, failed: 1 });
+  // Closing a dirty editor would ask whether to save, in a window nobody may be watching.
+  assert.deepEqual(calls[0], ["close", ["/repo/stale.ts"]]);
+  assert.deepEqual(
+    calls.slice(1).map((call) => [call[1], call[2], call[3].preserveFocus]),
+    [
+      ["vscode.open", "/repo/other.ts", true],
+      ["vscode.open", "/repo/active.ts", false],
+    ],
+  );
 });
 
 test("POST /restore restores the saved session for the worker folder", async () => {
@@ -404,6 +416,120 @@ test("unknown route returns 404", async () => {
   const handler = createRequestHandler({ openFile: async () => {} });
   const res = await runHandler(handler, mockReq({ method: "GET", url: "/nope" }));
   assert.equal(res.status, 404);
+});
+
+function liveRegistrations(now, entries) {
+  return new Map(
+    entries.map(([id, startedAt, extra = {}]) => [
+      id,
+      { id, port: 9000 + startedAt, folders: ["/repo"], startedAt, lastSeen: now, ...extra },
+    ]),
+  );
+}
+
+test("a page's first request never reaches a window that started before the page", () => {
+  const now = 100_000;
+  // The previous page's extension host is still heartbeating, and it is the newest one there.
+  const onlyStale = liveRegistrations(now, [["previous-page", 90_000]]);
+  assert.deepEqual(
+    selectBrokerTargets(onlyStale, { path: "/repo/a.ts", folder: "/repo", pageAgeMs: 5_000 }, now),
+    [],
+  );
+
+  const withOwn = liveRegistrations(now, [
+    ["previous-page", 90_000],
+    ["this-page", 97_000],
+  ]);
+  assert.deepEqual(
+    selectBrokerTargets(withOwn, { path: "/repo/a.ts", pageAgeMs: 5_000 }, now).map(
+      (target) => target.id,
+    ),
+    ["this-page"],
+  );
+});
+
+test("a page that knows its window keeps it, and finds its restarted extension host", () => {
+  const now = 100_000;
+  const registrations = liveRegistrations(now, [
+    ["own", 50_000],
+    ["other-page", 80_000],
+  ]);
+  const known = { path: "/repo/a.ts", windowId: "own", windowStartedAt: 50_000, pageAgeMs: 60_000 };
+  assert.deepEqual(
+    selectBrokerTargets(registrations, known, now).map((target) => target.id),
+    ["own"],
+  );
+
+  // The page's extension host restarted: its new worker is the one newer than the old.
+  const restarted = liveRegistrations(now, [
+    ["older-page", 40_000],
+    ["own-restarted", 70_000],
+  ]);
+  assert.deepEqual(
+    selectBrokerTargets(restarted, known, now).map((target) => target.id),
+    ["own-restarted"],
+  );
+
+  // Nothing newer: the window's session is gone, and the page must not be sent elsewhere.
+  const gone = liveRegistrations(now, [["older-page", 40_000]]);
+  assert.deepEqual(selectBrokerTargets(gone, known, now), []);
+});
+
+test("broker sends a page's request to its own window only, and names that window", async () => {
+  const now = 100_000;
+  const registrations = liveRegistrations(now, [["own", 97_000]]);
+  const calls = [];
+  const handler = createBrokerHandler({
+    registrations,
+    now: () => now,
+    forward: async (input) => {
+      calls.push(input);
+      return { status: 409, body: JSON.stringify({ ok: false, error: "no workspace file" }) };
+    },
+  });
+  const response = await runHandler(
+    handler,
+    mockReq({
+      method: "POST",
+      url: "/broker/switch",
+      body: JSON.stringify({
+        folder: "/repo",
+        workspaceFile: "/ws.code-workspace",
+        pageAgeMs: 5_000,
+      }),
+    }),
+  );
+
+  // A window that does not have the workspace open answers for the page; nothing else is tried.
+  assert.equal(response.status, 409);
+  assert.equal(calls.length, 1);
+  assert.equal(registrations.has("own"), true);
+  assert.deepEqual(JSON.parse(response.body).window, { id: "own", startedAt: 97_000 });
+});
+
+test("broker answers 504 for a slow window and keeps it registered", async () => {
+  const now = 100_000;
+  const registrations = liveRegistrations(now, [["own", 97_000]]);
+  const handler = createBrokerHandler({
+    registrations,
+    now: () => now,
+    forward: async () => {
+      const error = new Error("no answer within 60000ms");
+      error.timedOut = true;
+      throw error;
+    },
+  });
+  const response = await runHandler(
+    handler,
+    mockReq({
+      method: "POST",
+      url: "/broker/open",
+      body: JSON.stringify({ path: "/repo/big.log", windowId: "own", windowStartedAt: 97_000 }),
+    }),
+  );
+
+  assert.equal(response.status, 504);
+  assert.equal(registrations.has("own"), true);
 });
 
 test("broker prefers the newest worker for the page's exact workspace folder", () => {

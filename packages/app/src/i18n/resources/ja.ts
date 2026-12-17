@@ -2797,6 +2797,7 @@ export const ja: TranslationResources = {
       },
       directoryMissing: "ワークスペースディレクトリが見つかりません。",
       notFoundOnHost: "ホストにファイルが見つかりません: {{path}}",
+      openInVsCodeFailed: "{{path}} を VS Code で開けませんでした: {{error}}",
       loading: "ファイルを読み込み中...",
       noPreview: "プレビューが利用できません",
       binaryPreviewUnavailable: "バイナリプレビューが利用できません",

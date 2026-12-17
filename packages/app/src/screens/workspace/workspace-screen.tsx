@@ -241,11 +241,11 @@ import {
 } from "@/workspace/open-file-in-browser-editor";
 import { useEditorQuickOpenShortcut } from "@/screens/workspace/use-editor-quick-open-shortcut";
 import { tryOpenFileWithDefaultOpener } from "@/workspace/open-file-with-default-opener";
+import { browserEditorWorkspaceFile } from "@/workspace/browser-editor-url";
 import { usePreloadBrowserEditor } from "@/workspace/preload-browser-editor";
 import { RenderProfile } from "@/utils/render-profiler";
 import { useWorkspaceCheckoutStatus } from "@/screens/workspace/use-workspace-checkout-status";
 import { useWorkspaceScreenArchive } from "@/workspace/use-workspace-screen-archive";
-import { useIsLocalDaemon } from "@/hooks/use-is-local-daemon";
 import { useWorkspacePullRequestDiscovery } from "@/panels/pull-request";
 import { useFleetBrowserExplorerTab } from "@/fleet-browser/use-fleet-browser-explorer-tab";
 
@@ -1295,7 +1295,6 @@ function WorkspaceScreenContent({
   const client = useHostRuntimeClient(normalizedServerId);
   const isConnected = useHostRuntimeIsConnected(normalizedServerId);
   const { browserEditorUrl } = useHostBrowserEditor(normalizedServerId);
-  const isLocalDaemon = useIsLocalDaemon(normalizedServerId);
   const { settings: appSettings } = useAppSettings();
   const supportsProvidersSnapshot = useSessionStore(
     (state) => state.sessions[normalizedServerId]?.serverInfo?.features?.providersSnapshot === true,
@@ -1336,14 +1335,16 @@ function WorkspaceScreenContent({
   );
   // Warm VS Code Web in the background, transfer its single tab away from any
   // retained inactive workspace, and root it at the active workspace's folder.
-  const browserEditorHomeDirectory = useSessionStore(
-    (state) => state.sessions[normalizedServerId]?.serverInfo?.homeDirectory ?? null,
-  );
+  // The host's workspace file: undefined until server_info says whether there is one.
+  const browserEditorWorkspaceFileValue = useSessionStore((state) => {
+    const serverInfo = state.sessions[normalizedServerId]?.serverInfo;
+    return serverInfo ? browserEditorWorkspaceFile(serverInfo.homeDirectory) : undefined;
+  });
   usePreloadBrowserEditor({
     browserEditorUrl,
     workspaceDirectory,
     workspaceKey,
-    homeDirectory: browserEditorHomeDirectory,
+    workspaceFile: browserEditorWorkspaceFileValue,
     isActive: isRouteFocused,
   });
   const hasHydratedWorkspaces = useSessionStore(
@@ -1550,17 +1551,6 @@ function WorkspaceScreenContent({
     () => (workspaceLayout ? collectAllTabs(workspaceLayout.root) : EMPTY_UI_TABS),
     [workspaceLayout],
   );
-  const focusedAgentId = useMemo(() => {
-    // Prefer the most recently focused agent tab among open tabs.
-    for (let i = uiTabs.length - 1; i >= 0; i -= 1) {
-      const tab = uiTabs[i];
-      if (tab?.target.kind === "agent") {
-        return tab.target.agentId;
-      }
-    }
-    return null;
-  }, [uiTabs]);
-
   useOpenAgentTabLabels({
     client,
     serverId: normalizedServerId,
@@ -1906,43 +1896,48 @@ function WorkspaceScreenContent({
     workspaceAgentVisibility.activeAgentIds.size,
   ]);
 
+  const showBrowserEditorError = useCallback(
+    (message: string) => {
+      toast.error(message);
+    },
+    [toast],
+  );
+
   const tryOpenFileInConfiguredDefault = useCallback(
     (location: WorkspaceFileLocation) =>
       tryOpenFileWithDefaultOpener({
-        defaultFileOpener: appSettings.defaultFileOpener,
+        fileOpener: appSettings.fileOpener,
         location,
         workspaceDirectory,
-        workspaceKey,
-        agentId: focusedAgentId,
-        remote: !isLocalDaemon,
         browserEditorUrl,
+        browserEditorWorkspaceFile: browserEditorWorkspaceFileValue,
         workspaceTabs: uiTabs,
         openWorkspaceTabFocused,
         navigateToTabId,
-        toast: {
-          error: (message) => toast.error(message),
-          show: (message) => toast.show(message),
-        },
+        onError: showBrowserEditorError,
       }),
     [
-      appSettings.defaultFileOpener,
+      appSettings.fileOpener,
       browserEditorUrl,
-      focusedAgentId,
-      isLocalDaemon,
+      browserEditorWorkspaceFileValue,
       navigateToTabId,
       openWorkspaceTabFocused,
-      workspaceKey,
-      toast,
+      showBrowserEditorError,
       uiTabs,
       workspaceDirectory,
     ],
   );
 
   // Fork-only: VS Code Web's own diff editor for a changed file, opened from
-  // the Changes tree. Offered only where VS Code Web exists — there is no
-  // in-app diff editor to fall back to.
+  // the Changes tree, when files open in VS Code Web. Otherwise Changes keeps
+  // its own diff.
   const handleOpenDiffFromExplorer = useMemo(() => {
-    if (!getIsElectron() || !browserEditorUrl || !workspaceDirectory) {
+    if (
+      !getIsElectron() ||
+      appSettings.fileOpener !== "vscode-web" ||
+      !browserEditorUrl ||
+      !workspaceDirectory
+    ) {
       return undefined;
     }
     return (filePath: string, baseRef: string | null) => {
@@ -1953,20 +1948,23 @@ function WorkspaceScreenContent({
       tryOpenFileInBrowserEditor({
         browserEditorUrl,
         workspaceDirectory,
-        workspaceKey,
+        workspaceFile: browserEditorWorkspaceFileValue,
         location,
         mode: "diff",
         baseRef,
         workspaceTabs: uiTabs,
         openWorkspaceTabFocused,
         navigateToTabId,
+        onError: showBrowserEditorError,
       });
     };
   }, [
+    appSettings.fileOpener,
     browserEditorUrl,
+    browserEditorWorkspaceFileValue,
     navigateToTabId,
     openWorkspaceTabFocused,
-    workspaceKey,
+    showBrowserEditorError,
     uiTabs,
     workspaceDirectory,
   ]);
@@ -1974,23 +1972,17 @@ function WorkspaceScreenContent({
   const handleOpenFileFromChat = useCallback(
     (location: WorkspaceFileLocation, parentTabId?: string | null) => {
       const normalizedLocation = normalizeWorkspaceFileLocation(location);
-      if (!normalizedLocation) {
+      if (!normalizedLocation || tryOpenFileInConfiguredDefault(normalizedLocation)) {
         return;
       }
-      void tryOpenFileInConfiguredDefault(normalizedLocation).then((result) => {
-        if (result.handled) {
-          return undefined;
-        }
-        const target = createWorkspaceFileTabTarget(normalizedLocation);
-        const tabId = commands.tabs.open(target, {
-          placement: FOCUSED_PANE_PLACEMENT,
-          ...(parentTabId ? { parentTabId } : {}),
-        });
-        if (tabId) {
-          commands.tabs.reveal(tabId);
-        }
-        return undefined;
+      const target = createWorkspaceFileTabTarget(normalizedLocation);
+      const tabId = commands.tabs.open(target, {
+        placement: FOCUSED_PANE_PLACEMENT,
+        ...(parentTabId ? { parentTabId } : {}),
       });
+      if (tabId) {
+        commands.tabs.reveal(tabId);
+      }
     },
     [commands, tryOpenFileInConfiguredDefault],
   );
@@ -2038,16 +2030,12 @@ function WorkspaceScreenContent({
       return;
     }
     if (request.disposition === "preferred") {
-      void tryOpenFileInConfiguredDefault(request.location).then((result) => {
-        if (result.handled) {
-          return undefined;
-        }
+      if (!tryOpenFileInConfiguredDefault(request.location)) {
         handleOpenPreferredAssistantFile({
           location: request.location,
           parentTabId,
         });
-        return undefined;
-      });
+      }
       return;
     }
     handleOpenFileFromChat(request.location, parentTabId);
@@ -2160,16 +2148,16 @@ function WorkspaceScreenContent({
     openBrowserEditorTab({
       browserEditorUrl,
       workspaceDirectory,
-      workspaceKey,
+      workspaceFile: browserEditorWorkspaceFileValue,
       workspaceTabs: uiTabs,
       openWorkspaceTabFocused,
       navigateToTabId,
     });
   }, [
     browserEditorUrl,
+    browserEditorWorkspaceFileValue,
     navigateToTabId,
     openWorkspaceTabFocused,
-    workspaceKey,
     uiTabs,
     workspaceDirectory,
   ]);
@@ -2680,10 +2668,11 @@ function WorkspaceScreenContent({
   );
 
   useEditorQuickOpenShortcut({
-    enabled: isRouteFocused,
+    // Quick Open belongs to the file opener the user picked.
+    enabled: isRouteFocused && appSettings.fileOpener === "vscode-web",
     browserEditorUrl,
     workspaceDirectory,
-    workspaceKey,
+    workspaceFile: browserEditorWorkspaceFileValue,
     workspaceTabs: uiTabs,
     openWorkspaceTabFocused,
     navigateToTabId,

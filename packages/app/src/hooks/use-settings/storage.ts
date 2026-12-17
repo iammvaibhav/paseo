@@ -58,7 +58,8 @@ export type PullRequestOpenLocation = "main" | "side" | "explorer";
 export type SidebarWorkspaceTrailing = "timestamp" | "none";
 /** How much of an agent's work the chat shows between the user's message and the reply. */
 export type ChatDisplay = "full" | "collapseToolCalls" | "collapseTurns";
-export type DefaultFileOpener = "paseo" | "vscode-web";
+/** Where an ordinary file click opens on a host that has a VS Code Web URL (desktop app). */
+export type FileOpener = "vscode-web" | "paseo";
 
 export type AgentGridDirection = "horizontal" | "vertical";
 export type MissionControlApprovalMode = "ask" | "auto";
@@ -163,8 +164,11 @@ export interface AppSettings {
   chatDisplay: ChatDisplay;
   chatOutlineEnabled: boolean;
   vimKeybindings: boolean;
-  /** Preferred destination for ordinary file opens. Explicit side-pane opens remain in Paseo. */
-  defaultFileOpener: DefaultFileOpener;
+  /**
+   * Where file clicks, file links, and Changes clicks open when the host has a VS Code Web URL.
+   * Explicit side-pane opens and hosts without the URL always use Paseo.
+   */
+  fileOpener: FileOpener;
   /**
    * Origin the sidebar itsaplan embed loads (e.g. `https://dev.netbird.cloud:8443`).
    * Empty derives it from the host profile.
@@ -240,7 +244,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   chatDisplay: "collapseTurns",
   chatOutlineEnabled: true,
   vimKeybindings: false,
-  defaultFileOpener: "paseo",
+  fileOpener: "vscode-web",
   itsaplanOrigin: "",
   sendShortcut: "enter",
   filePanelAssociations: {},
@@ -380,8 +384,9 @@ const StoredAppSettingsSchema = z
     compactToolCalls: z.boolean().optional().catch(undefined),
     chatOutlineEnabled: z.boolean().catch(true),
     vimKeybindings: z.boolean().catch(false),
-    // COMPAT(defaultFileOpener): accept legacy stored value to migrate it.
-    defaultFileOpener: z.enum(["paseo", "vscode-web"]).optional().catch("paseo"),
+    // A new key on purpose: the old `defaultFileOpener` never took effect while a host had a
+    // VS Code Web URL, so its stored values are not choices anyone saw. Dropped on the next write.
+    fileOpener: z.enum(["vscode-web", "paseo"]).catch("vscode-web"),
     itsaplanOrigin: z.string().catch(""),
     sendShortcut: z.enum(["enter", "mod-enter"]).catch("enter"),
     filePanelAssociations: z.record(z.string(), z.string()).catch({}),
@@ -452,12 +457,6 @@ const StoredAppSettingsSchema = z
       ? stored.toolCallDetailLevel === "overview"
       : stored.compactToolCalls === true;
     const chatDisplay = stored.chatDisplay ?? (groupsToolCalls ? "collapseToolCalls" : "full");
-    const rawStored = stored as Record<string, unknown>;
-    const legacyMarkdownKey = ["openMarkdownIn", "Plan", "notator"].join("");
-    let defaultFileOpener = stored.defaultFileOpener ?? DEFAULT_CLIENT_SETTINGS.defaultFileOpener;
-    if (stored.defaultFileOpener === undefined && rawStored[legacyMarkdownKey] !== undefined) {
-      defaultFileOpener = rawStored[legacyMarkdownKey] ? "paseo" : "vscode-web";
-    }
     return {
       ...stored,
       contentWidth: stored.contentWidth ?? contentMaxWidth ?? "default",
@@ -482,7 +481,6 @@ const StoredAppSettingsSchema = z
           (stored.sidebarRowItems.scripts === false ? false : DEFAULT_SIDEBAR_ROW_ITEMS.services),
       },
       chatDisplay,
-      defaultFileOpener,
       needsWrite,
     };
   })

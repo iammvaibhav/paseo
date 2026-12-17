@@ -3289,6 +3289,7 @@ export const en = {
       },
       directoryMissing: "Workspace directory not found.",
       notFoundOnHost: "File not found on the host: {{path}}",
+      openInVsCodeFailed: "Couldn't open {{path}} in VS Code: {{error}}",
       loading: "Loading file...",
       noPreview: "No preview available",
       binaryPreviewUnavailable: "Binary preview unavailable",

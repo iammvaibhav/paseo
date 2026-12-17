@@ -454,37 +454,23 @@ describe("loadAppSettingsFromStorage", () => {
     expect(result.workspaceTitleSource).toBe("branch");
   });
 
-  it("migrates legacy default file opener to default", async () => {
-    const legacyOpener = ["plan", "notator"].join("");
-    const deps = makeDeps({
+  it("opens files in VS Code Web unless Paseo was chosen, ignoring the old inert opener key", async () => {
+    const legacy = makeDeps({
       storage: createInMemoryKeyValueStorage({
-        [APP_SETTINGS_KEY]: JSON.stringify({ defaultFileOpener: legacyOpener }),
+        [APP_SETTINGS_KEY]: JSON.stringify({ defaultFileOpener: "paseo" }),
+      }),
+    });
+    const chosen = makeDeps({
+      storage: createInMemoryKeyValueStorage({
+        [APP_SETTINGS_KEY]: JSON.stringify({ fileOpener: "paseo" }),
       }),
     });
 
-    const result = await loadAppSettingsFromStorage(deps);
-
-    expect(result.defaultFileOpener).toBe("paseo");
-  });
-
-  it("migrates legacy markdown switch to default", async () => {
-    const legacyKey = ["openMarkdownIn", "Plan", "notator"].join("");
-    const enabledDeps = makeDeps({
-      storage: createInMemoryKeyValueStorage({
-        [APP_SETTINGS_KEY]: JSON.stringify({ [legacyKey]: true }),
-      }),
+    await expect(loadAppSettingsFromStorage(legacy)).resolves.toMatchObject({
+      fileOpener: "vscode-web",
     });
-    const disabledDeps = makeDeps({
-      storage: createInMemoryKeyValueStorage({
-        [APP_SETTINGS_KEY]: JSON.stringify({ [legacyKey]: false }),
-      }),
-    });
-
-    await expect(loadAppSettingsFromStorage(enabledDeps)).resolves.toMatchObject({
-      defaultFileOpener: "paseo",
-    });
-    await expect(loadAppSettingsFromStorage(disabledDeps)).resolves.toMatchObject({
-      defaultFileOpener: "vscode-web",
+    await expect(loadAppSettingsFromStorage(chosen)).resolves.toMatchObject({
+      fileOpener: "paseo",
     });
   });
 

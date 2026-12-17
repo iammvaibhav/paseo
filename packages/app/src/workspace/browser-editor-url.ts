@@ -1,22 +1,13 @@
 /**
  * Build a code-server / VS Code Web URL that opens a workspace folder (or a
- * `.code-workspace` file), optionally focusing a file via VS Code's `payload`
- * openFile mechanism.
- *
- * code-server / VS Code Web read `?folder=` or `?workspace=` and an optional
- * JSON `payload` map. File open uses:
- *   payload=[["openFile","vscode-remote:///<abs-path>"]]
- * with line/column:
- *   payload=[["gotoLineMode","true"],["openFile","vscode-remote:///<abs-path>:line:col"]]
+ * `.code-workspace` file): code-server reads `?folder=` or `?workspace=`. Files
+ * open in the loaded window through the paseo-bridge, never through the URL.
  */
 export function buildBrowserEditorUrl(input: {
   baseUrl: string;
   folderPath: string;
   /** Opens this `.code-workspace` file instead of `folderPath`. */
   workspaceFile?: string | null;
-  filePath?: string | null;
-  line?: number | null;
-  column?: number | null;
 }): string | null {
   const base = input.baseUrl.trim();
   const folder = input.folderPath.trim();
@@ -32,28 +23,6 @@ export function buildBrowserEditorUrl(input: {
     } else {
       url.searchParams.set("folder", folder);
     }
-
-    const filePath = input.filePath?.trim();
-    if (filePath) {
-      const line =
-        typeof input.line === "number" && Number.isFinite(input.line) && input.line > 0
-          ? Math.floor(input.line)
-          : null;
-      const column =
-        typeof input.column === "number" && Number.isFinite(input.column) && input.column > 0
-          ? Math.floor(input.column)
-          : 1;
-      const openPath = line ? `${filePath}:${line}:${column}` : filePath;
-      const openFileUri = `vscode-remote://${toVsCodeRemotePath(openPath)}`;
-      const payload: Array<[string, string]> = line
-        ? [
-            ["gotoLineMode", "true"],
-            ["openFile", openFileUri],
-          ]
-        : [["openFile", openFileUri]];
-      url.searchParams.set("payload", JSON.stringify(payload));
-    }
-
     return url.toString();
   } catch {
     return null;
@@ -73,8 +42,8 @@ export const CODE_SERVER_BRIDGE_PORT = 8766;
 /** Same-origin path (relative to the code-server workbench) for the open bridge. */
 export function buildBridgeOpenPath(): string {
   // The broker-specific route deliberately differs from the legacy bridge's
-  // `/open`, so a stale pre-broker extension can only trigger the reload
-  // fallback rather than opening the file in the wrong hidden window.
+  // `/open`, so a stale pre-broker extension answers 404 rather than opening
+  // the file in the wrong hidden window.
   return `/proxy/${CODE_SERVER_BRIDGE_PORT}/broker/open`;
 }
 
@@ -132,16 +101,4 @@ export function collectBrowserEditorOrigins(
     }
   }
   return [...origins].sort();
-}
-
-/**
- * VS Code's `vscode-remote://` URI uses an empty authority for local/code-server
- * paths, so `/tmp/a.ts` becomes `vscode-remote:///tmp/a.ts` (three slashes).
- */
-function toVsCodeRemotePath(absolutePath: string): string {
-  const normalized = absolutePath.replace(/\\/g, "/");
-  if (/^[A-Za-z]:\//.test(normalized)) {
-    return `/${normalized}`;
-  }
-  return normalized.startsWith("/") ? normalized : `/${normalized}`;
 }

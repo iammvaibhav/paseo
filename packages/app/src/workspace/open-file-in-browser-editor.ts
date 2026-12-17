@@ -1,38 +1,46 @@
 import { getIsElectron } from "@/constants/platform";
-import {
-  type BrowserBridgeCommand,
-  createWorkspaceBrowser,
-  getBrowserRecord,
-  useBrowserStore,
-} from "@/desktop/browser/store";
+import { createWorkspaceBrowser, getBrowserRecord } from "@/desktop/browser/store";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
-import { buildBrowserEditorUrl } from "@/workspace/browser-editor-url";
 import { resolveWorkspaceFilePaths, type WorkspaceFileLocation } from "@/workspace/file-open";
 import {
-  ensureBrowserEditorInstance,
+  type BrowserEditorCommand,
   type BrowserEditorInstance,
+  ensureBrowserEditorInstance,
+  openInBrowserEditor,
+  runInBrowserEditor,
 } from "@/workspace/preload-browser-editor";
 
 interface BrowserEditorTabActions {
-  workspaceKey: string;
   workspaceTabs: ReadonlyArray<{ tabId: string; target: WorkspaceTabTarget }>;
   openWorkspaceTabFocused: (target: WorkspaceTabTarget) => string | null;
   navigateToTabId: (tabId: string) => void;
 }
 
-export interface OpenBrowserEditorTabInput extends BrowserEditorTabActions {
+interface BrowserEditorHost {
   browserEditorUrl: string;
   workspaceDirectory: string;
+  /** The host's workspace file; see ensureBrowserEditorInstance. */
+  workspaceFile: string | null | undefined;
 }
 
-export interface OpenFileInBrowserEditorInput extends BrowserEditorTabActions {
-  browserEditorUrl: string;
-  workspaceDirectory: string;
+export type OpenBrowserEditorTabInput = BrowserEditorTabActions & BrowserEditorHost;
+
+export interface OpenFileInBrowserEditorInput extends BrowserEditorTabActions, BrowserEditorHost {
   location: WorkspaceFileLocation;
   /** `diff` opens VS Code's diff editor for the file instead of the file. */
   mode?: "file" | "diff";
   /** Diff left side. Null/absent diffs the working tree against HEAD. */
   baseRef?: string | null;
+  /** Shows a failed open to the user. */
+  onError: (message: string) => void;
+}
+
+function ensureInstance(input: BrowserEditorHost): BrowserEditorInstance | null {
+  return ensureBrowserEditorInstance({
+    browserEditorUrl: input.browserEditorUrl,
+    folder: input.workspaceDirectory,
+    workspaceFile: input.workspaceFile,
+  });
 }
 
 /**
@@ -44,10 +52,7 @@ export function openBrowserEditorTab(input: OpenBrowserEditorTabInput): boolean 
   if (!getIsElectron()) {
     return false;
   }
-  const instance = ensureBrowserEditorInstance({
-    browserEditorUrl: input.browserEditorUrl,
-    folder: input.workspaceDirectory,
-  });
+  const instance = ensureInstance(input);
   if (!instance) {
     return false;
   }
@@ -75,43 +80,23 @@ export function tryOpenFileInBrowserEditor(input: OpenFileInBrowserEditorInput):
     return false;
   }
 
-  const instance = ensureBrowserEditorInstance({
-    browserEditorUrl: input.browserEditorUrl,
-    folder: input.workspaceDirectory,
-  });
+  const instance = ensureInstance(input);
   if (!instance) {
     return false;
   }
-  // Fallback URL: the same window URL plus a `payload` open, used only when the
-  // bridge is unreachable / times out (the pane reloads to it so the file still
-  // opens). A `~` path has no URL form: only the host can expand it.
-  const fileUrl = isHomePath
-    ? null
-    : buildBrowserEditorUrl({
-        baseUrl: input.browserEditorUrl,
-        folderPath: input.workspaceDirectory,
-        workspaceFile: instance.workspaceFile,
-        filePath: absolutePath,
-        line: input.location.lineStart ?? null,
-        column: 1,
-      });
-
-  const mode = input.mode ?? "file";
-  console.log(
-    `[paseo-bridge] ${mode} browserId=${instance.browserId} path=${absolutePath} base=${input.baseRef ?? "-"}`,
-  );
   revealBrowserEditor(instance, input);
-  useBrowserStore.getState().requestBridgeOpen(instance.browserId, {
-    path: absolutePath,
-    line: input.location.lineStart ?? null,
-    column: 1,
-    mode,
-    baseRef: input.baseRef ?? null,
-    // A bridge too old to know about `mode` opens the plain file, so the reload
-    // fallback matching that is the honest one for a diff request too.
-    fallbackUrl: fileUrl,
-    targetWorkspaceKey: input.workspaceKey,
-  });
+  openInBrowserEditor(
+    instance,
+    {
+      path: absolutePath,
+      line: input.location.lineStart ?? null,
+      column: 1,
+      mode: input.mode ?? "file",
+      baseRef: input.baseRef ?? null,
+      folder: input.workspaceDirectory,
+    },
+    input.onError,
+  );
   return true;
 }
 
@@ -120,27 +105,17 @@ export function tryOpenFileInBrowserEditor(input: OpenFileInBrowserEditorInput):
  * Open, the Open File path browser). Returns true when handled.
  */
 export function runBrowserEditorCommand(
-  input: BrowserEditorTabActions & {
-    browserEditorUrl: string;
-    workspaceDirectory: string;
-    command: BrowserBridgeCommand;
-  },
+  input: BrowserEditorTabActions & BrowserEditorHost & { command: BrowserEditorCommand },
 ): boolean {
   if (!getIsElectron()) {
     return false;
   }
-  const instance = ensureBrowserEditorInstance({
-    browserEditorUrl: input.browserEditorUrl,
-    folder: input.workspaceDirectory,
-  });
+  const instance = ensureInstance(input);
   if (!instance) {
     return false;
   }
   revealBrowserEditor(instance, input);
-  useBrowserStore.getState().requestBridgeCommand(instance.browserId, {
-    command: input.command,
-    targetWorkspaceKey: input.workspaceKey,
-  });
+  runInBrowserEditor(instance, input.command, input.workspaceDirectory);
   return true;
 }
 

@@ -127,9 +127,11 @@ cmd_switch() {
   fi
   local started response
   started="$(date +%s%3N)"
+  # A page names its own window (see selectPageWindow in extension.js); from the
+  # command line, an age older than every window picks the newest one.
   response="$(curl -sS -X POST "http://127.0.0.1:${BROKER_PORT}/broker/switch" \
     -H 'content-type: application/json' \
-    -d "{\"folder\":\"${folder}\",\"workspaceFile\":\"${WORKSPACE_FILE}\"}")" ||
+    -d "{\"folder\":\"${folder}\",\"workspaceFile\":\"${WORKSPACE_FILE}\",\"pageAgeMs\":1e15}")" ||
     die "bridge unreachable on :${BROKER_PORT} (is the trial window open in a browser?)"
   log "switch -> ${folder}: ${response} (round trip $(($(date +%s%3N) - started)) ms)"
 }

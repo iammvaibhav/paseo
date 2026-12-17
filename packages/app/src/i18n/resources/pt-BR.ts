@@ -2819,6 +2819,7 @@ export const ptBR: TranslationResources = {
       },
       directoryMissing: "Diretório do workspace não encontrado.",
       notFoundOnHost: "Arquivo não encontrado no host: {{path}}",
+      openInVsCodeFailed: "Não foi possível abrir {{path}} no VS Code: {{error}}",
       loading: "Carregando arquivo...",
       noPreview: "Nenhuma prévia disponível",
       binaryPreviewUnavailable: "Prévia binária indisponível",

@@ -2831,6 +2831,7 @@ export const ko: TranslationResources = {
         reloadMessage: "로컬 변경사항이 손실됩니다.",
       },
       notFoundOnHost: "File not found on the host: {{path}}",
+      openInVsCodeFailed: "VS Code에서 {{path}}을(를) 열 수 없습니다: {{error}}",
     },
     files: {
       label: "파일",

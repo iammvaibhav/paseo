@@ -50,6 +50,7 @@ The inventory defines all fleet machines. See [`scripts/deploy/fleet-hosts.examp
 - `buildFrom`: for targets, the name of the builder that packages their runtime (e.g. `iammvaibhav` for `prod`, `blrofc3` for `dell-server`).
 - `daemon`: `systemd` (Linux) or `desktop` (MacBook).
 - `artifactDir`: directory on builders where tarballs stage.
+- `codeServerPort` (optional, default `8765`): the port code-server binds. `prod` uses `8775` because aside-broker holds `8765` there. Deploy rewrites code-server's bind address from it on every code-server install, so a host bound to another port by hand moves back unless this says otherwise.
 - `services`: what the host runs besides its daemon (below).
 
 ### Services
@@ -59,7 +60,7 @@ Every daemon host runs the same set, so agents behave the same wherever they lan
 | Service         | What it is                                                                                          | Runs on                                                                         |
 | --------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
 | `omp`           | `omp update` to the fleet version, in-repo plugins, verifier role                                   | every host except `prod`, whose omp `omp-proxy` updates in step with the broker |
-| `code-server`   | VS Code Web on `:8765` for **Open → VS Code Web** ([docs](code-server.md))                          | every host                                                                      |
+| `code-server`   | VS Code Web on `codeServerPort` for **Open → VS Code Web** ([docs](code-server.md))                 | every host                                                                      |
 | `stall-cron`    | per-minute stall check of this host's agents                                                        | every host                                                                      |
 | `voice`         | Commander Voice node; npm-installs from the checkout. Opt-in: list it only on a host you want it on | none by default                                                                 |
 | `macbook-watch` | redeploys the MacBook when it comes back online                                                     | the deploy host                                                                 |

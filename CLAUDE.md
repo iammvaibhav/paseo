@@ -248,7 +248,7 @@ All local customizations live on **`vaibhav/customizations`**, branched from `up
 - **Open in editor over SSH** for remote workspaces (`HostProfile.sshHost`)
 - **Open → VS Code Web** via always-on code-server on each host (`HostProfile.browserEditorUrl`) — see [docs/code-server.md](docs/code-server.md)
   - Background **preload** so it opens instantly, and in-place file opens with no reload via the `scripts/code-server/paseo-bridge/` extension
-  - Every desktop file open goes to VS Code (chat links incl. `~/…` and folder links, Files sidebar, Changes), Cmd+P opens VS Code's Quick Open, and the Files sidebar browses outside the workspace
+  - Desktop file opens go to VS Code by default (chat links incl. `~/…` and folder links, Files sidebar, Changes; Settings → Editor → **Default file opener** switches them to Paseo), Cmd+P opens VS Code's Quick Open, and the Files sidebar browses outside the workspace
   - Switching workspaces swaps the project into one multi-root VS Code window in place, with no page reload (folder 0 is a fixed **⚙ configs** folder)
 - **Browser tab** for fleet browser windows: agents open windows in the fleet Chromes with `fleet_browser_*` tools, the Explorer shows them while they exist with a view-only live view and thumbnails, and Take control / Hand back pause and resume the agent — see [docs/fleet-browser.md](docs/fleet-browser.md)
 - LaTeX math rendering for agent messages

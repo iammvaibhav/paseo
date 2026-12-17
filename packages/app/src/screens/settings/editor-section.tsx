@@ -3,8 +3,9 @@ import { useTranslation } from "react-i18next";
 import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { Switch } from "@/components/ui/switch";
+import { getIsElectron } from "@/constants/platform";
 import { useAppSettings } from "@/hooks/use-settings";
-import type { DefaultFileOpener } from "@/hooks/use-settings/storage";
+import type { FileOpener } from "@/hooks/use-settings/storage";
 
 export function EditorSection() {
   const { t } = useTranslation();
@@ -13,11 +14,11 @@ export function EditorSection() {
     (vimKeybindings: boolean) => void updateSettings({ vimKeybindings }),
     [updateSettings],
   );
-  const handleDefaultFileOpenerChange = useCallback(
-    (defaultFileOpener: DefaultFileOpener) => void updateSettings({ defaultFileOpener }),
+  const handleFileOpenerChange = useCallback(
+    (fileOpener: FileOpener) => void updateSettings({ fileOpener }),
     [updateSettings],
   );
-  const defaultFileOpenerOptions = useMemo<Array<SegmentedControlOption<DefaultFileOpener>>>(
+  const fileOpenerOptions = useMemo<Array<SegmentedControlOption<FileOpener>>>(
     () => [
       { value: "paseo", label: t("settings.editor.defaultFileOpenerPaseo") },
       { value: "vscode-web", label: t("settings.editor.defaultFileOpenerVsCodeWeb") },
@@ -39,18 +40,21 @@ export function EditorSection() {
             testID="vim-keybindings-toggle"
           />
         </SettingsRow>
-        <SettingsRow
-          label={t("settings.editor.defaultFileOpener")}
-          hint={t("settings.editor.defaultFileOpenerHint")}
-        >
-          <SegmentedControl
-            options={defaultFileOpenerOptions}
-            value={settings.defaultFileOpener}
-            onValueChange={handleDefaultFileOpenerChange}
-            size="sm"
-            testID="default-file-opener"
-          />
-        </SettingsRow>
+        {/* VS Code Web runs only in the desktop app, so the choice exists only there. */}
+        {getIsElectron() ? (
+          <SettingsRow
+            label={t("settings.editor.defaultFileOpener")}
+            hint={t("settings.editor.defaultFileOpenerHint")}
+          >
+            <SegmentedControl
+              options={fileOpenerOptions}
+              value={settings.fileOpener}
+              onValueChange={handleFileOpenerChange}
+              size="sm"
+              testID="default-file-opener"
+            />
+          </SettingsRow>
+        ) : null}
       </SettingsCard>
     </SettingsSection>
   );

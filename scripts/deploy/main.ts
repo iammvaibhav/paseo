@@ -427,7 +427,7 @@ async function serviceStep(run: Run, host: Host, service: Service, log: Log): Pr
     env: {
       // The desktop machine opens VS Code Web locally; every other host is
       // reached over NetBird only.
-      BIND: host.daemon === "desktop" ? "127.0.0.1:8765" : `${host.address}:8765`,
+      BIND: `${host.daemon === "desktop" ? "127.0.0.1" : host.address}:${host.codeServerPort}`,
       PASEO_PASSWORD: process.env[passwordVar(host.name)] ?? "",
       GEMINI_API_KEY: process.env.GEMINI_API_KEY ?? "",
     },
@@ -461,8 +461,9 @@ async function hostServices(run: Run, host: Host, plan: HostPlan, log: Log): Pro
 
 /**
  * This host's live code-server settings → another Linux code-server host,
- * merged so the remote's own keys survive. Restarts code-server only when the
- * file changes.
+ * merged so the remote's own keys survive. Writes only when the result differs.
+ * No restart: VS Code watches settings.json and applies it live, while a
+ * restart drops every open window's session.
  */
 async function codeServerSettingsStep(run: Run, host: Host, log: Log): Promise<void> {
   const source = path.join(homedir(), ".local/share/code-server/User/settings.json");
@@ -489,13 +490,11 @@ async function codeServerSettingsStep(run: Run, host: Host, log: Log): Promise<v
   }
   const next = `${JSON.stringify(merge(remote, JSON.parse(readFileSync(source, "utf8"))), null, 2)}\n`;
   if (JSON.stringify(JSON.parse(next)) === JSON.stringify(remote)) return;
-  log.line("code-server settings changed; pushing and restarting code-server");
-  await runScript(
-    host,
-    run.self.name,
-    `mkdir -p "$(dirname "${file}")" && cat > "${file}" && systemctl --user restart paseo-code-server.service`,
-    { log, input: next },
-  );
+  log.line("code-server settings changed; pushing");
+  await runScript(host, run.self.name, `mkdir -p "$(dirname "${file}")" && cat > "${file}"`, {
+    log,
+    input: next,
+  });
 }
 
 /** Build the server + web UI in the checkout and package the runtime. */

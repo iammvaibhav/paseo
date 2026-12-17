@@ -9,6 +9,7 @@ import {
   type CSSProperties,
   type ReactNode,
   createElement,
+  useSyncExternalStore,
 } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -71,13 +72,7 @@ import { useElementBounds } from "@/lib/use-element-bounds";
 import { useHosts } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { STATUS_INDICATOR_FILLED_DOT_SIZE } from "@/utils/status-indicator-geometry";
-import {
-  buildBridgeCloseAllPath,
-  buildBridgeCommandPath,
-  buildBridgeOpenPath,
-  buildBridgeRestorePath,
-} from "@/workspace/browser-editor-url";
-import { buildBridgePostScript } from "@/desktop/browser/bridge-script";
+import { closeBrowserEditorProject } from "@/workspace/preload-browser-editor";
 import {
   getDesktopHost,
   isElectronRuntime,
@@ -94,7 +89,7 @@ import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layo
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import {
   applyInactiveBrowserWebviewViewport,
-  ensurePersistentBrowserWebview,
+  getPersistentBrowserWebview,
   getResidentBrowserWebviewPartition,
   hidePersistentBrowserWebview,
   isBrowserWebviewDomReady,
@@ -106,6 +101,7 @@ import {
   releaseResidentBrowserWebview,
   removeResidentBrowserWebview,
   showPersistentBrowserWebview,
+  subscribePersistentBrowserWebviews,
   takeResidentBrowserWebview,
 } from "../resident-webviews";
 import { useHostBrowserProxy, type BrowserProxyPaneState } from "../proxy";
@@ -368,97 +364,6 @@ function executeWebviewJavaScript(webview: ElectronWebview, code: string): Promi
 
 function ignoreWebviewJavaScriptError() {}
 
-interface BridgeOpenResult {
-  ok?: boolean;
-  status?: number;
-  error?: string;
-}
-
-interface BridgeRestoreResult extends BridgeOpenResult {
-  found?: boolean;
-  restored?: number;
-  failed?: number;
-}
-
-const SESSION_RESTORE_PENDING_ATTRIBUTE = "data-paseo-session-restore-pending";
-const SESSION_RESTORED_URL_ATTRIBUTE = "data-paseo-session-restored-url";
-
-function buildBridgeOpenScript(input: {
-  path: string;
-  line: number | null;
-  column: number | null;
-  mode: "file" | "diff";
-  baseRef: string | null;
-  folder: string | null;
-}): string {
-  return buildBridgePostScript(buildBridgeOpenPath(), {
-    path: input.path,
-    ...(input.line ? { line: input.line } : {}),
-    ...(input.column ? { column: input.column } : {}),
-    ...(input.mode === "diff" ? { mode: "diff" } : {}),
-    ...(input.baseRef ? { baseRef: input.baseRef } : {}),
-    ...(input.folder ? { folder: input.folder } : {}),
-  });
-}
-
-function buildBridgeCloseAllScript(folder: string | null): string {
-  return buildBridgePostScript(buildBridgeCloseAllPath(), folder ? { folder } : {});
-}
-
-function buildBridgeRestoreScript(): string {
-  return buildBridgePostScript(buildBridgeRestorePath(), {});
-}
-
-function browserEditorFolder(url: string): string | null {
-  try {
-    return new URL(url).searchParams.get("folder");
-  } catch {
-    return null;
-  }
-}
-
-function restoreBrowserEditorSession(
-  webview: ElectronWebview,
-  expectedUrl: string | null | undefined,
-): void {
-  const currentUrl = webview.getURL?.() ?? webview.getAttribute("src") ?? "";
-  // Only single-folder windows: a `?workspace=` window restores its tabs through
-  // the project switch that follows every load (preload-browser-editor.ts).
-  const currentFolder = browserEditorFolder(currentUrl);
-  const expectedFolder = expectedUrl ? browserEditorFolder(expectedUrl) : null;
-  if (
-    !currentUrl ||
-    !currentFolder ||
-    (expectedFolder !== null && currentFolder !== expectedFolder) ||
-    webview.getAttribute(SESSION_RESTORE_PENDING_ATTRIBUTE) === currentUrl ||
-    webview.getAttribute(SESSION_RESTORED_URL_ATTRIBUTE) === currentUrl
-  ) {
-    return;
-  }
-  webview.setAttribute(SESSION_RESTORE_PENDING_ATTRIBUTE, currentUrl);
-  void executeWebviewJavaScript(webview, buildBridgeRestoreScript())
-    .then((result) => {
-      const restoreResult = (result ?? {}) as BridgeRestoreResult;
-      if (restoreResult.ok === true) {
-        webview.setAttribute(SESSION_RESTORED_URL_ATTRIBUTE, currentUrl);
-        console.log(
-          `[paseo-bridge] session restore url=${currentUrl} found=${restoreResult.found} files=${restoreResult.restored ?? 0} failed=${restoreResult.failed ?? 0}`,
-        );
-      } else {
-        console.warn(
-          `[paseo-bridge] session restore failed url=${currentUrl} status=${restoreResult.status ?? "-"} error=${restoreResult.error ?? "-"}`,
-        );
-      }
-      return undefined;
-    })
-    .catch(ignoreWebviewJavaScriptError)
-    .finally(() => {
-      if (webview.getAttribute(SESSION_RESTORE_PENDING_ATTRIBUTE) === currentUrl) {
-        webview.removeAttribute(SESSION_RESTORE_PENDING_ATTRIBUTE);
-      }
-    });
-}
-
 function workspaceHasBrowserTab(workspaceKey: string, browserId: string): boolean {
   const layout = useWorkspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
   if (!layout) {
@@ -467,15 +372,6 @@ function workspaceHasBrowserTab(workspaceKey: string, browserId: string): boolea
   return collectAllTabs(layout.root).some(
     (tab) => tab.target.kind === "browser" && tab.target.browserId === browserId,
   );
-}
-
-function isBridgeWebviewReady(
-  webview: ElectronWebview | null,
-  domReady: boolean,
-  showChrome: boolean,
-  host: HTMLDivElement | null,
-): webview is ElectronWebview {
-  return Boolean(webview && domReady && (!showChrome || host?.contains(webview)));
 }
 
 interface BrowserAnnotationMarker {
@@ -993,14 +889,15 @@ export function BrowserPane({
     (state) => state.navigationRequestByBrowserId[browserId] ?? null,
   );
   const clearNavigationRequest = useBrowserStore((state) => state.clearNavigationRequest);
-  const bridgeOpenRequest = useBrowserStore(
-    (state) => state.bridgeOpenRequestByBrowserId[browserId] ?? null,
+  // VS Code Web's webview belongs to its per-host owner (preload-browser-editor.ts), which picks
+  // the URL it loads. The pane shows it once it exists and never creates it.
+  const persistentWebviewAvailable = useSyncExternalStore(
+    subscribePersistentBrowserWebviews,
+    useCallback(
+      () => usePersistentWebview && getPersistentBrowserWebview(browserId) !== null,
+      [browserId, usePersistentWebview],
+    ),
   );
-  const clearBridgeOpenRequest = useBrowserStore((state) => state.clearBridgeOpenRequest);
-  const bridgeCommandRequest = useBrowserStore(
-    (state) => state.bridgeCommandRequestByBrowserId[browserId] ?? null,
-  );
-  const clearBridgeCommandRequest = useBrowserStore((state) => state.clearBridgeCommandRequest);
   const setBrowserViewport = useBrowserStore((state) => state.setBrowserViewport);
   const setBrowserRoutingMode = useBrowserStore((state) => state.setBrowserRoutingMode);
   const proxyState = useHostBrowserProxy({
@@ -1199,13 +1096,12 @@ export function BrowserPane({
       browserErrorLabelsRef.current,
     );
     const persistentWebview = usePersistentWebview
-      ? (ensurePersistentBrowserWebview({
-          browserId,
-          serverId,
-          workspaceId,
-          url: initialUnsafeNavigationMessage ? "about:blank" : initialUrlRef.current,
-        }) as ElectronWebview | null)
+      ? (getPersistentBrowserWebview(browserId) as ElectronWebview | null)
       : null;
+    if (usePersistentWebview && !persistentWebview) {
+      // Not created yet: `persistentWebviewAvailable` runs this effect again when it is.
+      return;
+    }
     const webview =
       persistentWebview ??
       (activePartition
@@ -1271,7 +1167,6 @@ export function BrowserPane({
       if (!isMainFrameDocumentNavigation(event)) {
         return;
       }
-      webview.removeAttribute(SESSION_RESTORED_URL_ATTRIBUTE);
       domReadyRef.current = false;
     };
     const handleStopLoading = () => {
@@ -1343,9 +1238,6 @@ export function BrowserPane({
       });
     };
     const handleDomReady = () => {
-      // Regression fix: the persistent-webview refactor dropped this line, so
-      // any load while the pane is mounted left domReadyRef false forever and
-      // every bridge-open fell back to a reload after a 20s wait.
       domReadyRef.current = true;
       syncNavigationState();
       // The previous page's overlay is gone after a load; re-apply markers for
@@ -1353,9 +1245,6 @@ export function BrowserPane({
       const markers = annotationMarkersRef.current;
       if (markers.length > 0) {
         applyAnnotationMarkers(webview, markers);
-      }
-      if (persistentWebview) {
-        restoreBrowserEditorSession(webview, browserRef.current?.url);
       }
       applyBrowserEditorGlass(webview, browserEditorGlassRef.current);
     };
@@ -1381,9 +1270,6 @@ export function BrowserPane({
 
     if (persistentWebview) {
       showPersistentBrowserWebview(browserId, host);
-      if (domReadyRef.current) {
-        restoreBrowserEditorSession(webview, browserRef.current?.url);
-      }
     } else {
       if (isPresentedRef.current) {
         rememberResolvedBrowserWebviewSize(browserId, webview);
@@ -1414,14 +1300,14 @@ export function BrowserPane({
       webview.removeEventListener("focus", handleWebviewFocus);
       webview.removeEventListener("mousedown", handleWebviewFocus);
       if (persistentWebview) {
+        // The workspace closed its VS Code tab (not just hid it): close that project's editors.
+        const folder = cwdRef.current;
         if (
           workspaceKey !== null &&
-          !workspaceHasBrowserTab(workspaceKey, browserIdRef.current) &&
-          isBrowserWebviewDomReady(webview)
+          folder &&
+          !workspaceHasBrowserTab(workspaceKey, browserIdRef.current)
         ) {
-          void executeWebviewJavaScript(webview, buildBridgeCloseAllScript(cwdRef.current)).catch(
-            ignoreWebviewJavaScriptError,
-          );
+          closeBrowserEditorProject(browserIdRef.current, folder);
         }
         hidePersistentBrowserWebview(browserIdRef.current, host);
       } else {
@@ -1445,6 +1331,7 @@ export function BrowserPane({
     browserId,
     isWorkspaceActive,
     onFocusPane,
+    persistentWebviewAvailable,
     showChrome,
     usePersistentWebview,
     workspaceId,
@@ -1578,169 +1465,6 @@ export function BrowserPane({
     navigate,
     navigationRequest,
     showChrome,
-  ]);
-
-  // Waits for the webview to attach and emit dom-ready before a bridge call: a
-  // freshly opened or adopted tab, or a cold code-server boot, is not ready at
-  // once, and giving up too early turns an in-place open into a reload.
-  const waitForBridgeWebview = useCallback(
-    async (isCancelled: () => boolean): Promise<ElectronWebview | null> => {
-      const deadline = Date.now() + 20000;
-      while (Date.now() < deadline && !isCancelled()) {
-        const webview = webviewRef.current;
-        if (
-          isBridgeWebviewReady(webview, domReadyRef.current, showChrome, webviewHostRef.current)
-        ) {
-          return webview;
-        }
-        await new Promise<void>((resolve) => {
-          setTimeout(resolve, 150);
-        });
-      }
-      return null;
-    },
-    [showChrome],
-  );
-
-  useEffect(() => {
-    if (!bridgeOpenRequest) {
-      return;
-    }
-    if (!showChrome && !isWorkspaceActive) {
-      return;
-    }
-    const { path, line, column, mode, baseRef, fallbackUrl, requestId, targetWorkspaceKey } =
-      bridgeOpenRequest;
-    if (targetWorkspaceKey && targetWorkspaceKey !== workspaceKey) {
-      return;
-    }
-    let cancelled = false;
-    console.log(
-      `[paseo-bridge] ${mode} requested browserId=${browserId} req=${requestId} path=${path} domReady=${domReadyRef.current} hasWebview=${Boolean(
-        webviewRef.current,
-      )}`,
-    );
-
-    const runFallback = (reason: string) => {
-      console.warn(`[paseo-bridge] fallback (reload) path=${path} reason=${reason}`);
-      if (fallbackUrl) {
-        navigate(fallbackUrl);
-      }
-      clearBridgeOpenRequest(browserId, requestId);
-    };
-
-    void (async () => {
-      const webview = await waitForBridgeWebview(() => cancelled);
-      if (cancelled) {
-        return;
-      }
-      if (!webview) {
-        // Never became ready — load the file the classic way (may reload).
-        runFallback("webview-not-ready");
-        return;
-      }
-      let result: BridgeOpenResult = {};
-      try {
-        result =
-          ((await executeWebviewJavaScript(
-            webview,
-            buildBridgeOpenScript({
-              path,
-              line,
-              column,
-              mode,
-              baseRef,
-              folder: cwdRef.current,
-            }),
-          )) as BridgeOpenResult | null) ?? {};
-      } catch (error) {
-        console.warn(`[paseo-bridge] executeJavaScript threw path=${path}`, error);
-        result = { ok: false, error: "executeJavaScript threw" };
-      }
-      if (cancelled) {
-        return;
-      }
-      console.log(
-        `[paseo-bridge] bridge fetch path=${path} ok=${result.ok} status=${result.status ?? "-"} error=${result.error ?? "-"}`,
-      );
-      if (result.ok === true) {
-        clearBridgeOpenRequest(browserId, requestId);
-        focusGuestWebview(webview);
-        return;
-      }
-      if (result.status === 404) {
-        // The bridge reached VS Code and the path is not on disk. Reloading to the
-        // `?payload` URL would open a phantom blank editor named after it.
-        console.warn(`[paseo-bridge] file not found path=${path}`);
-        toastRef.current.error(t("workspace.file.notFoundOnHost", { path }));
-        clearBridgeOpenRequest(browserId, requestId);
-        return;
-      }
-      // Bridge unreachable / errored — fall back to a reload.
-      runFallback(`bridge-status-${result.status ?? "none"}`);
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    browserId,
-    bridgeOpenRequest,
-    clearBridgeOpenRequest,
-    focusGuestWebview,
-    isWorkspaceActive,
-    navigate,
-    showChrome,
-    t,
-    waitForBridgeWebview,
-    workspaceKey,
-  ]);
-
-  useEffect(() => {
-    if (!bridgeCommandRequest || (!showChrome && !isWorkspaceActive)) {
-      return;
-    }
-    const { command, requestId, targetWorkspaceKey } = bridgeCommandRequest;
-    if (targetWorkspaceKey && targetWorkspaceKey !== workspaceKey) {
-      return;
-    }
-    let cancelled = false;
-    void (async () => {
-      const webview = await waitForBridgeWebview(() => cancelled);
-      if (cancelled) {
-        return;
-      }
-      clearBridgeCommandRequest(browserId, requestId);
-      if (!webview) {
-        console.warn(`[paseo-bridge] command ${command} skipped: webview not ready`);
-        return;
-      }
-      // Focus first: VS Code puts Quick Open in the focused window, and keys
-      // typed right after the shortcut must land in it.
-      focusGuestWebview(webview);
-      const result = ((await executeWebviewJavaScript(
-        webview,
-        buildBridgePostScript(buildBridgeCommandPath(), {
-          command,
-          ...(cwdRef.current ? { folder: cwdRef.current } : {}),
-        }),
-      ).catch(() => null)) ?? {}) as BridgeOpenResult;
-      console.log(
-        `[paseo-bridge] command ${command} ok=${result.ok} status=${result.status ?? "-"} error=${result.error ?? "-"}`,
-      );
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    browserId,
-    bridgeCommandRequest,
-    clearBridgeCommandRequest,
-    focusGuestWebview,
-    isWorkspaceActive,
-    showChrome,
-    waitForBridgeWebview,
-    workspaceKey,
   ]);
 
   const handleBack = useCallback(() => {

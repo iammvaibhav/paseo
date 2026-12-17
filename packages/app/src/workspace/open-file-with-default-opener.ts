@@ -1,61 +1,44 @@
 import { getIsElectron } from "@/constants/platform";
-import type { DefaultFileOpener } from "@/hooks/use-settings/storage";
+import type { FileOpener } from "@/hooks/use-settings/storage";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import type { WorkspaceFileLocation } from "@/workspace/file-open";
 import { tryOpenFileInBrowserEditor } from "@/workspace/open-file-in-browser-editor";
 
-interface DefaultFileOpenerToast {
-  error?: (message: string) => void;
-  show?: (message: string) => void;
-}
-
 export interface OpenFileWithDefaultOpenerInput {
-  defaultFileOpener: DefaultFileOpener;
+  fileOpener: FileOpener;
   location: WorkspaceFileLocation;
   workspaceDirectory: string | null;
-  workspaceKey: string;
-  agentId?: string | null;
-  remote: boolean;
-  browserEditorUrl?: string | null;
+  browserEditorUrl: string | null;
+  /** The host's workspace file; see ensureBrowserEditorInstance. */
+  browserEditorWorkspaceFile: string | null | undefined;
   workspaceTabs: ReadonlyArray<{ tabId: string; target: WorkspaceTabTarget }>;
   openWorkspaceTabFocused: (target: WorkspaceTabTarget) => string | null;
   navigateToTabId: (tabId: string) => void;
-  toast?: DefaultFileOpenerToast;
+  onError: (message: string) => void;
 }
 
-export type OpenFileWithDefaultOpenerResult =
-  | { handled: true; via: "vscode-web" }
-  | { handled: false; via: "paseo" };
-
-function tryOpenWithVsCodeWeb(
-  input: OpenFileWithDefaultOpenerInput,
-): OpenFileWithDefaultOpenerResult {
-  if (!input.browserEditorUrl?.trim() || !input.workspaceDirectory) {
-    return { handled: false, via: "paseo" };
+/**
+ * Opens an ordinary file click in VS Code Web when the user chose it and the host has it
+ * (desktop app only). Returns false when the caller should open Paseo's own file tab.
+ */
+export function tryOpenFileWithDefaultOpener(input: OpenFileWithDefaultOpenerInput): boolean {
+  const browserEditorUrl = input.browserEditorUrl?.trim();
+  if (
+    !getIsElectron() ||
+    input.fileOpener !== "vscode-web" ||
+    !browserEditorUrl ||
+    !input.workspaceDirectory
+  ) {
+    return false;
   }
-  const opened = tryOpenFileInBrowserEditor({
-    browserEditorUrl: input.browserEditorUrl,
+  return tryOpenFileInBrowserEditor({
+    browserEditorUrl,
     workspaceDirectory: input.workspaceDirectory,
-    workspaceKey: input.workspaceKey,
+    workspaceFile: input.browserEditorWorkspaceFile,
     location: input.location,
     workspaceTabs: input.workspaceTabs,
     openWorkspaceTabFocused: input.openWorkspaceTabFocused,
     navigateToTabId: input.navigateToTabId,
+    onError: input.onError,
   });
-  if (!opened) {
-    return { handled: false, via: "paseo" };
-  }
-  return { handled: true, via: "vscode-web" };
-}
-
-export async function tryOpenFileWithDefaultOpener(
-  input: OpenFileWithDefaultOpenerInput,
-): Promise<OpenFileWithDefaultOpenerResult> {
-  if (!getIsElectron()) {
-    return { handled: false, via: "paseo" };
-  }
-  if (input.defaultFileOpener === "vscode-web" || Boolean(input.browserEditorUrl?.trim())) {
-    return tryOpenWithVsCodeWeb(input);
-  }
-  return { handled: false, via: "paseo" };
 }

@@ -25,6 +25,8 @@ export interface Host {
   buildFrom: string;
   daemon: "systemd" | "desktop";
   port: number;
+  /** code-server's port: 8765 unless something else on the host holds it. */
+  codeServerPort: number;
   /** Builders: where packaging stages and keeps the newest tarball. */
   artifactDir: string;
   services: Service[];
@@ -102,6 +104,10 @@ function parseHost(entry: Record<string, unknown>, where: string): Host {
   if (daemon !== "systemd" && daemon !== "desktop") fail(`${where}.daemon is invalid`);
   const port = entry.port ?? 6767;
   if (typeof port !== "number" || !Number.isInteger(port)) fail(`${where}.port is invalid`);
+  const codeServerPort = entry.codeServerPort ?? 8765;
+  if (typeof codeServerPort !== "number" || !Number.isInteger(codeServerPort)) {
+    fail(`${where}.codeServerPort is invalid`);
+  }
   return {
     name,
     ssh: text(entry, "ssh", where),
@@ -113,6 +119,7 @@ function parseHost(entry: Record<string, unknown>, where: string): Host {
     buildFrom: optional(entry, "buildFrom", ""),
     daemon,
     port,
+    codeServerPort,
     artifactDir: optional(entry, "artifactDir", "~/.paseo/artifacts"),
     services: parseServices(entry, role, where),
   };

@@ -2744,6 +2744,7 @@ export const zhCN: TranslationResources = {
       },
       directoryMissing: "未找到 workspace 目录。",
       notFoundOnHost: "主机上未找到文件：{{path}}",
+      openInVsCodeFailed: "无法在 VS Code 中打开 {{path}}：{{error}}",
       loading: "正在加载文件...",
       noPreview: "没有可用预览",
       binaryPreviewUnavailable: "二进制预览不可用",

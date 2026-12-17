@@ -25,33 +25,6 @@ describe("buildBrowserEditorUrl", () => {
     ).toBe("http://127.0.0.1:8765/stable/?folder=%2Ftmp%2Fws");
   });
 
-  it("adds an openFile payload for a file path", () => {
-    const url = buildBrowserEditorUrl({
-      baseUrl: "http://blrofc3:8765",
-      folderPath: "/home/vaibhav/paseo",
-      filePath: "/home/vaibhav/paseo/src/app.ts",
-    });
-    expect(url).toBe(
-      "http://blrofc3:8765/?folder=%2Fhome%2Fvaibhav%2Fpaseo&payload=%5B%5B%22openFile%22%2C%22vscode-remote%3A%2F%2F%2Fhome%2Fvaibhav%2Fpaseo%2Fsrc%2Fapp.ts%22%5D%5D",
-    );
-  });
-
-  it("embeds line/column when gotoLineMode is needed", () => {
-    const url = buildBrowserEditorUrl({
-      baseUrl: "http://127.0.0.1:8765",
-      folderPath: "/repo",
-      filePath: "/repo/a.ts",
-      line: 12,
-      column: 4,
-    });
-    expect(url).toContain("payload=");
-    const parsed = new URL(url!);
-    expect(JSON.parse(parsed.searchParams.get("payload")!)).toEqual([
-      ["gotoLineMode", "true"],
-      ["openFile", "vscode-remote:///repo/a.ts:12:4"],
-    ]);
-  });
-
   it("returns null for empty inputs", () => {
     expect(buildBrowserEditorUrl({ baseUrl: "", folderPath: "/tmp" })).toBeNull();
     expect(buildBrowserEditorUrl({ baseUrl: "http://x", folderPath: "" })).toBeNull();
