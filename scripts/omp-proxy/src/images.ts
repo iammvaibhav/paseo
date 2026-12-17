@@ -10,7 +10,7 @@
 // The wire-format parsers of pi-ai 18.4.3 lose URL images (chat and messages
 // formats turn them into the text "[image: <url>]") and drop every image in
 // Responses-format user messages. `restoreImages` puts them back.
-import type { Context, ImageContent, TextContent } from "@oh-my-pi/pi-ai";
+import type { Context, ImageContent, TextContent, UserContentBlock } from "@oh-my-pi/pi-ai";
 import { decodeDataUri } from "@oh-my-pi/pi-ai/providers/openai-data-uri";
 import { resizeImage } from "@oh-my-pi/pi-coding-agent/utils/image-resize";
 import { ensureSupportedImageInput } from "@oh-my-pi/pi-coding-agent/utils/image-input";
@@ -40,6 +40,7 @@ const URL_CACHE_TTL_MS = 10 * 60 * 1000;
 
 export class ImageInputError extends Error {}
 
+// What this file builds from a client's message: text and images only.
 type Part = TextContent | ImageContent;
 
 // Each turn resends the whole history, so cache normalized images. The resize
@@ -98,7 +99,8 @@ function collectImageUrls(body: unknown, format: ImageFormat): Set<string> {
 	return urls;
 }
 
-function replacePlaceholders(parts: Part[], urls: Set<string>): Part[] {
+// Audio and video blocks (omp 19.7+) pass through unchanged: only text placeholders become images.
+function replacePlaceholders(parts: UserContentBlock[], urls: Set<string>): UserContentBlock[] {
 	return parts.map(part => {
 		if (part.type !== "text") return part;
 		const match = /^\[image: (.+)\]$/.exec(part.text);
@@ -210,7 +212,7 @@ export async function prepareImages(context: Context, provider: string, signal: 
 	for (const message of context.messages) {
 		if (message.role !== "user" && message.role !== "developer" && message.role !== "toolResult") continue;
 		if (!Array.isArray(message.content)) continue;
-		const parts = message.content as Part[];
+		const parts = message.content;
 		if (!parts.some(part => part.type === "image")) continue;
 		message.content = await Promise.all(
 			parts.map(part => (part.type === "image" ? prepareImage(part, provider, signal) : part)),

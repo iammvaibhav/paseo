@@ -142,6 +142,8 @@ const EFFORT_LABELS: Record<Effort, string> = {
 	high: "High",
 	xhigh: "XHigh",
 	max: "Max",
+	// omp 19.7: sustained reasoning for long-running tasks; only Codex models that support it list it.
+	persistent: "Persistent",
 };
 
 /**
