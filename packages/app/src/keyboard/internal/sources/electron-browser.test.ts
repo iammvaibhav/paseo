@@ -230,7 +230,7 @@ describe("buildBrowserKeyboardPolicy", () => {
       "Meta+Shift+BracketLeft",
       "Meta+Shift+BracketRight",
     ]);
-    // Paseo takes the command center, tab history, and the workspace switcher before VS Code sees
+    // Paseo takes the command center, tab history, and the recently used tab before VS Code sees
     // them.
     expect(defaults.editorPaseoPrefixes.map(keyOf).sort()).toEqual([
       "Ctrl+Shift+Tab",
@@ -437,33 +437,32 @@ describe("Electron guest source through shared resolution", () => {
     pipeline.dispose();
   });
 
-  it("publishes Ctrl+Tab and Ctrl+Shift+Tab and forwards guest keyUp payloads", () => {
-    const bindings = effectiveBindings({});
-    const policy = buildBrowserKeyboardPolicy({ bindings, isMac: true, usesDesktopBindings: true });
-
-    expect(policy.prefixes).toContainEqual({
+  it("publishes Ctrl+Tab as a tap, a rebound switcher as hold-release, and forwards guest keyUps", () => {
+    const tabs = buildBrowserKeyboardPolicy({
+      bindings: effectiveBindings({}),
+      isMac: true,
+      usesDesktopBindings: true,
+    });
+    // The recently used tab is a tap: no key-up wait, and no shortcut waits for one by default.
+    expect(tabs.prefixes).toContainEqual({
       alt: false,
       code: "Tab",
       control: true,
-      holdRelease: true,
       meta: false,
       shift: false,
     });
-    expect(policy.prefixes).toContainEqual({
-      alt: false,
-      code: "Tab",
-      control: true,
-      holdRelease: true,
-      meta: false,
-      shift: true,
-    });
-    // Unrelated shortcuts must not request hold-release / pending-Escape capture.
-    const unrelatedWithHoldRelease = policy.prefixes.filter(
-      (prefix) => prefix.holdRelease === true && prefix.code !== "Tab",
-    );
-    expect(unrelatedWithHoldRelease).toEqual([]);
+    expect(tabs.prefixes.filter((prefix) => prefix.holdRelease === true)).toEqual([]);
 
-    const keyUps: Array<{ key: string; code: string; ctrlKey: boolean }> = [];
+    const policy = buildBrowserKeyboardPolicy({
+      bindings: effectiveBindings({ "workspace-switcher-next-ctrl-tab-desktop": "Alt+J" }),
+      isMac: true,
+      usesDesktopBindings: true,
+    });
+    expect(policy.prefixes.filter((prefix) => prefix.holdRelease === true)).toEqual([
+      expect.objectContaining({ alt: true, code: "KeyJ", control: false, meta: false }),
+    ]);
+
+    const keyUps: Array<{ key: string; code: string; altKey: boolean }> = [];
     let receive: (payload: unknown) => void = () => {};
     const detach = attachElectronBrowserSource(
       {
@@ -478,7 +477,7 @@ describe("Electron guest source through shared resolution", () => {
       {
         keyDown() {},
         keyUp(event) {
-          keyUps.push({ key: event.key, code: event.code, ctrlKey: event.ctrlKey });
+          keyUps.push({ key: event.key, code: event.code, altKey: event.altKey });
         },
         blur() {},
         commandCenterOpen: () => false,
@@ -490,15 +489,15 @@ describe("Electron guest source through shared resolution", () => {
 
     receive({
       browserId: "tab-1",
-      key: "Control",
-      code: "ControlLeft",
+      key: "Alt",
+      code: "AltLeft",
       alt: false,
       control: false,
       meta: false,
       phase: "up",
       shift: false,
     });
-    expect(keyUps).toEqual([{ key: "Control", code: "ControlLeft", ctrlKey: false }]);
+    expect(keyUps).toEqual([{ key: "Alt", code: "AltLeft", altKey: false }]);
     detach();
   });
 });

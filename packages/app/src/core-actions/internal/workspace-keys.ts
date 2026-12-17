@@ -11,7 +11,10 @@ function firstBinding(
 ): EffectiveKeybinding | null {
   return (
     bindings.find(
-      (binding) => binding.actionId === actionId && whenMatchesPlatform(binding.when, platform),
+      (binding) =>
+        binding.actionId === actionId &&
+        binding.parsedChord.length > 0 &&
+        whenMatchesPlatform(binding.when, platform),
     ) ?? null
   );
 }
@@ -76,8 +79,8 @@ export function getWorkspaceSwitcherReleaseModifier(input: {
 const MODIFIER_SHORTCUT_KEYS = new Set<ShortcutKey>(["ctrl", "alt", "shift", "mod", "meta"]);
 
 /**
- * The non-modifier key of the forward switcher binding (`Tab` on desktop, `` ` ``
- * on web), so the HUD's hints name what actually cycles.
+ * The non-modifier key of the forward switcher binding (`` ` `` on web), so the
+ * HUD's hints name what actually cycles.
  */
 export function getWorkspaceSwitcherCycleKey(input: {
   platform: DisplayPlatform;

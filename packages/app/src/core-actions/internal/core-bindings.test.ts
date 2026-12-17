@@ -1751,7 +1751,7 @@ describe("shortcut capture completion", () => {
   });
 });
 
-describe("fast workspace switcher shortcuts", () => {
+describe("recently used tab shortcuts", () => {
   it.each([
     { name: "macOS desktop", context: { isMac: true, usesDesktopBindings: true } },
     { name: "non-mac desktop", context: { isMac: false, usesDesktopBindings: true } },
@@ -1760,14 +1760,33 @@ describe("fast workspace switcher shortcuts", () => {
       expectShortcutResolution({
         event: { key: "Tab", code: "Tab", ctrlKey: true },
         context: { ...context, focusScope },
-        action: "paseo/workspace.switcher.next",
+        action: "paseo/tab.recent.next",
       });
       expectShortcutResolution({
         event: { key: "Tab", code: "Tab", ctrlKey: true, shiftKey: true },
         context: { ...context, focusScope },
-        action: "paseo/workspace.switcher.previous",
+        action: "paseo/tab.recent.previous",
       });
     }
+  });
+
+  it("leaves Ctrl+Tab to the browser on web", () => {
+    expectNoShortcutResolution({
+      event: { key: "Tab", code: "Tab", ctrlKey: true },
+      context: { isMac: true, usesDesktopBindings: false },
+    });
+  });
+});
+
+describe("fast workspace switcher shortcuts", () => {
+  it.each([
+    { name: "macOS desktop", context: { isMac: true, usesDesktopBindings: true } },
+    { name: "non-mac desktop", context: { isMac: false, usesDesktopBindings: true } },
+  ])("ships without keys on $name, leaving Option+` to text fields", ({ context }) => {
+    expectNoShortcutResolution({
+      event: { key: "`", code: "Backquote", altKey: true },
+      context,
+    });
     expectNoShortcutResolution({
       event: { key: "Tab", code: "Tab", metaKey: true },
       context,
@@ -1802,7 +1821,7 @@ describe("fast workspace switcher shortcuts", () => {
         platform: macDesktop,
         bindings: effectiveBindings(),
       }),
-    ).toBe("Control");
+    ).toBeNull();
     expect(
       getWorkspaceSwitcherReleaseModifier({
         delta: -1,
@@ -1832,7 +1851,7 @@ describe("fast workspace switcher shortcuts", () => {
         platform: { isMac: true, usesDesktopBindings: true },
         bindings: effectiveBindings(),
       }),
-    ).toBe("Tab");
+    ).toBeNull();
     expect(
       getWorkspaceSwitcherCycleKey({
         platform: { isMac: false, usesDesktopBindings: false },

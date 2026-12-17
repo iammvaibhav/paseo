@@ -56,8 +56,9 @@ const EDITOR_NATIVE_ACTIONS: Record<string, true> = {
 
 /**
  * Paseo actions that win over VS Code's own binding: Cmd+K is a VS Code chord
- * start, and tab history (Cmd+[ / ]) and the workspace switcher (Ctrl+Tab) span
- * the whole app, so VS Code's indent and editor switcher give way to them.
+ * start, and tab history (Cmd+[ / ]), the recently used tab (Ctrl+Tab), and the
+ * workspace switcher (whatever keys it has) span the whole app, so VS Code's
+ * indent and editor switcher give way to them.
  */
 const EDITOR_PASEO_ACTIONS: Record<string, true> = {
   "paseo/command-center.toggle": true,

@@ -198,7 +198,7 @@ export function CommandCenterRootActions() {
         group: "actions",
         groupRank: 0,
         rank: 1.5,
-        keywords: ["switch", "recent", "workspace", "mru", "previous", "ctrl-tab"],
+        keywords: ["switch", "recent", "workspace", "mru", "previous"],
         visibility: "query",
         run: () => {
           clearCommandCenterFocusRestoreElement();

@@ -298,36 +298,37 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
     when: { mac: false, commandCenter: false },
   },
   // --- Recently used tab ---
-  // Ctrl+Tab and Ctrl+Shift+Tab belong to the workspace switcher below, so the recently used tab
-  // ships without keys. The ids are the ones the fork shipped Ctrl+Tab under, so a user's own
-  // binding for them still applies.
+  // Ctrl+Tab goes back to the tab you came from, across workspaces and including VS Code Web.
+  // Desktop only: web browsers reserve Ctrl+Tab.
   {
     id: "tab-recent-ctrl-tab-desktop",
     actionId: "paseo/tab.recent.next",
-    combo: "",
+    combo: "Ctrl+Tab",
     when: { desktop: true, commandCenter: false },
   },
   {
     id: "tab-least-recent-ctrl-shift-tab-desktop",
     actionId: "paseo/tab.recent.previous",
-    combo: "",
+    combo: "Ctrl+Shift+Tab",
     when: { desktop: true, commandCenter: false },
   },
   // --- Fast MRU workspace switcher ---
-  // Physical Ctrl+Tab / Ctrl+Shift+Tab on all desktop OSes (macOS, Windows, Linux), including
-  // terminal focus. Web browsers reserve Ctrl+Tab, so web uses Alt+` / Alt+Shift+` in Paseo's
-  // existing Alt+* workspace namespace.
+  // Desktop ships it without keys: Ctrl+Tab belongs to the recently used tab above, and the
+  // web keys would take Option+` from text fields on macOS and iPad, where it types a grave
+  // accent. The desktop ids once shipped Ctrl+Tab; a user's own binding for them still applies,
+  // and the command center's "Switch recent workspace" opens it. Web browsers reserve Ctrl+Tab,
+  // so web uses Alt+` / Alt+Shift+` in Paseo's existing Alt+* workspace namespace.
   {
     id: "workspace-switcher-next-ctrl-tab-desktop",
     actionId: "paseo/workspace.switcher.next",
-    combo: "Ctrl+Tab",
+    combo: "",
     when: { desktop: true, commandCenter: false },
     holdRelease: true,
   },
   {
     id: "workspace-switcher-prev-ctrl-shift-tab-desktop",
     actionId: "paseo/workspace.switcher.previous",
-    combo: "Ctrl+Shift+Tab",
+    combo: "",
     when: { desktop: true, commandCenter: false },
     holdRelease: true,
   },
