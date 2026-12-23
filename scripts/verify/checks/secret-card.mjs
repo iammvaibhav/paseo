@@ -182,7 +182,8 @@ export const steps = [
       state.core = crypto.randomBytes(12).toString("hex");
       state.password = `Made-up ü"'$ ${state.core}`;
       state.username = `octocat-${crypto.randomBytes(3).toString("hex")}`;
-      state.vaultDir = await fsp.mkdtemp(path.join(os.tmpdir(), "secret-card-vault-"));
+      state.vaultDir = path.join(ctx.stack.runDir, "demo-vault");
+      await fsp.mkdir(state.vaultDir, { recursive: true });
       await fsp.writeFile(path.join(state.vaultDir, "username"), `${state.username}\n`);
       await fsp.writeFile(path.join(state.vaultDir, "password"), `${state.password}\n`);
       state.vault = path.join(state.vaultDir, "demo-vault");
