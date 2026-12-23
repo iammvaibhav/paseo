@@ -2971,6 +2971,7 @@ function WorkspaceScreenContent({
               serverId={normalizedServerId}
               workspaceId={normalizedWorkspaceId}
               cwd={workspaceDirectory}
+              enabled={isRouteFocused && isGitCheckout}
             />
             {workspaceActionsInBar ? null : explorerControls.headerAction}
           </>
@@ -2991,6 +2992,8 @@ function WorkspaceScreenContent({
       explorerControls.headerAction,
       workspaceActionsInBar,
       isMobile,
+      isRouteFocused,
+      isGitCheckout,
     ],
   );
 

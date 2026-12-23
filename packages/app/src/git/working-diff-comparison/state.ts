@@ -17,6 +17,8 @@ export interface WorkingDiffCheckoutIdentity {
   serverId: string;
   workspaceId?: string | null;
   cwd: string;
+  /** Set for a repository nested in the workspace, so its base is never applied to another. */
+  repositoryPath?: string | null;
 }
 
 function normalizeCwd(cwd: string): string {
@@ -28,7 +30,10 @@ export function workingDiffComparisonKey(input: WorkingDiffCheckoutIdentity): st
   const checkout = workspaceId
     ? `workspace=${encodeURIComponent(workspaceId)}`
     : `cwd=${encodeURIComponent(normalizeCwd(input.cwd))}`;
-  return `working-diff:server=${encodeURIComponent(input.serverId.trim())}:${checkout}`;
+  const repository = input.repositoryPath
+    ? `:repository=${encodeURIComponent(input.repositoryPath)}`
+    : "";
+  return `working-diff:server=${encodeURIComponent(input.serverId.trim())}:${checkout}${repository}`;
 }
 
 export function selectWorkingDiffComparisonInState(

@@ -135,7 +135,7 @@ export type WorkspaceOpenIntent =
   | { kind: "draft"; draftId: string }
   | { kind: "setup"; workspaceId: string }
   | { kind: "browser"; browserId: string }
-  | { kind: "commit_diff"; sha: string }
+  | { kind: "commit_diff"; sha: string; repositoryPath?: string }
   | { kind: "working_diff"; path?: string }
   | { kind: "changes_tree" }
   | { kind: "files" }
@@ -159,10 +159,16 @@ function parseDiffWorkspaceOpenIntent(
   kind: "commit_diff" | "working_diff",
   payload: string,
 ): WorkspaceOpenIntent {
-  const decoded = decodeFilePathFromPathSegment(payload) ?? decodeSegment(payload);
-  return kind === "commit_diff"
-    ? { kind: "commit_diff", sha: decoded }
-    : { kind: "working_diff", path: decoded };
+  if (kind === "working_diff") {
+    return { kind, path: decodeFilePathFromPathSegment(payload) ?? decodeSegment(payload) };
+  }
+  const [sha = "", repository] = payload.split(":");
+  const repositoryPath = repository ? decodeFilePathFromPathSegment(repository) : null;
+  return {
+    kind,
+    sha: decodeFilePathFromPathSegment(sha) ?? decodeSegment(sha),
+    ...(repositoryPath && { repositoryPath }),
+  };
 }
 
 function parsePayloadWorkspaceOpenIntent(
@@ -455,7 +461,11 @@ export function buildWorkspaceTabOpenIntent(target: WorkspaceTabTarget): string 
     case "browser":
       return `browser:${encodeSegment(target.browserId)}`;
     case "commit_diff":
-      return `commit_diff:${encodeFilePathForPathSegment(target.sha)}`;
+      return [
+        "commit_diff",
+        encodeFilePathForPathSegment(target.sha),
+        ...(target.repositoryPath ? [encodeFilePathForPathSegment(target.repositoryPath)] : []),
+      ].join(":");
     case "working_diff":
       return target.focusPath
         ? `working_diff:${encodeFilePathForPathSegment(target.focusPath)}`

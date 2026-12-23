@@ -3609,6 +3609,8 @@ export const CheckoutPullRequestSchema = z.object({
   requestId: z.string(),
 });
 
+// COMPAT(submodulesRequest): superseded by checkout.repositories.list.request in v0.21.5; remove
+// after 2027-06-23, with checkout_submodules_response.
 export const CheckoutSubmodulesRequestSchema = z.object({
   type: z.literal("checkout_submodules_request"),
   cwd: z.string(),
@@ -3699,6 +3701,15 @@ export const CheckoutCommitsListRequestSchema = z.object({
 export const CheckoutWorktreesListRequestSchema = z.object({
   type: z.literal("checkout.worktrees.list.request"),
   cwd: z.string(),
+  requestId: z.string(),
+});
+
+export const CheckoutRepositoriesListRequestSchema = z.object({
+  type: z.literal("checkout.repositories.list.request"),
+  cwd: z.string(),
+  // Reads each repository's changes, which takes Git processes. Without it the answer comes from
+  // the file system alone.
+  includeChanges: z.boolean().optional(),
   requestId: z.string(),
 });
 
@@ -4876,6 +4887,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   CheckoutGithubSetAutoMergeRequestSchema,
   CheckoutCommitsListRequestSchema,
   CheckoutWorktreesListRequestSchema,
+  CheckoutRepositoriesListRequestSchema,
   CheckoutCommitFileDiffRequestSchema,
   CheckoutForgeGetCheckDetailsRequestSchema,
   CheckoutGithubGetCheckDetailsRequestSchema,
@@ -5253,6 +5265,8 @@ export const ServerInfoStatusPayloadSchema = z
         workspaceBaseBranch: z.boolean().optional(),
         // COMPAT(checkoutWorktreeList): added after v0.16.2, remove gate after 2027-11-19.
         checkoutWorktreeList: z.boolean().optional(),
+        // COMPAT(nestedRepositories): added after v0.21.5, remove gate after 2027-12-23.
+        nestedRepositories: z.boolean().optional(),
         // COMPAT(worktreeRefActions): added after v0.16.2, remove gate after 2027-11-19.
         // Hosts without it check out a change request even when asked to branch off it.
         worktreeRefActions: z.boolean().optional(),
@@ -7829,6 +7843,30 @@ export const CheckoutWorktreesListResponseSchema = z.object({
   }),
 });
 
+export const WorkspaceRepositorySchema = z.object({
+  // POSIX path from the request's cwd; empty for the repository the cwd itself is in.
+  path: z.string(),
+  name: z.string(),
+  parentPath: z.string().nullable(),
+  kind: z.enum(["workspace", "submodule", "repository"]),
+  // null on a detached HEAD
+  branch: z.string().nullable(),
+  isDefaultBranch: z.boolean(),
+  // null when not asked for, or when Git could not read them. commitsAhead counts from origin's
+  // default branch and is 0 while that branch is checked out.
+  changes: z.object({ uncommitted: z.boolean(), commitsAhead: z.number() }).nullable(),
+});
+
+export const CheckoutRepositoriesListResponseSchema = z.object({
+  type: z.literal("checkout.repositories.list.response"),
+  payload: z.object({
+    cwd: z.string(),
+    repositories: z.array(WorkspaceRepositorySchema),
+    error: CheckoutErrorSchema.nullable(),
+    requestId: z.string(),
+  }),
+});
+
 export const CheckoutCommitFileDiffResponseSchema = z.object({
   type: z.literal("checkout.commits.file_diff.response"),
   payload: z.object({
@@ -9726,6 +9764,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   CheckoutGithubSetAutoMergeResponseSchema,
   CheckoutCommitsListResponseSchema,
   CheckoutWorktreesListResponseSchema,
+  CheckoutRepositoriesListResponseSchema,
   CheckoutCommitFileDiffResponseSchema,
   CheckoutForgeGetCheckDetailsResponseSchema,
   CheckoutGithubGetCheckDetailsResponseSchema,
@@ -10255,6 +10294,11 @@ export type CheckoutCommit = z.infer<typeof CheckoutCommitSchema>;
 export type CheckoutCommitsListRequest = z.infer<typeof CheckoutCommitsListRequestSchema>;
 export type CheckoutCommitsListResponse = z.infer<typeof CheckoutCommitsListResponseSchema>;
 export type CheckoutWorktree = z.infer<typeof CheckoutWorktreeSchema>;
+export type WorkspaceRepository = z.infer<typeof WorkspaceRepositorySchema>;
+export type CheckoutRepositoriesListRequest = z.infer<typeof CheckoutRepositoriesListRequestSchema>;
+export type CheckoutRepositoriesListResponse = z.infer<
+  typeof CheckoutRepositoriesListResponseSchema
+>;
 export type CheckoutWorktreesListRequest = z.infer<typeof CheckoutWorktreesListRequestSchema>;
 export type CheckoutWorktreesListResponse = z.infer<typeof CheckoutWorktreesListResponseSchema>;
 export type CheckoutCommitFileDiffRequest = z.infer<typeof CheckoutCommitFileDiffRequestSchema>;

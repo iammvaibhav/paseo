@@ -47,6 +47,15 @@ export function checkoutPrStatusQueryKey(serverId: string, cwd: string) {
   return ["checkoutPrStatus", serverId, canonicalCheckoutCwd(cwd)] as const;
 }
 
+/** Keyed by the workspace directory, not by the repositories it lists. */
+export function workspaceRepositoriesQueryKey(
+  serverId: string,
+  cwd: string,
+  includeChanges: boolean,
+) {
+  return ["workspaceRepositories", serverId, canonicalCheckoutCwd(cwd), includeChanges] as const;
+}
+
 export function checkoutCommitsQueryKey(serverId: string, cwd: string) {
   return ["checkoutCommits", serverId, canonicalCheckoutCwd(cwd)] as const;
 }
@@ -83,6 +92,11 @@ export async function invalidateCheckoutGitQueriesForClient(
     queryClient.invalidateQueries({
       predicate: checkoutQueryPredicate(prPanePipelineQueryKind, identity),
     }),
+    // The checkout may be nested in any workspace of the host. The host answers from memory for
+    // every repository that did not move, so a wider refetch costs it one Git read at most.
+    queryClient.invalidateQueries({
+      predicate: checkoutQueryPredicate("workspaceRepositories", { serverId: identity.serverId }),
+    }),
   ]);
 }
 
@@ -97,6 +111,7 @@ export async function invalidateCheckoutGitQueriesForServer(
     "checkoutStatus",
     "checkoutPrStatus",
     "checkoutCommits",
+    "workspaceRepositories",
     prPaneTimelineQueryKind,
     prPanePipelineQueryKind,
   ];

@@ -95,6 +95,18 @@ describe("buildReviewDraftKey", () => {
     expect(base).toBe(
       "review:server=local:workspace=workspace-1:mode=base:base=main:ignoreWhitespace=false",
     );
+    // README.md in a nested repository is not the workspace's README.md.
+    expect(
+      buildReviewDraftKey({
+        serverId: "local",
+        workspaceId: "workspace-1",
+        cwd: "/repo/portal",
+        repositoryPath: "portal",
+        mode: "base",
+        baseRef: "main",
+        ignoreWhitespace: false,
+      }),
+    ).not.toBe(base);
     expect(
       buildReviewDraftKey({
         serverId: "local",

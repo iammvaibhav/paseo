@@ -1,14 +1,13 @@
 import { useEffect } from "react";
 import { useIsMobilePanelActive } from "@/mobile-panels/provider";
 import { shouldDiscoverPullRequest } from "./activity";
-import { useCheckoutPrStatusQuery } from "@/git/use-pr-status-query";
+import { useRepositoryPullRequests } from "@/git/repository-pull-requests";
 import { useSettings } from "@/hooks/use-settings";
 import {
   useWorkspaceLayoutStore,
   useWorkspaceLayoutStoreHydrated,
 } from "@/stores/workspace-layout-store";
 import { autoOpenWorkspacePullRequest } from "@/workspace-tabs/open-supporting-view";
-import { getPullRequestIdentity } from "./state";
 /** Workspace discovery remains independent from whether an ordinary PR tab exists. */
 export function useWorkspacePullRequestDiscovery(input: {
   workspaceKey: string;
@@ -31,20 +30,18 @@ export function useWorkspacePullRequestDiscovery(input: {
   return hasPullRequest;
 }
 
-/**
- * Whether this workspace's branch has a pull request.
- */
+/** Whether any repository in this workspace has a pull request for its checked-out branch. */
 export function useHasPullRequest(input: {
   serverId: string;
   cwd: string | null;
   enabled: boolean;
 }): boolean {
-  const status = useCheckoutPrStatusQuery({
+  const { pullRequests } = useRepositoryPullRequests({
     serverId: input.serverId,
-    cwd: input.cwd || "",
+    workspaceRoot: input.cwd || "",
     enabled: input.enabled,
-  }).status;
-  return getPullRequestIdentity(status) !== null;
+  });
+  return pullRequests.length > 0;
 }
 
 /** Connects desktop PR detection to the persisted layout after hydration. */

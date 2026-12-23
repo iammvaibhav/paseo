@@ -4,6 +4,7 @@ import {
   normalizeWorkspaceTabTarget,
   workspaceTabTargetsEqual,
 } from "./identity";
+import { buildWorkspaceTabOpenIntent, parseWorkspaceOpenIntent } from "@/utils/host-routes";
 
 describe("New tab identity", () => {
   it("stays outside deterministic target identity", () => {
@@ -146,6 +147,22 @@ describe("commit diff tab identity", () => {
         sha: "abc123",
       }),
     ).toEqual({ kind: "commit_diff", sha: "abc123" });
+  });
+
+  it("keeps the nested repository a commit is in", () => {
+    const target = {
+      kind: "commit_diff",
+      sha: "abc123",
+      repositoryPath: "portal/app/core",
+    } as const;
+
+    expect(normalizeWorkspaceTabTarget(target)).toEqual(target);
+    expect(workspaceTabTargetsEqual(target, { kind: "commit_diff", sha: "abc123" })).toBe(false);
+    expect(buildDeterministicWorkspaceTabId(target)).not.toBe(
+      buildDeterministicWorkspaceTabId({ kind: "commit_diff", sha: "abc123" }),
+    );
+    const intent = buildWorkspaceTabOpenIntent(target);
+    expect(parseWorkspaceOpenIntent(intent)).toEqual(target);
   });
 
   it("rejects a commit diff target with a blank sha", () => {

@@ -12,8 +12,8 @@ import { PaneContentToolbar } from "@/components/ui/pane-content-toolbar";
 import { isWeb, isNative } from "@/constants/platform";
 import { DiffDocument, useDiffScrollStateRef } from "@/git/diff-document";
 import { ChangesSurface, DiffLayoutToggle, resolveDiffLayout } from "@/git/diff-pane";
-import { useSubmoduleContext } from "@/git/submodule-context";
-import { SubmodulePicker } from "@/git/submodule-picker";
+import { repositoryCwd, useRepositoryContext } from "@/git/repository-context";
+import { RepositoryPicker } from "@/git/repository-picker";
 
 import { useCommitDiffFiles } from "@/git/use-diff-files";
 import { useChangesPreferences } from "@/hooks/use-changes-preferences";
@@ -26,6 +26,7 @@ import { useWorkspaceDirectory } from "@/stores/session-store-hooks";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { defaultChangesState, changesStateSchema } from "@/panels/changes/state";
 import { usePanelState } from "@/panels/use-panel-state";
+import { isAbsolutePath } from "@/utils/path";
 import { RenderProfile } from "@/utils/render-profiler";
 
 const ThemedFileDiff = withUnistyles(FileDiff);
@@ -106,39 +107,35 @@ function ChangesPanel() {
   const isTree = target.kind === "changes_tree";
   const isCompact = useIsCompactFormFactor();
 
-  // The workspace Changes pane is a git surface, so the submodule context is
-  // always available. The picker lives in the diff header; switching the
-  // submodule re-roots the diff and the paths it hands back.
-  const { effectiveCwd, submodules, hasSubmodules, selectedSubmodule, setSelectedSubmodule } =
-    useSubmoduleContext({
-      serverId,
-      workspaceRoot: workspaceRoot ?? "",
-      isGit: true,
-      enabled: isActive && Boolean(workspaceRoot),
-    });
-  const submodulePrefix = selectedSubmodule ? `${selectedSubmodule}/` : "";
+  // Both the Changes tree and the Diff tab show the repository selected in the workspace, so
+  // switching it in either one re-roots the other.
+  const repository = useRepositoryContext({
+    serverId,
+    workspaceRoot: workspaceRoot ?? "",
+    includeChanges: true,
+    enabled: isActive && Boolean(workspaceRoot),
+  });
+  const { repositoryPath } = repository;
 
   // With VS Code Web (signalled by its diff opener) a plain open goes there too;
   // otherwise it is a Paseo file tab placed by the diffs side-pane preference.
   const handleOpenFile = useCallback(
     (path: string) => {
-      const filePath = path.startsWith("/") ? path : `${submodulePrefix}${path}`;
       if (openDiffInBrowserEditor) {
-        openFileInWorkspace({ location: { path: filePath }, disposition: "preferred" });
+        openFileInWorkspace({ location: { path }, disposition: "preferred" });
         return;
       }
-      openPreferredTarget({ kind: "file", path: filePath }, isTree ? "diffs" : "diffFiles");
+      openPreferredTarget({ kind: "file", path }, isTree ? "diffs" : "diffFiles");
     },
-    [isTree, openDiffInBrowserEditor, openFileInWorkspace, openPreferredTarget, submodulePrefix],
+    [isTree, openDiffInBrowserEditor, openFileInWorkspace, openPreferredTarget],
   );
   const handleOpenDiff = useCallback(
     (path: string, baseRef: string | null) =>
-      openDiffInBrowserEditor?.(path.startsWith("/") ? path : `${submodulePrefix}${path}`, baseRef),
-    [openDiffInBrowserEditor, submodulePrefix],
-  );
-  const handleAddToChat = useCallback(
-    (path: string) => addFile(path.startsWith("/") ? path : `${submodulePrefix}${path}`),
-    [addFile, submodulePrefix],
+      openDiffInBrowserEditor?.(
+        repositoryPath && !isAbsolutePath(path) ? `${repositoryPath}/${path}` : path,
+        baseRef,
+      ),
+    [openDiffInBrowserEditor, repositoryPath],
   );
   const handleSelectDiffFile = useCallback(
     (path: string) =>
@@ -154,16 +151,10 @@ function ChangesPanel() {
     [openTargetToSide],
   );
 
-  const submodulePicker = useMemo(
+  const repositoryPicker = useMemo(
     () =>
-      hasSubmodules ? (
-        <SubmodulePicker
-          submodules={submodules}
-          selectedPath={selectedSubmodule}
-          onSelect={setSelectedSubmodule}
-        />
-      ) : undefined,
-    [hasSubmodules, selectedSubmodule, setSelectedSubmodule, submodules],
+      repository.hasNestedRepositories ? <RepositoryPicker context={repository} /> : undefined,
+    [repository],
   );
 
   if (!workspaceRoot) {
@@ -184,17 +175,18 @@ function ChangesPanel() {
       <RenderProfile id={profileId}>
         <ChangesSurface
           workspace={workspace}
-          cwd={effectiveCwd}
+          cwd={repository.cwd}
           enabled={isActive}
           presentation={presentation}
-          submodulePicker={submodulePicker}
+          repositoryPath={repositoryPath}
+          repositoryPicker={repositoryPicker}
           focusPath={target.kind === "working_diff" ? target.focusPath : undefined}
           focusRequestId={target.kind === "working_diff" ? target.focusRequestId : undefined}
           onSelectDiffFile={isTree ? handleSelectDiffFile : undefined}
           onOpenDiff={openDiffInBrowserEditor ? handleOpenDiff : undefined}
           onOpenFile={handleOpenFile}
           onOpenToSide={isTree && openTargetToSide ? handleOpenDiffToSide : undefined}
-          onAddToChat={canAddToChat ? handleAddToChat : undefined}
+          onAddToChat={canAddToChat ? addFile : undefined}
           state={changesState}
           onStateChange={setChangesState}
         />
@@ -208,9 +200,10 @@ function CommitDiffPanel() {
   const { workspace, target } = usePaneContext();
   const { serverId, workspaceId } = workspace;
   const isActive = useRetainedPanelActive();
-  const cwd = useWorkspaceDirectory(serverId, workspaceId);
+  const workspaceRoot = useWorkspaceDirectory(serverId, workspaceId);
   const panelPreferences = useDiffPanelPreferences();
   invariant(target.kind === "commit_diff", "CommitDiffPanel requires commit_diff target");
+  const cwd = workspaceRoot && repositoryCwd(workspaceRoot, target.repositoryPath ?? null);
   const diffScrollStateRef = useDiffScrollStateRef(`${serverId}:${cwd ?? ""}:${target.sha}`);
   const { files, isLoading, error, capabilityMissing } = useCommitDiffFiles({
     serverId,

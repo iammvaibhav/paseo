@@ -72,6 +72,17 @@ describe("working diff comparison", () => {
     );
   });
 
+  it("does not apply a nested repository's base to the workspace's own repository", () => {
+    const portal = { ...checkout, cwd: "/repo/portal", repositoryPath: "portal" };
+    const picked = selectWorkingDiffBaseRefInState(emptyState(), {
+      ...portal,
+      baseRef: "master",
+    });
+
+    expect(resolveWorkingDiffBaseRefFromState(picked, portal)).toBe("master");
+    expect(resolveWorkingDiffBaseRefFromState(picked, checkout)).toBeNull();
+  });
+
   it("keeps a picked base ref across mode selection", () => {
     let state = selectWorkingDiffBaseRefInState(emptyState(), {
       ...checkout,

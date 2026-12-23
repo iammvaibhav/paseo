@@ -1112,6 +1112,18 @@ export const en = {
       hideFolderTree: "Hide folder tree",
     },
     git: {
+      repositories: {
+        root: "root",
+        title: "Repository",
+        trigger: "Repository: {{name}}",
+        searchPlaceholder: "Search repositories",
+        empty: "No repositories match",
+        othersChanged_one: "{{count}} other repository has changes",
+        othersChanged_other: "{{count}} other repositories have changes",
+        commitsAhead_one: "{{count}} commit ahead",
+        commitsAhead_other: "{{count}} commits ahead",
+        uncommitted: "Uncommitted changes",
+      },
       actions: {
         moreOptions: "More options",
         moreActions: "More actions",

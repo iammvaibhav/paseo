@@ -41,8 +41,8 @@ const serverId = "pr-demand",
   workspaceKey = workspaceRef(serverId, workspaceId).key,
   cwd = "/repo";
 function Content() {
-  const data = useRetainedPullRequestData({ serverId, cwd }, "content");
-  return <span data-testid="content">{data.data?.title}</span>;
+  const data = useRetainedPullRequestData({ serverId, workspaceRoot: cwd }, "content");
+  return <span data-testid="content">{data.prPane.data?.title}</span>;
 }
 function Rail() {
   const descriptor = usePullRequestPanelDescriptor(

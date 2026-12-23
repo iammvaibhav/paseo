@@ -118,7 +118,7 @@ function prStatusWithoutVolatileFields(
   return rest;
 }
 
-function hasPrStatusChanged(
+export function hasPrStatusChanged(
   previous: CheckoutPrStatusPayload | undefined,
   next: CheckoutPrStatusPayload,
 ): boolean {

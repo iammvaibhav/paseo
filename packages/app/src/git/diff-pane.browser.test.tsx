@@ -657,6 +657,7 @@ describe("ChangesSurface worktree path translation", () => {
 
   function seedSurfaceQueries(input: {
     cwd: string;
+    repositoryPath?: string;
     repoRoot: string;
     worktreeRelativeCwd: string | null;
     files: ParsedDiffFile[];
@@ -665,6 +666,7 @@ describe("ChangesSurface worktree path translation", () => {
       serverId: "srv-1",
       workspaceId: "ws-1",
       cwd: input.cwd,
+      repositoryPath: input.repositoryPath,
       comparison: "uncommitted",
     });
     const queryClient = new QueryClient({
@@ -718,6 +720,7 @@ describe("ChangesSurface worktree path translation", () => {
   function renderChangesSurfaceTree(input: {
     queryClient: QueryClient;
     cwd: string;
+    repositoryPath?: string;
     onOpenFile: (target: string) => void;
     onAddToChat: (target: string) => void;
   }) {
@@ -727,6 +730,7 @@ describe("ChangesSurface worktree path translation", () => {
           <ChangesSurface
             workspace={TEST_WORKSPACE}
             cwd={input.cwd}
+            repositoryPath={input.repositoryPath}
             presentation="tree"
             onOpenFile={input.onOpenFile}
             onAddToChat={input.onAddToChat}
@@ -829,5 +833,37 @@ describe("ChangesSurface worktree path translation", () => {
 
     expect(openedFiles).toEqual(["note.txt"]);
     expect(addedToChat).toEqual(["note.txt"]);
+  });
+
+  it("names a nested repository's files by their path in the workspace", async () => {
+    await page.viewport(1280, 800);
+    seedWorktreeSession(vi.fn(async () => ({ success: true })));
+    const cwd = "/repo/portal/app/core";
+    const repositoryPath = "portal/app/core";
+    const queryClient = seedSurfaceQueries({
+      cwd,
+      repositoryPath,
+      repoRoot: cwd,
+      worktreeRelativeCwd: "",
+      files: [SAMPLE_FILE],
+    });
+    const { openedFiles, addedToChat, onOpenFile, onAddToChat } = createRecorderCallbacks();
+
+    renderChangesSurfaceTree({ queryClient, cwd, repositoryPath, onOpenFile, onAddToChat });
+
+    await expect
+      .poll(() => container?.querySelector('[data-testid="diff-tree-file-0"]') !== null)
+      .toBe(true);
+    const dragNode = container!.querySelector(
+      '[data-testid="diff-tree-file-0"] [draggable="true"]',
+    )!;
+    expect(readDragPayload(dragNode)?.attachment.path).toBe("portal/app/core/src/app.ts");
+    await page.getByTestId("diff-tree-file-0-toggle").click({ button: "right" });
+    await page.getByTestId("diff-tree-file-0-open-file").click();
+    await page.getByTestId("diff-tree-file-0-toggle").click({ button: "right" });
+    await page.getByTestId("diff-tree-file-0-add-to-chat").click();
+
+    expect(openedFiles).toEqual(["portal/app/core/src/app.ts"]);
+    expect(addedToChat).toEqual(["portal/app/core/src/app.ts"]);
   });
 });

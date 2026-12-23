@@ -14,6 +14,8 @@ export class DiffSession {
   constructor(
     private subscriptions: DiffSubscriptions,
     private logger: Pick<Logger, "debug" | "error">,
+    /** Keeps the client's checkout status current for as long as it watches the diff. */
+    private observeCheckout: (cwd: string) => { unsubscribe(): void },
   ) {}
   async subscribe(
     msg: DiffSubscribeRequest,
@@ -32,8 +34,10 @@ export class DiffSession {
     }
     this.slots.add(slot);
     let subscription: DiffSubscription | null = null;
+    let checkout: { unsubscribe(): void } | null = null;
     const owner = ownership.begin("diffs", undefined, async () => {
       this.slots.delete(slot);
+      checkout?.unsubscribe();
       await subscription?.release();
     });
     try {
@@ -50,6 +54,7 @@ export class DiffSession {
         await subscription.release();
         return;
       }
+      checkout = this.observeCheckout(msg.cwd);
       emit({
         type: "diff.subscribe.response",
         payload: { requestId: msg.requestId, subscriptionId: owner.responseId, slot, error: null },

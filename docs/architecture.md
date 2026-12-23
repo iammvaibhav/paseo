@@ -433,6 +433,8 @@ Two workspaces can share the same `cwd` (e.g. a `directory` workspace and a `loc
 | File preview content    | `["workspaceFile", serverId, cwd, path]`                 | `packages/app/src/components/file-pane.tsx`             |
 | File explorer listings  | fetched via `listDirectory(workspaceRoot, path)`         | `packages/app/src/hooks/use-file-explorer-actions.ts`   |
 
+A repository nested in the workspace is a checkout of its own, so these keys take its directory as `cwd`. Workspace-owned Git state (review drafts, the diff comparison and its base) adds the repository's path to its key instead: `README.md` in a submodule is not the workspace's `README.md`.
+
 **Workspace-owned (independent per workspace) — keyed by `workspaceId` (falling back to `cwd` only when no `workspaceId` exists):**
 
 | State                        | Key builder / store                                | Source                                                        |

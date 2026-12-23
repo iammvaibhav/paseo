@@ -76,7 +76,8 @@ function normalizeSimpleWorkspaceTabTarget(value: WorkspaceTabTarget): Workspace
     }
     case "commit_diff": {
       const sha = trimNonEmpty(value.sha);
-      return sha ? { kind: "commit_diff", sha } : null;
+      const repositoryPath = trimNonEmpty(value.repositoryPath ?? null);
+      return sha ? { kind: "commit_diff", sha, ...(repositoryPath && { repositoryPath }) } : null;
     }
     default:
       return null;
@@ -226,9 +227,16 @@ function secondaryWorkspaceTabTargetsEqual(
     return left.workspaceId === right.workspaceId;
   }
   if (left.kind === "commit_diff" && right.kind === "commit_diff") {
-    return left.sha === right.sha;
+    return commitDiffTargetsEqual(left, right);
   }
   return false;
+}
+
+function commitDiffTargetsEqual(
+  left: Extract<WorkspaceTabTarget, { kind: "commit_diff" }>,
+  right: Extract<WorkspaceTabTarget, { kind: "commit_diff" }>,
+): boolean {
+  return left.sha === right.sha && left.repositoryPath === right.repositoryPath;
 }
 
 function workspaceDraftTabSetupsEqual(
@@ -303,7 +311,9 @@ export function buildDeterministicWorkspaceTabId(target: WorkspaceTabTarget): st
     return `setup_${target.workspaceId}`;
   }
   if (target.kind === "commit_diff") {
-    return `commit_diff_${target.sha}`;
+    return target.repositoryPath
+      ? `commit_diff_${target.sha}_${target.repositoryPath}`
+      : `commit_diff_${target.sha}`;
   }
   if (target.kind === "working_diff") {
     return "working_diff";

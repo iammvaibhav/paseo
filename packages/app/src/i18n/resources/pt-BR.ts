@@ -1118,6 +1118,18 @@ export const ptBR: TranslationResources = {
       hideFolderTree: "Ocultar árvore de pastas",
     },
     git: {
+      repositories: {
+        root: "raiz",
+        title: "Repositório",
+        trigger: "Repositório: {{name}}",
+        searchPlaceholder: "Buscar repositórios",
+        empty: "Nenhum repositório corresponde",
+        othersChanged_one: "{{count}} outro repositório tem alterações",
+        othersChanged_other: "{{count}} outros repositórios têm alterações",
+        commitsAhead_one: "{{count}} commit à frente",
+        commitsAhead_other: "{{count}} commits à frente",
+        uncommitted: "Alterações sem commit",
+      },
       actions: {
         moreOptions: "Mais opções",
         moreActions: "Mais ações",

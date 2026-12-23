@@ -13,6 +13,7 @@ import type {
   CheckoutStatusRequest,
   CheckoutSubmodulesRequest,
   CheckoutWorktreesListRequest,
+  CheckoutRepositoriesListRequest,
   SessionInboundMessage,
   SessionOutboundMessage,
   SubscribeCheckoutDiffRequest,
@@ -55,7 +56,6 @@ import {
   pushCurrentBranch,
   listCheckoutCommits,
 } from "../../../utils/checkout-git.js";
-import { discoverSubmodules } from "../../../utils/git-submodules.js";
 import {
   resolveManagedWorkspaceScopeAsync,
   withManagedGitDiscoveryCeiling,
@@ -1548,28 +1548,45 @@ export class CheckoutSession {
     }
   }
 
-  async handleSubmodulesRequest(msg: CheckoutSubmodulesRequest): Promise<void> {
-    const cwd = expandTilde(msg.cwd);
+  async handleRepositoriesListRequest(msg: CheckoutRepositoriesListRequest): Promise<void> {
+    const { cwd, requestId } = msg;
     try {
-      const submodules = await discoverSubmodules(cwd);
-      this.host.emit({
-        type: "checkout_submodules_response",
-        payload: {
-          cwd: msg.cwd,
-          submodules,
-          requestId: msg.requestId,
-        },
+      const repositories = await this.workspaceGitService.listRepositories(expandTilde(cwd), {
+        includeChanges: msg.includeChanges === true,
       });
-    } catch {
       this.host.emit({
-        type: "checkout_submodules_response",
-        payload: {
-          cwd: msg.cwd,
-          submodules: [],
-          requestId: msg.requestId,
-        },
+        type: "checkout.repositories.list.response",
+        payload: { cwd, repositories, error: null, requestId },
+      });
+    } catch (error) {
+      this.host.emit({
+        type: "checkout.repositories.list.response",
+        payload: { cwd, repositories: [], error: toCheckoutError(error), requestId },
       });
     }
+  }
+
+  // COMPAT(submodulesRequest): apps up to v0.21.5 ask for submodules; remove after 2027-06-23.
+  async handleSubmodulesRequest(msg: CheckoutSubmodulesRequest): Promise<void> {
+    const repositories = await this.workspaceGitService
+      .listRepositories(expandTilde(msg.cwd), { includeChanges: true })
+      .catch(() => []);
+    this.host.emit({
+      type: "checkout_submodules_response",
+      payload: {
+        cwd: msg.cwd,
+        submodules: repositories
+          .filter((repository) => repository.path !== "")
+          .map((repository) => ({
+            path: repository.path,
+            name: repository.name,
+            status: repository.changes?.uncommitted ? "dirty" : "clean",
+            headRef: repository.branch,
+            parentPath: repository.parentPath,
+          })),
+        requestId: msg.requestId,
+      },
+    });
   }
 
   cleanup(): void {

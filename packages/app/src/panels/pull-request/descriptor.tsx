@@ -17,18 +17,15 @@ export function usePullRequestPanelDescriptor(
   context: { serverId: string; workspaceId: string },
 ) {
   const { t } = useTranslation();
-  const cwd = useWorkspaceDirectory(context.serverId, context.workspaceId) ?? "";
-  const prPane = useRetainedPullRequestData(
-    {
-      serverId: context.serverId,
-      cwd,
-    },
+  const workspaceRoot = useWorkspaceDirectory(context.serverId, context.workspaceId) ?? "";
+  const { prPane, pullRequests } = useRetainedPullRequestData(
+    { serverId: context.serverId, workspaceRoot },
     "rail",
   );
   const label =
     prPane.prNumber === null
       ? pullRequestPanelPresentation.label(t)
-      : formatPrTabLabel(prPane.prNumber);
+      : formatPrTabLabel(prPane.prNumber, pullRequests.length - 1);
   return {
     label,
     subtitle: pullRequestPanelPresentation.subtitle(t),

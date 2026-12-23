@@ -318,7 +318,8 @@ const manifests = {
     singleton: false,
     oneTabPerInstance: false,
     compactSheet: null,
-    resourceKey: (target) => target.sha,
+    resourceKey: (target) =>
+      target.repositoryPath ? `${target.repositoryPath}:${target.sha}` : target.sha,
     public: publicPanel<"commit_diff", { sha: string }>({
       publicId: "paseo/commit-diff",
       params: z.strictObject({ sha: z.string() }),

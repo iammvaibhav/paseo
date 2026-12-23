@@ -1110,6 +1110,18 @@ export const zhCN: TranslationResources = {
       hideFolderTree: "隐藏文件夹树",
     },
     git: {
+      repositories: {
+        root: "根目录",
+        title: "仓库",
+        trigger: "仓库：{{name}}",
+        searchPlaceholder: "搜索仓库",
+        empty: "没有匹配的仓库",
+        othersChanged_one: "另有 {{count}} 个仓库有更改",
+        othersChanged_other: "另有 {{count}} 个仓库有更改",
+        commitsAhead_one: "领先 {{count}} 个 commit",
+        commitsAhead_other: "领先 {{count}} 个 commit",
+        uncommitted: "未提交的更改",
+      },
       actions: {
         moreOptions: "更多选项",
         moreActions: "更多操作",

@@ -116,6 +116,7 @@ interface DeriveGitActionsStateArgs {
   hasUncommittedChanges: boolean;
   postShipArchiveSuggested: boolean;
   isStatusLoading: boolean;
+  isNestedRepository: boolean;
 }
 
 const NO_SYNC_REMOTES: SyncRemotes = { hasPullRemote: false, hasPushRemote: false };
@@ -170,9 +171,10 @@ function deriveGitActionsState(args: DeriveGitActionsStateArgs): DerivedGitActio
     hasUncommittedChanges,
     postShipArchiveSuggested,
     isStatusLoading,
+    isNestedRepository,
   } = args;
   const actionsDisabled = !isGit || Boolean(status?.error) || isStatusLoading;
-  const isPaseoOwnedWorktree = gitStatus?.isPaseoOwnedWorktree ?? false;
+  const isPaseoOwnedWorktree = !isNestedRepository && (gitStatus?.isPaseoOwnedWorktree ?? false);
   const isMergedPullRequest = Boolean(prStatus?.isMerged);
   return {
     actionsDisabled,
@@ -182,11 +184,13 @@ function deriveGitActionsState(args: DeriveGitActionsStateArgs): DerivedGitActio
     upstream: gitStatus ? readUpstreamState(gitStatus) : "unknown",
     isPaseoOwnedWorktree,
     ...(gitStatus ? readBaseBranchRelation(gitStatus) : NOT_ON_A_BASE),
-    shouldPromoteArchive: computeShouldPromoteArchive({
-      hasUncommittedChanges,
-      postShipArchiveSuggested,
-      isMergedPullRequest,
-    }),
+    shouldPromoteArchive:
+      !isNestedRepository &&
+      computeShouldPromoteArchive({
+        hasUncommittedChanges,
+        postShipArchiveSuggested,
+        isMergedPullRequest,
+      }),
   };
 }
 
@@ -195,6 +199,12 @@ interface UseGitActionsInput {
   /** The workspace these actions belong to; a retained, hidden workspace passes its own. */
   workspaceId: string | null | undefined;
   cwd: string;
+  /**
+   * The checkout is a repository nested in the workspace. It lies inside the workspace's worktree
+   * but does not own it, so a merged pull request there is no reason to archive the workspace.
+   */
+  isNestedRepository?: boolean;
+  statusPollMs?: number;
   icons: {
     commit: ReactElement;
     pull: ReactElement;
@@ -225,6 +235,8 @@ export function useGitActions({
   serverId,
   workspaceId,
   cwd,
+  isNestedRepository = false,
+  statusPollMs,
   icons,
 }: UseGitActionsInput): UseGitActionsResult {
   const { t } = useTranslation();
@@ -232,7 +244,11 @@ export function useGitActions({
   const [postShipArchiveSuggested, setPostShipArchiveSuggested] = useState(false);
   const [shipDefault, setShipDefault] = useState<"merge" | "pr">("pr");
 
-  const { status, isLoading: isStatusLoading } = useCheckoutStatusQuery({ serverId, cwd });
+  const { status, isLoading: isStatusLoading } = useCheckoutStatusQuery({
+    serverId,
+    cwd,
+    pollMs: statusPollMs,
+  });
   const gitStatus = status && status.isGit ? status : null;
   const isGit = Boolean(gitStatus);
   const notGit = status !== null && !status.isGit && !status.error;
@@ -567,6 +583,7 @@ export function useGitActions({
     hasUncommittedChanges,
     postShipArchiveSuggested,
     isStatusLoading,
+    isNestedRepository,
   });
   const {
     actionsDisabled,

@@ -19,6 +19,7 @@ import type { WorkspaceRef } from "@/workspace/ref";
 interface UseWorkingDiffOptions {
   workspace: WorkspaceRef;
   cwd: string;
+  repositoryPath?: string | null;
   ignoreWhitespace: boolean;
   enabled: boolean;
   queryScope?: string;
@@ -28,6 +29,7 @@ interface UseWorkingDiffOptions {
 export function useWorkingDiff({
   workspace,
   cwd,
+  repositoryPath,
   ignoreWhitespace,
   enabled,
   queryScope,
@@ -64,6 +66,7 @@ export function useWorkingDiff({
     serverId,
     workspaceId,
     cwd,
+    repositoryPath,
   });
   const selectUncommitted = useCallback(() => selectComparison("uncommitted"), [selectComparison]);
   const selectAll = useCallback(() => selectComparison("all"), [selectComparison]);
@@ -99,11 +102,12 @@ export function useWorkingDiff({
         serverId,
         workspaceId,
         cwd,
+        repositoryPath,
         mode: diffMode,
         baseRef,
         ignoreWhitespace,
       }),
-    [baseRef, cwd, diffMode, ignoreWhitespace, serverId, workspaceId],
+    [baseRef, cwd, diffMode, ignoreWhitespace, repositoryPath, serverId, workspaceId],
   );
   const reviewActions = useInlineReviewController({ reviewDraftKey, presentation });
   const reviewAttachment = useReviewAttachmentSnapshot({

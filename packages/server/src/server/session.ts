@@ -1540,7 +1540,13 @@ export class Session {
         }
       },
     });
-    this.diffSession = new DiffSession(checkoutDiffManager.streams, this.sessionLogger);
+    this.diffSession = new DiffSession(checkoutDiffManager.streams, this.sessionLogger, (cwd) =>
+      // Workspace directories are observed for the session already. A repository nested in one is
+      // not, so its branch, commit counts and pull request would freeze after the first read.
+      this.workspaceGitService.registerWorkspace({ cwd: expandTilde(cwd) }, (snapshot) =>
+        this.checkoutSession.emitStatusUpdate(cwd, snapshot),
+      ),
+    );
     this.checkoutSession = new CheckoutSession({
       host: {
         emit: (msg) => this.emit(msg),
@@ -4868,6 +4874,8 @@ export class Session {
         return this.checkoutSession.handleCommitsListRequest(msg);
       case "checkout.worktrees.list.request":
         return this.checkoutSession.handleWorktreesListRequest(msg);
+      case "checkout.repositories.list.request":
+        return this.checkoutSession.handleRepositoriesListRequest(msg);
       case "checkout.commits.file_diff.request":
         return this.checkoutSession.handleCommitFileDiffRequest(msg, this.delivery.requestSignal);
       case "validate_branch_request":

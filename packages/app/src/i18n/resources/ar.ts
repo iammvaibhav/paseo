@@ -1122,6 +1122,18 @@ export const ar: TranslationResources = {
       hideFolderTree: "إخفاء شجرة المجلدات",
     },
     git: {
+      repositories: {
+        root: "الجذر",
+        title: "المستودع",
+        trigger: "المستودع: {{name}}",
+        searchPlaceholder: "البحث في المستودعات",
+        empty: "لا توجد مستودعات مطابقة",
+        othersChanged_one: "مستودع آخر به تغييرات: {{count}}",
+        othersChanged_other: "مستودعات أخرى بها تغييرات: {{count}}",
+        commitsAhead_one: "متقدم بعدد {{count}} commit",
+        commitsAhead_other: "متقدم بعدد {{count}} commits",
+        uncommitted: "تغييرات غير مثبتة",
+      },
       actions: {
         moreOptions: "المزيد من الخيارات",
         moreActions: "المزيد من الإجراءات",

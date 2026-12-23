@@ -85,6 +85,7 @@ import {
   type WorkspaceGitFetchObserver,
   type WorkspaceGitRemoteRefChange,
 } from "./workspace-git-fetch.js";
+import type { WorkspaceRepository } from "@getpaseo/protocol/messages";
 import { deriveProjectSlug } from "./workspace-git-metadata.js";
 import {
   type FileChange,
@@ -105,6 +106,10 @@ import {
 import type { SshHostnameResolver } from "../utils/ssh-hostname.js";
 import { checkoutLiteFromGitSnapshot } from "./workspace-registry-model.js";
 import { createWatcherLivenessCanary } from "./watcher-liveness-canary.js";
+import {
+  WorkspaceRepositories,
+  type WorkingTreePathWatch,
+} from "./workspace-repositories/index.js";
 
 const WORKSPACE_GIT_WATCH_DEBOUNCE_MS = 1_000;
 // A target outlives its last listener this long, so a reconnecting client reuses its snapshot
@@ -330,6 +335,14 @@ export interface WorkspaceGitService {
     options?: WorkspaceGitReadOptions,
   ): Promise<WorkspaceGitWorktreeInfo[]>;
   invalidateWorktrees(): void;
+  /**
+   * The repository `cwd` is in and the ones nested below it. Runs Git only when `includeChanges`
+   * is set, and then only for repositories that moved since they were last read.
+   */
+  listRepositories(
+    cwd: string,
+    options: { includeChanges: boolean },
+  ): Promise<WorkspaceRepository[]>;
   getProjectSlug(cwd: string, options?: WorkspaceGitReadOptions): Promise<string>;
   resolveRepoRoot(cwd: string, options?: WorkspaceGitReadOptions): Promise<string>;
   resolveDefaultBranch(cwdOrRepoRoot: string, options?: WorkspaceGitReadOptions): Promise<string>;
@@ -848,6 +861,8 @@ class RepoFactsCache implements RepoFactsProvider {
   }
 }
 
+type WorkingTreeListener = (events: readonly FileChange[] | null) => void;
+
 interface WorkingTreeWatchTarget {
   paths: GitObservationPaths;
   acceptsEvent: (candidate: string) => boolean;
@@ -894,7 +909,7 @@ interface WorkingTreeWatchTarget {
   fallbackPollTimer: NodeJS.Timeout | null;
   fallbackPollQuietTickCount: number;
   recovery: WatchRecoveryState;
-  listeners: Set<() => void>;
+  listeners: Set<WorkingTreeListener>;
   closed: boolean;
 }
 
@@ -1108,6 +1123,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   });
   private nextWorkspaceTargetGeneration = 0;
   private readonly checkoutDiffCache = new CheckoutDiffCache(() => this.deps.now().getTime());
+  private readonly workspaceRepositories: WorkspaceRepositories;
   private watcherErrorCallbackCount = 0;
   constructor(options: WorkspaceGitServiceOptions) {
     this.logger = options.logger.child({ module: "workspace-git-service" });
@@ -1125,6 +1141,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         createService: (forge) => this.deps.forgeOverrides?.[forge] ?? createForgeService(forge),
         resolveSshHostname: this.deps.resolveSshHostname,
       });
+    this.workspaceRepositories = new WorkspaceRepositories({
+      runGitCommand: createRunGitCommand("workspace-repositories"),
+      watchPaths: (cwd, onChange) => this.watchWorkingTreePaths(cwd, onChange),
+      now: () => this.deps.now().getTime(),
+      logger: this.logger,
+    });
   }
 
   resolveForge(cwd: string): Promise<ForgeResolution | null> {
@@ -1688,6 +1710,32 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     this.forgeResolver.invalidate(resolve(cwd));
   }
 
+  listRepositories(
+    cwd: string,
+    options: { includeChanges: boolean },
+  ): Promise<WorkspaceRepository[]> {
+    this.assertNotDisposed();
+    return this.workspaceRepositories.list(resolve(cwd), options);
+  }
+
+  private async watchWorkingTreePaths(
+    cwd: string,
+    onChange: (paths: readonly string[] | null) => void,
+  ): Promise<WorkingTreePathWatch> {
+    const target = await this.ensureWorkingTreeWatchTarget(cwd);
+    const listener: WorkingTreeListener = (events) =>
+      onChange(events ? events.map((event) => event.path) : null);
+    target.listeners.add(listener);
+    return {
+      watches: (path) =>
+        !target.closed &&
+        !target.fallbackPolling &&
+        target.subscription !== null &&
+        (target.paths.matches(path) || target.acceptsEvent(path)),
+      unsubscribe: () => this.removeWorkingTreeWatchListener(target.cwd, listener),
+    };
+  }
+
   dispose(): Promise<void> {
     if (this.disposePromise) return this.disposePromise;
     this.disposed = true;
@@ -1705,6 +1753,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
     this.repoTargets.clear();
 
+    this.workspaceRepositories.dispose();
     for (const target of this.workingTreeWatchTargets.values()) {
       this.closeWorkingTreeWatchTarget(target);
     }
@@ -2319,7 +2368,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           } else if (discovered) {
             this.scheduleWorkingTreeIgnoreRefresh(target);
           }
-          this.notifyWorkingTreeChanged(target, "working-tree-watch");
+          this.notifyWorkingTreeChanged(target, "working-tree-watch", burstDropped ? null : events);
         },
         { ignore, precision: target.precision },
         markSubscribeSettled,
@@ -3040,20 +3089,28 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     return true;
   }
 
-  private notifyWorkingTreeChanged(target: WorkingTreeWatchTarget, reason: string): void {
+  private notifyWorkingTreeChanged(
+    target: WorkingTreeWatchTarget,
+    reason: string,
+    events: readonly FileChange[] | null = null,
+  ): void {
     if (target.closed) {
       return;
     }
-    this.notifyWorkingTreeConsumers(target);
+    this.notifyWorkingTreeConsumers(target, events);
     this.scheduleWorkingTreeRefreshes(target, reason);
   }
 
-  private notifyWorkingTreeConsumers(target: WorkingTreeWatchTarget): void {
+  /** `events` is null when any file may have changed. */
+  private notifyWorkingTreeConsumers(
+    target: WorkingTreeWatchTarget,
+    events: readonly FileChange[] | null = null,
+  ): void {
     for (const alias of target.aliases) {
       this.invalidateCheckoutDiffCache(alias, "uncommitted");
     }
     for (const listener of target.listeners) {
-      listener();
+      listener(events);
     }
   }
 
@@ -5616,7 +5673,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
   }
 
-  private removeWorkingTreeWatchListener(cwd: string, listener: () => void): void {
+  private removeWorkingTreeWatchListener(cwd: string, listener: WorkingTreeListener): void {
     const target = this.workingTreeWatchTargets.get(cwd);
     if (!target) {
       return;
