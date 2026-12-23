@@ -91,6 +91,8 @@ import {
 } from "@/tool-calls/detail-level/overview/view";
 import { StatusReportCard } from "@/components/status-report-card";
 import { ShowPageCard } from "@/components/show-page-card";
+import { isSecretCardToolCall } from "@/secret-card/model";
+import { SecretCard } from "@/secret-card/secret-card";
 import { IndentRail } from "@/components/indent-rail";
 import type { LiveTurnInfo } from "./turn-collapse/model";
 import { TurnSummaryLine } from "./turn-collapse/summary-line";
@@ -1081,6 +1083,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
 
           if (isStatusReportToolCall(item)) {
             return <StatusReportCard detail={data.detail} />;
+          }
+
+          if (isSecretCardToolCall(item)) {
+            return <SecretCard detail={data.detail} serverId={resolvedServerId} />;
           }
 
           if (isShowPageToolCall(item)) {

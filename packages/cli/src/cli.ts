@@ -251,6 +251,12 @@ const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
     load: async () => (await import("./commands/permit/index.js")).createPermitCommand(),
   },
   {
+    name: "secret",
+    args: [],
+    description: "Show the user a secret without putting it in the transcript",
+    load: async () => (await import("./commands/secret/index.js")).createSecretCommand(),
+  },
+  {
     name: "provider",
     args: [],
     description: "Manage agent providers",

@@ -61,6 +61,7 @@ import {
 } from "./features/notifications.js";
 import { createExternalUrlOpener } from "./features/opener.js";
 import { createBrowserCaptureService } from "./features/browser-capture.js";
+import { createSecretClipboard } from "./features/secret-clipboard.js";
 import {
   applyBrowserEditorInsecureOriginsAtStartup,
   registerBrowserEditorOriginIpc,
@@ -734,6 +735,19 @@ ipcMain.handle("paseo:browser:capture-element", (event, browserId: unknown, rect
 
 ipcMain.handle("paseo:browser:copy-element", (_event, payload: unknown) =>
   browserCapture.copy(payload),
+);
+
+const secretClipboard = createSecretClipboard({
+  clipboard: {
+    write: (items) => clipboard.write([new ClipboardItem(items)]),
+    has: (type) => clipboard.has(type),
+    clear: () => clipboard.clear(),
+  },
+  warn: (event, details) => log.warn(`[secret-clipboard] ${event}`, details),
+});
+
+ipcMain.handle("paseo:clipboard:copy-secret", (_event, text: unknown) =>
+  secretClipboard.copy(text),
 );
 
 protocol.registerSchemesAsPrivileged([

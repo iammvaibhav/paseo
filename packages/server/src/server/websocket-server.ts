@@ -217,6 +217,7 @@ import type { AgentSearchService } from "./agent-search/agent-search-service.js"
 import type { UnarchiveAgent } from "./agent/tools/fleet-unarchive-tools.js";
 import type { AgentReminderService } from "./reminders/agent-reminder-service.js";
 import type { FleetBrowserService } from "./fleet-browser/index.js";
+import type { SecretCardService } from "./secret-card/secret-card-service.js";
 import type { SecureInputService } from "./secure-input/secure-input-service.js";
 import type { DaemonRuntimeConfig } from "./session/daemon/daemon-session.js";
 import { DirectorySyncService } from "./directory-sync/index.js";
@@ -937,6 +938,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly agentReminders: AgentReminderService | null;
   private readonly fleetBrowser: FleetBrowserService | null;
   private readonly secureInput: Pick<SecureInputService, "submit"> | null;
+  private readonly secretCards: SecretCardService | null;
   private readonly hubRelationships: HubRelationshipManagement | null;
   private readonly peerManager: PeerManager | null;
   private readonly missionControlService: MissionControlService | null;
@@ -1032,6 +1034,7 @@ export class VoiceAssistantWebSocketServer {
       agentReminders?: AgentReminderService | null;
       fleetBrowser?: FleetBrowserService | null;
       secureInput?: Pick<SecureInputService, "submit"> | null;
+      secretCards?: SecretCardService | null;
     },
     workspaceArchiveOperations?: WorkspaceArchiveOperations,
     pushNotifications?: PushNotifications,
@@ -1065,6 +1068,7 @@ export class VoiceAssistantWebSocketServer {
     this.agentReminders = websocketServices?.agentReminders ?? null;
     this.fleetBrowser = websocketServices?.fleetBrowser ?? null;
     this.secureInput = websocketServices?.secureInput ?? null;
+    this.secretCards = websocketServices?.secretCards ?? null;
     this.hubRelationships = hubRelationships ?? null;
     this.peerManager = peerManager ?? null;
     this.missionControlService = missionControlService ?? null;
@@ -2239,6 +2243,7 @@ export class VoiceAssistantWebSocketServer {
       agentReminders: this.agentReminders,
       fleetBrowser: this.fleetBrowser,
       secureInput: this.secureInput,
+      secretCards: this.secretCards,
       resolveSourcePeer: (source) => {
         const identity = source ? this.socketIdentities.get(source as WebSocketLike) : undefined;
         return identity
@@ -3088,6 +3093,8 @@ export class VoiceAssistantWebSocketServer {
         ...(this.agentReminders ? { agentReminders: true } : {}),
         // COMPAT(fleetBrowser): added 2026-11-15, remove gate after 2027-05-15.
         ...(this.fleetBrowser ? { fleetBrowser: true } : {}),
+        // COMPAT(secretCards): added 2026-12-23, remove gate after 2027-06-23.
+        ...(this.secretCards ? { secretCards: true } : {}),
         // COMPAT(scratchWorkspace): added 2026-10-12, remove gate after 2027-04-12.
         ...(this.routingService ? { scratchWorkspace: true } : {}),
         // COMPAT(networkTunnel): added in v0.17.6, remove gate after 2027-05-26.

@@ -247,6 +247,8 @@ import type { MemoryService } from "../../memory/service.js";
 import { registerMemoryTools } from "./memory-tools.js";
 import { registerSecureInputTools } from "../../secure-input/secure-input-tools.js";
 import type { SecureInputService } from "../../secure-input/secure-input-service.js";
+import { registerSecretCardTools } from "../../secret-card/secret-card-tools.js";
+import type { SecretCardService } from "../../secret-card/secret-card-service.js";
 import { getItsaplanIssueIdFromLabels } from "../../itsaplan/bridge.js";
 import { fillPlacement } from "./placement-fill.js";
 import { isPaseoToolEnabled } from "../paseo-tool-policy.js";
@@ -403,6 +405,8 @@ export interface PaseoToolHostDependencies {
   memoryService?: MemoryService | null;
   /** Masked form cards for secrets (request_secure_input). Absent → not offered. */
   secureInput?: SecureInputService | null;
+  /** Cards that show the user a secret (show_secret). Absent → not offered. */
+  secretCards?: SecretCardService | null;
   logger: Logger;
 }
 
@@ -2425,18 +2429,28 @@ function createToolCatalog(
     });
   }
 
+  const resolveCallerCwd = () =>
+    callerAgentId ? (agentManager.getAgent(callerAgentId)?.cwd ?? null) : null;
   registerPageTools({
     registerTool,
     previewBrowser: options.pagePreviewBrowser,
     pageStore: options.pageStore,
-    resolveCallerCwd: () =>
-      callerAgentId ? (agentManager.getAgent(callerAgentId)?.cwd ?? null) : null,
+    resolveCallerCwd,
   });
 
   registerSecureInputTools({
     registerTool,
     secureInput: options.secureInput,
     callerAgentId,
+  });
+
+  registerSecretCardTools({
+    registerTool,
+    secretCards: options.secretCards,
+    callerAgentId,
+    resolveCallerCwd,
+    resolveSecret: (secretRef) =>
+      (callerAgentId && options.secureInput?.resolveSecret(callerAgentId, secretRef)) || null,
   });
 
   registerTool(

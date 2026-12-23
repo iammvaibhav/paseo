@@ -35,6 +35,10 @@
       "types": "./dist/daemon-client-websocket-transport.d.ts",
       "default": "./dist/daemon-client-websocket-transport.js"
     },
+    "./internal/secret-card": {
+      "types": "./dist/secret-card.d.ts",
+      "default": "./dist/secret-card.js"
+    },
     "./node": {
       "types": "./dist/node/index.d.ts",
       "default": "./dist/node/index.js"

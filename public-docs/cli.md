@@ -370,6 +370,18 @@ paseo permit allow <id>        # Allow all pending for agent
 paseo permit deny <id> --all   # Deny all pending
 ```
 
+## Secrets
+
+An agent can show you a password, code or key on a card in its chat. The value stays in the daemon's memory until you dismiss the card or it expires, and never enters the transcript:
+
+```bash
+my-vault get github | paseo secret show --title "GitHub password" --field Password=-
+paseo secret show --title "GitHub login" --field Username=@user.txt --field Password=@pass.txt --ttl 5m
+paseo secret revoke <ref>      # Remove the card before it expires
+```
+
+Run it inside a Paseo agent, or pass `--agent <id>`. The command prints a ref and a status only.
+
 ## Agent modes
 
 Change an agent's operational mode (provider-specific):

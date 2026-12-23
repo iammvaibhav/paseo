@@ -36,6 +36,8 @@ import type { RoutingService } from "./routing/routing-service.js";
 import type { AgentSearchService } from "./agent-search/agent-search-service.js";
 import type { UnarchiveAgent } from "./agent/tools/fleet-unarchive-tools.js";
 import type { AgentReminderService } from "./reminders/agent-reminder-service.js";
+import type { SecretCardService } from "./secret-card/secret-card-service.js";
+import { SecretCardSession } from "./secret-card/session.js";
 import type { SecureInputService } from "./secure-input/secure-input-service.js";
 import { BrowserAutomationHostCapabilitySchema } from "@getpaseo/protocol/browser-automation/capabilities";
 import type {
@@ -656,6 +658,8 @@ export interface SessionOptions {
   fleetBrowser?: FleetBrowserService | null;
   /** Secure input forms (secure_input.submit.request). */
   secureInput?: Pick<SecureInputService, "submit"> | null;
+  /** Secret cards of this daemon's agents (secret_card.*). */
+  secretCards?: SecretCardService | null;
   /** How the socket that sent a request reached the daemon. */
   resolveSourcePeer?: (source?: object) => SessionSourcePeer | null;
   clientId: string;
@@ -1277,6 +1281,7 @@ export class Session {
   private readonly diffSession: DiffSession;
   private readonly docThreadsSession: DocThreadsSession;
   private readonly fleetBrowserSession: FleetBrowserSession;
+  private readonly secretCardSession: SecretCardSession;
   private readonly peerManager: PeerManager | null;
   private readonly missionControlService: MissionControlService | null;
   private readonly transcriptSearch: TranscriptSearchService | null;
@@ -1593,6 +1598,13 @@ export class Session {
     this.fleetBrowserSession = new FleetBrowserSession({
       emit: (msg) => this.emit(msg),
       service: orNull(options.fleetBrowser),
+      logger: this.sessionLogger,
+    });
+    this.secretCardSession = new SecretCardSession({
+      emit: (msg) => this.emit(msg),
+      service: orNull(options.secretCards),
+      isApp: this.isPersonClient(),
+      describeClient: () => this.describeClient(options.listConnectedClients),
       logger: this.sessionLogger,
     });
     this.peerManager = orNull(peerManager);
@@ -3617,6 +3629,7 @@ export class Session {
     (msg) => this.dispatchHostServiceMessage(msg),
     (msg) => this.docThreadsSession.dispatch(msg),
     (msg) => this.fleetBrowserSession.dispatch(msg),
+    (msg) => this.secretCardSession.dispatch(msg),
     (msg) => this.dispatchRemovedTicketsRequest(msg),
     (msg) => this.dispatchRemovedNotesRequest(msg),
     (msg) => this.dispatchMissionControlPeersMessage(msg),
@@ -12544,6 +12557,14 @@ export class Session {
     return this.clientType === "mobile" || this.clientType === "browser";
   }
 
+  /** This client's own name for itself ("Chrome on macOS"), else its type. */
+  private describeClient(listClients: SessionOptions["listConnectedClients"]): string {
+    const own = listClients?.({ includeInternal: true }).sessions.find(
+      (session) => session.isCurrentSession,
+    );
+    return own?.name ?? own?.osName ?? this.clientType ?? "unknown client";
+  }
+
   /** What a send without an agent sender starts: the app's own turn, else a fleet prompt. */
   private sendTurnOrigin(
     msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
@@ -13611,6 +13632,7 @@ const PASSTHROUGH_EVENT_CATEGORIES: Record<string, true> = {
   "notes.changed": true,
   "doc_threads.changed": true,
   "fleet_browser.changed": true,
+  "secret_card.changed": true,
   mission_control_event: true,
   "provider.usage.updated": true,
   "plugin.notification": true,

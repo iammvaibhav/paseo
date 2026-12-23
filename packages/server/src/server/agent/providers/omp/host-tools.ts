@@ -50,6 +50,8 @@ const ESSENTIAL_PASEO_TOOLS: Record<string, true> = {
   memory_write: true,
   request_secure_input: true,
   release_secure_input: true,
+  show_secret: true,
+  revoke_secret: true,
 };
 
 export function serializeOmpHostTools(catalog: PaseoToolCatalog): OmpRpcHostToolDefinition[] {

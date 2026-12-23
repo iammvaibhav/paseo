@@ -203,4 +203,8 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
     getInsecureOrigins: () =>
       ipcRenderer.invoke("paseo:browser-editor:getInsecureOrigins") as Promise<string[]>,
   },
+  clipboard: {
+    copySecret: (text: string) =>
+      ipcRenderer.invoke("paseo:clipboard:copy-secret", text) as Promise<{ clearsAfterMs: number }>,
+  },
 });

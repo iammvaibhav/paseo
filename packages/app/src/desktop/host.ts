@@ -272,6 +272,11 @@ export interface DesktopBrowserEditorBridge {
   getInsecureOrigins?: () => Promise<string[]>;
 }
 
+export interface DesktopClipboardBridge {
+  /** Copies a secret, marked concealed for clipboard managers, and clears it later. */
+  copySecret?: (text: string) => Promise<{ clearsAfterMs: number }>;
+}
+
 export interface DesktopInvokeBridge {
   invoke?: (command: string, args?: Record<string, unknown>) => Promise<unknown>;
 }
@@ -296,6 +301,7 @@ export interface DesktopHostBridge {
   menu?: DesktopMenuBridge;
   browser?: DesktopBrowserBridge;
   browserEditor?: DesktopBrowserEditorBridge;
+  clipboard?: DesktopClipboardBridge;
 }
 
 declare global {

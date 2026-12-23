@@ -161,6 +161,10 @@ import {
   FLEET_BROWSER_OUTBOUND_SCHEMAS,
 } from "./fleet-browser/rpc-schemas.js";
 import {
+  SECRET_CARD_INBOUND_SCHEMAS,
+  SECRET_CARD_OUTBOUND_SCHEMAS,
+} from "./secret-card/rpc-schemas.js";
+import {
   MissionControlEventsFetchRequestSchema,
   MissionControlEventsFetchResponseSchema,
   MissionControlEventsAckRequestSchema,
@@ -4649,6 +4653,9 @@ export const SessionEventSubscriptionSchema = z.enum([
   // Fleet browser windows push. Subscribe only on a host that advertises
   // features.fleetBrowser: an older daemon rejects an unknown event name.
   "fleet_browser.changed",
+  // Secret card push. Subscribe only on a host that advertises features.secretCards:
+  // an older daemon rejects an unknown event name.
+  "secret_card.changed",
 ]);
 export type SessionEventSubscription = z.infer<typeof SessionEventSubscriptionSchema>;
 export const SessionEventsSetSubscriptionRequestSchema = z.object({
@@ -4960,6 +4967,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ...TICKETS_INBOUND_SCHEMAS,
   ...DOC_THREADS_INBOUND_SCHEMAS,
   ...FLEET_BROWSER_INBOUND_SCHEMAS,
+  ...SECRET_CARD_INBOUND_SCHEMAS,
   LoopRunRequestSchema,
   LoopListRequestSchema,
   LoopInspectRequestSchema,
@@ -5218,6 +5226,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(fleetBrowser): added 2026-11-15, remove gate after 2027-05-15.
         // Daemon serves fleet_browser.* RPCs and session.events accepts "fleet_browser.changed".
         fleetBrowser: z.boolean().optional(),
+        // COMPAT(secretCards): added 2026-12-23, remove gate after 2027-06-23.
+        // Daemon serves secret_card.* RPCs and session.events accepts "secret_card.changed".
+        secretCards: z.boolean().optional(),
         // COMPAT(hubAgentRpc): added in v0.8.0; remove gate after 2027-03-05.
         hubAgentRpc: z.boolean().optional(),
         // COMPAT(toolPolicyEvaluation): added in v0.21.0; remove gate after 2027-06-08.
@@ -9804,6 +9815,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ...TICKETS_OUTBOUND_SCHEMAS,
   ...DOC_THREADS_OUTBOUND_SCHEMAS,
   ...FLEET_BROWSER_OUTBOUND_SCHEMAS,
+  ...SECRET_CARD_OUTBOUND_SCHEMAS,
   LoopRunResponseSchema,
   LoopListResponseSchema,
   LoopInspectResponseSchema,

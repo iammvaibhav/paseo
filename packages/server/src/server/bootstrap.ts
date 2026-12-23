@@ -239,6 +239,7 @@ import { DaemonConfigBrowserToolsPolicy } from "./browser-tools/policy.js";
 import { PagePreviewBrowser } from "./page-tools/preview-browser.js";
 import { PagePortProxy } from "./page-tools/port-proxy.js";
 import { PageStore } from "./page-tools/page-store.js";
+import { SecretCardService } from "./secret-card/secret-card-service.js";
 import { resolveSecureInputRoot, SecureInputService } from "./secure-input/secure-input-service.js";
 import { WorkspaceGitServiceImpl } from "./workspace-git-service.js";
 import { resolveWorkspaceIdForPath } from "./resolve-workspace-id-for-path.js";
@@ -1475,6 +1476,13 @@ async function assemblePaseoDaemon({
     logger: logger.child({ module: "secure-input" }),
   });
   await secureInput.start();
+  const secretCards = new SecretCardService({
+    timeline: agentManager,
+    logger: logger.child({ module: "secret-card" }),
+  });
+  secretCards.onChange((status) => {
+    wsServer?.broadcast(wrapSessionMessage({ type: "secret_card.changed", status }));
+  });
   await agentStorage.initialize();
   const restartRecovery = createRestartRecovery({
     storage: agentStorage,
@@ -2831,6 +2839,7 @@ async function assemblePaseoDaemon({
     routingService,
     memoryService,
     secureInput,
+    secretCards,
     resolveDocThreads: docThreadsHost?.service ? () => docThreadsHost.service! : null,
     fleetBrowser,
     hostAlias: missionControlHostAlias,
@@ -3556,6 +3565,7 @@ async function assemblePaseoDaemon({
                 agentReminders,
                 fleetBrowser,
                 secureInput,
+                secretCards,
               },
               workspaceArchiveOperations,
               config.pushNotifications,
@@ -3773,6 +3783,7 @@ async function assemblePaseoDaemon({
       await peerManager?.close().catch(() => undefined);
       await pagePreviewBrowser.close();
       await secureInput.close().catch(() => undefined);
+      secretCards.close();
       await pagePortProxy.close();
       await relayRuntime?.stop().catch(() => undefined);
       await listeners.stop();

@@ -94,7 +94,7 @@ export const BUILTIN_TOOL_METADATA = {
   send_terminal_keys: { group: "orchestration", scope: "both", permission: "workspace.write" },
 
   // Fleet orchestration (fork): cross-host agent/workspace/project control, Mission Control,
-  // transcripts, waits, reminders, callbacks, files, memory, pages, secure input, file threads,
+  // transcripts, waits, reminders, callbacks, files, memory, pages, secure input, secret cards, file threads,
   // and fleet browser windows. They share the orchestration group: none of them has a purpose
   // the other groups cover, and the fleet browser must not depend on the (off-by-default)
   // browser group, which gates Paseo's own browser automation.
@@ -159,11 +159,13 @@ export const BUILTIN_TOOL_METADATA = {
   memory_get: { group: "orchestration", scope: "both", permission: "workspace.read" },
   memory_write: { group: "orchestration", scope: "both", permission: "workspace.write" },
 
-  // Visual replies (pages), secure input and threaded file comments
+  // Visual replies (pages), secure input, secret cards and threaded file comments
   show_page: { group: "orchestration", scope: "both", permission: "workspace.write" },
   preview_page: { group: "orchestration", scope: "both", permission: "workspace.write" },
   request_secure_input: { group: "orchestration", scope: "agent", permission: "workspace.write" },
   release_secure_input: { group: "orchestration", scope: "agent", permission: "workspace.write" },
+  show_secret: { group: "orchestration", scope: "agent", permission: "workspace.write" },
+  revoke_secret: { group: "orchestration", scope: "agent", permission: "workspace.write" },
   list_threads: { group: "orchestration", scope: "both", permission: "workspace.read" },
   reply_to_thread: { group: "orchestration", scope: "both", permission: "workspace.write" },
   comment_on_file: { group: "orchestration", scope: "both", permission: "workspace.write" },
