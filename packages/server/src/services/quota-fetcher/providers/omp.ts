@@ -606,6 +606,18 @@ function antigravityGroupName(displayName: string | undefined): string | null {
   return rawGroupName;
 }
 
+// Google names buckets by what is left ("Five Hour Limit Remaining"), but the
+// window shows the used share, so "0%" next to that name reads as exhausted.
+function antigravityBucketLabel(displayName: string | undefined): string {
+  const raw = displayName?.trim() || "Usage";
+  const lower = raw.toLowerCase();
+  if (lower.includes("five hour") || lower.includes("5 hour") || lower.includes("5h")) {
+    return "5 Hour";
+  }
+  if (lower.includes("week")) return "Weekly";
+  return raw.replace(/\s+remaining$/i, "");
+}
+
 function antigravityBucketWindow(
   groupName: string | null,
   groupIndex: number,
@@ -624,7 +636,7 @@ function antigravityBucketWindow(
       .filter(Boolean)
       .join(":");
   const resetsAt = bucket.resetTime ? toIsoStringOrNull(Date.parse(bucket.resetTime)) : null;
-  const bucketLabel = bucket.displayName?.trim() || "Usage";
+  const bucketLabel = antigravityBucketLabel(bucket.displayName);
   return windowFromUsedPct({
     id: windowId,
     label: groupName ? `${groupName} · ${bucketLabel}` : bucketLabel,
@@ -691,12 +703,10 @@ function sortAntigravityWindows(windows: ProviderUsageWindow[]): ProviderUsageWi
 function formatAntigravityLimitLabel(rawLabel: string, limitId: string, isWeekly: boolean): string {
   const lower = rawLabel.toLowerCase();
   if (lower.includes("gemini")) {
-    return isWeekly ? "Gemini · Weekly Limit Remaining" : "Gemini · Five Hour Limit Remaining";
+    return isWeekly ? "Gemini · Weekly" : "Gemini · 5 Hour";
   }
   if (lower.includes("claude") || lower.includes("gpt") || limitId.includes("3p")) {
-    return isWeekly
-      ? "Claude/GPT · Weekly Limit Remaining"
-      : "Claude/GPT · Five Hour Limit Remaining";
+    return isWeekly ? "Claude/GPT · Weekly" : "Claude/GPT · 5 Hour";
   }
   return rawLabel;
 }
@@ -2239,6 +2249,9 @@ export class OmpQuotaProvider implements ProviderUsageFetcher {
       // xai-oauth (SuperGrok) is retired: ignore its rows so no SuperGrok card
       // (including disabled-credential cards) is ever emitted.
       if (row.provider === "xai-oauth") continue;
+      // omp also keeps MCP server OAuth tokens in auth_credentials, under
+      // `mcp_oauth:<profile>:<server url>`. They are not model plans.
+      if (row.provider.startsWith("mcp_oauth:")) continue;
       const account = this.parseStoredAccountRow(row, index);
       if (!account) continue;
       const existing = byProvider.get(row.provider) ?? [];

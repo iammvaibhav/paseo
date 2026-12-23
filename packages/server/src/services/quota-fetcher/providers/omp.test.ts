@@ -221,22 +221,22 @@ describe("OmpQuotaProvider", () => {
       expect.arrayContaining([
         expect.objectContaining({
           id: "gemini-weekly",
-          label: "Gemini · Weekly Limit",
+          label: "Gemini · Weekly",
           usedPct: expect.closeTo(5.4, 5),
         }),
         expect.objectContaining({
           id: "gemini-5h",
-          label: "Gemini · Five Hour Limit",
+          label: "Gemini · 5 Hour",
           usedPct: expect.closeTo(1.31, 5),
         }),
         expect.objectContaining({
           id: "3p-weekly",
-          label: "Claude/GPT · Weekly Limit",
+          label: "Claude/GPT · Weekly",
           usedPct: expect.closeTo(1.23, 5),
         }),
         expect.objectContaining({
           id: "3p-5h",
-          label: "Claude/GPT · Five Hour Limit",
+          label: "Claude/GPT · 5 Hour",
           usedPct: 0,
         }),
       ]),
@@ -532,6 +532,34 @@ describe("OmpQuotaProvider", () => {
       expires: Date.now() + 60_000,
       email: "user@example.com",
     });
+
+    const provider = new OmpQuotaProvider({
+      logger: createTestLogger(),
+      agentDbPath: dbPath,
+      usageCommandRunner: async () => ({
+        stdout: JSON.stringify({ reports: [], accountsWithoutUsage: [] }),
+        stderr: "",
+      }),
+    });
+
+    await expect(provider.fetchUsage()).resolves.toMatchObject({
+      providerId: "omp",
+      status: "unavailable",
+    });
+  });
+
+  it("emits no card for a disabled MCP server OAuth login", async () => {
+    if (!(await canRunSqlite3())) return;
+
+    const dir = mkdtempSync(join(tmpdir(), "omp-usage-"));
+    tempDirs.push(dir);
+    const dbPath = join(dir, "agent.db");
+    await createOauthCredentialDb(
+      dbPath,
+      "mcp_oauth:profile:default:https://mcp.example.com/api/mcp",
+      { access: "mcp-access-token", refresh: "mcp-refresh-token", expires: Date.now() - 60_000 },
+      'oauth refresh failed: Error: MCP OAuth refresh failed: 400 {"error": "invalid_grant"}',
+    );
 
     const provider = new OmpQuotaProvider({
       logger: createTestLogger(),
@@ -1774,10 +1802,10 @@ describe("resolveActiveOmpCardIds", () => {
     const agy = cards.find((c) => c.groupId === "omp-antigravity");
     expect(agy).toBeDefined();
     expect(agy?.windows?.map((w) => w.label)).toEqual([
-      "Gemini · Five Hour Limit Remaining",
-      "Gemini · Weekly Limit Remaining",
-      "Claude/GPT · Five Hour Limit Remaining",
-      "Claude/GPT · Weekly Limit Remaining",
+      "Gemini · 5 Hour",
+      "Gemini · Weekly",
+      "Claude/GPT · 5 Hour",
+      "Claude/GPT · Weekly",
     ]);
   });
 
@@ -1847,10 +1875,10 @@ describe("resolveActiveOmpCardIds", () => {
     expect(agy).toBeDefined();
     expect(agy?.windows).toHaveLength(4);
     expect(agy?.windows?.map((w) => w.label)).toEqual([
-      "Gemini · Five Hour Limit Remaining",
-      "Gemini · Weekly Limit Remaining",
-      "Claude/GPT · Five Hour Limit Remaining",
-      "Claude/GPT · Weekly Limit Remaining",
+      "Gemini · 5 Hour",
+      "Gemini · Weekly",
+      "Claude/GPT · 5 Hour",
+      "Claude/GPT · Weekly",
     ]);
   });
 });
