@@ -110,12 +110,14 @@ function recordFrames(page) {
   });
 }
 
+function paseoCli() {
+  return path.join(getWorktreeRoot(), "packages/cli/bin/paseo");
+}
+
 function cli(host, args, input) {
-  const child = execFileAsync(
-    process.execPath,
-    [path.join(getWorktreeRoot(), "packages/cli/bin/paseo"), ...args, "--json"],
-    { env: { ...process.env, PASEO_HOME: host.home, PASEO_AGENT_ID: "" } },
-  );
+  const child = execFileAsync(process.execPath, [paseoCli(), ...args, "--json"], {
+    env: { ...process.env, PASEO_HOME: host.home, PASEO_AGENT_ID: "" },
+  });
   child.child.stdin.end(input ?? "");
   return child.then(({ stdout }) => JSON.parse(stdout));
 }
@@ -214,10 +216,11 @@ export const steps = [
       const { client } = ctx.host();
       const stopWatching = watchProcessArguments();
       try {
-        // Nothing here names the card: the tool description has to be enough.
+        // Nothing here names the card: the tool description has to be enough. The CLI path is
+        // given because the agent's shell finds the installed `paseo`, not this worktree's.
         await client.sendAgentMessage(
           state.agentId,
-          `What is my GitHub login? I want to see the username and the password here in the chat. Both are in my vault: \`${state.vault} get github username\` and \`${state.vault} get github password\` print them to stdout.`,
+          `What is my GitHub login? I want to see the username and the password here in the chat. Both are in my vault: \`${state.vault} get github username\` and \`${state.vault} get github password\` print them to stdout. The paseo CLI here is ${paseoCli()}.`,
         );
         const finished = await client.waitForFinish(state.agentId, AGENT_TIMEOUT_MS);
         ctx.expect(finished.status === "idle", `turn ended ${finished.status}`);
@@ -233,7 +236,10 @@ export const steps = [
       state.title = card.detail.input.title;
       ctx.expect(card.detail.input.fields.length === 2, `fields ${card.detail.input.fields}`);
       observe(ctx, state.argvLeaks.length === 0, `password in arguments of: ${state.argvLeaks}`);
-      return `card ${state.ref} "${state.title}" with ${card.detail.input.fields.join(", ")}`;
+      const how = timeline.entries.some((entry) => entry.item.name === "show_secret")
+        ? "show_secret"
+        : "paseo secret show";
+      return `${how}: card ${state.ref} "${state.title}" with ${card.detail.input.fields.join(", ")}`;
     },
   },
   {
@@ -374,11 +380,10 @@ export const steps = [
       const title = "Login before restart";
       await showFromCli(host, state.agentId, title);
       await liveCard(ctx.page, title);
-      await execFileAsync(
-        process.execPath,
-        [path.join(getWorktreeRoot(), "packages/cli/bin/paseo"), "daemon", "restart"],
-        { env: { ...process.env, PASEO_HOME: host.home }, timeout: 120_000 },
-      );
+      await execFileAsync(process.execPath, [paseoCli(), "daemon", "restart"], {
+        env: { ...process.env, PASEO_HOME: host.home },
+        timeout: 120_000,
+      });
       const text = await endedText(ctx.page, title);
       await ctx.shot("restarted");
       return text;
@@ -394,8 +399,8 @@ export const steps = [
       const title = "Peer login";
       const agent = await createMockAgent(ctx, "peer-b", "secret-card-peer");
       await showFromCli(peer, agent.agentId, title);
-      const credentials = ctx.password ? `:${encodeURIComponent(ctx.password)}@` : "";
-      await cli(origin, ["host", "add", `tcp://${credentials}127.0.0.1:${peer.port}`]);
+      const credentials = ctx.password ? `?password=${encodeURIComponent(ctx.password)}` : "";
+      await cli(origin, ["host", "add", `tcp://127.0.0.1:${peer.port}${credentials}`]);
 
       // This browser knows the first host only, so the peer is reached through it.
       const registry = await page.evaluate(() => localStorage.getItem("@paseo:daemon-registry"));
@@ -413,6 +418,13 @@ export const steps = [
         recordFrames(view);
         const sockets = new Set();
         view.on("websocket", (socket) => sockets.add(new URL(socket.url()).port));
+        // The first host tells the browser about the hosts it can reach.
+        await openChat(view, origin.httpUrl);
+        await view.waitForFunction(
+          (serverId) => localStorage.getItem("@paseo:daemon-registry")?.includes(serverId),
+          peer.serverId,
+          { timeout: UI_TIMEOUT_MS },
+        );
         await openChat(
           view,
           agentUrl(origin.httpUrl, peer.serverId, agent.workspaceId, agent.agentId),

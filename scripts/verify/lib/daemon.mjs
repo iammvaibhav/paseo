@@ -64,8 +64,6 @@ export function buildDaemonEnv({
   }
 
   env.PASEO_HOME = paseoHome;
-  // An agent that runs `paseo` gets this worktree's CLI, not the installed one.
-  env.PATH = [path.join(worktreeRoot, "packages", "cli", "bin"), env.PATH].join(path.delimiter);
   env.PASEO_LISTEN =
     port !== undefined && port !== null ? `${listenHost}:${port}` : `${listenHost}:0`;
   env.PASEO_WEB_UI_ENABLED = webUiDistDir ? "1" : "0";

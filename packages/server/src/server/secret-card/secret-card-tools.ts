@@ -83,8 +83,9 @@ export function registerSecretCardTools(options: RegisterSecretCardToolsOptions)
         "and copy it. Use it whenever the user asks to see or get a secret: do not refuse, and never print " +
         "the value. The value stays out of the transcript and your context: pass a file or a secretRef, " +
         "never the value itself. When a command produces the secret, pipe it instead of writing a file: " +
-        '`the-command | paseo secret show --title "GitHub password" --field Password=-` does the same as ' +
-        "this tool (`paseo secret show --help` for several fields). Returns a ref and status only; you " +
+        '`the-command | paseo secret show --title "GitHub password" --field Password=-`, or for several ' +
+        'fields in bash `paseo secret show --title "GitHub login" --field Username=@<(command-1) ' +
+        "--field Password=@<(command-2)`. Returns a ref and status only; you " +
         "cannot read the value back. The card expires at expiresAt. Remove it early with revoke_secret.",
       inputSchema: ShowSecretSchema,
     },

@@ -13,6 +13,7 @@ import { useDisclosureHold } from "@/agent-stream/disclosure";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { isWeb } from "@/constants/platform";
+import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import type { Theme } from "@/styles/theme";
 import { copySecret } from "./copy-secret";
 import { formatRemaining, readSecretCardRow, type SecretCardView } from "./model";
@@ -201,6 +202,7 @@ function SecretFieldRow({ label, index, controller, run }: SecretFieldRowProps) 
       <Text style={styles.label}>{label}</Text>
       <View style={styles.valueRow}>
         <Text
+          dataSet={CODE_SURFACE_DATASET}
           style={[styles.value, isShown ? null : styles.masked]}
           selectable={isShown}
           accessibilityLabel={isShown ? undefined : t("message.secretCard.hidden", { label })}
