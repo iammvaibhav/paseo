@@ -2,7 +2,7 @@
  * @vitest-environment jsdom
  */
 import { renderHook } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 
 vi.mock("@/constants/platform", () => ({
   getIsElectron: vi.fn(() => true),
@@ -31,12 +31,6 @@ vi.mock("@/desktop/browser/store", () => ({
 
 vi.mock("@/desktop/host", () => ({ getDesktopHost: () => null }));
 
-vi.mock("@/i18n/i18next", () => ({
-  i18n: {
-    t: (key: string, options: Record<string, unknown>) => `${key} ${JSON.stringify(options)}`,
-  },
-}));
-
 vi.mock("@/stores/workspace-layout-store", () => ({
   collectAllTabs: vi.fn((root) => root.tabs ?? []),
   useWorkspaceLayoutStore: {
@@ -53,6 +47,7 @@ import {
 } from "@/desktop/browser/resident-webviews";
 import { createBrowserId, useBrowserStore } from "@/desktop/browser/store";
 import {
+  type BrowserEditorDiff,
   type BrowserEditorInstance,
   ensureBrowserEditorInstance,
   isBrowserEditorInstance,
@@ -118,10 +113,22 @@ function workspaceInstance(folder = "/repo-a"): BrowserEditorInstance {
   return instance;
 }
 
-function open(instance: BrowserEditorInstance, path: string, onError = vi.fn()) {
+const DIFF: BrowserEditorDiff = {
+  comparison: "all",
+  baseRef: "abc",
+  baseLabel: "main",
+  repo: "/repo-a",
+  oldPath: null,
+};
+
+function open(
+  instance: BrowserEditorInstance,
+  path: string,
+  { diff = null, onError = vi.fn() }: { diff?: BrowserEditorDiff | null; onError?: Mock } = {},
+) {
   openInBrowserEditor(
     instance,
-    { path, line: null, column: 1, mode: "file", baseRef: null, folder: instance.folder },
+    { path, line: null, column: 1, diff, folder: instance.folder },
     onError,
   );
   return onError;
@@ -294,7 +301,26 @@ describe("bridge calls", () => {
     const onError = open(instance, "/repo-a/gone.ts");
     await settle();
 
-    expect(onError).toHaveBeenCalledWith(expect.stringContaining("workspace.file.notFoundOnHost"));
+    expect(onError).toHaveBeenCalledWith("File not found on the host: /repo-a/gone.ts");
+  });
+
+  it("asks the bridge for the pane's comparison, and says why there is no diff to show", async () => {
+    const page = fakeEditorPage((route, payload) =>
+      route === "open" && payload.path === "/repo-a/same.ts"
+        ? { ok: false, status: 422, code: "unchanged", error: "no content changes" }
+        : { ok: true },
+    );
+    const instance = workspaceInstance();
+    page.load();
+    const opened = open(instance, "/repo-a/a.ts", { diff: DIFF });
+    const unchanged = open(instance, "/repo-a/same.ts", { diff: DIFF });
+    await settle();
+
+    expect(page.calls.find((call) => call.payload.path === "/repo-a/a.ts")?.payload).toEqual(
+      expect.objectContaining({ mode: "diff", comparison: "all", baseRef: "abc", repo: "/repo-a" }),
+    );
+    expect(opened).not.toHaveBeenCalled();
+    expect(unchanged).toHaveBeenCalledWith("same.ts has no content changes compared with main");
   });
 
   it.each([

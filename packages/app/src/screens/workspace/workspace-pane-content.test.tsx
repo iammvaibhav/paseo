@@ -202,6 +202,13 @@ describe("WorkspacePaneContent", () => {
     document.body.appendChild(container);
     root = createRoot(container);
     const onOpenDiff = vi.fn();
+    const diff = {
+      comparison: "all" as const,
+      baseRef: "abc",
+      baseLabel: "main",
+      repo: "/repo",
+      oldPath: null,
+    };
     const content = buildWorkspacePaneContentModel({
       tab: agentTab,
       workspace: workspaceRef("server-a", "workspace-a"),
@@ -214,14 +221,14 @@ describe("WorkspacePaneContent", () => {
       onSetCurrentTabState: vi.fn(),
       onOpenWorkspaceFile: vi.fn(),
       onOpenImportSheet: vi.fn(),
-      onOpenDiff,
+      onOpenDiffInBrowserEditor: onOpenDiff,
     });
 
     act(() => {
       root?.render(<WorkspacePaneContent content={content} isPaneFocused isWorkspaceFocused />);
     });
 
-    snapshots[0]?.paneContextValue.openDiffInBrowserEditor?.("src/a.ts", "main");
-    expect(onOpenDiff).toHaveBeenCalledWith("src/a.ts", "main");
+    snapshots[0]?.paneContextValue.openDiffInBrowserEditor?.("/repo/src/a.ts", diff);
+    expect(onOpenDiff).toHaveBeenCalledWith("/repo/src/a.ts", diff);
   });
 });

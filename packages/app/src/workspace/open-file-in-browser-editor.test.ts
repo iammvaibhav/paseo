@@ -27,6 +27,7 @@ vi.mock("@/workspace/preload-browser-editor", () => ({
 import { getIsElectron } from "@/constants/platform";
 import { createWorkspaceBrowser, getBrowserRecord } from "@/desktop/browser/store";
 import {
+  type BrowserEditorDiff,
   type BrowserEditorInstance,
   ensureBrowserEditorInstance,
   openInBrowserEditor,
@@ -118,13 +119,12 @@ describe("openBrowserEditorTab", () => {
 });
 
 describe("tryOpenFileInBrowserEditor", () => {
-  const open = (input: { path: string; lineStart?: number; mode?: "diff"; baseRef?: string }) => {
+  const open = (input: { path: string; lineStart?: number; diff?: BrowserEditorDiff }) => {
     const onError = vi.fn();
     const opened = tryOpenFileInBrowserEditor({
       ...HOST,
       location: { path: input.path, lineStart: input.lineStart },
-      mode: input.mode,
-      baseRef: input.baseRef,
+      diff: input.diff,
       workspaceTabs: [],
       openWorkspaceTabFocused: vi.fn(() => "tab-1"),
       navigateToTabId: vi.fn(),
@@ -140,17 +140,21 @@ describe("tryOpenFileInBrowserEditor", () => {
       path: "/repo/src/a.ts",
       line: 4,
       column: 1,
-      mode: "file",
-      baseRef: null,
+      diff: null,
       folder: "/repo",
     });
   });
 
-  it("asks for a diff against the pane's base ref", () => {
-    const { request } = open({ path: "src/a.ts", mode: "diff", baseRef: "master" });
-    expect(request).toEqual(
-      expect.objectContaining({ path: "/repo/src/a.ts", mode: "diff", baseRef: "master" }),
-    );
+  it("asks for a diff of the versions the pane compares", () => {
+    const diff = {
+      comparison: "all" as const,
+      baseRef: "abc",
+      baseLabel: "main",
+      repo: "/repo",
+      oldPath: "src/old.ts",
+    };
+    const { request } = open({ path: "/repo/src/a.ts", diff });
+    expect(request).toEqual(expect.objectContaining({ path: "/repo/src/a.ts", diff }));
   });
 
   it("opens an absolute host path in the editor that stays rooted at the workspace", () => {

@@ -1,6 +1,10 @@
 // Run with: node --test scripts/code-server/paseo-bridge/extension.test.js
 const test = require("node:test");
 const assert = require("node:assert");
+const { execFileSync } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const { Readable } = require("node:stream");
 const {
   captureEditorSession,
@@ -9,6 +13,7 @@ const {
   hasDiffTab,
   parseOpenPayload,
   parseJsonc,
+  resolveDiffSides,
   resolveProjectFolderVariables,
   restoreEditorSession,
   selectBrokerTargets,
@@ -192,8 +197,8 @@ test("POST /open with mode=diff opens a diff instead of the file", async () => {
     openFile: async () => {
       openedFile = true;
     },
-    openDiff: async (target, baseRef) => {
-      diffCalls.push([target, baseRef]);
+    openDiff: async ({ path: target, baseRef, comparison }) => {
+      diffCalls.push([target, baseRef, comparison]);
     },
   });
   const res = await runHandler(
@@ -201,12 +206,158 @@ test("POST /open with mode=diff opens a diff instead of the file", async () => {
     mockReq({
       method: "POST",
       url: "/open",
-      body: JSON.stringify({ path: "/repo/a.ts", mode: "diff", baseRef: "master" }),
+      body: JSON.stringify({
+        path: "/repo/a.ts",
+        mode: "diff",
+        baseRef: "master",
+        comparison: "all",
+      }),
     }),
   );
   assert.equal(res.status, 200);
-  assert.deepEqual(diffCalls, [["/repo/a.ts", "master"]]);
+  assert.deepEqual(diffCalls, [["/repo/a.ts", "master", "all"]]);
   assert.equal(openedFile, false);
+});
+
+/**
+ * main has a.ts, gone.ts, moved.ts, same.ts and dir/only.ts. `feature` changes a.ts, deletes
+ * gone.ts and dir/, renames moved.ts and same.ts, adds added.ts; main then moves on.
+ */
+function diffFixture(t) {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "paseo-bridge-"));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
+  const write = (name, text) => {
+    fs.mkdirSync(path.dirname(path.join(repo, name)), { recursive: true });
+    fs.writeFileSync(path.join(repo, name), text);
+  };
+  const commit = () => {
+    git("add", "-A");
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c");
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "-qb", "main");
+  for (const name of ["a.ts", "gone.ts", "moved.ts", "same.ts", "dir/only.ts"]) {
+    write(name, `${name}\none\ntwo\nthree\n`);
+  }
+  const forkPoint = commit();
+  git("checkout", "-qb", "feature");
+  write("a.ts", "committed\n");
+  write("added.ts", "added\n");
+  fs.rmSync(path.join(repo, "dir"), { recursive: true });
+  git("rm", "-q", "gone.ts");
+  git("mv", "moved.ts", "renamed.ts");
+  git("mv", "same.ts", "only-renamed.ts");
+  write("renamed.ts", "moved.ts\none\ntwo\nTHREE\n");
+  commit();
+  git("checkout", "-q", "main");
+  write("a.ts", "main moved on\n");
+  commit();
+  git("checkout", "-q", "feature");
+  const sides = async (name, extra) => {
+    const resolved = await resolveDiffSides({ repo, path: path.join(repo, name), ...extra });
+    const text = (side) => side && git("cat-file", "blob", side.blob);
+    return {
+      left: text(resolved.left),
+      right: resolved.right?.onDisk
+        ? fs.readFileSync(path.join(repo, name), "utf8").trim()
+        : text(resolved.right),
+    };
+  };
+  return { repo, git, write, sides, forkPoint };
+}
+
+test("a diff compares the versions the Changes pane compares, not always HEAD", async (t) => {
+  const { sides, write, forkPoint } = diffFixture(t);
+  const original = "a.ts\none\ntwo\nthree";
+  // Committed and clean: "All changes" still has the change; HEAD has none.
+  assert.deepEqual(await sides("a.ts", { comparison: "all", baseRef: "main" }), {
+    left: original,
+    right: "committed",
+  });
+  await assert.rejects(sides("a.ts", { comparison: "uncommitted" }), { code: "unchanged" });
+
+  write("a.ts", "edited\n");
+  assert.deepEqual(await sides("a.ts", { comparison: "all", baseRef: forkPoint }), {
+    left: original,
+    right: "edited",
+  });
+  assert.deepEqual(await sides("a.ts", { comparison: "base", baseRef: "main" }), {
+    left: original,
+    right: "committed",
+  });
+  assert.deepEqual(await sides("a.ts", { comparison: "uncommitted" }), {
+    left: "committed",
+    right: "edited",
+  });
+  await assert.rejects(sides("a.ts", { comparison: "all", baseRef: "nope" }), /base not found/);
+});
+
+test("a diff has an empty side for an added or deleted file, and follows a rename", async (t) => {
+  const { repo, sides, write } = diffFixture(t);
+  const all = { comparison: "all", baseRef: "main" };
+  assert.deepEqual(await sides("added.ts", all), { left: null, right: "added" });
+  assert.equal((await sides("gone.ts", all)).right, null);
+  // Its directory is gone too.
+  assert.equal((await sides("dir/only.ts", all)).left, "dir/only.ts\none\ntwo\nthree");
+  assert.deepEqual(await sides("renamed.ts", { ...all, oldPath: "moved.ts" }), {
+    left: "moved.ts\none\ntwo\nthree",
+    right: "moved.ts\none\ntwo\nTHREE",
+  });
+  await assert.rejects(sides("only-renamed.ts", { ...all, oldPath: "same.ts" }), {
+    code: "renamed",
+  });
+  write("untracked.ts", "new\n");
+  assert.deepEqual(await sides("untracked.ts", { comparison: "uncommitted" }), {
+    left: null,
+    right: "new",
+  });
+  fs.mkdirSync(path.join(repo, "nested"));
+  await assert.rejects(sides("nested", all), { code: "directory" });
+});
+
+test("a repository without commits diffs every file as added", async (t) => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "paseo-bridge-"));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  execFileSync("git", ["-C", repo, "init", "-q"]);
+  fs.writeFileSync(path.join(repo, "a.ts"), "x\n");
+  const { left, right } = await resolveDiffSides({
+    repo,
+    path: path.join(repo, "a.ts"),
+    comparison: "uncommitted",
+  });
+  assert.equal(left, null);
+  assert.equal(right.onDisk, true);
+});
+
+test("a diff of a deleted file opens, and one with nothing to show says why", async (t) => {
+  const { repo } = diffFixture(t);
+  const opened = [];
+  const handler = createRequestHandler({
+    fileExists: () => false,
+    openDiff: async (request) => {
+      if (request.path === "/repo/same.ts") {
+        await resolveDiffSides({ repo, path: path.join(repo, "a.ts"), comparison: "uncommitted" });
+      }
+      opened.push(request.path);
+    },
+    saveSession: async () => {},
+    log: () => {},
+  });
+  const post = (target) =>
+    runHandler(
+      handler,
+      mockReq({
+        method: "POST",
+        url: "/open",
+        body: JSON.stringify({ path: target, mode: "diff" }),
+      }),
+    );
+  assert.equal((await post("/repo/deleted.ts")).status, 200);
+  assert.deepEqual(opened, ["/repo/deleted.ts"]);
+  const res = await post("/repo/same.ts");
+  assert.equal(res.status, 422);
+  assert.equal(JSON.parse(res.body).code, "unchanged");
 });
 
 test("hasDiffTab matches only the exact revision pair on screen", () => {
@@ -231,6 +382,10 @@ test("hasDiffTab matches only the exact revision pair on screen", () => {
   // A plain editor for the same file is not a diff.
   assert.equal(hasDiffTab(withTabs([{ input: { uri: right } }]), left, right), false);
   assert.equal(hasDiffTab({ window: { tabGroups: {} } }, left, right), false);
+  // The tab API gives an image's diff no input.
+  const image = withTabs([{ input: undefined, label: "a.png (diff vs main)" }]);
+  assert.equal(hasDiffTab(image, left, right, "a.png (diff vs main)"), true);
+  assert.equal(hasDiffTab(image, left, right, "b.png (diff vs main)"), false);
 });
 
 test("GET /health returns ok", async () => {
@@ -244,8 +399,8 @@ test("POST /open calls openFile with parsed args", async () => {
   const calls = [];
   const handler = createRequestHandler({
     fileExists: () => true,
-    openFile: async (path, line, column) => {
-      calls.push([path, line, column]);
+    openFile: async (target, line, column) => {
+      calls.push([target, line, column]);
     },
   });
   const res = await runHandler(

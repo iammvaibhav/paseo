@@ -242,7 +242,10 @@ import {
 import { useEditorQuickOpenShortcut } from "@/screens/workspace/use-editor-quick-open-shortcut";
 import { tryOpenFileWithDefaultOpener } from "@/workspace/open-file-with-default-opener";
 import { browserEditorWorkspaceFile } from "@/workspace/browser-editor-url";
-import { usePreloadBrowserEditor } from "@/workspace/preload-browser-editor";
+import {
+  type BrowserEditorDiff,
+  usePreloadBrowserEditor,
+} from "@/workspace/preload-browser-editor";
 import { RenderProfile } from "@/utils/render-profiler";
 import { useWorkspaceCheckoutStatus } from "@/screens/workspace/use-workspace-checkout-status";
 import { useWorkspaceScreenArchive } from "@/workspace/use-workspace-screen-archive";
@@ -1928,19 +1931,13 @@ function WorkspaceScreenContent({
     ],
   );
 
-  // Fork-only: VS Code Web's own diff editor for a changed file, opened from
-  // the Changes tree, when files open in VS Code Web. Otherwise Changes keeps
-  // its own diff.
-  const handleOpenDiffFromExplorer = useMemo(() => {
-    if (
-      !getIsElectron() ||
-      appSettings.fileOpener !== "vscode-web" ||
-      !browserEditorUrl ||
-      !workspaceDirectory
-    ) {
-      return undefined;
+  // Fork-only: the Changes pane's VS Code Web opens. They exist wherever the host has VS Code
+  // Web; which of them a plain click uses is the pane's call (the default file opener).
+  const browserEditorFileActions = useMemo(() => {
+    if (!getIsElectron() || !browserEditorUrl || !workspaceDirectory) {
+      return null;
     }
-    return (filePath: string, baseRef: string | null) => {
+    const open = (filePath: string, diff?: BrowserEditorDiff) => {
       const location = normalizeWorkspaceFileLocation({ path: filePath });
       if (!location) {
         return;
@@ -1950,16 +1947,18 @@ function WorkspaceScreenContent({
         workspaceDirectory,
         workspaceFile: browserEditorWorkspaceFileValue,
         location,
-        mode: "diff",
-        baseRef,
+        diff,
         workspaceTabs: uiTabs,
         openWorkspaceTabFocused,
         navigateToTabId,
         onError: showBrowserEditorError,
       });
     };
+    return {
+      openDiff: (filePath: string, diff: BrowserEditorDiff) => open(filePath, diff),
+      openFile: (filePath: string) => open(filePath),
+    };
   }, [
-    appSettings.fileOpener,
     browserEditorUrl,
     browserEditorWorkspaceFileValue,
     navigateToTabId,
@@ -2778,12 +2777,13 @@ function WorkspaceScreenContent({
           });
         },
         onOpenImportSheet: openImportSheet,
-        onOpenDiff: handleOpenDiffFromExplorer,
+        onOpenDiffInBrowserEditor: browserEditorFileActions?.openDiff,
+        onOpenFileInBrowserEditor: browserEditorFileActions?.openFile,
       }),
     [
       commands,
       panelRevisions,
-      handleOpenDiffFromExplorer,
+      browserEditorFileActions,
       handleOpenWorkspaceFileFromPane,
       canRenderDesktopPaneSplits,
       openImportSheet,

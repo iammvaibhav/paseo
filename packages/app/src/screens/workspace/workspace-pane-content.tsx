@@ -48,7 +48,8 @@ export interface BuildWorkspacePaneContentModelInput {
   onRetargetCurrentTab: (target: WorkspaceTabDescriptor["target"]) => void;
   onSetCurrentTabState: (state: WorkspaceTabDescriptor["state"]) => void;
   onOpenWorkspaceFile: (request: WorkspaceFileOpenRequest) => void;
-  onOpenDiff?: (path: string, baseRef: string | null) => void;
+  onOpenDiffInBrowserEditor?: PaneContextValue["openDiffInBrowserEditor"];
+  onOpenFileInBrowserEditor?: PaneContextValue["openFileInBrowserEditor"];
   onOpenImportSheet: () => void;
 }
 
@@ -64,7 +65,8 @@ export function buildWorkspacePaneContentModel({
   onRetargetCurrentTab,
   onSetCurrentTabState,
   onOpenWorkspaceFile,
-  onOpenDiff,
+  onOpenDiffInBrowserEditor,
+  onOpenFileInBrowserEditor,
   onOpenImportSheet,
 }: BuildWorkspacePaneContentModelInput): WorkspacePaneContentModel {
   const registration = getPanelRegistration(tab.kind);
@@ -86,7 +88,8 @@ export function buildWorkspacePaneContentModel({
       retargetCurrentTab: onRetargetCurrentTab,
       setCurrentTabState: onSetCurrentTabState,
       openFileInWorkspace: onOpenWorkspaceFile,
-      openDiffInBrowserEditor: onOpenDiff,
+      openDiffInBrowserEditor: onOpenDiffInBrowserEditor,
+      openFileInBrowserEditor: onOpenFileInBrowserEditor,
       openImportSheet: onOpenImportSheet,
     },
   };
@@ -141,6 +144,9 @@ export function WorkspacePaneContent({
   const openDiffInBrowserEditor = useStableEvent(
     paneContextValue.openDiffInBrowserEditor ?? (() => undefined),
   );
+  const openFileInBrowserEditor = useStableEvent(
+    paneContextValue.openFileInBrowserEditor ?? (() => undefined),
+  );
   const closeCurrentTab = useStableEvent(paneContextValue.closeCurrentTab);
   const retargetCurrentTab = useStableEvent(paneContextValue.retargetCurrentTab);
   const setCurrentTabState = useStableEvent(paneContextValue.setCurrentTabState);
@@ -160,6 +166,9 @@ export function WorkspacePaneContent({
       openDiffInBrowserEditor: paneContextValue.openDiffInBrowserEditor
         ? openDiffInBrowserEditor
         : undefined,
+      openFileInBrowserEditor: paneContextValue.openFileInBrowserEditor
+        ? openFileInBrowserEditor
+        : undefined,
       closeCurrentTab,
       retargetCurrentTab,
       setCurrentTabState,
@@ -174,6 +183,7 @@ export function WorkspacePaneContent({
       openPreferredTarget,
       openTargetToSide,
       openDiffInBrowserEditor,
+      openFileInBrowserEditor,
       paneContextValue.workspace,
       paneContextValue.panelRevision,
       paneContextValue.tabId,
@@ -182,6 +192,7 @@ export function WorkspacePaneContent({
       paneContextValue.host,
       paneContextValue.openTargetToSide,
       paneContextValue.openDiffInBrowserEditor,
+      paneContextValue.openFileInBrowserEditor,
       retargetCurrentTab,
       setCurrentTabState,
     ],

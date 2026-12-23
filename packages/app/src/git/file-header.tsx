@@ -40,6 +40,9 @@ export interface FileHeaderProps {
   onActivate?: (path: string) => void;
   onSelect?: (path: string) => void;
   onOpenFile?: (path: string) => void;
+  onOpenDiff?: (path: string) => void;
+  onOpenDiffInVsCode?: (path: string) => void;
+  onOpenFileInVsCode?: (path: string) => void;
   onOpenToSide?: (path: string) => void;
   onAddToChat?: (path: string) => void;
   onCopyPath?: (path: string) => void;
@@ -133,6 +136,9 @@ function fileChange(file: DiffFileHeader): "added" | "deleted" | "modified" {
 function FileHeaderMenu({
   file,
   onOpenFile,
+  onOpenDiff,
+  onOpenDiffInVsCode,
+  onOpenFileInVsCode,
   onOpenToSide,
   onAddToChat,
   onCopyPath,
@@ -145,6 +151,15 @@ function FileHeaderMenu({
   testID,
 }: FileHeaderProps) {
   const openFile = useCallback(() => onOpenFile?.(file.path), [file.path, onOpenFile]);
+  const openDiff = useCallback(() => onOpenDiff?.(file.path), [file.path, onOpenDiff]);
+  const openDiffInVsCode = useCallback(
+    () => onOpenDiffInVsCode?.(file.path),
+    [file.path, onOpenDiffInVsCode],
+  );
+  const openFileInVsCode = useCallback(
+    () => onOpenFileInVsCode?.(file.path),
+    [file.path, onOpenFileInVsCode],
+  );
   const openToSide = useCallback(() => onOpenToSide?.(file.path), [file.path, onOpenToSide]);
   const addToChat = useCallback(() => onAddToChat?.(file.path), [file.path, onAddToChat]);
   const copyPath = useCallback(() => onCopyPath?.(file.path), [file.path, onCopyPath]);
@@ -164,6 +179,9 @@ function FileHeaderMenu({
       fileKind="file"
       fileExists={!file.isDeleted}
       onOpenFile={onOpenFile ? openFile : undefined}
+      onOpenDiff={onOpenDiff ? openDiff : undefined}
+      onOpenDiffInVsCode={onOpenDiffInVsCode ? openDiffInVsCode : undefined}
+      onOpenFileInVsCode={onOpenFileInVsCode ? openFileInVsCode : undefined}
       onOpenToSide={onOpenToSide ? openToSide : undefined}
       onCopyPath={onCopyPath ? copyPath : undefined}
       onCopyRelativePath={onCopyRelativePath ? copyRelativePath : undefined}

@@ -107,6 +107,9 @@ export function ChangedFilesTree({
           onActivate={handleSelectFile}
           onSelect={handleSelectPath}
           onOpenFile={mode.onOpenFile}
+          onOpenDiff={mode.onOpenDiff}
+          onOpenDiffInVsCode={mode.onOpenDiffInVsCode}
+          onOpenFileInVsCode={mode.onOpenFileInVsCode}
           onOpenToSide={mode.onOpenToSide}
           onAddToChat={mode.onAddToChat}
           onCopyPath={mode.onCopyPath}

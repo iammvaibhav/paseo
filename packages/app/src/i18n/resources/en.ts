@@ -717,6 +717,9 @@ export const en = {
       outsideWorkspace: "This file is outside the workspace",
       notFoundInFiles: "File not found in Files",
       openFile: "Open file",
+      openDiff: "Open diff",
+      openDiffInVsCode: "Open diff in VS Code",
+      openFileInVsCode: "Open file in VS Code",
       openIn: "Open in {{target}}",
       openToSide: "Open to the side",
       copyPath: "Copy path",
@@ -3290,6 +3293,11 @@ export const en = {
       directoryMissing: "Workspace directory not found.",
       notFoundOnHost: "File not found on the host: {{path}}",
       openInVsCodeFailed: "Couldn't open {{path}} in VS Code: {{error}}",
+      vsCodeDiffUnchanged: "{{path}} has no content changes compared with {{base}}",
+      vsCodeDiffRenamed:
+        "{{path}} was only renamed from {{oldPath}}: no content changes compared with {{base}}",
+      vsCodeDiffNestedRepository:
+        "{{path}} is a nested repository. Pick it in the repository picker to see its changes",
       loading: "Loading file...",
       noPreview: "No preview available",
       binaryPreviewUnavailable: "Binary preview unavailable",

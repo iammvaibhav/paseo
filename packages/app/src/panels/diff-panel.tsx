@@ -92,11 +92,13 @@ function ChangesPanel() {
     openFileInWorkspace,
     openTargetToSide,
     openDiffInBrowserEditor,
+    openFileInBrowserEditor,
   } = usePaneContext();
   const { serverId, workspaceId } = workspace;
   const workspaceRoot = useWorkspaceDirectory(serverId, workspaceId);
   const [changesState, setChangesState] = usePanelState(changesStateSchema, defaultChangesState);
   const { preferences } = useChangesPreferences();
+  const { settings } = useAppSettings();
   const isActive = useRetainedPanelActive();
   const { addFile, canAddToChat } = useAddFileToChat(workspace);
   invariant(
@@ -118,28 +120,27 @@ function ChangesPanel() {
     });
   const submodulePrefix = selectedSubmodule ? `${selectedSubmodule}/` : "";
 
-  // With VS Code Web (signalled by its diff opener) a plain open goes there too;
-  // otherwise it is a Paseo file tab placed by the diffs side-pane preference.
+  // With VS Code Web as the default file opener a plain open goes there; otherwise
+  // it is a Paseo file tab placed by the diffs side-pane preference.
+  const opensInVsCode =
+    settings.fileOpener === "vscode-web" && openDiffInBrowserEditor !== undefined;
   const handleOpenFile = useCallback(
     (path: string) => {
       const filePath = path.startsWith("/") ? path : `${submodulePrefix}${path}`;
-      if (openDiffInBrowserEditor) {
+      if (opensInVsCode) {
         openFileInWorkspace({ location: { path: filePath }, disposition: "preferred" });
         return;
       }
       openPreferredTarget({ kind: "file", path: filePath }, isTree ? "diffs" : "diffFiles");
     },
-    [isTree, openDiffInBrowserEditor, openFileInWorkspace, openPreferredTarget, submodulePrefix],
-  );
-  const handleOpenDiff = useCallback(
-    (path: string, baseRef: string | null) =>
-      openDiffInBrowserEditor?.(path.startsWith("/") ? path : `${submodulePrefix}${path}`, baseRef),
-    [openDiffInBrowserEditor, submodulePrefix],
+    [isTree, openFileInWorkspace, openPreferredTarget, opensInVsCode, submodulePrefix],
   );
   const handleAddToChat = useCallback(
     (path: string) => addFile(path.startsWith("/") ? path : `${submodulePrefix}${path}`),
     [addFile, submodulePrefix],
   );
+  // The Diff tab follows this pane's repository and comparison, so the path is enough. A new
+  // request id scrolls an open tab to the file again.
   const handleSelectDiffFile = useCallback(
     (path: string) =>
       openPreferredTarget(
@@ -191,7 +192,10 @@ function ChangesPanel() {
           focusPath={target.kind === "working_diff" ? target.focusPath : undefined}
           focusRequestId={target.kind === "working_diff" ? target.focusRequestId : undefined}
           onSelectDiffFile={isTree ? handleSelectDiffFile : undefined}
-          onOpenDiff={openDiffInBrowserEditor ? handleOpenDiff : undefined}
+          onOpenDiff={isTree && !isCompact ? handleSelectDiffFile : undefined}
+          onOpenDiffInVsCode={openDiffInBrowserEditor}
+          onOpenFileInVsCode={opensInVsCode ? undefined : openFileInBrowserEditor}
+          pressOpensVsCodeDiff={opensInVsCode}
           onOpenFile={handleOpenFile}
           onOpenToSide={isTree && openTargetToSide ? handleOpenDiffToSide : undefined}
           onAddToChat={canAddToChat ? handleAddToChat : undefined}

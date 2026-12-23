@@ -20,6 +20,7 @@ import {
   useBrowserStore,
 } from "@/desktop/browser/store";
 import { getDesktopHost } from "@/desktop/host";
+import type { WorkingDiffComparison } from "@/git/working-diff-comparison/state";
 import { i18n } from "@/i18n/i18next";
 import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import {
@@ -507,15 +508,29 @@ function focusBrowserEditor(instance: BrowserEditorInstance): void {
     });
 }
 
+/** Which two versions VS Code's diff editor compares: the ones the Changes pane shows. */
+export interface BrowserEditorDiff {
+  comparison: WorkingDiffComparison;
+  /**
+   * The commit (or, before the diff has settled or on an old host, the ref) the pane compares
+   * with. Null for uncommitted changes: HEAD.
+   */
+  baseRef: string | null;
+  /** The base's name in the tab title and in messages. */
+  baseLabel: string;
+  /** Absolute root of the repository the file belongs to. */
+  repo: string;
+  /** Where a renamed file was, relative to `repo`. */
+  oldPath: string | null;
+}
+
 export interface BrowserEditorOpenRequest {
   /** Absolute host path, or `~/…` (the bridge expands it on the host). */
   path: string;
   line: number | null;
   column: number | null;
-  /** `diff` opens VS Code's diff editor for the file instead of the file. */
-  mode: "file" | "diff";
-  /** Diff left side. Null diffs the working tree against HEAD. */
-  baseRef: string | null;
+  /** Set: open VS Code's diff editor for the file instead of the file. */
+  diff: BrowserEditorDiff | null;
   /** The workspace directory the open came from. */
   folder: string;
 }
@@ -534,8 +549,7 @@ export function openInBrowserEditor(
     path: request.path,
     ...(request.line ? { line: request.line } : {}),
     ...(request.column ? { column: request.column } : {}),
-    ...(request.mode === "diff" ? { mode: "diff" } : {}),
-    ...(request.baseRef ? { baseRef: request.baseRef } : {}),
+    ...(request.diff ? { mode: "diff", ...request.diff } : {}),
     folder: request.folder,
   };
   const requestedAt = Date.now();
@@ -546,7 +560,7 @@ export function openInBrowserEditor(
       const result = await callPage(instance, page, buildBridgeOpenPath(), payload);
       // totalMs counts from the click, including waiting for a load or a switch.
       console.log(
-        `[paseo-bridge] ${request.mode} path=${request.path} ok=${result.ok === true} status=${result.status ?? "-"} bridgeMs=${Date.now() - started} totalMs=${Date.now() - requestedAt}${result.error ? ` error=${result.error}` : ""}`,
+        `[paseo-bridge] ${request.diff ? `diff comparison=${request.diff.comparison}` : "file"} path=${request.path} ok=${result.ok === true} status=${result.status ?? "-"} bridgeMs=${Date.now() - started} totalMs=${Date.now() - requestedAt}${result.error ? ` error=${result.error}` : ""}`,
       );
       if (result.ok) {
         focusBrowserEditor(instance);
@@ -558,16 +572,36 @@ export function openInBrowserEditor(
         attempt(true);
         return;
       }
-      onError(
-        result.status === 404
-          ? i18n.t("workspace.file.notFoundOnHost", { path: request.path })
-          : i18n.t("workspace.file.openInVsCodeFailed", {
-              path: request.path,
-              error: result.error ?? `HTTP ${result.status ?? "-"}`,
-            }),
-      );
+      onError(openFailureMessage(request, result));
     });
   attempt(false);
+}
+
+function openFailureMessage(request: BrowserEditorOpenRequest, result: PageReply): string {
+  const { path, diff } = request;
+  if (result.status === 404) {
+    return i18n.t("panels.file.notFoundOnHost", { path });
+  }
+  // The bridge has no diff to show for this file (DiffUnavailableError in extension.js).
+  if (diff && result.status === 422) {
+    const name = path.startsWith(`${diff.repo}/`) ? path.slice(diff.repo.length + 1) : path;
+    switch (result.code) {
+      case "unchanged":
+        return i18n.t("panels.file.vsCodeDiffUnchanged", { path: name, base: diff.baseLabel });
+      case "renamed":
+        return i18n.t("panels.file.vsCodeDiffRenamed", {
+          path: name,
+          oldPath: diff.oldPath,
+          base: diff.baseLabel,
+        });
+      case "directory":
+        return i18n.t("panels.file.vsCodeDiffNestedRepository", { path: name });
+    }
+  }
+  return i18n.t("panels.file.openInVsCodeFailed", {
+    path,
+    error: result.error ?? `HTTP ${result.status ?? "-"}`,
+  });
 }
 
 /** Focuses the window and runs a VS Code command in it (Quick Open, the Open File path browser). */

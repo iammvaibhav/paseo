@@ -36,7 +36,8 @@ export function shareCheckoutDiff(previous: unknown, incoming: unknown): DiffPay
     old.cwd === next.cwd &&
     old.requestId === next.requestId &&
     old.entries === next.entries &&
-    old.diffTooLarge === next.diffTooLarge
+    old.diffTooLarge === next.diffTooLarge &&
+    old.comparisonBaseSha === next.comparisonBaseSha
     ? old
     : { ...next, files, error };
 }

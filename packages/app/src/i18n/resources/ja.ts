@@ -723,6 +723,9 @@ export const ja: TranslationResources = {
       outsideWorkspace: "このファイルはワークスペースの外にあります",
       notFoundInFiles: "ファイル一覧にファイルが見つかりません",
       openFile: "ファイルを開く",
+      openDiff: "差分を開く",
+      openDiffInVsCode: "VS Code で差分を開く",
+      openFileInVsCode: "VS Code でファイルを開く",
       openIn: "{{target}}で開く",
       openToSide: "横に開く",
       copyPath: "パスをコピー",
@@ -2798,6 +2801,11 @@ export const ja: TranslationResources = {
       directoryMissing: "ワークスペースディレクトリが見つかりません。",
       notFoundOnHost: "ホストにファイルが見つかりません: {{path}}",
       openInVsCodeFailed: "{{path}} を VS Code で開けませんでした: {{error}}",
+      vsCodeDiffUnchanged: "{{path}} は {{base}} と比べて内容の変更がありません",
+      vsCodeDiffRenamed:
+        "{{path}} は {{oldPath}} から名前が変わっただけで、{{base}} と比べて内容の変更はありません",
+      vsCodeDiffNestedRepository:
+        "{{path}} はネストされたリポジトリです。変更を見るにはリポジトリの選択で選んでください",
       loading: "ファイルを読み込み中...",
       noPreview: "プレビューが利用できません",
       binaryPreviewUnavailable: "バイナリプレビューが利用できません",
