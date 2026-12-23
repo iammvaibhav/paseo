@@ -84,6 +84,14 @@ Implementation notes (easy to forget later):
 - The bridge reports a diff open as soon as the **tab exists** (`hasDiffTab`), never by awaiting `vscode.diff`. That command settles only once the diff has been _computed_, and VS Code caps its own algorithm at `diffEditor.maxComputationTime` (5s). Expect VS Code's own "diff algorithm was stopped early" notice on heavily rewritten files; that is its compute cap, not a failure.
 - HTTPS is not required on VPN IPs **if** the insecure-origin allowlist includes those origins (see above). Tailscale Serve is optional, not required for this fork's setup.
 
+## Theme
+
+VS Code keeps its own color theme. In Paseo's glass theme (Mono in the macOS app) the browser pane injects a style into the VS Code page (`packages/app/src/desktop/browser/pane/browser-editor-glass.electron.ts`): regions become transparent, so the pane's own tint is the only layer; the command box, tabs, and rows get Paseo's washes; popups, sticky headers, and the minimap get the dense overlay fill, because text runs under them. It reads and writes no VS Code setting, follows the Appearance → Glass sliders, and goes away when you leave the glass theme.
+
+- **Light VS Code themes stay opaque.** The glass is dark, so dark text on it would be unreadable.
+- **A VS Code update can bring the blocks back.** 1.151 turned on a redesign ("modern UI") that paints the side bar, the tab strip, and the terminal through new color keys and `!important` rules. The style's selectors now carry an id's specificity, so new class-based rules cannot win, but a new color key or canvas still needs an entry. After a code-server update, run `node scripts/verify/run.mjs vscode-glass-theme --up`: it screenshots a private code-server without a page background and fails on any region that is mostly opaque.
+- **Three canvases are out of CSS's reach.** The minimap, the overview ruler, and the terminal's WebGL renderer paint the theme background as pixels, so the script clears it as they draw.
+
 ## Snappy opens: preload + in-place bridge
 
 Two mechanisms make VS Code Web feel instant (Electron desktop only):

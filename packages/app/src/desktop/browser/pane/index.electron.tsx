@@ -873,13 +873,22 @@ export function BrowserPane({
       usePersistentWebview && theme.glass
         ? {
             overlay: theme.glass.overlay,
-            cover: theme.glass.cover,
             activeTab: theme.colors.surface2,
             inactiveActiveTab: theme.colors.surface1,
             input: theme.colors.surface2,
+            raised: theme.colors.surface1,
+            rowHover: theme.colors.surfaceSidebarHover,
+            rowSelected: theme.colors.surfaceSidebarSelected,
           }
         : null,
-    [usePersistentWebview, theme.glass, theme.colors.surface1, theme.colors.surface2],
+    [
+      usePersistentWebview,
+      theme.glass,
+      theme.colors.surface1,
+      theme.colors.surface2,
+      theme.colors.surfaceSidebarHover,
+      theme.colors.surfaceSidebarSelected,
+    ],
   );
   const browserEditorGlassRef = useRef(browserEditorGlass);
   const profileSlug = browser?.profileSlug ?? DEFAULT_BROWSER_PROFILE_SLUG;
