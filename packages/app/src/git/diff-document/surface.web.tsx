@@ -1129,6 +1129,9 @@ function shiftCanvasPixels(input: {
   scratchContext.globalCompositeOperation = "copy";
   scratchContext.drawImage(input.canvas, 0, 0);
   input.context.setTransform(1, 0, 0, 1, 0, 0);
+  // A glass theme's surface is transparent, so drawing the shifted rows over the old ones would
+  // keep both. "copy" replaces the canvas; the caller paints the strip it leaves empty.
+  input.context.globalCompositeOperation = "copy";
   if (delta > 0) {
     input.context.drawImage(
       input.scratch,
@@ -1141,6 +1144,7 @@ function shiftCanvasPixels(input: {
       input.pixelWidth,
       overlapPixels,
     );
+    input.context.globalCompositeOperation = "source-over";
     return { paintTop: input.canvasHeight - Math.abs(delta), paintHeight: Math.abs(delta) };
   }
   input.context.drawImage(
@@ -1154,6 +1158,7 @@ function shiftCanvasPixels(input: {
     input.pixelWidth,
     overlapPixels,
   );
+  input.context.globalCompositeOperation = "source-over";
   return { paintTop: 0, paintHeight: Math.abs(delta) };
 }
 
