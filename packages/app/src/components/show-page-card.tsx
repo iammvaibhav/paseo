@@ -11,7 +11,7 @@ import type { ToolCallDetail } from "@getpaseo/protocol/agent-types";
 import type { PageThemeTokens } from "@getpaseo/protocol/page/theme";
 import { PageFrame } from "@/components/page-frame/page-frame";
 import { buildPageThemeTokens } from "@/components/page-frame/page-theme";
-import { PAGE_URL_DEFAULT_HEIGHT, type PageSource } from "@/components/page-frame/types";
+import type { PageSource } from "@/components/page-frame/types";
 import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
 import { HEADER_INNER_HEIGHT, HEADER_INNER_HEIGHT_MOBILE } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
@@ -22,8 +22,6 @@ import { useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { SPACING, type Theme } from "@/styles/theme";
 import { WindowChromeRootRegion, WindowChromeSafeArea } from "@/utils/desktop-window";
 import { openExternalUrl } from "@/utils/open-external-url";
-
-const PAGE_MAX_HEIGHT = 2000;
 
 /** A page published from a file: the markup lives on the agent's host under this id. */
 interface StoredPageSource {
@@ -234,10 +232,6 @@ function usePageSource(
   return stored === null ? directPage : storedPage;
 }
 
-function defaultMaxHeight(input: ShowPageInput | null): number {
-  return input?.source.kind === "url" ? PAGE_URL_DEFAULT_HEIGHT : PAGE_MAX_HEIGHT;
-}
-
 function ShowPageCardImpl({
   detail,
   status,
@@ -270,7 +264,6 @@ function ShowPageCardImpl({
 
   if (!tokens) return null;
   const title = input?.title ?? "Page";
-  const maxHeight = input?.height ?? defaultMaxHeight(input);
   const note = pageNote({ complete, shown, resolved, t });
   const body =
     note === null && resolved.state === "ready" ? (
@@ -279,7 +272,7 @@ function ShowPageCardImpl({
         source={resolved.source}
         title={title}
         tokens={tokens}
-        maxHeight={maxHeight}
+        urlHeight={input?.height ?? undefined}
         onOpenUrl={handleOpenUrl}
         testID="show-page-frame"
       />
@@ -416,7 +409,6 @@ function PageFullSize({
                 source={source}
                 title={title}
                 tokens={tokens}
-                maxHeight={PAGE_MAX_HEIGHT}
                 fill
                 onOpenUrl={onOpenUrl}
                 onEscape={onClose}

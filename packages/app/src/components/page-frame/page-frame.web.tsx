@@ -58,7 +58,7 @@ export function PageFrame({
   source: requestedSource,
   title,
   tokens,
-  maxHeight,
+  urlHeight,
   fill = false,
   onOpenUrl,
   onEscape,
@@ -84,11 +84,14 @@ export function PageFrame({
             html,
             theme: kitThemeRef.current,
             bridge: "iframe",
+            scrolls: fill,
             state: stateKeyRef.current ? pageStateStore.get(stateKeyRef.current) : null,
           }),
-    [html],
+    [fill, html],
   );
-  const [contentHeight, setContentHeight] = useState<number | null>(null);
+  const [contentHeight, setContentHeight] = useState<number | null>(() =>
+    stateKey ? pageStateStore.getHeight(stateKey) : null,
+  );
   const onOpenUrlRef = useRef(onOpenUrl);
   onOpenUrlRef.current = onOpenUrl;
   const onEscapeRef = useRef(onEscape);
@@ -108,11 +111,17 @@ export function PageFrame({
       if (event.source !== iframeRef.current?.contentWindow) return;
       const message = parsePageFrameMessage(event.data);
       if (!message) return;
-      if (message.type === "height") setContentHeight(message.height);
-      else if (message.type === "open") onOpenUrlRef.current(message.url);
+      if (message.type === "height") {
+        setContentHeight(message.height);
+        if (stateKeyRef.current) pageStateStore.setHeight(stateKeyRef.current, message.height);
+      } else if (message.type === "open") onOpenUrlRef.current(message.url);
       else if (message.type === "escape") onEscapeRef.current?.();
       else if (message.type === "state") {
         if (stateKeyRef.current) pageStateStore.set(stateKeyRef.current, message.state);
+      } else if (message.type === "scroll-up") {
+        // The browser scrolls the chat for a wheel over this frame, but the wheel event stays
+        // in the page. The chat stops following the newest message when it sees one.
+        iframeRef.current?.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -1 }));
       } else postTheme();
     }
     window.addEventListener("message", receive);
@@ -150,7 +159,7 @@ export function PageFrame({
     return () => observer.disconnect();
   }, []);
 
-  const height = resolvePageFrameHeight({ source, fill, contentHeight, maxHeight }) ?? "100%";
+  const height = resolvePageFrameHeight({ source, fill, contentHeight, urlHeight }) ?? "100%";
 
   const style = useMemo<React.CSSProperties>(
     () => ({

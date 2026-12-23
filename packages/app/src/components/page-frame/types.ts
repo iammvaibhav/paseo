@@ -18,9 +18,9 @@ export interface PageFrameProps {
   source: PageSource;
   title: string;
   tokens: PageThemeTokens;
-  /** Frame height cap. HTML grows to its content up to this; a URL page takes it as is. */
-  maxHeight: number;
-  /** Fill the parent instead of sizing to the content (the full-size viewer). */
+  /** Frame height of a URL page, which cannot report its own. HTML pages fit their content. */
+  urlHeight?: number;
+  /** Fill the parent and scroll inside, instead of fitting the content (the full-size viewer). */
   fill?: boolean;
   onOpenUrl: (url: string) => void;
   /** Escape pressed inside the page and not handled by it. Only the full-size viewer acts on it. */
@@ -40,17 +40,17 @@ export const PAGE_FRAME_INITIAL_HEIGHT = 160;
 export const PAGE_URL_DEFAULT_HEIGHT = 640;
 
 /**
- * The frame height in pixels, or null when the frame fills its parent. An HTML page grows
- * to its reported content height within the cap; a URL page cannot report one.
+ * The frame height in pixels, or null when the frame fills its parent. An HTML page is as
+ * tall as its content, however long, so the chat is the only vertical scroll; the kit keeps
+ * that height finite. A URL page cannot report its height and scrolls inside its frame.
  */
 export function resolvePageFrameHeight(input: {
   source: PageSource;
   fill: boolean;
   contentHeight: number | null;
-  maxHeight: number;
+  urlHeight?: number;
 }): number | null {
   if (input.fill) return null;
-  if (input.source.kind === "url") return input.maxHeight;
-  const measured = input.contentHeight ?? PAGE_FRAME_INITIAL_HEIGHT;
-  return Math.min(Math.max(measured, PAGE_FRAME_MIN_HEIGHT), input.maxHeight);
+  if (input.source.kind === "url") return input.urlHeight ?? PAGE_URL_DEFAULT_HEIGHT;
+  return Math.max(input.contentHeight ?? PAGE_FRAME_INITIAL_HEIGHT, PAGE_FRAME_MIN_HEIGHT);
 }

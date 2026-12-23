@@ -28,7 +28,7 @@ export function PageFrame({
   source: requestedSource,
   title,
   tokens,
-  maxHeight,
+  urlHeight,
   fill = false,
   onOpenUrl,
   onEscape,
@@ -54,12 +54,16 @@ export function PageFrame({
               html,
               theme: kitThemeRef.current,
               bridge: "webview",
+              scrolls: fill,
               state: stateKeyRef.current ? pageStateStore.get(stateKeyRef.current) : null,
             }),
           },
-    [html, source],
+    [fill, html, source],
   );
-  const [contentHeight, setContentHeight] = useState<number | null>(null);
+  const [contentHeight, setContentHeight] = useState<number | null>(() =>
+    stateKey ? pageStateStore.getHeight(stateKey) : null,
+  );
+  const [limited, setLimited] = useState(false);
   // A page runs its scripts once, on load. Native keeps a hidden panel's chat live under
   // display: none, so wait until the panel has been on screen: a page that measures on load
   // (Mermaid, D3) has no layout to measure while hidden.
@@ -92,12 +96,15 @@ export function PageFrame({
       }
       const message = parsePageFrameMessage(value);
       if (!message) return;
-      if (message.type === "height") setContentHeight(message.height);
-      else if (message.type === "open") onOpenUrl(message.url);
+      if (message.type === "height") {
+        setContentHeight(message.height);
+        setLimited(message.limited);
+        if (stateKey) pageStateStore.setHeight(stateKey, message.height);
+      } else if (message.type === "open") onOpenUrl(message.url);
       else if (message.type === "escape") onEscape?.();
       else if (message.type === "state") {
         if (stateKey) pageStateStore.set(stateKey, message.state);
-      } else injectTheme();
+      } else if (message.type === "ready") injectTheme();
     },
     [injectTheme, onEscape, onOpenUrl, stateKey],
   );
@@ -119,9 +126,8 @@ export function PageFrame({
     [onOpenUrl, pageOrigin],
   );
 
-  const overflows =
-    source.kind === "url" || fill || (contentHeight !== null && contentHeight > maxHeight);
-  const height = resolvePageFrameHeight({ source, fill, contentHeight, maxHeight });
+  const scrolls = source.kind === "url" || fill || limited;
+  const height = resolvePageFrameHeight({ source, fill, contentHeight, urlHeight });
   const style = useMemo(
     () => [styles.webView, height === null ? styles.fill : { height }],
     [height],
@@ -139,8 +145,8 @@ export function PageFrame({
       containerStyle={styles.container}
       onMessage={handleMessage}
       onShouldStartLoadWithRequest={handleShouldStartLoad}
-      scrollEnabled={overflows}
-      nestedScrollEnabled={overflows}
+      scrollEnabled={scrolls}
+      nestedScrollEnabled={scrolls}
       bounces={false}
       setSupportMultipleWindows={false}
       allowsLinkPreview={false}

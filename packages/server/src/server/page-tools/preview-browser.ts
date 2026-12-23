@@ -4,7 +4,11 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import type { Logger } from "pino";
 import type { Browser } from "playwright-core";
-import { buildPageDocument, buildPageKitTheme } from "@getpaseo/protocol/page/kit";
+import {
+  buildPageDocument,
+  buildPageKitTheme,
+  PAGE_CONTENT_HEIGHT_JS,
+} from "@getpaseo/protocol/page/kit";
 import { PAGE_PREVIEW_THEMES } from "@getpaseo/protocol/page/theme";
 
 export interface PagePreviewRequest {
@@ -38,16 +42,6 @@ const LOAD_TIMEOUT_MS = 20_000;
 const SETTLE_TIMEOUT_MS = 4_000;
 /** Close the browser after this long without a preview, so an idle daemon holds no Chromium. */
 const IDLE_CLOSE_MS = 120_000;
-
-const MEASURE_CONTENT_HEIGHT = `(() => {
-  const body = document.body;
-  if (!body) return 0;
-  let height = body.getBoundingClientRect().height;
-  for (const child of body.children) {
-    height = Math.max(height, child.getBoundingClientRect().bottom + window.scrollY);
-  }
-  return Math.ceil(height);
-})()`;
 
 /**
  * The daemon's own headless Chromium, used only to show an agent what its page looks like.
@@ -113,7 +107,7 @@ export class PagePreviewBrowser {
         );
       }
       await page.waitForLoadState("networkidle", { timeout: SETTLE_TIMEOUT_MS }).catch(() => {});
-      const contentHeight = Number(await page.evaluate(MEASURE_CONTENT_HEIGHT)) || 0;
+      const contentHeight = Number(await page.evaluate(PAGE_CONTENT_HEIGHT_JS)) || 0;
       const capturedHeight = Math.max(1, Math.min(contentHeight || 800, MAX_CAPTURE_HEIGHT));
       await page.setViewportSize({ width: request.width, height: capturedHeight });
       const png = await page.screenshot({

@@ -8,7 +8,7 @@ export const meta = {
   hosts: 1,
   video: true,
   description:
-    "show_page retains its inner scroll position (document and inner scroll containers) and interactive UI state (tabs, filter input, details) across workspace tab switches (both retained and LRU-evicted), workspace switches, and virtualized chat scroll-out/remount.",
+    "show_page retains the scroll of its scrollable elements, its interactive UI state (tabs, filter input, details) and its full height across LRU-evicted workspace tabs and virtualized chat scroll-out/remount.",
 };
 
 const UI_TIMEOUT_MS = 30_000;
@@ -132,7 +132,7 @@ function observe(ctx, condition, message) {
   return false;
 }
 
-async function publishPage(ctx, dir, fileName, title, html, height) {
+async function publishPage(ctx, dir, fileName, title, html) {
   const serverDist = path.join(repoRoot, "packages/server/dist/server/server/page-tools");
   const { registerPageTools } = await import(path.join(serverDist, "tools.js"));
   const { PageStore } = await import(path.join(serverDist, "page-store.js"));
@@ -144,7 +144,7 @@ async function publishPage(ctx, dir, fileName, title, html, height) {
     pageStore: new PageStore(ctx.host().home),
     resolveCallerCwd: () => dir,
   });
-  const input = height ? { title, path: fileName, height } : { title, path: fileName };
+  const input = { title, path: fileName };
   const result = await handlers.get("show_page")(input);
   ctx.expect(!result.isError, `show_page failed: ${JSON.stringify(result.content)}`);
   return { input, output: { content: result.content } };
@@ -162,7 +162,7 @@ async function readFrameState(page, title) {
     const detailsOpen = Boolean(document.getElementById("extra-notes")?.open);
     return {
       timeOrigin: Math.round(performance.timeOrigin),
-      scrollY: Math.round(window.scrollY),
+      frameHeight: window.innerHeight,
       scrollHeight: Math.round(document.documentElement.scrollHeight),
       innerScrollTop: inner ? Math.round(inner.scrollTop) : null,
       activeTab,
@@ -195,7 +195,7 @@ async function scrollChatToShowPage(page, title) {
 export const steps = [
   {
     id: "publish-and-seed",
-    label: "Publish scrollable show_pages and seed a >120-item chat plus 3 sibling agents",
+    label: "Publish long show_pages and seed a >120-item chat plus 3 sibling agents",
     narrate:
       "Seed a long virtualized chat with two show_pages and 3 extra agents to trigger LRU cap=3.",
     async run(ctx) {
@@ -207,7 +207,6 @@ export const steps = [
         "review-virt.html",
         VIRTUALIZED_PAGE_TITLE,
         buildLongReviewPage("virt"),
-        480,
       );
       state.tailPageCall = await publishPage(
         ctx,
@@ -215,7 +214,6 @@ export const steps = [
         "review-tail.html",
         TAIL_PAGE_TITLE,
         buildLongReviewPage("tail"),
-        480,
       );
       const client = ctx.host().client;
       const workspace = await client.createWorkspace({
@@ -290,9 +288,9 @@ export const steps = [
   },
   {
     id: "probe-repro",
-    label: "Reproduce scroll loss on virtualized chat scroll-out and 4-tab LRU switch",
+    label: "Page state and height survive virtualized chat scroll-out and a 4-tab LRU switch",
     narrate:
-      "Scroll both pages, switch tabs across >3 tabs, and scroll the virtualized chat away and back.",
+      "Use both pages, switch tabs across >3 tabs, and scroll the virtualized chat away and back.",
     async run(ctx) {
       const page = ctx.page;
       const host = ctx.host();
@@ -325,9 +323,6 @@ export const steps = [
       await virtFrame.locator("#inner-scroll").evaluate((el) => {
         el.scrollTop = 200;
       });
-      await virtFrame.locator("body").evaluate(() => {
-        window.scrollTo(0, 920);
-      });
       await page.waitForTimeout(300);
       const beforeVirt = await readFrameState(page, VIRTUALIZED_PAGE_TITLE);
       ctx.log(`beforeVirt=${JSON.stringify(beforeVirt)}`);
@@ -351,9 +346,6 @@ export const steps = [
       const tailFrame = page.frameLocator(inlineFrameSelector(TAIL_PAGE_TITLE));
       await tailFrame.locator("#f-sec-1").waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
       await tailFrame.locator('[data-tab="bench"]').click();
-      await tailFrame.locator("body").evaluate(() => {
-        window.scrollTo(0, 860);
-      });
       await page.waitForTimeout(300);
       const beforeTail = await readFrameState(page, TAIL_PAGE_TITLE);
       ctx.log(`beforeTail=${JSON.stringify(beforeTail)}`);
@@ -410,8 +402,9 @@ export const steps = [
       ctx.log(`virt frame mounted at chat bottom: ${virtCountAtBottom}`);
       observe(
         ctx,
-        after4TabTail.scrollY >= 800,
-        `after4TabTail.scrollY=${after4TabTail.scrollY} (expected ~860)`,
+        after4TabTail.frameHeight === beforeTail.frameHeight &&
+          after4TabTail.scrollHeight === after4TabTail.frameHeight,
+        `after4TabTail frame ${after4TabTail.frameHeight}px, content ${after4TabTail.scrollHeight}px, was ${beforeTail.frameHeight}px`,
       );
       observe(
         ctx,
@@ -420,8 +413,8 @@ export const steps = [
       );
       observe(
         ctx,
-        afterVirtRemount.scrollY >= 850,
-        `afterVirtRemount.scrollY=${afterVirtRemount.scrollY} (expected ~920)`,
+        afterVirtRemount.scrollHeight === afterVirtRemount.frameHeight,
+        `afterVirtRemount frame ${afterVirtRemount.frameHeight}px, content ${afterVirtRemount.scrollHeight}px`,
       );
       observe(
         ctx,

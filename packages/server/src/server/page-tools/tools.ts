@@ -55,7 +55,7 @@ const PAGE_RULES = [
   "Base styles for text, tables, code, buttons, and inputs are already set. Helper classes: .p-card, .p-floating, .p-muted, .p-faint, .p-row, .p-grid, .p-stat, .p-badge (.ok/.warn/.bad), .p-chart.",
   "Charts: call paseo.chart(elementOrSelector, spec) with a Flint ChartAssemblyInput (same format as the flint fence) or a raw ECharts option. It loads ECharts and Flint and applies the reader's theme. A Flint chart takes the height Flint lays it out for; set chart_spec.baseSize to change it. A raw ECharts option fills the element, so give that element a fixed pixel height.",
   "Blend with the chat: leave html, body, and the outer element without a background, border, or banner title. Use fluid width with no outer horizontal padding. Never set a page background color. Never use backdrop-filter.",
-  "Let content set the height. Do not use 100vh or height:100% on html or body.",
+  "An inline page is shown at its full content height, however long, and the chat is its only vertical scroll. Let content set the height: no 100vh, no height:100% on html or body, and never size an element from window.innerHeight. Sticky headers do not stick, and position:fixed is placed in the whole page, not the visible part, so put dialogs and tooltips next to what opens them.",
   "The chat unmounts and reloads a page when its tab is evicted or its row scrolls away, so a page runs its scripts again. The kit restores scroll positions (page and scrollable elements), form fields, open <details>, and selected tabs ([role=tab][aria-selected=true], [aria-pressed=true], button.active) once the page has built them. Keep any other UI state with paseo.state.get(key) and paseo.state.set(key, jsonValue), and read it at load.",
   "Links open in the reader's browser; window.open and popups are routed there too.",
 ];
@@ -97,7 +97,7 @@ const ShowPageInputSchema = z
       .max(PAGE_MAX_HEIGHT)
       .optional()
       .describe(
-        `Frame height cap in CSS pixels, ${PAGE_MIN_HEIGHT}-${PAGE_MAX_HEIGHT}. HTML pages size to their content when omitted; content taller than the cap scrolls inside the frame. URL pages default to 640.`,
+        `Frame height of a url page in CSS pixels, ${PAGE_MIN_HEIGHT}-${PAGE_MAX_HEIGHT}, 640 when omitted; the app scrolls inside it. path and html pages ignore it: they are always shown at their full content height.`,
       ),
   })
   .refine((input) => countSources(input) === 1, {
