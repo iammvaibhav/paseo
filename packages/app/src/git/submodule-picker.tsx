@@ -5,6 +5,7 @@ import FolderGit2 from "lucide-react-native/icons/folder-git-2";
 import Circle from "lucide-react-native/icons/circle";
 import { StyleSheet } from "react-native-unistyles";
 import { isWeb } from "@/constants/platform";
+import { glassFloatingStyle } from "@/styles/theme";
 import { findSubmodule, type SubmoduleInfo } from "./use-submodules-query";
 
 interface SubmodulePickerProps {
@@ -235,6 +236,7 @@ const pickerStyles = StyleSheet.create((theme) => ({
     borderWidth: 1,
     borderColor: theme.colors.border,
     borderRadius: theme.borderRadius.md,
+    ...glassFloatingStyle(theme),
     ...(isWeb
       ? ({
           boxShadow: "0 4px 16px rgba(0,0,0,0.25)",

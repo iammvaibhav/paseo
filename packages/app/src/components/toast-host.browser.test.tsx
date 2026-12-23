@@ -143,7 +143,7 @@ describe("ToastViewport", () => {
     const stackBefore = slotBefore?.parentElement;
     if (!alertBefore || !slotBefore || !stackBefore) throw new Error("Toast tree is not mounted");
 
-    await waitForFullOpacity(slotBefore);
+    await waitForFullOpacity(toastCard(alertBefore));
 
     const beforeAlertRect = alertBefore.getBoundingClientRect();
     const beforeStackHeight = stackBefore.getBoundingClientRect().height;
@@ -161,7 +161,9 @@ describe("ToastViewport", () => {
         top: alert.getBoundingClientRect().top,
         bottom: alert.getBoundingClientRect().bottom,
         stackHeight: stackBefore.getBoundingClientRect().height,
-        opacity: readOpacity(alert.parentElement!),
+        opacity: readOpacity(toastCard(alert)),
+        // An ancestor below 1 would cancel the card's glass backdrop-filter.
+        slotOpacity: readOpacity(slotBefore),
       }),
     );
 
@@ -172,6 +174,7 @@ describe("ToastViewport", () => {
       expect(frame.top).toBeCloseTo(beforeAlertRect.top, 0);
       expect(frame.bottom).toBeCloseTo(beforeAlertRect.bottom, 0);
       expect(frame.stackHeight).toBeCloseTo(beforeStackHeight, 0);
+      expect(frame.slotOpacity).toBe(1);
     }
     expect(sidebar.querySelector('[data-testid="workspace-archived-toast"]')).toBeNull();
   });
@@ -204,7 +207,7 @@ describe("ToastViewport", () => {
       throw new Error("Stacked toast tree is not mounted");
     }
 
-    await waitForFullOpacity(transientSlot);
+    await waitForFullOpacity(toastCard(transientBefore));
 
     const transientRectBefore = transientBefore.getBoundingClientRect();
     const persistentRectBefore = persistentBefore.getBoundingClientRect();
@@ -223,7 +226,7 @@ describe("ToastViewport", () => {
           transientBottom: transientRect.bottom,
           persistentTop: persistentRect.top,
           stackHeight: stack.getBoundingClientRect().height,
-          opacity: readOpacity(transient.parentElement!),
+          opacity: readOpacity(toastCard(transient)),
         };
       },
     );
@@ -253,9 +256,9 @@ describe("ToastViewport", () => {
       dismissFirst = toast.show("First archive", { durationMs: null });
     });
 
-    const firstSlot = sidebar.querySelector<HTMLElement>('[role="alert"]')?.parentElement;
-    if (!firstSlot) throw new Error("First toast slot is not mounted");
-    await waitForFullOpacity(firstSlot);
+    const firstAlert = sidebar.querySelector<HTMLElement>('[role="alert"]');
+    if (!firstAlert) throw new Error("First toast is not mounted");
+    await waitForFullOpacity(toastCard(firstAlert));
 
     act(() => dismissFirst());
 
@@ -263,8 +266,8 @@ describe("ToastViewport", () => {
     await expect
       .poll(
         () => {
-          const slot = sidebar.querySelector<HTMLElement>('[role="alert"]')?.parentElement;
-          return slot ? readOpacity(slot) : -1;
+          const alert = sidebar.querySelector<HTMLElement>('[role="alert"]');
+          return alert ? readOpacity(toastCard(alert)) : -1;
         },
         { timeout: TOAST_FADE_MS + 500, interval: 8 },
       )
@@ -278,10 +281,10 @@ describe("ToastViewport", () => {
 
     expect(sidebar.querySelectorAll('[role="alert"]').length).toBe(1);
     expect(shownMessage()).toBe("Second archive");
-    const slot = sidebar.querySelector<HTMLElement>('[role="alert"]')?.parentElement;
-    if (!slot) throw new Error("Replaced toast slot is not mounted");
-    expect(slot.getAttribute("aria-hidden")).not.toBe("true");
-    await waitForFullOpacity(slot);
+    const secondAlert = sidebar.querySelector<HTMLElement>('[role="alert"]');
+    if (!secondAlert) throw new Error("Replaced toast is not mounted");
+    expect(secondAlert.parentElement?.getAttribute("aria-hidden")).not.toBe("true");
+    await waitForFullOpacity(toastCard(secondAlert));
 
     // Wait past the first toast's fade duration: the cancelled fade must never clear the new toast.
     await new Promise((resolve) => setTimeout(resolve, TOAST_FADE_MS + 120));
@@ -314,22 +317,22 @@ describe("ToastViewport", () => {
     });
 
     const alertBefore = document.querySelector<HTMLElement>('[data-testid="app-shell-toast"]');
-    // Walk up to the fading Animated.View slot wrapping the widthBoundary.
-    const fadingSlot = alertBefore?.parentElement?.parentElement;
-    if (!alertBefore || !fadingSlot) throw new Error("App-shell toast is not mounted");
-    await waitForFullOpacity(fadingSlot);
+    // Walk up to the toast slot wrapping the widthBoundary.
+    const toastSlot = alertBefore?.parentElement?.parentElement;
+    if (!alertBefore || !toastSlot) throw new Error("App-shell toast is not mounted");
+    await waitForFullOpacity(toastCard(alertBefore));
     const rectBefore = alertBefore.getBoundingClientRect();
 
     act(() => dismiss());
 
-    expect(getComputedStyle(fadingSlot).pointerEvents).toBe("none");
-    expect(fadingSlot.getAttribute("aria-hidden")).toBe("true");
+    expect(getComputedStyle(toastSlot).pointerEvents).toBe("none");
+    expect(toastSlot.getAttribute("aria-hidden")).toBe("true");
 
     const frames = await sampleWhileMounted(
       () => document.querySelector<HTMLElement>('[data-testid="app-shell-toast"]'),
       (alert) => ({
         top: alert.getBoundingClientRect().top,
-        opacity: readOpacity(alert.parentElement!.parentElement!),
+        opacity: readOpacity(toastCard(alert)),
       }),
     );
 
@@ -519,6 +522,13 @@ describe("ToastViewport", () => {
     expect(shownMessage()).toBe("Sidebar folder warning");
   });
 });
+
+/** The surface that fades: the direct child of the alert. */
+function toastCard(alert: HTMLElement): HTMLElement {
+  const card = alert.firstElementChild;
+  if (!(card instanceof HTMLElement)) throw new Error("Toast card is not mounted");
+  return card;
+}
 
 function readOpacity(element: HTMLElement): number {
   return Number.parseFloat(getComputedStyle(element).opacity);

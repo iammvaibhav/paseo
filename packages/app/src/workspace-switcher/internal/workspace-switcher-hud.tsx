@@ -41,7 +41,7 @@ import { createProjectIconTarget } from "@/projects/icon-target";
 import { useProjectIcons } from "@/projects/icons";
 import { useHosts } from "@/runtime/host-runtime";
 import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
-import type { Theme } from "@/styles/theme";
+import { glassFloatingStyle, type Theme } from "@/styles/theme";
 import { formatShortcut } from "@/utils/format-shortcut";
 import { projectIconPlaceholderLabelFromDisplayName } from "@/utils/project-display-name";
 import { getShortcutOs } from "@/utils/shortcut-platform";
@@ -585,6 +585,7 @@ const styles = StyleSheet.create((theme) => ({
     overflow: "hidden",
     backgroundColor: theme.colors.surface0,
     ...theme.shadow.lg,
+    ...glassFloatingStyle(theme),
   },
   header: {
     paddingHorizontal: theme.spacing[4],

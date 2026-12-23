@@ -71,6 +71,7 @@ import { getOverlayRoot } from "@/lib/overlay-root";
 import { useElementBounds } from "@/lib/use-element-bounds";
 import { useHosts } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
+import { glassFloatingStyle } from "@/styles/theme";
 import { STATUS_INDICATOR_FILLED_DOT_SIZE } from "@/utils/status-indicator-geometry";
 import { closeBrowserEditorProject } from "@/workspace/preload-browser-editor";
 import {
@@ -2313,6 +2314,7 @@ const styles = StyleSheet.create((theme) => ({
     borderWidth: 1,
     borderColor: theme.colors.border,
     backgroundColor: theme.colors.surface0,
+    ...glassFloatingStyle(theme),
     shadowColor: "#000",
     shadowOpacity: 0.18,
     shadowRadius: 16,

@@ -18,6 +18,7 @@ import { ActionScope } from "@/actions";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { getOverlayRoot, OverlayLayerProvider, useOverlayLayer } from "@/lib/overlay-root";
+import { glassFloatingStyle } from "@/styles/theme";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import {
   CHAT_OUTLINE_LIST_HEIGHT,
@@ -409,6 +410,7 @@ const styles = StyleSheet.create((theme) => ({
     overflow: "hidden",
     pointerEvents: "auto",
     ...theme.shadow.md,
+    ...glassFloatingStyle(theme),
   },
   row: {
     height: CHAT_OUTLINE_LIST_ROW_HEIGHT,
