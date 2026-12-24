@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ComponentProps,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
@@ -211,6 +212,13 @@ const TOAST_FADE_CONFIG = {
   duration: TOAST_FADE_MS,
   reduceMotion: ReduceMotion.System,
 } as const;
+/**
+ * On web the card fades itself. An opacity below 1 on an ancestor cancels the card's glass
+ * `backdrop-filter`, and Chromium does not restore it when a script-driven fade reaches 1. Native
+ * has no glass, and its themed styles must stay off Reanimated views, so the wrapper fades there
+ * and the card gets no animated style.
+ */
+const ToastCardView = (isWeb ? Animated.View : View) as typeof Animated.View;
 const ThemedCheckCircle = withUnistyles(CheckCircle2);
 const ThemedInfo = withUnistyles(Info);
 const ThemedWarning = withUnistyles(AlertTriangle);
@@ -546,9 +554,9 @@ function FadingToastSlot({
 }
 
 /**
- * Always renders `<Animated.View>` on every render so Reanimated's `useAnimatedStyle` attaches its
- * view descriptor in the same commit it mounts (mounting `Animated.View` conditionally after
- * `useAnimatedStyle` leaves web opacity stuck on its initial frame).
+ * Always renders the fading `<Animated.View>` on every render so Reanimated's `useAnimatedStyle`
+ * attaches its view descriptor in the same commit it mounts (mounting `Animated.View` conditionally
+ * after `useAnimatedStyle` leaves web opacity stuck on its initial frame).
  */
 function FadingToastSurface({
   toast,
@@ -611,6 +619,7 @@ function FadingToastSurface({
     >
       <ToastCard
         toast={toast}
+        fadeStyle={isWeb ? fadeStyle : null}
         onPointerEnter={isExiting ? noopDismiss : onPointerEnter}
         onPointerLeave={isExiting ? noopDismiss : onPointerLeave}
       />
@@ -619,7 +628,7 @@ function FadingToastSurface({
 
   return (
     <Animated.View
-      style={[style, fadeStyle]}
+      style={[style, isWeb ? null : fadeStyle]}
       pointerEvents={isExiting ? "none" : "box-none"}
       aria-hidden={isExiting}
       importantForAccessibility={isExiting ? "no-hide-descendants" : "auto"}
@@ -638,10 +647,12 @@ function FadingToastSurface({
 
 function ToastCard({
   toast,
+  fadeStyle,
   onPointerEnter,
   onPointerLeave,
 }: {
   toast: ToastState;
+  fadeStyle: ComponentProps<typeof Animated.View>["style"];
   onPointerEnter: () => void;
   onPointerLeave: () => void;
 }) {
@@ -658,7 +669,7 @@ function ToastCard({
   const icon = toast.icon ?? defaultIcon;
 
   return (
-    <View
+    <ToastCardView
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
       style={[
@@ -667,6 +678,7 @@ function ToastCard({
         toast.variant === "info" ? styles.toastInfo : null,
         toast.variant === "warning" ? styles.toastWarning : null,
         toast.variant === "error" ? styles.toastError : null,
+        fadeStyle,
       ]}
     >
       {icon ? <View style={styles.iconSlot}>{icon}</View> : null}
@@ -679,7 +691,7 @@ function ToastCard({
           {toast.content}
         </View>
       )}
-    </View>
+    </ToastCardView>
   );
 }
 

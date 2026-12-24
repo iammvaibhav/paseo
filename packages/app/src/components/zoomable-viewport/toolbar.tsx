@@ -10,6 +10,7 @@ import {
   iconButtonChromeGlyphSize,
   iconButtonChromeStyle,
 } from "@/components/ui/icon-button-chrome";
+import { glassOverlayStyle } from "@/styles/theme";
 import type { ZoomableViewportAction } from "./types";
 
 interface ViewportToolbarProps {
@@ -129,6 +130,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   button: {
     backgroundColor: theme.colors.surface2,
+    ...glassOverlayStyle(theme),
     opacity: 1,
     pointerEvents: "auto",
   },

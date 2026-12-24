@@ -328,6 +328,13 @@ The frost is `backdrop-filter: url(#paseo-glass-frost)`, an SVG filter (`package
 - Any `backdrop-filter` on screen stops Chromium from compositing the frame as CoreAnimation layers, and the whole frame is drawn into one surface. That surface is translucent only if the window was created with `vibrancy`; `setVibrancy` later adds the material but not the translucency. So the main window is created with `vibrancy` (`packages/desktop/src/window/window-manager.ts`), and without it any frost turns the window black.
 - The same fallback is slower, so keep `backdrop-filter` off anything that stays on screen. Use `glassOverlayStyle` there.
 
+Two mistakes leave a floating surface clear, and both look fine in every opaque theme:
+
+- Painting it with `surface0`…`surface4` and no glass style. New surfaces from upstream do this, because `surface0` is opaque there. After an upstream merge, check each new popup in the glass theme.
+- Fading an ancestor of the frosted element. An ancestor opacity below 1 cancels the frost, and when Reanimated or other script code drives the fade, Chromium does not bring the frost back at opacity 1. Fade the frosted element itself, as `FloatingSurface` and `ToastCardView` (`packages/app/src/components/toast-host.tsx`) do. CSS keyframes and transitions on an ancestor recover when they end, so React Native Web's modal fade is safe.
+
+`node scripts/verify/run.mjs ui-glass-floating-surfaces --up` checks both. A screenshot forces a redraw that hides the second one, so look at screencast frames when you debug it.
+
 The window is `NSVisualEffectView` vibrancy, not macOS 26 Liquid Glass, which Electron does not expose to web content. The investigation is in electron/electron#39529 and Chromium's `ca_layer_overlay.cc` (`kCALayerFailedRenderPassBackdropFilters`).
 
 The strengths are user settings (Settings → Appearance → Glass, `glassTuning`): window opacity, chat area opacity, tint darkness, menus and popovers, floating bars, and panel brightness. `resolveGlassColors` turns them into the colors above; `applyAppearance` patches them into the registered glass theme, and VS Code Web takes its fills from the same theme.

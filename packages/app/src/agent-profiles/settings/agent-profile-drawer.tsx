@@ -24,7 +24,7 @@ import { ScrollView } from "@/components/ui/scroll-view";
 import { isWeb } from "@/constants/platform";
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { OverlayLayerProvider, useOverlayLayer } from "@/lib/overlay-root";
-import { ICON_SIZE, type Theme } from "@/styles/theme";
+import { glassFloatingStyle, ICON_SIZE, type Theme } from "@/styles/theme";
 import { WindowChromeRegion, WindowChromeSafeArea } from "@/utils/desktop-window";
 import type { AgentProfileSeed, AgentProfileValue } from "../internal/profile-form-model";
 import {
@@ -451,6 +451,7 @@ const styles = StyleSheet.create((theme) => ({
   drawerOverlay: {
     height: "100%",
     ...theme.shadow.lg,
+    ...glassFloatingStyle(theme),
   },
   headerChrome: {
     position: "relative",
