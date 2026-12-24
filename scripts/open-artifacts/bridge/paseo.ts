@@ -35,6 +35,12 @@ export interface Paseo {
 
 const WAIT_SECONDS = 1800;
 
+/**
+ * All the bridge may do in Paseo. A client's token opens every fleet tool and Paseo has no way to
+ * narrow it, so nothing that comes from the site or an agent may choose the tool.
+ */
+type FleetTool = "fleet_list_agents" | "fleet_send_prompt" | "fleet_wait_agent";
+
 /** Paseo's fleet tools on `/mcp/fleet`: the same door every bot uses, so nothing is added to the daemon. */
 export class PaseoFleet implements Paseo {
   private readonly url: string;
@@ -86,7 +92,7 @@ export class PaseoFleet implements Paseo {
   }
 
   private async call(
-    name: string,
+    name: FleetTool,
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
     const response = await fetch(this.url, {

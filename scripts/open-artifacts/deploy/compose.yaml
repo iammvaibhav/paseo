@@ -59,10 +59,13 @@ services:
       SITE_URL: http://172.28.30.2:4900
       SITE_SIGN_IN_HEADERS: ${SITE_SIGN_IN_HEADERS:?}
       PASEO_MCP_URL: http://100.123.97.105:6767/mcp/fleet
-      PASEO_MCP_TOKEN: ${PASEO_MCP_TOKEN:?}
+      # Known to Paseo as "open-artifacts" (daemon.mcp.remoteClients). Paseo cannot limit a client to
+      # some tools, so the limit is here: bridge/paseo.ts knows three.
+      PASEO_MCP_TOKEN_FILE: /paseo-token
     volumes:
       - ./bridge:/bridge:ro
       - ./data/bridge:/data
+      - ./paseo-token:/paseo-token:ro
     logging: *logging
 
 networks:

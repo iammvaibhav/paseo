@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { Pages } from "./pages.ts";
 import { PaseoFleet } from "./paseo.ts";
 import { Questions } from "./questions.ts";
 import { Relay } from "./relay.ts";
@@ -27,7 +29,7 @@ const site = new Site({
 const link = new SiteLink(site);
 const paseo = new PaseoFleet({
   url: required("PASEO_MCP_URL"),
-  token: required("PASEO_MCP_TOKEN"),
+  token: readFileSync(required("PASEO_MCP_TOKEN_FILE"), "utf8").trim(),
 });
 const questions = new Questions({ site, link, paseo, store, origin });
 const relay = new Relay({
@@ -41,6 +43,7 @@ const server = createBridgeServer({
   paseo,
   store,
   relay,
+  pages: new Pages({ site, paseo, store }),
   origin,
   token,
   allowedOrigins: (process.env.BRIDGE_ALLOWED_ORIGINS ?? "").split(",").filter(Boolean),

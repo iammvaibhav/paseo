@@ -61,7 +61,8 @@ function summarizeTurn(
   for (const item of items) {
     const source = item.kind === "plugin" ? item.source : item;
     if (!source || (source.kind !== "tool_call" && source.kind !== "thought")) continue;
-    if (staysVisibleWhenCollapsed(source) || countedSources.has(source.id)) continue;
+    if (staysVisibleWhenCollapsed(item) || staysVisibleWhenCollapsed(source)) continue;
+    if (countedSources.has(source.id)) continue;
     // One source tool call can render as several plugin cards.
     countedSources.add(source.id);
     calls.push(...(getGroupedCalls(source.id) ?? [source]));
@@ -118,12 +119,13 @@ function summaryRow(
 }
 
 function staysVisibleWhenCollapsed(item: StreamItem): boolean {
-  // A show_page row is the page itself, and a secret card is what the user asked for: part of
-  // the reply, not the work before it.
+  // A show_page row is the page itself, a secret card is what the user asked for, and a plugin
+  // can say its card is the reply: none of them is the work before it.
   return (
     isTurnTrigger(item) ||
     item.kind === "compaction" ||
     item.kind === "provider_switch" ||
+    (item.kind === "plugin" && item.partOfReply === true) ||
     (item.kind === "tool_call" && (isShowPageToolCall(item) || isSecretCardToolCall(item)))
   );
 }

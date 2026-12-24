@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { StreamItem, ToolCallItem } from "@/types/stream";
+import type { PluginTimelineStreamItem, StreamItem, ToolCallItem } from "@/types/stream";
 import { collapseTurns, type CollapseTurnsInput } from "./model";
 
 const at = new Date("2026-01-01T00:00:00.000Z");
@@ -172,6 +172,17 @@ describe("collapseTurns", () => {
     });
     // A turn whose only work is the page has nothing to fold.
     expect(collapse([user("u2"), page, reply("answer")]).summaryRowsByHostId.size).toBe(0);
+  });
+  it("keeps a plugin card that is part of the reply in the chat, and folds other cards", () => {
+    const card = (id: string): PluginTimelineStreamItem => ({
+      ...(pluginReply(id) as PluginTimelineStreamItem),
+      id,
+      source: shell(`call-${id}`),
+    });
+    const document: StreamItem = { ...card("document"), partOfReply: true };
+    const result = collapse([user("u1"), card("progress"), document, reply("final")]);
+    expect(ids(result.tail)).toEqual(["u1", "turn-summary:u1", "document", "final"]);
+    expect(result.summaryRowsByHostId.get("u1")?.tools.commandCount).toBe(1);
   });
   it("keeps lifecycle events and compaction recognizable beside a semantic action summary", () => {
     const create = shell("create");

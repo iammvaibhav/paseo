@@ -1,3 +1,4 @@
+import { linkToAgent } from "./maker.ts";
 import type { Paseo } from "./paseo.ts";
 import { parseToolResult, type RpcMessage, type Site } from "./site.ts";
 import type { BridgeStore } from "./store.ts";
@@ -26,6 +27,8 @@ export class Relay {
   private readonly paseo: Paseo;
   private readonly store: BridgeStore;
   private readonly onReply: (threadId: string) => void;
+  /** "agent type" pairs whose instructions went out already. */
+  private readonly instructed = new Set<string>();
 
   constructor(options: {
     site: Site;
@@ -64,7 +67,10 @@ export class Relay {
     const result = parseToolResult(reply.result);
     if (name === "Artifact" && (args.action ?? "publish") === "publish" && !args.url) {
       const artifactId = ARTIFACT_URL.exec(String(result.url))?.[1];
-      if (artifactId) return withNote(reply, await this.linkMaker(artifactId, agentId));
+      if (artifactId) {
+        const note = await this.linkMaker(artifactId, agentId);
+        return withNote(this.instructOnce(reply, result, agentId), note);
+      }
     }
     if (name === "ArtifactComments" && args.action === "reply" && result.replied === true) {
       this.onReply((result.thread as { id?: string } | undefined)?.id ?? String(args.thread_id));
@@ -72,23 +78,37 @@ export class Relay {
     return reply;
   }
 
+  /** Creating returns how to write the type, about 4,000 tokens. An agent needs that once. */
+  private instructOnce(
+    reply: RpcMessage,
+    result: Record<string, unknown>,
+    agentId: unknown,
+  ): RpcMessage {
+    if (typeof agentId !== "string" || typeof result.instructions !== "string") return reply;
+    const pair = `${agentId} ${String(result.type_url)}`;
+    if (!this.instructed.has(pair)) {
+      this.instructed.add(pair);
+      return reply;
+    }
+    const again = JSON.stringify({ action: "read", type_url: result.type_url });
+    const instructions = `You have the instructions for this type from the last time you made one. To read them again: Artifact ${again}`;
+    const text = JSON.stringify({ ...result, instructions });
+    return { ...reply, result: { ...reply.result, content: [{ type: "text", text }] } };
+  }
+
   /** Records who made the artifact; the note tells the agent what did not work. */
   private async linkMaker(artifactId: string, agentId: unknown): Promise<string | null> {
     const missing = `Pass ${AGENT_ID_ARG} (your $PASEO_AGENT_ID) next time: this artifact is in no workspace, and comments on it reach nobody.`;
     if (typeof agentId !== "string" || !agentId) return missing;
-    const agent = await this.paseo.findAgent(agentId).catch((error: unknown) => {
+    const agent = await linkToAgent(
+      { paseo: this.paseo, store: this.store },
+      artifactId,
+      agentId,
+    ).catch((error: unknown) => {
       console.error(`finding agent ${agentId} failed: ${String(error)}`);
       return null;
     });
     if (!agent) return `Paseo knows no agent ${agentId}. ${missing}`;
-    this.store.addLink({
-      artifactId,
-      agentId: agent.id,
-      agentName: agent.title ?? agent.name,
-      serverId: agent.serverId,
-      host: agent.host,
-      workspaceId: agent.workspaceId,
-    });
     return null;
   }
 }

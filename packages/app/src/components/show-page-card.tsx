@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { Modal, Pressable, Text, View } from "react-native";
 import ExternalLink from "lucide-react-native/icons/external-link";
 import Maximize2 from "lucide-react-native/icons/maximize-2";
@@ -8,7 +8,9 @@ import type { TFunction } from "i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { ToolCallDetail } from "@getpaseo/protocol/agent-types";
+import { buildStandalonePage } from "@getpaseo/protocol/page/standalone";
 import type { PageThemeTokens } from "@getpaseo/protocol/page/theme";
+import type { PluginPage } from "@getpaseo/plugin/client";
 import { PageFrame } from "@/components/page-frame/page-frame";
 import { buildPageThemeTokens } from "@/components/page-frame/page-theme";
 import type { PageSource } from "@/components/page-frame/types";
@@ -17,6 +19,7 @@ import { HEADER_INNER_HEIGHT, HEADER_INNER_HEIGHT_MOBILE } from "@/constants/lay
 import { isWeb } from "@/constants/platform";
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { useGlobalOverlayLayer } from "@/lib/overlay-root";
+import { PluginPageItems } from "@/plugins/page-items";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { SPACING, type Theme } from "@/styles/theme";
@@ -31,6 +34,8 @@ interface StoredPageSource {
 
 interface ShowPageInput {
   title: string;
+  /** The same for every version of a page: its file, else its title. */
+  name: string;
   source: PageSource | StoredPageSource;
   height: number | null;
 }
@@ -46,16 +51,16 @@ function readShowPageInput(detail: ToolCallDetail): ShowPageInput | null {
   const height =
     typeof input.height === "number" && Number.isFinite(input.height) ? input.height : null;
   if (typeof input.html === "string" && input.html.length > 0) {
-    return { title, source: { kind: "html", html: input.html }, height };
+    return { title, name: title, source: { kind: "html", html: input.html }, height };
   }
   if (typeof input.url === "string" && /^https?:\/\//i.test(input.url)) {
-    return { title, source: { kind: "url", url: input.url }, height };
+    return { title, name: title, source: { kind: "url", url: input.url }, height };
   }
   if (typeof input.path === "string") {
     // Providers shape tool results differently (text content, details, JSON); the id is in
     // the result text in every shape.
     const pageId = PAGE_ID_RE.exec(JSON.stringify(detail.output ?? null))?.[0] ?? null;
-    return { title, source: { kind: "stored", pageId }, height };
+    return { title, name: input.path, source: { kind: "stored", pageId }, height };
   }
   return null;
 }
@@ -198,12 +203,38 @@ function pageNote(input: {
   return null;
 }
 
+/** The page as plugins see it, or null for a page shown by URL: there is nothing to hand over. */
+function usePluginPage(
+  input: ShowPageInput | null,
+  resolved: ResolvedSource,
+  shownAt: Date,
+  stateKey: string,
+): PluginPage | null {
+  const html =
+    input && input.source.kind !== "url" && resolved.state === "ready"
+      ? resolved.source.kind === "html" && resolved.source.html
+      : null;
+  return useMemo(() => {
+    if (!input || !html) return null;
+    const { name, title, source } = input;
+    return {
+      name,
+      title,
+      version: (source.kind === "stored" && source.pageId) || stateKey,
+      shownAt: shownAt.toISOString(),
+      document: () => buildStandalonePage(html),
+    };
+  }, [html, input, shownAt, stateKey]);
+}
+
 interface ShowPageCardProps {
   detail: ToolCallDetail;
   status: string;
   serverId: string;
+  agentId: string;
+  shownAt: Date;
   /** Identifies this card's page across remounts; see `PageFrameProps.stateKey`. */
-  stateKey?: string;
+  stateKey: string;
 }
 
 /**
@@ -236,6 +267,8 @@ function ShowPageCardImpl({
   detail,
   status,
   serverId,
+  agentId,
+  shownAt,
   stateKey,
   themeJson,
 }: ShowPageCardProps & { themeJson?: string }) {
@@ -250,6 +283,7 @@ function ShowPageCardImpl({
   const complete = status !== "running";
   const shown = status === "completed";
   const resolved = usePageSource(serverId, input?.source ?? null, shown);
+  const page = usePluginPage(input, resolved, shownAt, stateKey);
   const [fullSize, setFullSize] = useState(false);
   const openFullSize = useCallback(() => setFullSize(true), []);
   const closeFullSize = useCallback(() => setFullSize(false), []);
@@ -286,6 +320,14 @@ function ShowPageCardImpl({
         </Text>
         {resolved.state === "ready" ? (
           <View style={styles.actions}>
+            {page ? (
+              <PluginPageItems
+                serverId={serverId}
+                agentId={agentId}
+                page={page}
+                dismiss={closeFullSize}
+              />
+            ) : null}
             {externalUrl ? (
               <Pressable
                 accessibilityRole="button"
@@ -318,7 +360,16 @@ function ShowPageCardImpl({
           tokens={tokens}
           onClose={closeFullSize}
           onOpenUrl={handleOpenUrl}
-        />
+        >
+          {page ? (
+            <PluginPageItems
+              serverId={serverId}
+              agentId={agentId}
+              page={page}
+              dismiss={closeFullSize}
+            />
+          ) : null}
+        </PageFullSize>
       ) : null}
     </View>
   );
@@ -332,12 +383,15 @@ function PageFullSize({
   tokens,
   onClose,
   onOpenUrl,
+  children,
 }: {
   source: PageSource;
   title: string;
   tokens: PageThemeTokens;
   onClose: () => void;
   onOpenUrl: (url: string) => void;
+  /** What plugins add to the header. */
+  children: ReactNode;
 }) {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
@@ -393,6 +447,7 @@ function PageFullSize({
               >
                 {title}
               </Text>
+              <View style={styles.fullSizeActions}>{children}</View>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={t("message.page.close")}
@@ -492,7 +547,12 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.medium,
   },
-  // Above the absolute drag overlay, so Electron does not take its clicks.
+  // Above the absolute drag overlay, so Electron does not take their clicks.
+  fullSizeActions: {
+    position: "relative",
+    zIndex: 1,
+    flexDirection: "row",
+  },
   fullSizeClose: {
     position: "relative",
     zIndex: 1,

@@ -342,6 +342,20 @@ export declare const HtmlFrame: ForwardRefExoticComponent<
   HtmlFrameProps & RefAttributes<HtmlFrameHandle>
 >;
 
+export interface UrlFrameProps {
+  /** An absolute HTTP(S) address on another origin. The page must allow Paseo to frame it. */
+  url: string;
+  /** What the page is, for screen readers. */
+  title: string;
+  testID?: string;
+}
+
+/**
+ * A web app at `url`, filling its parent (`flex: 1`). It keeps its own storage, sign-in and network;
+ * links out of it open in the reader's browser. For markup you hold as a string, use `HtmlFrame`.
+ */
+export declare const UrlFrame: ComponentType<UrlFrameProps>;
+
 export interface MarkdownProps {
   children: string;
 }

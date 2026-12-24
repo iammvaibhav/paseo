@@ -26,6 +26,7 @@ export const builtinPlugins = [
   "mistral-vibe-provider",
   "muse-provider",
   "omp-usage-source",
+  "open-artifacts",
   "opencode-go-usage-source",
   "openrouter-host-usage-source",
   "tailscale-funnel",

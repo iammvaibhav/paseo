@@ -3242,6 +3242,9 @@ Assistant and reasoning callbacks receive the full accumulated text on each upda
 paragraph separators. Paseo invokes transformers before splitting native Markdown or grouping
 tools in Overview. A claimed assistant message remains one source item throughout streaming;
 return `undefined` until recognizable if the first text is insufficient to identify it.
+Set `partOfReply: true` on a replacement that belongs to the agent's reply, such as a document it
+made. It stays in the chat when Paseo folds the finished turn, as a `show_page` page does. Other
+replacements of a tool call fold with it.
 Each replacement may set an optional plugin-local `id`; otherwise Paseo uses its index within that
 source item's output.
 
@@ -4171,6 +4174,31 @@ origin in `connectDomains`, so list only origins the user approved.
 **Version requirement:** Apps older than the release that introduces `HtmlFrame` do not export it
 (`HtmlFrame` is `undefined`). Check `if (HtmlFrame)` to fall back on older apps, or set
 `requirements.app` (or `requirements.paseo`) in `paseo-plugin.json` once that release is published.
+
+## UrlFrame {#urlframe}
+
+Import `UrlFrame` from `@getpaseo/plugin/client/ui` to show a web app inside a panel, screen, or
+timeline item on every platform. It fills its parent, so give the parent a height.
+
+```tsx
+import { UrlFrame } from "@getpaseo/plugin/client/ui";
+
+<UrlFrame url="https://boards.example.com/b/42" title="Launch board" />;
+```
+
+| Prop     | Meaning                                                    |
+| -------- | ---------------------------------------------------------- |
+| `url`    | An absolute HTTP(S) address on another origin than Paseo's |
+| `title`  | What the page is, for screen readers                       |
+| `testID` | Test identifier                                            |
+
+The page keeps its own storage, sign-in, and network, and cannot reach Paseo. On web and desktop it
+is an iframe, so the site must list Paseo's origin (`paseo://app` on desktop) in its
+`frame-ancestors`. On iOS and Android it is a WebView. Links to other sites open in the browser. For
+HTML you hold as a string, use [HtmlFrame](#htmlframe).
+
+**Version requirement:** Apps older than the release that introduces `UrlFrame` do not export it.
+Check `if (UrlFrame)` before you render it.
 
 ## Command Center items
 

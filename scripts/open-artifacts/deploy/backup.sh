@@ -2,6 +2,7 @@
 # Daily copy of every artifact, comment and version; keeps 14 days. Run by cron on prod.
 # Restore: stop the stack, unpack into ~/open-artifacts, start it again.
 set -eu
+umask 077
 cd "$HOME/open-artifacts"
 out="$HOME/open-artifacts-backups"
 mkdir -p -m 700 "$out"

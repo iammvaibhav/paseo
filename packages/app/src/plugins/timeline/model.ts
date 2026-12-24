@@ -92,6 +92,7 @@ export function transformTimelineItem(
           version: transformedItem.version,
           data: JSON.parse(JSON.stringify(transformedItem.data)) as PluginTimelineData,
           pluginId: plugin.id,
+          partOfReply: transformedItem.partOfReply,
         }));
       } catch (error) {
         console.warn(

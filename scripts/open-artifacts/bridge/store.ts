@@ -15,6 +15,16 @@ export interface ArtifactLink {
   answererId: string | null;
 }
 
+/** A `show_page` page he saved, and which version of it the artifact holds. */
+export interface SavedPage {
+  agentId: string;
+  /** The same for every version the agent shows. */
+  name: string;
+  artifactId: string;
+  version: string;
+  shownAt: string;
+}
+
 const HANDLED_DAYS = 60;
 
 export class BridgeStore implements TokenStore {
@@ -34,6 +44,14 @@ export class BridgeStore implements TokenStore {
         host TEXT NOT NULL,
         workspace_id TEXT,
         answerer_id TEXT
+      );
+      CREATE TABLE IF NOT EXISTS pages (
+        agent_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        artifact_id TEXT NOT NULL,
+        version TEXT NOT NULL,
+        shown_at TEXT NOT NULL,
+        PRIMARY KEY (agent_id, name)
       );
       CREATE TABLE IF NOT EXISTS handled (key TEXT PRIMARY KEY, at INTEGER NOT NULL);
     `);
@@ -85,6 +103,26 @@ export class BridgeStore implements TokenStore {
     this.db
       .prepare("UPDATE links SET answerer_id = ? WHERE artifact_id = ?")
       .run(agentId, artifactId);
+  }
+
+  savedPages(agentId: string): SavedPage[] {
+    const rows = this.db.prepare("SELECT * FROM pages WHERE agent_id = ?").all(agentId);
+    return rows.map((row) => ({
+      agentId: row.agent_id as string,
+      name: row.name as string,
+      artifactId: row.artifact_id as string,
+      version: row.version as string,
+      shownAt: row.shown_at as string,
+    }));
+  }
+
+  savePage(page: SavedPage): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO pages (agent_id, name, artifact_id, version, shown_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(page.agentId, page.name, page.artifactId, page.version, page.shownAt);
   }
 
   isHandled(key: string): boolean {

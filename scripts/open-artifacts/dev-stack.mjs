@@ -2,7 +2,7 @@
 // signs Vaibhav in (Caddy's job on prod), and the bridge. For development and checks.
 //
 //   node scripts/open-artifacts/dev-stack.mjs --source <built open-artifacts checkout> [--port 4977]
-//        [--data <dir>] [--paseo-url http://127.0.0.1:<port>/mcp/fleet --paseo-token <token>]
+//        [--data <dir>] [--paseo-url http://127.0.0.1:<port>/mcp/fleet --paseo-token-file <file>]
 //
 // App: http://localhost:<port>. Artifact pages: http://<id>.content.localhost:<port>.
 import { spawn } from "node:child_process";
@@ -19,7 +19,7 @@ const { values } = parseArgs({
     port: { type: "string", default: "4977" },
     data: { type: "string", default: "/tmp/open-artifacts-dev" },
     "paseo-url": { type: "string" },
-    "paseo-token": { type: "string" },
+    "paseo-token-file": { type: "string", default: "/dev/null" },
     "paseo-origins": { type: "string", default: "" },
   },
 });
@@ -70,6 +70,8 @@ const children = [
       OA_GUESTS: "false",
       OA_SAMPLE: "off",
       OA_FRAME_ANCESTORS: values["paseo-origins"],
+      OA_PAGE_CDN_ORIGINS:
+        "https://cdn.jsdelivr.net,https://esm.sh,https://cdnjs.cloudflare.com,https://unpkg.com",
       OA_PLUGINS: JSON.stringify([
         {
           use: path.resolve(values.source, "examples/host-plugins/header-auth.mjs"),
@@ -101,7 +103,7 @@ if (existsSync(path.join(import.meta.dirname, "bridge/main.ts"))) {
       SITE_URL: `http://127.0.0.1:${sitePort}`,
       SITE_SIGN_IN_HEADERS: JSON.stringify(signedIn),
       PASEO_MCP_URL: values["paseo-url"] ?? "",
-      PASEO_MCP_TOKEN: values["paseo-token"] ?? "",
+      PASEO_MCP_TOKEN_FILE: path.resolve(values["paseo-token-file"]),
     }),
   );
 }

@@ -1,0 +1,92 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, expect, test } from "vitest";
+import type { Paseo } from "./paseo.ts";
+import { Relay } from "./relay.ts";
+import type { RpcMessage, Site } from "./site.ts";
+import { BridgeStore } from "./store.ts";
+
+let dir: string;
+let store: BridgeStore;
+let sent: Record<string, unknown>[];
+let relay: Relay;
+const answered: string[] = [];
+
+beforeEach(() => {
+  dir = mkdtempSync(path.join(tmpdir(), "relay-"));
+  store = new BridgeStore(dir);
+  sent = [];
+  answered.length = 0;
+  const site = {
+    mcp: async (message: RpcMessage) => {
+      const args = (message.params as { arguments: Record<string, unknown> }).arguments;
+      sent.push(args);
+      const result =
+        args.action === "reply"
+          ? { replied: true, thread: { id: "c_1" } }
+          : {
+              url: `open-artifacts://artifact/art_${sent.length}`,
+              type_url: args.type_url,
+              instructions: "Long guide.",
+            };
+      return {
+        id: message.id,
+        result: { content: [{ type: "text", text: JSON.stringify(result) }] },
+      };
+    },
+  } as unknown as Site;
+  const paseo = {
+    findAgent: async (id: string) =>
+      id === "ghost"
+        ? null
+        : { id, title: "Planner", name: null, host: "dev", serverId: "srv", workspaceId: "wks_1" },
+  } as unknown as Paseo;
+  relay = new Relay({ site, paseo, store, onReply: (id) => answered.push(id) });
+});
+
+afterEach(() => {
+  store.close();
+  rmSync(dir, { recursive: true });
+});
+
+async function call(name: string, args: Record<string, unknown>): Promise<string[]> {
+  const message = {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: { name, arguments: args },
+  };
+  const reply = (await relay.handle(message as RpcMessage)) as RpcMessage;
+  const { content } = reply.result as { content: { text: string }[] };
+  return content.map((part) => part.text);
+}
+
+const page = { action: "publish", title: "Plan", type_url: "open-artifacts://type/page" };
+
+test("a new page belongs to its agent and takes comments, and the site never sees the agent id", async () => {
+  await call("Artifact", { ...page, paseo_agent_id: "a1" });
+  expect(store.link("art_1")).toMatchObject({ agentId: "a1", workspaceId: "wks_1" });
+  expect(sent[0]).toEqual({ ...page, capabilities: { comments: true } });
+});
+
+test("an agent gets a type's instructions in full once", async () => {
+  const [first] = await call("Artifact", { ...page, paseo_agent_id: "a1" });
+  const [second] = await call("Artifact", { ...page, paseo_agent_id: "a1" });
+  const [other] = await call("Artifact", { ...page, paseo_agent_id: "a2" });
+  expect(first).toContain("Long guide.");
+  expect(second).not.toContain("Long guide.");
+  expect(second).toContain("open-artifacts://artifact/art_2");
+  expect(other).toContain("Long guide.");
+});
+
+test("an agent that is missing or unknown is told that comments will not reach it", async () => {
+  expect((await call("Artifact", page)).at(-1)).toMatch(/comments on it reach nobody/);
+  expect((await call("Artifact", { ...page, paseo_agent_id: "ghost" })).at(-1)).toMatch(/ghost/);
+  expect(store.links().size).toBe(0);
+});
+
+test("a reply in a thread marks its question as answered", async () => {
+  await call("ArtifactComments", { action: "reply", thread_id: "#1", text: "Yes." });
+  expect(answered).toEqual(["c_1"]);
+});
