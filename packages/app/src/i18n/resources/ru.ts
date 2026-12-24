@@ -751,6 +751,9 @@ export const ru: TranslationResources = {
       outsideWorkspace: "Этот файл находится вне рабочего пространства",
       notFoundInFiles: "Файл не найден в «Файлах»",
       openFile: "Открыть файл",
+      openDiff: "Открыть дифф",
+      openDiffInVsCode: "Открыть дифф в VS Code",
+      openFileInVsCode: "Открыть файл в VS Code",
       openIn: "Открыть в {{target}}",
       openToSide: "Открыть сбоку",
       copyPath: "Копировать путь",
@@ -3047,6 +3050,11 @@ export const ru: TranslationResources = {
       directoryMissing: "Каталог рабочего пространства не найден.",
       notFoundOnHost: "Файл не найден на хосте: {{path}}",
       openInVsCodeFailed: "Не удалось открыть {{path}} в VS Code: {{error}}",
+      vsCodeDiffUnchanged: "В {{path}} нет изменений содержимого по сравнению с {{base}}",
+      vsCodeDiffRenamed:
+        "{{path}} только переименован из {{oldPath}}: изменений содержимого по сравнению с {{base}} нет",
+      vsCodeDiffNestedRepository:
+        "{{path}} — вложенный репозиторий. Выберите его в списке репозиториев, чтобы увидеть изменения",
       loading: "Загрузка файла...",
       noPreview: "Предварительный просмотр недоступен",
       binaryPreviewUnavailable: "Предварительный просмотр двоичного файла недоступен.",

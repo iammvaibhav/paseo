@@ -43,6 +43,9 @@ export const DocumentFileHeader = memo(function DocumentFileHeader({
       onActivate={activate}
       onSelect={onSelectPath}
       onOpenFile={working?.onOpenFile}
+      onOpenDiff={working?.onOpenDiff}
+      onOpenDiffInVsCode={working?.onOpenDiffInVsCode}
+      onOpenFileInVsCode={working?.onOpenFileInVsCode}
       onOpenToSide={working?.onOpenToSide}
       onAddToChat={working?.onAddToChat}
       onCopyPath={working?.onCopyPath}
@@ -69,6 +72,9 @@ function documentFileHeaderPropsEqual(
     previous.mode.onFilePress === next.mode.onFilePress &&
     previous.mode.workspaceFileDragScope === next.mode.workspaceFileDragScope &&
     previous.mode.onOpenFile === next.mode.onOpenFile &&
+    previous.mode.onOpenDiff === next.mode.onOpenDiff &&
+    previous.mode.onOpenDiffInVsCode === next.mode.onOpenDiffInVsCode &&
+    previous.mode.onOpenFileInVsCode === next.mode.onOpenFileInVsCode &&
     previous.mode.onOpenToSide === next.mode.onOpenToSide &&
     previous.mode.onAddToChat === next.mode.onAddToChat &&
     previous.mode.onCopyPath === next.mode.onCopyPath &&

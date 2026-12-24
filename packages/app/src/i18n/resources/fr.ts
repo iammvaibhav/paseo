@@ -749,6 +749,9 @@ export const fr: TranslationResources = {
       outsideWorkspace: "Ce fichier est en dehors de l’espace de travail",
       notFoundInFiles: "Fichier introuvable dans Fichiers",
       openFile: "Ouvrir le fichier",
+      openDiff: "Ouvrir le diff",
+      openDiffInVsCode: "Ouvrir le diff dans VS Code",
+      openFileInVsCode: "Ouvrir le fichier dans VS Code",
       openIn: "Ouvrir dans {{target}}",
       openToSide: "Ouvrir sur le côté",
       copyPath: "Copier le chemin",
@@ -3072,6 +3075,11 @@ export const fr: TranslationResources = {
       directoryMissing: "Répertoire de l’espace de travail introuvable.",
       notFoundOnHost: "Fichier introuvable sur l'hôte : {{path}}",
       openInVsCodeFailed: "Impossible d'ouvrir {{path}} dans VS Code : {{error}}",
+      vsCodeDiffUnchanged: "{{path}} n'a aucun changement de contenu par rapport à {{base}}",
+      vsCodeDiffRenamed:
+        "{{path}} a seulement été renommé depuis {{oldPath}} : aucun changement de contenu par rapport à {{base}}",
+      vsCodeDiffNestedRepository:
+        "{{path}} est un dépôt imbriqué. Choisissez-le dans le sélecteur de dépôts pour voir ses changements",
       loading: "Chargement du fichier…",
       noPreview: "Aucun aperçu disponible",
       binaryPreviewUnavailable: "Aperçu indisponible pour un fichier binaire",

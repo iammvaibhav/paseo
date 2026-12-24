@@ -748,6 +748,9 @@ export const ptBR: TranslationResources = {
       outsideWorkspace: "Este arquivo está fora do workspace",
       notFoundInFiles: "Arquivo não encontrado em Arquivos",
       openFile: "Abrir arquivo",
+      openDiff: "Abrir diff",
+      openDiffInVsCode: "Abrir diff no VS Code",
+      openFileInVsCode: "Abrir arquivo no VS Code",
       openIn: "Abrir no {{target}}",
       openToSide: "Abrir ao lado",
       copyPath: "Copiar caminho",
@@ -3033,6 +3036,11 @@ export const ptBR: TranslationResources = {
       directoryMissing: "Diretório do workspace não encontrado.",
       notFoundOnHost: "Arquivo não encontrado no host: {{path}}",
       openInVsCodeFailed: "Não foi possível abrir {{path}} no VS Code: {{error}}",
+      vsCodeDiffUnchanged: "{{path}} não tem alterações de conteúdo em relação a {{base}}",
+      vsCodeDiffRenamed:
+        "{{path}} só foi renomeado de {{oldPath}}: sem alterações de conteúdo em relação a {{base}}",
+      vsCodeDiffNestedRepository:
+        "{{path}} é um repositório aninhado. Escolha-o no seletor de repositórios para ver as alterações",
       loading: "Carregando arquivo...",
       noPreview: "Nenhuma prévia disponível",
       binaryPreviewUnavailable: "Prévia binária indisponível",

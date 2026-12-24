@@ -48,6 +48,9 @@ export interface WorkingDiffMode {
   onFocusConsumed?: (requestKey: string) => void;
   workspaceFileDragScope?: WorkingDiffWorkspaceFileDragScope;
   onOpenFile?: (path: string) => void;
+  onOpenDiff?: (path: string) => void;
+  onOpenDiffInVsCode?: (path: string) => void;
+  onOpenFileInVsCode?: (path: string) => void;
   onOpenToSide?: (path: string) => void;
   onAddToChat?: (path: string) => void;
   onCopyPath?: (path: string) => void;

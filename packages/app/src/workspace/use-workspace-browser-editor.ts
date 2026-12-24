@@ -22,7 +22,10 @@ import {
   type BrowserEditorTabActions,
 } from "@/workspace/open-file-in-browser-editor";
 import { tryOpenFileWithDefaultOpener } from "@/workspace/open-file-with-default-opener";
-import { usePreloadBrowserEditor } from "@/workspace/preload-browser-editor";
+import {
+  type BrowserEditorDiff,
+  usePreloadBrowserEditor,
+} from "@/workspace/preload-browser-editor";
 
 /** The host's VS Code Web URL, the folder it opens, and the host's workspace file. */
 function useBrowserEditorHost() {
@@ -97,8 +100,9 @@ export function useOpenBrowserEditorTab(): () => void {
 }
 
 /**
- * File and diff opens the workspace's panes hand to VS Code Web: desktop only, while the user's
- * file opener is VS Code Web and the host has it. Null otherwise, and Paseo opens its own tabs.
+ * File and diff opens the workspace's panes hand to VS Code Web: desktop only, wherever the host
+ * has it. Which of them a plain click uses follows the default file opener. Null otherwise, and
+ * Paseo opens its own tabs.
  */
 export function useBrowserEditorPaneOpeners(): BrowserEditorPaneOpeners | null {
   const { settings } = useAppSettings();
@@ -123,7 +127,7 @@ export function useBrowserEditorPaneOpeners(): BrowserEditorPaneOpeners | null {
       onError: showError,
     });
   });
-  const openDiff = useStableEvent((filePath: string, baseRef: string | null) => {
+  const openInVsCode = useStableEvent((filePath: string, diff?: BrowserEditorDiff) => {
     const location = normalizeWorkspaceFileLocation({ path: filePath });
     if (!location || !browserEditorUrl || !workspaceDirectory) {
       return;
@@ -133,19 +137,21 @@ export function useBrowserEditorPaneOpeners(): BrowserEditorPaneOpeners | null {
       workspaceDirectory,
       workspaceFile,
       location,
-      mode: "diff",
-      baseRef,
+      diff,
       ...tabActions(),
       onError: showError,
     });
   });
-  const enabled =
-    getIsElectron() &&
-    settings.fileOpener === "vscode-web" &&
-    Boolean(browserEditorUrl) &&
-    Boolean(workspaceDirectory);
+  const enabled = getIsElectron() && Boolean(browserEditorUrl) && Boolean(workspaceDirectory);
   return useMemo(
-    () => (enabled ? { tryOpenFile, openDiff } : null),
-    [enabled, tryOpenFile, openDiff],
+    () =>
+      enabled
+        ? {
+            tryOpenFile,
+            openFile: (filePath) => openInVsCode(filePath),
+            openDiff: (filePath, diff) => openInVsCode(filePath, diff),
+          }
+        : null,
+    [enabled, tryOpenFile, openInVsCode],
   );
 }

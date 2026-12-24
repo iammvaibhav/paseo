@@ -105,6 +105,8 @@ import { useWorkspaceFileActions } from "@/workspace/file-actions";
 import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
 import { openForgeUrl } from "@/git/open-forge-url";
 import { openWorkspacePullRequest } from "@/workspace-tabs/open-supporting-view";
+import { useVsCodeFileActions } from "@/git/use-vscode-diff";
+import type { BrowserEditorDiff } from "@/workspace/preload-browser-editor";
 import type { WorkspaceRef } from "@/workspace/ref";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import type { PullRequestOpenLocation } from "@/hooks/use-settings";
@@ -200,12 +202,14 @@ interface ChangesSurfaceProps {
    * header, so only pane-hosted diff surfaces pass one.
    */
   submodulePicker?: ReactNode;
-  /**
-   * Opens the file's git diff in VS Code Web; absent when it isn't configured.
-   * `baseRef` is the pane's comparison base, or null while showing uncommitted
-   * changes (then the diff is the working tree against HEAD).
-   */
-  onOpenDiff?: (path: string, baseRef: string | null) => void;
+  /** Opens Paseo's Diff tab at the file; absent where the surface is that tab. */
+  onOpenDiff?: (path: string) => void;
+  /** Opens the file in VS Code Web's diff editor; absent without VS Code Web. */
+  onOpenDiffInVsCode?: (path: string, diff: BrowserEditorDiff) => void;
+  /** Opens the file in VS Code Web; absent where `onOpenFile` already does. */
+  onOpenFileInVsCode?: (path: string) => void;
+  /** Pressing a file opens VS Code's diff instead of the diff here. */
+  pressOpensVsCodeDiff?: boolean;
   onOpenToSide?: (path: string) => void;
   onSelectDiffFile?: (path: string) => void;
   onAddToChat?: (path: string) => void;
@@ -1582,6 +1586,9 @@ function useChangesWorkingMode({
   onFocusConsumed,
   onFilePress,
   onOpenFile,
+  onOpenDiff,
+  onOpenDiffInVsCode,
+  onOpenFileInVsCode,
   onOpenToSide,
   onAddToChat,
 }: {
@@ -1595,6 +1602,9 @@ function useChangesWorkingMode({
   /** Replaces expanding a pressed file's diff inline. */
   onFilePress?: (path: string) => void;
   onOpenFile?: (path: string) => void;
+  onOpenDiff?: (path: string) => void;
+  onOpenDiffInVsCode?: (path: string) => void;
+  onOpenFileInVsCode?: (path: string) => void;
   onOpenToSide?: (path: string) => void;
   onAddToChat?: (path: string) => void;
 }) {
@@ -1669,6 +1679,9 @@ function useChangesWorkingMode({
       onFocusConsumed,
       workspaceFileDragScope,
       onOpenFile: onOpenFile ? handleOpenFile : undefined,
+      onOpenDiff,
+      onOpenDiffInVsCode,
+      onOpenFileInVsCode,
       onOpenToSide,
       onAddToChat: onAddToChat ? handleAddToChat : undefined,
       onCopyPath: changesFileActions.copyPath,
@@ -1690,6 +1703,9 @@ function useChangesWorkingMode({
       workspaceFileDragScope,
       onOpenFile,
       handleOpenFile,
+      onOpenDiff,
+      onOpenDiffInVsCode,
+      onOpenFileInVsCode,
       onOpenToSide,
       onAddToChat,
       handleAddToChat,
@@ -1711,6 +1727,9 @@ export function ChangesSurface({
   focusRequestId,
   onOpenFile,
   onOpenDiff,
+  onOpenDiffInVsCode,
+  onOpenFileInVsCode,
+  pressOpensVsCodeDiff,
   onOpenToSide,
   onSelectDiffFile,
   onAddToChat,
@@ -1810,6 +1829,7 @@ export function ChangesSurface({
     treeFiles,
     diffPayloadError,
     diffTooLarge,
+    comparisonBaseSha,
     isDiffLoading,
     reviewActions,
     reviewAttachment,
@@ -1877,17 +1897,26 @@ export function ChangesSurface({
     }),
     [appSettings.monoFontFamily, codeFontSize, effectiveLayout, wrapLines],
   );
-  // Pressing a changed file goes straight to VS Code Web's diff where the host
-  // has it: that is the review surface, so expanding the diff inline here (or
-  // focusing it in a Changes tab) would be a detour. The row only knows its
-  // path; the comparison base belongs to the pane.
-  const openDiffAtCurrentBase = useMemo(
-    () =>
-      onOpenDiff
-        ? (path: string) => onOpenDiff(path, diffMode === "base" ? (baseRef ?? null) : null)
-        : undefined,
-    [baseRef, diffMode, onOpenDiff],
+  const baseRefLabel = useMemo(
+    () => computeBaseRefLabel(baseRef, t("workspace.git.diff.base")),
+    [baseRef, t],
   );
+  const vsCode = useVsCodeFileActions({
+    cwd,
+    status,
+    comparison: diffMode,
+    baseRef,
+    baseLabel: baseRefLabel,
+    comparisonBaseSha,
+    files: treeFiles,
+    onOpenDiff: onOpenDiffInVsCode,
+    onOpenFile: onOpenFileInVsCode,
+  });
+  // Pressing a changed file in the sidebar goes straight to VS Code Web's diff
+  // when files open there. In the Diff tab a press only folds the file: the
+  // reader is already in the diff they chose.
+  const openVsCodeDiffOnPress =
+    pressOpensVsCodeDiff && presentation !== "diff" ? vsCode.openDiff : undefined;
   const {
     pendingFocusRequest,
     handleSelectTreeFile: selectTreeFileInDocument,
@@ -1900,13 +1929,13 @@ export function ChangesSurface({
   });
   const handleSelectTreeFile = useCallback(
     (path: string) => {
-      if (openDiffAtCurrentBase) {
-        openDiffAtCurrentBase(path);
+      if (openVsCodeDiffOnPress) {
+        openVsCodeDiffOnPress(path);
         return;
       }
       selectTreeFileInDocument(path);
     },
-    [openDiffAtCurrentBase, selectTreeFileInDocument],
+    [openVsCodeDiffOnPress, selectTreeFileInDocument],
   );
   const diffScrollStateRef = useDiffScrollStateRef(
     `${serverId}:${cwd}:${diffMode}:${baseRef ?? ""}:${preferences.hideWhitespace}`,
@@ -1919,8 +1948,11 @@ export function ChangesSurface({
     reviewActions,
     pendingFocusRequest,
     onFocusConsumed,
-    onFilePress: openDiffAtCurrentBase,
+    onFilePress: openVsCodeDiffOnPress,
     onOpenFile,
+    onOpenDiff,
+    onOpenDiffInVsCode: vsCode.openDiff,
+    onOpenFileInVsCode: vsCode.openFile,
     onOpenToSide,
     onAddToChat,
   });
@@ -1950,10 +1982,6 @@ export function ChangesSurface({
   );
   const diffErrorMessage = diffPayloadError?.message ?? null;
   const prErrorMessage = computePrErrorMessage(githubFeaturesEnabled, prPayloadError);
-  const baseRefLabel = useMemo(
-    () => computeBaseRefLabel(baseRef, t("workspace.git.diff.base")),
-    [baseRef, t],
-  );
   const { gitActions, branchLabel } = useGitActions({
     serverId,
     workspaceId,

@@ -62,6 +62,7 @@ describe("deriveCheckoutDiffResult", () => {
       entries: null,
       payloadError: error,
       diffTooLarge: true,
+      comparisonBaseSha: null,
       isLoading: false,
       isFetching: false,
       isError: true,

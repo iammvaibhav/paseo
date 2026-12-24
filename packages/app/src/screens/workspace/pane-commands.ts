@@ -11,7 +11,7 @@ export interface PaneCommandsInput {
   focusPaneBeforeOpen: boolean;
   canOpenToSide: boolean;
   closeCurrentTab: () => void;
-  /** Files and diffs open in VS Code Web instead, when the user picked it as the file opener. */
+  /** VS Code Web's openers. Plain file opens go there when it is the default file opener. */
   browserEditor?: BrowserEditorPaneOpeners | null;
 }
 
@@ -63,7 +63,12 @@ export function createPaneCommands({
         focusPaneBeforeOpen,
       });
     },
-    ...(browserEditor ? { openDiffInBrowserEditor: browserEditor.openDiff } : {}),
+    ...(browserEditor
+      ? {
+          openDiffInBrowserEditor: browserEditor.openDiff,
+          openFileInBrowserEditor: browserEditor.openFile,
+        }
+      : {}),
     openImportSheet: dialogs.openImportSheet,
   };
 }

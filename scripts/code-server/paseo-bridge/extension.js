@@ -138,13 +138,11 @@ function parseOpenPayload(body) {
     mode: parsed.mode === "diff" ? "diff" : "file",
     ...parsePageIdentity(parsed),
   };
-  const baseRef = typeof parsed.baseRef === "string" ? parsed.baseRef.trim() : "";
-  if (baseRef) {
-    payload.baseRef = baseRef;
-  }
-  const folder = typeof parsed.folder === "string" ? parsed.folder.trim() : "";
-  if (folder) {
-    payload.folder = folder;
+  for (const field of ["baseRef", "baseLabel", "comparison", "repo", "oldPath", "folder"]) {
+    const value = typeof parsed[field] === "string" ? parsed[field].trim() : "";
+    if (value) {
+      payload[field] = value;
+    }
   }
   return payload;
 }
@@ -260,13 +258,16 @@ async function openFileInEditor(filePath, line, column) {
 }
 
 /**
- * Read-only side of a diff: one revision of one file, served by this extension.
+ * Read-only side of a diff: one blob of one repository, served by this extension.
  *
  * The git extension's own `git:` URIs are not usable here. It only resolves paths
  * belonging to a repository it has opened, and a superproject over
  * `git.detectSubmodulesLimit` (10) submodules never opens them — so every
  * SCM-backed command silently fails for files inside a submodule, which is
- * exactly where Paseo's changes come from. `git show` needs none of that.
+ * exactly where Paseo's changes come from. Reading the blob needs none of that.
+ *
+ * The URI names the content, not a ref: VS Code keeps what it read for a URI, so
+ * a tab named after `HEAD` would keep showing the old commit after the next one.
  */
 function gitRevisionUri(vscode, params) {
   return vscode.Uri.from({
@@ -277,56 +278,142 @@ function gitRevisionUri(vscode, params) {
   });
 }
 
-function gitRepoRoot(filePath) {
+function runGit(cwd, args, { encoding = "utf8", maxBuffer = 1024 * 1024 } = {}) {
   return new Promise((resolve, reject) => {
-    execFile(
-      "git",
-      ["-C", path.dirname(filePath), "rev-parse", "--show-toplevel"],
-      { encoding: "utf8" },
-      (error, stdout) => {
-        if (error) {
-          reject(error);
-          return;
-        }
-        resolve(stdout.trim());
-      },
-    );
+    execFile("git", ["-C", cwd, ...args], { encoding, maxBuffer }, (error, stdout) => {
+      if (error) {
+        reject(error);
+        return;
+      }
+      resolve(stdout);
+    });
   });
 }
 
-function gitShow(repoRoot, ref, relativePath) {
-  return new Promise((resolve) => {
-    execFile(
-      "git",
-      ["-C", repoRoot, "show", `${ref}:${relativePath}`],
-      { encoding: "buffer", maxBuffer: 64 * 1024 * 1024 },
-      // A path absent at that ref is an added file. An empty left side is the
-      // diff to show, not an error.
-      (error, stdout) => resolve(error ? Buffer.alloc(0) : stdout),
-    );
-  });
+/** The commit a revision names, or null when the repository has no such revision. */
+async function gitCommit(repo, revision) {
+  try {
+    const args = ["rev-parse", "--verify", "--quiet", "--end-of-options", `${revision}^{commit}`];
+    return (await runGit(repo, args)).trim();
+  } catch (error) {
+    if (error.code === 1) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+async function gitMergeBase(repo, left, right) {
+  try {
+    return (await runGit(repo, ["merge-base", left, right])).trim();
+  } catch (error) {
+    // 1: unrelated histories.
+    if (error.code === 1) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+/** One path in a commit, or null when the commit does not have it. */
+async function committedSide(repo, commit, relativePath) {
+  const args = ["ls-tree", "-l", "-z", "--full-tree", commit, "--", relativePath];
+  const [meta] = (await runGit(repo, args)).split("\t");
+  if (!meta) {
+    return null;
+  }
+  const [, type, blob, size] = meta.split(/ +/);
+  return type === "blob" ? { blob, size: Number(size) } : { directory: true };
+}
+
+/** The file on disk, or null when it is gone. */
+async function worktreeSide(repo, relativePath) {
+  const stat = fs.lstatSync(path.join(repo, relativePath), { throwIfNoEntry: false });
+  if (!stat) {
+    return null;
+  }
+  if (stat.isDirectory()) {
+    return { directory: true };
+  }
+  const args = ["hash-object", "--", relativePath];
+  return { blob: (await runGit(repo, args)).trim(), size: stat.size, onDisk: true };
+}
+
+/** A diff there is no point (or no way) to show. `code` picks the app's message. */
+class DiffUnavailableError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+
+/** The commits a comparison involves; null where the repository has no commit yet. */
+async function comparisonCommits(repo, comparison, baseRef) {
+  const head = await gitCommit(repo, "HEAD");
+  // Without a commit there is nothing to compare against: every file is added.
+  if (!head || comparison === "uncommitted") {
+    return { head, base: head };
+  }
+  const baseCommit = baseRef ? await gitCommit(repo, baseRef) : null;
+  if (!baseCommit) {
+    throw new Error(`comparison base not found: ${baseRef ?? "-"}`);
+  }
+  return { head, base: (await gitMergeBase(repo, baseCommit, head)) ?? baseCommit };
+}
+
+/**
+ * The two versions Paseo's Changes pane compares for a file (docs/code-server.md):
+ *   uncommitted  HEAD ↔ file on disk
+ *   all          merge base of `baseRef` and HEAD ↔ file on disk
+ *   base         merge base of `baseRef` and HEAD ↔ HEAD
+ * A side is null where the file does not exist: added on the left, deleted on
+ * the right. Throws DiffUnavailableError when both sides have the same content.
+ */
+async function resolveDiffSides(request) {
+  const repo =
+    request.repo ??
+    (await runGit(path.dirname(request.path), ["rev-parse", "--show-toplevel"])).trim();
+  const relativePath = path.relative(repo, request.path);
+  const oldPath = request.oldPath ?? relativePath;
+  // COMPAT(bridge-diff-comparison): added 2026-12-23, remove after 2027-02-23. An
+  // app that predates `comparison` sends a base ref for Committed and none otherwise.
+  const comparison = request.comparison ?? (request.baseRef ? "base" : "uncommitted");
+  const { head, base } = await comparisonCommits(repo, comparison, request.baseRef);
+  const committedHead = () => (head ? committedSide(repo, head, relativePath) : null);
+  const [left, right] = await Promise.all([
+    base ? committedSide(repo, base, oldPath) : null,
+    comparison === "base" ? committedHead() : worktreeSide(repo, relativePath),
+  ]);
+  if (left?.directory || right?.directory) {
+    throw new DiffUnavailableError("directory", "a nested repository or folder has no file diff");
+  }
+  if (left?.blob === right?.blob) {
+    throw left && oldPath !== relativePath
+      ? new DiffUnavailableError("renamed", `renamed from ${oldPath} with no content changes`)
+      : new DiffUnavailableError("unchanged", "no content changes in this comparison");
+  }
+  return { repo, relativePath, oldPath, comparison, left, right };
 }
 
 function createGitRevisionProvider(vscode) {
   const emitter = new vscode.EventEmitter();
-  const read = async (uri) => {
-    const params = JSON.parse(uri.query);
-    return gitShow(params.repo, params.ref, params.path);
-  };
   return {
     onDidChangeFile: emitter.event,
     watch: () => new vscode.Disposable(() => {}),
-    async stat(uri) {
-      const content = await read(uri);
-      return {
-        type: vscode.FileType.File,
-        ctime: 0,
-        mtime: 0,
-        size: content.length,
-        permissions: vscode.FilePermission.Readonly,
-      };
+    stat: (uri) => ({
+      type: vscode.FileType.File,
+      ctime: 0,
+      mtime: 0,
+      size: JSON.parse(uri.query).size,
+      permissions: vscode.FilePermission.Readonly,
+    }),
+    async readFile(uri) {
+      const { repo, blob, size } = JSON.parse(uri.query);
+      if (!blob) {
+        return Buffer.alloc(0);
+      }
+      return runGit(repo, ["cat-file", "blob", blob], { encoding: "buffer", maxBuffer: size + 1 });
     },
-    readFile: read,
     readDirectory: () => [],
     createDirectory: () => {},
     writeFile: () => {
@@ -341,10 +428,17 @@ function createGitRevisionProvider(vscode) {
   };
 }
 
-function hasDiffTab(vscode, left, right) {
+/**
+ * An image's diff is a pair of custom editors, which the tab API describes with no
+ * `input` at all: only its label tells it apart.
+ */
+function hasDiffTab(vscode, left, right, title) {
   for (const group of vscode.window.tabGroups.all ?? []) {
     for (const tab of group.tabs ?? []) {
       const input = tab.input;
+      if (input === undefined && tab.label === title) {
+        return true;
+      }
       if (
         input?.original?.toString() === left.toString() &&
         input?.modified?.toString() === right.toString()
@@ -356,36 +450,71 @@ function hasDiffTab(vscode, left, right) {
   return false;
 }
 
+/** Diff tabs opened earlier for the same file and comparison whose versions have moved on. */
+function supersededDiffTabs(vscode, view, left, right) {
+  return (vscode.window.tabGroups.all ?? [])
+    .flatMap((group) => group.tabs ?? [])
+    .filter((tab) => {
+      const { original, modified } = tab.input ?? {};
+      return (
+        !tab.isDirty &&
+        original?.scheme === GIT_REVISION_SCHEME &&
+        JSON.parse(original.query).view === view &&
+        (original.toString() !== left.toString() || modified.toString() !== right.toString())
+      );
+    });
+}
+
+/** Says "diff" and what it compares with: the plain file's tab has just the name. */
+function diffTitle({ relativePath, oldPath, comparison, left, right }, baseLabel) {
+  const name = path.basename(relativePath);
+  const oldName = path.basename(oldPath);
+  const renamed = left && oldName !== name ? `${oldName} → ` : "";
+  let kind = comparison === "base" ? "committed diff" : "diff";
+  if (!left) {
+    kind = `added, ${kind}`;
+  } else if (!right) {
+    kind = `deleted, ${kind}`;
+  }
+  return `${renamed}${name} (${kind} vs ${comparison === "uncommitted" ? "HEAD" : baseLabel})`;
+}
+
 /**
- * VS Code's native diff editor for a changed file. Without a base ref the right
- * side is the working file, so it stays editable — the same shape as the SCM
- * view's "Open Changes". With one it is `baseRef..HEAD`, matching what Paseo's
- * Committed view lists.
+ * VS Code's native diff editor for a changed file, on the two versions the
+ * Changes pane compares (resolveDiffSides). The file on disk is the real file, so
+ * that side stays editable — the same shape as the SCM view's "Open Changes".
  *
  * Success is "the diff tab exists", not "the `vscode.diff` command resolved".
  * That command settles only once the diff has been *computed*, and VS Code caps
  * its own diff algorithm at `diffEditor.maxComputationTime` (5s by default), so
  * waiting for it would report a diff that is already on screen as slow.
  */
-async function openDiffInEditor(filePath, baseRef) {
+async function openDiffInEditor(request) {
   const vscode = require("vscode");
-  const repo = await gitRepoRoot(filePath);
-  const relativePath = path.relative(repo, filePath);
-  const name = path.basename(filePath);
-  const left = gitRevisionUri(vscode, { repo, ref: baseRef ?? "HEAD", path: relativePath });
-  const right = baseRef
-    ? gitRevisionUri(vscode, { repo, ref: "HEAD", path: relativePath })
-    : vscode.Uri.file(filePath);
+  const sides = await resolveDiffSides(request);
+  const { repo, relativePath, oldPath, comparison } = sides;
+  const view = `${comparison}:${request.path}`;
+  const revision = (sidePath, side) =>
+    gitRevisionUri(vscode, {
+      repo,
+      path: sidePath,
+      blob: side?.blob ?? null,
+      size: side?.size ?? 0,
+      view,
+    });
+  const left = revision(oldPath, sides.left);
+  const right = sides.right?.onDisk
+    ? vscode.Uri.file(request.path)
+    : revision(relativePath, sides.right);
+  const superseded = supersededDiffTabs(vscode, view, left, right);
+  if (superseded.length > 0) {
+    await vscode.window.tabGroups.close(superseded, true);
+  }
 
+  const title = diffTitle(sides, request.baseLabel ?? request.baseRef);
   let failure = null;
   vscode.commands
-    .executeCommand(
-      "vscode.diff",
-      left,
-      right,
-      baseRef ? `${name} (${baseRef} ↔ HEAD)` : `${name} (working tree)`,
-      { preview: false },
-    )
+    .executeCommand("vscode.diff", left, right, title, { preview: false })
     .then(undefined, (error) => {
       failure = error;
     });
@@ -395,7 +524,7 @@ async function openDiffInEditor(filePath, baseRef) {
     if (failure) {
       throw failure;
     }
-    if (hasDiffTab(vscode, left, right)) {
+    if (hasDiffTab(vscode, left, right, title)) {
       return;
     }
     await new Promise((resolve) => {
@@ -793,11 +922,11 @@ async function handleWorkerCloseAll({ res, parsed, closeEditors, saveSession, lo
 
 async function handleWorkerOpen({ res, parsed, deps, log }) {
   log(
-    `worker ${parsed.mode} path=${parsed.path} line=${parsed.line ?? "-"} col=${parsed.column ?? "-"} base=${parsed.baseRef ?? "-"}`,
+    `worker ${parsed.mode} path=${parsed.path} line=${parsed.line ?? "-"} col=${parsed.column ?? "-"} comparison=${parsed.comparison ?? "-"} base=${parsed.baseRef ?? "-"}`,
   );
   // Opening a path that does not exist would leave VS Code showing an empty
-  // editor named after it. Report it instead.
-  if (!deps.fileExists(parsed.path)) {
+  // editor named after it. Report it instead. A deleted file still has a diff.
+  if (parsed.mode !== "diff" && !deps.fileExists(parsed.path)) {
     log(`worker ${parsed.mode} MISSING path=${parsed.path}`);
     sendJson(res, 404, { ok: false, error: "file not found" });
     return;
@@ -805,7 +934,7 @@ async function handleWorkerOpen({ res, parsed, deps, log }) {
   const started = Date.now();
   try {
     if (parsed.mode === "diff") {
-      await deps.openDiff(parsed.path, parsed.baseRef ?? null);
+      await deps.openDiff(parsed);
     } else if (deps.isDirectory(parsed.path)) {
       await deps.revealFolder(parsed.path);
     } else {
@@ -821,6 +950,10 @@ async function handleWorkerOpen({ res, parsed, deps, log }) {
   } catch (error) {
     const message = String(error?.message ?? error);
     log(`worker ${parsed.mode} FAILED path=${parsed.path}: ${message}`);
+    if (error instanceof DiffUnavailableError) {
+      sendJson(res, 422, { ok: false, code: error.code, error: message });
+      return;
+    }
     sendJson(res, 500, { ok: false, error: message });
   }
 }
@@ -1472,6 +1605,7 @@ module.exports = {
   deactivate,
   hasDiffTab,
   parseOpenPayload,
+  resolveDiffSides,
   restoreEditorSession,
   selectBrokerTargets,
 };

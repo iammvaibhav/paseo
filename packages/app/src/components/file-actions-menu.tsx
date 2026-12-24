@@ -7,6 +7,8 @@ import CopyPlus from "lucide-react-native/icons/copy-plus";
 import Download from "lucide-react-native/icons/download";
 import ExternalLink from "lucide-react-native/icons/external-link";
 import FilePlus from "lucide-react-native/icons/file-plus";
+import FileCode from "lucide-react-native/icons/file-code";
+import FileDiff from "lucide-react-native/icons/file-diff";
 import FileText from "lucide-react-native/icons/file-text";
 import FolderMinus from "lucide-react-native/icons/folder-minus";
 import FolderOpen from "lucide-react-native/icons/folder-open";
@@ -51,6 +53,11 @@ interface FileActionsContextMenuContentProps {
   fileKind: "file" | "directory";
   fileExists?: boolean;
   onOpenFile?: () => void;
+  /** Paseo's own Diff tab. A deleted file has a diff too. */
+  onOpenDiff?: () => void;
+  onOpenDiffInVsCode?: () => void;
+  /** Only where `onOpenFile` opens the file somewhere else. */
+  onOpenFileInVsCode?: () => void;
   onOpenInEditor?: () => void;
   editorTargetName?: string;
   onOpenToSide?: () => void;
@@ -80,6 +87,9 @@ export function FileActionsContextMenuContent({
   fileKind,
   fileExists = true,
   onOpenFile,
+  onOpenDiff,
+  onOpenDiffInVsCode,
+  onOpenFileInVsCode,
   onOpenInEditor,
   editorTargetName,
   onOpenToSide,
@@ -153,6 +163,24 @@ export function FileActionsContextMenuContent({
           }
         : null,
       openInEditorAction,
+      optionalFileAction(availableFile, onOpenFileInVsCode, {
+        key: "open-file-in-vscode",
+        group: "open",
+        label: t("workspace.fileActions.openFileInVsCode"),
+        icon: FileCode,
+      }),
+      optionalFileAction(true, onOpenDiff, {
+        key: "open-diff",
+        group: "open",
+        label: t("workspace.fileActions.openDiff"),
+        icon: FileDiff,
+      }),
+      optionalFileAction(true, onOpenDiffInVsCode, {
+        key: "open-diff-in-vscode",
+        group: "open",
+        label: t("workspace.fileActions.openDiffInVsCode"),
+        icon: FileDiff,
+      }),
       optionalFileAction(availableFile, onOpenToSide, {
         key: "open-to-side",
         group: "open",
@@ -268,7 +296,10 @@ export function FileActionsContextMenuContent({
     onDuplicate,
     onNewFile,
     onNewFolder,
+    onOpenDiff,
+    onOpenDiffInVsCode,
     onOpenFile,
+    onOpenFileInVsCode,
     openInEditorAction,
     onOpenToSide,
     onRename,

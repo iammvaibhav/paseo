@@ -204,14 +204,27 @@ describe("createPaneCommands with VS Code Web", () => {
   it("sends diffs and file opens to VS Code Web, and side opens to Paseo", () => {
     const openFromPane = spyOnPaseoFileOpens();
     const openDiff = vi.fn();
+    const openFile = vi.fn();
     const tryOpenFile = vi.fn(() => true);
-    const commands = createPaneCommands({ ...paneInput, browserEditor: { tryOpenFile, openDiff } });
+    const diff = {
+      comparison: "all" as const,
+      baseRef: "abc",
+      baseLabel: "main",
+      repo: "/repo",
+      oldPath: null,
+    };
+    const commands = createPaneCommands({
+      ...paneInput,
+      browserEditor: { tryOpenFile, openFile, openDiff },
+    });
 
-    commands.openDiffInBrowserEditor?.("src/a.ts", "main");
+    commands.openDiffInBrowserEditor?.("/repo/src/a.ts", diff);
+    commands.openFileInBrowserEditor?.("/repo/src/a.ts");
     commands.openFileInWorkspace({ location: { path: "src/a.ts" }, disposition: "preferred" });
     commands.openFileInWorkspace({ location: { path: "src/b.ts" }, disposition: "main" });
 
-    expect(openDiff).toHaveBeenCalledWith("src/a.ts", "main");
+    expect(openDiff).toHaveBeenCalledWith("/repo/src/a.ts", diff);
+    expect(openFile).toHaveBeenCalledWith("/repo/src/a.ts");
     expect(tryOpenFile.mock.calls).toEqual([[{ path: "src/a.ts" }], [{ path: "src/b.ts" }]]);
     expect(openFromPane).not.toHaveBeenCalled();
 
@@ -226,11 +239,11 @@ describe("createPaneCommands with VS Code Web", () => {
     });
   });
 
-  it("opens Paseo's file tab when VS Code Web cannot take the file", () => {
+  it("opens Paseo's file tab when VS Code Web does not take the file", () => {
     const openFromPane = spyOnPaseoFileOpens();
     const commands = createPaneCommands({
       ...paneInput,
-      browserEditor: { tryOpenFile: () => false, openDiff: () => {} },
+      browserEditor: { tryOpenFile: () => false, openFile: () => {}, openDiff: () => {} },
     });
 
     commands.openFileInWorkspace({ location: { path: "src/a.ts" }, disposition: "preferred" });
@@ -239,8 +252,9 @@ describe("createPaneCommands with VS Code Web", () => {
   });
 
   it("leaves diffs to the Changes panel without VS Code Web", () => {
-    expect(
-      createPaneCommands({ ...paneInput, browserEditor: null }).openDiffInBrowserEditor,
-    ).toBeUndefined();
+    const commands = createPaneCommands({ ...paneInput, browserEditor: null });
+
+    expect(commands.openDiffInBrowserEditor).toBeUndefined();
+    expect(commands.openFileInBrowserEditor).toBeUndefined();
   });
 });

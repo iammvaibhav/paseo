@@ -4,6 +4,7 @@ import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { resolveWorkspaceFilePaths, type WorkspaceFileLocation } from "@/workspace/file-open";
 import {
   type BrowserEditorCommand,
+  type BrowserEditorDiff,
   type BrowserEditorInstance,
   ensureBrowserEditorInstance,
   openInBrowserEditor,
@@ -27,10 +28,8 @@ export type OpenBrowserEditorTabInput = BrowserEditorTabActions & BrowserEditorH
 
 export interface OpenFileInBrowserEditorInput extends BrowserEditorTabActions, BrowserEditorHost {
   location: WorkspaceFileLocation;
-  /** `diff` opens VS Code's diff editor for the file instead of the file. */
-  mode?: "file" | "diff";
-  /** Diff left side. Null/absent diffs the working tree against HEAD. */
-  baseRef?: string | null;
+  /** Opens VS Code's diff editor for the file instead of the file. */
+  diff?: BrowserEditorDiff;
   /** Shows a failed open to the user. */
   onError: (message: string) => void;
 }
@@ -91,8 +90,7 @@ export function tryOpenFileInBrowserEditor(input: OpenFileInBrowserEditorInput):
       path: absolutePath,
       line: input.location.lineStart ?? null,
       column: 1,
-      mode: input.mode ?? "file",
-      baseRef: input.baseRef ?? null,
+      diff: input.diff ?? null,
       folder: input.workspaceDirectory,
     },
     input.onError,

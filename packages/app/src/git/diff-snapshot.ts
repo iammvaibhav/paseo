@@ -12,13 +12,22 @@ export interface CheckoutDiffSnapshot {
   entries?: DiffEntry[];
   error: DiffError | null;
   diffTooLarge?: boolean;
+  /** The commit the diff's old side comes from; absent until the diff settles, or on an old host. */
+  comparisonBaseSha?: string;
 }
 export function checkoutDiffSnapshot(cwd: string, state: DiffState): CheckoutDiffSnapshot {
   const common = { cwd, requestId: `diff:${state.revision}:${state.phase}` };
   if (state.phase === "loading")
     return { ...common, files: [], entries: state.entries, error: null };
   if (state.phase === "error") return { ...common, files: [], error: state.error };
-  return { ...common, files: state.files, error: null, diffTooLarge: state.diffTooLarge };
+  const comparisonBaseSha = state.resolved.mergeBaseSha || state.resolved.baseSha;
+  return {
+    ...common,
+    files: state.files,
+    error: null,
+    diffTooLarge: state.diffTooLarge,
+    ...(comparisonBaseSha ? { comparisonBaseSha } : {}),
+  };
 }
 export function diffEntryHeaders(entries: DiffEntry[]): DiffFileHeader[] {
   return entries.map((entry) => ({
@@ -36,6 +45,7 @@ export interface CheckoutDiffResult {
   entries: DiffEntry[] | null;
   payloadError: CheckoutDiffSnapshot["error"];
   diffTooLarge: boolean;
+  comparisonBaseSha: string | null;
   isLoading: boolean;
   isFetching: boolean;
   isError: boolean;
@@ -56,6 +66,7 @@ export function deriveCheckoutDiffResult(payload: CheckoutDiffSnapshot | null): 
     entries: payload?.entries ?? null,
     payloadError,
     diffTooLarge: payload?.diffTooLarge === true,
+    comparisonBaseSha: payload?.comparisonBaseSha ?? null,
     isLoading: payload === null || payload.entries !== undefined,
     isFetching: false,
     isError: Boolean(payloadError),

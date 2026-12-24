@@ -744,6 +744,9 @@ export const ko: TranslationResources = {
       outsideWorkspace: "이 파일은 작업 공간 밖에 있습니다",
       notFoundInFiles: "파일에서 해당 파일을 찾을 수 없습니다",
       openFile: "파일 열기",
+      openDiff: "Diff 열기",
+      openDiffInVsCode: "VS Code에서 Diff 열기",
+      openFileInVsCode: "VS Code에서 파일 열기",
       openIn: "{{target}}에서 열기",
       openToSide: "옆에 열기",
       copyPath: "경로 복사",
@@ -3040,6 +3043,11 @@ export const ko: TranslationResources = {
       },
       notFoundOnHost: "File not found on the host: {{path}}",
       openInVsCodeFailed: "VS Code에서 {{path}}을(를) 열 수 없습니다: {{error}}",
+      vsCodeDiffUnchanged: "{{path}}은(는) {{base}}와 비교해 내용 변경이 없습니다",
+      vsCodeDiffRenamed:
+        "{{path}}은(는) {{oldPath}}에서 이름만 바뀌었으며 {{base}}와 비교해 내용 변경이 없습니다",
+      vsCodeDiffNestedRepository:
+        "{{path}}은(는) 중첩된 저장소입니다. 변경 사항을 보려면 저장소 선택기에서 선택하세요",
     },
     files: {
       label: "파일",

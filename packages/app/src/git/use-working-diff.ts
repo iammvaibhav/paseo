@@ -82,6 +82,7 @@ export function useWorkingDiff({
     entries,
     payloadError: diffPayloadError,
     diffTooLarge,
+    comparisonBaseSha,
     isLoading: isDiffLoading,
   } = useCheckoutDiffQuery({
     serverId,
@@ -139,6 +140,7 @@ export function useWorkingDiff({
     treeFiles,
     diffPayloadError,
     diffTooLarge,
+    comparisonBaseSha,
     isDiffLoading,
     reviewActions,
     reviewAttachment,
