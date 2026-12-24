@@ -243,25 +243,62 @@ describe("OMP session descriptor", () => {
     await expect(locateOmpSessionFile(sessionId, { homeDir: home })).resolves.toBe(realPath);
   });
 
-  test("cloneOmpSessionFile creates an independent, byte-identical copy in the same directory", async () => {
+  test("cloneOmpSessionFile copies the transcript under a session id of its own", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "paseo-omp-session-clone-"));
-    const source = path.join(
-      root,
-      "2026-08-04T00-00-00-000Z_019f0000-0000-7000-8000-000000000001.jsonl",
-    );
-    const line = JSON.stringify({ type: "session", id: "s1", timestamp: "2026-08-04", cwd: root });
-    await writeFile(source, `${line}\n`.repeat(10), "utf8");
+    const source = path.join(root, "2026-08-04T00-00-00-000Z_source-id.jsonl");
+    const title = JSON.stringify({ type: "title", v: 1, title: "Façade", pad: "   " });
+    const header = {
+      type: "session",
+      version: 3,
+      id: "source-id",
+      timestamp: "2026-08-04T00:00:00.000Z",
+      cwd: root,
+      parentSession: "older-id",
+      continuationOf: "older-id",
+      providerPromptCacheKey: "cache-key",
+    };
+    // The source is still being written: its last record is cut off.
+    const transcript = `${JSON.stringify({ type: "message", id: "m1", message: { role: "user", content: "naïve" } })}\n{"type":"mess`;
+    await writeFile(source, `${title}\n${JSON.stringify(header)}\n${transcript}`, "utf8");
 
-    const clone = await cloneOmpSessionFile(source);
-    // Fresh uniquely-named file in the same directory, never the source path.
-    expect(clone).not.toBe(source);
-    expect(path.dirname(clone)).toBe(path.dirname(source));
-    expect(clone).toMatch(/\.jsonl$/u);
-    // Byte-identical content (reflink or plain-copy fallback both deliver this).
-    await expect(readFile(clone, "utf8")).resolves.toBe(await readFile(source, "utf8"));
+    const first = await cloneOmpSessionFile(source);
+    const second = await cloneOmpSessionFile(source);
+
+    expect(new Set([first.sessionId, second.sessionId, "source-id"]).size).toBe(3);
+    expect(path.dirname(first.sessionFile)).toBe(root);
+    // omp reads the id back out of the name as well.
+    expect(path.basename(first.sessionFile, ".jsonl").endsWith(`_${first.sessionId}`)).toBe(true);
+    const [titleLine, headerLine, ...rest] = (await readFile(first.sessionFile, "utf8")).split(
+      "\n",
+    );
+    expect(titleLine).toBe(title);
+    expect(JSON.parse(headerLine!)).toEqual({
+      type: "session",
+      version: 3,
+      id: first.sessionId,
+      timestamp: expect.any(String),
+      cwd: root,
+      parentSession: "source-id",
+      forkTrigger: "fork",
+      providerPromptCacheKey: "cache-key",
+    });
+    expect(rest.join("\n")).toBe(transcript);
     // The clone owns its history: appending to it must not touch the source.
-    await appendFile(clone, '{"type":"session_info","name":"fork"}\n', "utf8");
+    await appendFile(first.sessionFile, '{"type":"session_info","name":"fork"}\n', "utf8");
     expect(await readFile(source, "utf8")).not.toContain("fork");
+  });
+
+  test("a clone of a session that lost its header gets its own id back on resume", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "paseo-omp-session-clone-damaged-"));
+    const source = path.join(root, "2026-08-04T00-00-00-000Z_source-id.jsonl");
+    const transcript = `${JSON.stringify({ type: "message", id: "m1", parentId: "gone" })}\n`;
+    await writeFile(source, transcript, "utf8");
+
+    const clone = await cloneOmpSessionFile(source, { targetUserTurnCount: 1 });
+    expect(await readFile(clone.sessionFile, "utf8")).toBe(transcript);
+    await expect(restoreOmpSessionHeader(clone.sessionFile)).resolves.toBe(true);
+    const [headerLine] = (await readFile(clone.sessionFile, "utf8")).split("\n");
+    expect(JSON.parse(headerLine!)).toMatchObject({ type: "session", id: clone.sessionId });
   });
 
   test("cloneOmpSessionFile with targetUserTurnCount slices session entries to the requested turn", async () => {
@@ -301,12 +338,15 @@ describe("OMP session descriptor", () => {
     await writeFile(source, lines.join("\n") + "\n", "utf8");
 
     const clone = await cloneOmpSessionFile(source, { targetUserTurnCount: 1 });
-    expect(clone).not.toBe(source);
-    const cloneContent = await readFile(clone, "utf8");
+    const cloneContent = await readFile(clone.sessionFile, "utf8");
     const cloneLines = cloneContent.trim().split("\n");
 
     // Contains title, session, user-1, assistant-1; omits user-2 and assistant-2
     expect(cloneLines).toHaveLength(4);
+    expect(JSON.parse(cloneLines[1]!)).toMatchObject({
+      id: clone.sessionId,
+      parentSession: "root-1",
+    });
     expect(cloneContent).toContain("first prompt");
     expect(cloneContent).toContain("first response");
     expect(cloneContent).not.toContain("second prompt");
@@ -361,7 +401,7 @@ describe("OMP session descriptor", () => {
     await writeFile(source, lines.join("\n") + "\n", "utf8");
 
     const clone = await cloneOmpSessionFile(source, { targetUserTurnCount: 1 });
-    const cloneContent = await readFile(clone, "utf8");
+    const cloneContent = await readFile(clone.sessionFile, "utf8");
     const cloneLines = cloneContent.trim().split("\n");
 
     expect(cloneLines).toHaveLength(6);
@@ -373,7 +413,7 @@ describe("OMP session descriptor", () => {
     expect(JSON.parse(cloneLines[5]!).id).toBe("assistant-1");
   });
 
-  test("cloneOmpSessionFile with targetUserTurnCount >= session turns copies full file", async () => {
+  test("cloneOmpSessionFile with targetUserTurnCount >= session turns copies every entry", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "paseo-omp-session-clone-bounded-full-"));
     const source = path.join(
       root,
@@ -397,8 +437,8 @@ describe("OMP session descriptor", () => {
     await writeFile(source, lines.join("\n") + "\n", "utf8");
 
     const clone = await cloneOmpSessionFile(source, { targetUserTurnCount: 5 });
-    const cloneContent = await readFile(clone, "utf8");
-    expect(cloneContent).toBe(await readFile(source, "utf8"));
+    const [, ...entryLines] = (await readFile(clone.sessionFile, "utf8")).split("\n");
+    expect(entryLines).toEqual([...lines.slice(1), ""]);
   });
 
   test("hasOmpSessionHeader rejects a transcript whose session record is gone", async () => {

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { constants as fsConstants, type Dirent } from "node:fs";
+import { createReadStream, createWriteStream, type Dirent } from "node:fs";
 import {
   copyFile,
   open,
@@ -10,6 +10,7 @@ import {
   writeFile,
   type FileHandle,
 } from "node:fs/promises";
+import { pipeline } from "node:stream/promises";
 import { setImmediate } from "node:timers/promises";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -754,121 +755,135 @@ export interface CloneOmpSessionFileOptions {
   targetUserTurnCount?: number;
 }
 
+export interface ClonedOmpSession {
+  sessionFile: string;
+  sessionId: string;
+}
+
 /**
- * Clone an OMP session JSONL to a fresh, uniquely-named file in the same
- * directory, using omp's own session naming convention (`<stamp>_<uuid>.jsonl`).
- * Used to fork an agent without touching the source's session file: the copy
- * owns the fork's history, and omp appends to it from then on. The source file
- * must already exist; callers resolve it first (see {@link locateOmpSessionFile}).
+ * Fork an OMP session on disk: copy its transcript to a new file in the same directory, under
+ * omp's own naming (`<stamp>_<id>.jsonl`), so the fork owns its history and the source is never
+ * touched. The source file must already exist; callers resolve it first (see
+ * {@link locateOmpSessionFile}).
  *
- * When `targetUserTurnCount` is specified and the session has more turns, the
- * active entry chain is sliced to that turn count. Otherwise, the clone asks
- * for a copy-on-write reflink (APFS and other CoW filesystems) so forking a
- * long session is O(1) instead of a byte-for-byte read+write of the whole JSONL.
+ * The copy gets a session id of its own. omp knows a conversation by the id in the file's header,
+ * not by the file: given a second file with the same id, it resumes that id's most recent
+ * continuation, so the second fork of an agent opened the first fork's conversation.
+ *
+ * When `targetUserTurnCount` is specified and the session has more turns, the active entry chain
+ * is sliced to that turn count.
  */
 export async function cloneOmpSessionFile(
   sessionFile: string,
   options?: CloneOmpSessionFileOptions,
-): Promise<string> {
-  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const clonePath = path.join(path.dirname(sessionFile), `${stamp}_${randomUUID()}.jsonl`);
+): Promise<ClonedOmpSession> {
+  const timestamp = new Date().toISOString();
+  const sessionId = randomUUID();
+  const fileName = `${timestamp.replace(/[:.]/g, "-")}_${sessionId}.jsonl`;
+  const clone = { sessionFile: path.join(path.dirname(sessionFile), fileName), sessionId };
 
+  const { titleLine, header } = await readLeadingHeaders(sessionFile);
+  if (!header) {
+    // The source lost its header. Resuming the copy restores one, with the id in the copy's name.
+    await copyFile(sessionFile, clone.sessionFile);
+    return clone;
+  }
+
+  const forkHeader = JSON.stringify(createForkHeader(header.record, { sessionId, timestamp }));
   const targetUserTurnCount = options?.targetUserTurnCount;
-  if (targetUserTurnCount !== undefined) {
-    const sliced = await tryCloneOmpSessionFileBounded(sessionFile, clonePath, targetUserTurnCount);
-    if (sliced) {
-      return clonePath;
-    }
+  const slice =
+    targetUserTurnCount === undefined
+      ? null
+      : await readChainThroughUserTurn(sessionFile, targetUserTurnCount);
+  if (slice) {
+    const entryLines = slice
+      .filter((entry) => entry.type !== "session")
+      .map((entry) => JSON.stringify(entry));
+    const lines = [...(titleLine ? [titleLine] : []), forkHeader, ...entryLines, ""];
+    await writeFile(clone.sessionFile, lines.join("\n"), "utf8");
+    return clone;
   }
 
-  try {
-    await copyFile(sessionFile, clonePath, fsConstants.COPYFILE_FICLONE);
-  } catch {
-    // Reflink unsupported (or a partial-clone edge case): plain copy. The
-    // destination is truncated before copying, so any partial clone is replaced.
-    await copyFile(sessionFile, clonePath);
-  }
-  return clonePath;
+  await writeFile(clone.sessionFile, `${header.preceding}${forkHeader}\n`, "utf8");
+  await pipeline(
+    createReadStream(sessionFile, { start: header.end }),
+    createWriteStream(clone.sessionFile, { flags: "a" }),
+  );
+  return clone;
 }
 
-async function tryCloneOmpSessionFileBounded(
+/**
+ * The header omp writes for its own `/fork`: a new id that names its parent, and the parent's
+ * prompt-cache key so the provider still finds the history cached. The other fields that say where
+ * the source came from, such as `continuationOf`, describe the source and are left out.
+ */
+function createForkHeader(
+  source: Record<string, unknown>,
+  fork: { sessionId: string; timestamp: string },
+): Record<string, unknown> {
+  const { version, cwd, title, titleSource, additionalDirectories, taskPromptCacheKey } = source;
+  return {
+    type: "session",
+    version,
+    id: fork.sessionId,
+    timestamp: fork.timestamp,
+    cwd,
+    parentSession: source.id,
+    forkTrigger: "fork",
+    providerPromptCacheKey:
+      taskPromptCacheKey === undefined ? (source.providerPromptCacheKey ?? source.id) : undefined,
+    taskPromptCacheKey,
+    title,
+    titleSource,
+    additionalDirectories,
+  };
+}
+
+/** The active chain up to the end of a user turn, or null when the session ends before it. */
+async function readChainThroughUserTurn(
   sessionFile: string,
-  clonePath: string,
   targetUserTurnCount: number,
-): Promise<boolean> {
+): Promise<OmpSessionEntry[] | null> {
   const orderedChain = await readActiveOmpEntryChain(sessionFile).catch(() => []);
-  if (orderedChain.length === 0) {
-    return false;
-  }
 
   const userEntries = orderedChain
     .map((entry, index) => ({ index, entry }))
     .filter((item) => item.entry.type === "message" && item.entry.message?.role === "user");
 
-  if (userEntries.length <= targetUserTurnCount) {
-    return false;
-  }
-
   const cutIndex = userEntries[targetUserTurnCount]?.index ?? -1;
-  if (cutIndex <= 0) {
-    return false;
-  }
-
-  const slicedChain = orderedChain.slice(0, cutIndex);
-  const { titleLine, sessionLine } = await readLeadingHeaderLines(sessionFile);
-  const hasSessionHeader =
-    Boolean(sessionLine) || slicedChain.some((entry) => entry.type === "session");
-  if (!hasSessionHeader) {
-    return false;
-  }
-
-  const outputLines: string[] = [];
-  if (titleLine) {
-    outputLines.push(titleLine);
-  }
-  if (sessionLine) {
-    outputLines.push(sessionLine);
-  }
-  for (const entry of slicedChain) {
-    if (sessionLine && entry.type === "session") {
-      continue;
-    }
-    outputLines.push(JSON.stringify(entry));
-  }
-  outputLines.push("");
-
-  await writeFile(clonePath, outputLines.join("\n"), "utf8");
-  return true;
+  return cutIndex > 0 ? orderedChain.slice(0, cutIndex) : null;
 }
 
 interface LeadingSessionHeaders {
   titleLine: string | null;
-  sessionLine: string | null;
+  header: {
+    record: Record<string, unknown>;
+    /** Everything in the file before the header's line. */
+    preceding: string;
+    /** Byte offset of the line after it. */
+    end: number;
+  } | null;
 }
 
-async function readLeadingHeaderLines(sessionFile: string): Promise<LeadingSessionHeaders> {
-  const headChunk = await readHeadChunk(sessionFile);
-  if (!headChunk) {
-    return { titleLine: null, sessionLine: null };
-  }
+async function readLeadingHeaders(sessionFile: string): Promise<LeadingSessionHeaders> {
+  const headChunk = (await readHeadChunk(sessionFile)) ?? "";
   let titleLine: string | null = null;
-  let sessionLine: string | null = null;
-  const lines = headChunk.split("\n");
-  for (let i = 0; i < lines.length; i++) {
-    const rawLine = lines[i]?.trim();
-    if (!rawLine) continue;
-    const record = parseJsonRecord(rawLine);
-    if (!record) continue;
-    if (i === 0 && record.type === "title") {
-      titleLine = rawLine;
-      continue;
+  for (let start = 0; start < headChunk.length; ) {
+    const newline = headChunk.indexOf("\n", start);
+    const end = newline < 0 ? headChunk.length : newline + 1;
+    const line = headChunk.slice(start, end).trim();
+    const record = parseJsonRecord(line);
+    if (start === 0 && record?.type === "title") {
+      titleLine = line;
     }
-    if (record.type === "session" && typeof record.id === "string") {
-      sessionLine = rawLine;
-      break;
+    if (record?.type === "session" && typeof record.id === "string") {
+      const preceding = headChunk.slice(0, start);
+      const byteEnd = Buffer.byteLength(headChunk.slice(0, end));
+      return { titleLine, header: { record, preceding, end: byteEnd } };
     }
+    start = end;
   }
-  return { titleLine, sessionLine };
+  return { titleLine, header: null };
 }
 
 /**

@@ -176,7 +176,7 @@ async function tryNativeSessionFork(params: {
   }
 
   const targetUserTurnCount = await resolveForkTargetUserTurnCount(input);
-  const clonedFile = await cloneOmpSessionFile(
+  const clone = await cloneOmpSessionFile(
     resolvedFile,
     targetUserTurnCount !== undefined ? { targetUserTurnCount } : undefined,
   );
@@ -186,8 +186,8 @@ async function tryNativeSessionFork(params: {
   const resumed = await input.agentManager.resumeAgentFromPersistence(
     {
       provider: "omp",
-      sessionId: handle.sessionId,
-      nativeHandle: clonedFile,
+      sessionId: clone.sessionId,
+      nativeHandle: clone.sessionFile,
       metadata,
     },
     forkConfig,

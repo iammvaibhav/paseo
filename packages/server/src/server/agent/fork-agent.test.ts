@@ -10,6 +10,7 @@ import { AgentManager, type ManagedAgent } from "./agent-manager.js";
 import { AgentStorage } from "./agent-storage.js";
 import { forkAgentToSibling, type ForkAgentBoundary } from "./fork-agent.js";
 import { wrapSessionProvider } from "./provider-registry.js";
+import { createTestEnsureAgentInitialized } from "./test-utils/agent-loading.js";
 import type {
   AgentPersistenceHandle,
   AgentPromptInput,
@@ -103,10 +104,13 @@ function createForkScenario(options?: {
   const streamAgent = vi.fn(() => (async function* noop() {})());
 
   const agentManager: AgentManager = Object.create(AgentManager.prototype);
+  const getAgent = vi.fn((agentId: string) => (agentId === "source-agent" ? source : forked));
+  Reflect.set(agentManager, "getAgent", getAgent);
+  Reflect.set(agentManager, "ensureAgentInitialized", createTestEnsureAgentInitialized(getAgent));
   Reflect.set(
     agentManager,
-    "getAgent",
-    vi.fn((agentId: string) => (agentId === "source-agent" ? source : forked)),
+    "ensureInteractiveSession",
+    vi.fn(async (agentId: string) => getAgent(agentId)),
   );
   Reflect.set(agentManager, "resumeAgentFromPersistence", resumeAgentFromPersistence);
   Reflect.set(agentManager, "createAgent", createAgent);
@@ -266,13 +270,16 @@ test("forks an OMP source with a session file by cloning and resuming natively",
     { workspaceId?: string; initialTitle?: string | null; labels?: Record<string, string> },
   ];
   expect(handle.provider).toBe("omp");
-  expect(handle.sessionId).toBe("omp-session-1");
   expect(handle.nativeHandle).not.toBe(sessionFile);
-  expect(handle.nativeHandle).toMatch(/\.jsonl$/);
-  expect(handle.nativeHandle).toBeDefined();
-  // ...and the copy is a real, identical session file that owns the fork's history.
-  expect(existsSync(handle.nativeHandle as string)).toBe(true);
-  expect(readFileSync(handle.nativeHandle as string)).toEqual(readFileSync(sessionFile));
+  // ...which is a session of its own with the source's transcript. With the source's id, omp
+  // would open whichever fork of that session is newest.
+  const [header, ...transcript] = readFileSync(handle.nativeHandle as string, "utf8").split("\n");
+  expect(handle.sessionId).not.toBe("omp-session-1");
+  expect(JSON.parse(header!)).toMatchObject({
+    id: handle.sessionId,
+    parentSession: "omp-session-1",
+  });
+  expect(transcript).toEqual(readFileSync(sessionFile, "utf8").split("\n").slice(1));
   expect(handle.metadata).toMatchObject({
     cwd: "/tmp/project",
     model: "omp/default",
