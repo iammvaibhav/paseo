@@ -345,12 +345,18 @@ export const steps = [
         const file = await tool("Artifact", { action: "read", url, path: "index.html" });
         return JSON.stringify(file);
       };
-      await page
-        .getByRole("tab", { name: /Launch planner/ })
-        .first()
-        .click();
+      await page.locator('[data-testid^="workspace-tab-agent"]').first().click();
       const card = page.getByTestId("show-page-card").filter({ hasText: PAGE_TITLE });
       await card.first().scrollIntoViewIfNeeded();
+      // The button is in the full-size view too.
+      await card.first().getByTestId("show-page-full-size").click();
+      await page.waitForFunction(
+        () => document.querySelectorAll('[aria-label="Save as artifact"]').length > 1,
+      );
+      await page.waitForTimeout(500);
+      await ctx.shot("full-size");
+      await page.keyboard.press("Escape");
+      await page.getByTestId("show-page-full-size").first().waitFor();
       await card.first().getByRole("button", { name: "Save as artifact" }).click();
       await card.first().getByRole("button", { name: "Open the saved artifact" }).waitFor();
       const [saved, ...others] = await costs();
@@ -384,6 +390,31 @@ export const steps = [
       );
       await ctx.shot("opened");
       return "saved once, updated, opened with its chart";
+    },
+  },
+  {
+    id: "phone",
+    label: "At phone width the artifact is a line in the chat that opens it",
+    narrate: "On a phone the chat shows one line, and a tap opens the artifact.",
+    async run(ctx) {
+      const { page } = ctx;
+      await page.locator('[data-testid^="workspace-tab-agent"]').first().click();
+      await page.setViewportSize({ width: 390, height: 844 });
+      const card = page.getByTestId(`artifact-card-${state.artifactId}`).first();
+      await card.scrollIntoViewIfNeeded({ timeout: UI_TIMEOUT_MS });
+      await page.waitForTimeout(800);
+      ctx.expect((await card.locator("iframe").count()) === 0, "the phone loads the live embed");
+      await ctx.shot("line");
+      await card.getByRole("button", { name: `Open ${TITLE}` }).click();
+      const frame = page.locator(`iframe[src$="${state.artifactId}"]`).first();
+      await frame.waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
+      await waitFor(
+        async () => (await (await frame.elementHandle()).contentFrame()).childFrames().length > 0,
+        "the artifact did not open at phone width",
+      );
+      await page.waitForTimeout(1500);
+      await ctx.shot("open");
+      return "one line, opened full width";
     },
   },
 ];

@@ -14,7 +14,8 @@ ToolHive as `open_artifacts-Artifact`, `open_artifacts-ArtifactData` and
 
 Make an artifact only when he asks for one, or asks to turn something into one. Never make one on your
 own because an answer seems worth keeping. When it clearly fits, you may offer it in one short line
-("Want this as an artifact?"), and then wait for his yes.
+("Want this as an artifact?"), and then wait for his yes. He can also save any page you showed
+himself, with the button on the page; you do nothing for that.
 
 | Case                                                        | Use                    |
 | ----------------------------------------------------------- | ---------------------- |

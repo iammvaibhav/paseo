@@ -7,13 +7,13 @@ onto [VS Code Web](code-server.md). The daemon stores nothing and has no artifac
 
 ## Who owns what
 
-| Piece                                                              | Owner                                                              |
-| ------------------------------------------------------------------ | ------------------------------------------------------------------ |
-| Artifacts, versions, editors, comment threads, pins                | open-artifacts (`~/open-artifacts/data/site` on prod)              |
-| Which agent made an artifact, and carrying comments to it          | the bridge, `scripts/open-artifacts/bridge/`                       |
-| Artifacts tab, artifact tab, chat card, composer pill, Cmd+Shift+A | the built-in plugin `plugins/open-artifacts/`                      |
-| Showing a web app inside a plugin                                  | `UrlFrame` in `@getpaseo/plugin/client/ui`                         |
-| Tools for agents                                                   | Bifrost server `open_artifacts`, so `open_artifacts-*` in ToolHive |
+| Piece                                                                           | Owner                                                              |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Artifacts, versions, editors, comment threads, pins                             | open-artifacts (`~/open-artifacts/data/site` on prod)              |
+| Which agent made an artifact, and carrying comments to it                       | the bridge, `scripts/open-artifacts/bridge/`                       |
+| Artifacts tab, artifact tab, chat card, composer pill, save button, Cmd+Shift+A | the built-in plugin `plugins/open-artifacts/`                      |
+| Showing a web app inside a plugin                                               | `UrlFrame` in `@getpaseo/plugin/client/ui`                         |
+| Tools for agents                                                                | Bifrost server `open_artifacts`, so `open_artifacts-*` in ToolHive |
 
 The plugin's server entry registers one setting, the site's address. It is there because built-in
 plugins need a server entry.
@@ -32,6 +32,19 @@ plugins need a server entry.
 
 An agent is known by the `paseo_agent_id` it passes when it publishes. The bridge adds that argument
 to the site's tools and removes it before the site sees it.
+
+## Saving a shown page
+
+Every `show_page` page has a **Save as artifact** button in its title row, inline and in full size.
+The app sends the page to the bridge (`POST /paseo/pages`), so the agent does nothing and no model
+runs. The button shows only when the app can reach the site; pages shown by URL have none.
+
+- The bridge knows a saved page by its agent and its name (the file, else the title). Tapping again
+  opens the artifact. When the agent shows a newer version, the button offers the update.
+- The artifact carries Paseo's page kit (`packages/protocol/src/page/standalone.ts`), so charts and
+  theme colors work outside Paseo.
+- Lost in an artifact: pictures from other sites, API calls, localhost calls and frames, and
+  `paseo.state` after a reload. Open-artifacts' sandbox blocks all of them.
 
 ## Access
 

@@ -3189,6 +3189,27 @@ export default function contribute(client: PluginClientContext) {
 }
 ```
 
+## Page items {#page-items}
+
+`client.addPageItem({ id, Component })` puts a component in the title row of every page an agent showed with `show_page`, inline in the chat and in its full-size view, and returns a cleanup function. Render one icon button, or return `null` when there is nothing to offer. Pages shown by URL get no page items.
+
+`Component` receives `PluginPageItemProps`:
+
+| Field                     | Meaning                                                                                   |
+| ------------------------- | ----------------------------------------------------------------------------------------- |
+| `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                                |
+| `agentId`                 | The agent that showed the page.                                                           |
+| `page.name`               | The same for every version of one page: the file it came from, else its title.            |
+| `page.version`            | Changes when the agent shows the page again with other content.                           |
+| `page.title`              | The title the agent gave it.                                                              |
+| `page.shownAt`            | When the agent showed this version, as an ISO timestamp.                                  |
+| `page.document()`         | The page as an HTML document that runs outside Paseo, with the page kit in it.            |
+| `dismiss()`               | Closes the full-size view when the item is in it. Call it before you open something else. |
+
+```tsx
+client.addPageItem({ id: "save", Component: SavePageButton });
+```
+
 ## Timeline items
 
 A plugin can replace an agent timeline entry with its own data and React Native renderer. Both
