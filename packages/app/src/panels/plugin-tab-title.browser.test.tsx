@@ -11,6 +11,7 @@ import { getFilePanelChoice } from "@/file-panels/choice/registry";
 import { filePanelRegistration } from "@/panels/file-panel";
 import { PaneFocusProvider, PaneProvider } from "@/panels/pane-context";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
+import { ToastProvider } from "@/contexts/toast-context";
 import { registerPanel } from "@/panels/panel-registry";
 import { pluginExecutionApprovals } from "@/plugins/execution-approval";
 import { pluginRegistry } from "@/plugins/registry";
@@ -381,6 +382,19 @@ function makePane(tab: WorkspaceTabDescriptor, overrides: Partial<TestPaneInput>
   });
 }
 
+function MountedFilePanel({ pane }: { pane: ReturnType<typeof makePane> }) {
+  const FilePanel = filePanelRegistration.component;
+  return (
+    <PaneProvider {...pane}>
+      <PaneFocusProvider value={FOCUS_VALUE}>
+        <RetainedPanelActivity active>
+          <FilePanel />
+        </RetainedPanelActivity>
+      </PaneFocusProvider>
+    </PaneProvider>
+  );
+}
+
 describe("PluginTab.setTitle browser integration", () => {
   let hostElement: HTMLElement;
   let root: Root;
@@ -539,7 +553,6 @@ describe("PluginTab.setTitle browser integration", () => {
   });
 
   it("updates, resets, and clears file panel title on panel switch and unmount", async () => {
-    const FilePanel = filePanelRegistration.component;
     const pane = makePane(FILE_TAB);
 
     const testQueryClient = new QueryClient();
@@ -548,17 +561,13 @@ describe("PluginTab.setTitle browser integration", () => {
         <QueryClientProvider client={testQueryClient}>
           <PortalProvider>
             <PresentationProbe tab={FILE_TAB} />
-            {mountPanel ? (
-              <CoreRegistriesProvider>
-                <PaneProvider {...pane}>
-                  <PaneFocusProvider value={FOCUS_VALUE}>
-                    <RetainedPanelActivity active>
-                      <FilePanel />
-                    </RetainedPanelActivity>
-                  </PaneFocusProvider>
-                </PaneProvider>
-              </CoreRegistriesProvider>
-            ) : null}
+            <ToastProvider>
+              {mountPanel ? (
+                <CoreRegistriesProvider>
+                  <MountedFilePanel pane={pane} />
+                </CoreRegistriesProvider>
+              ) : null}
+            </ToastProvider>
           </PortalProvider>
         </QueryClientProvider>,
       );

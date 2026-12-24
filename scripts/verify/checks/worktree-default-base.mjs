@@ -105,7 +105,8 @@ export const steps = [
             (row) =>
               row.msg === "Warm worktree provisioned successfully" && row.repoRoot === ctx.repoDir,
           ),
-        { timeoutMs: 90_000, description: "a provisioned warm tree for the repo" },
+        // The pool looks for new projects every five minutes.
+        { timeoutMs: 360_000, description: "a provisioned warm tree for the repo" },
       );
       ctx.expect(
         provisioned.baseSha === ctx.baseSha,

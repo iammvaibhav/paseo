@@ -54,6 +54,10 @@ vi.mock("@/composer", () => ({
   Composer: () => null,
 }));
 
+vi.mock("@/threads/context", () => ({
+  ChatThreadsProvider: ({ children }: { children: React.ReactNode }) => children,
+}));
+
 vi.mock("@/composer/draft/input-draft", () => ({
   useAgentInputDraft: () => ({
     textSource: { text: "" },

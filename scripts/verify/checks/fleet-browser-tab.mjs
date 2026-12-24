@@ -167,7 +167,7 @@ async function pageTargets() {
 
 /** Calls a Paseo MCP tool as the agent, through the endpoint the daemon injects into agents. */
 async function mcp(ctx, method, params) {
-  const url = new URL("/mcp/agents", ctx.host().httpUrl);
+  const url = new URL("/_internal/mcp/agents", ctx.host().httpUrl);
   url.searchParams.set("callerAgentId", state.agentId);
   const response = await fetch(url, {
     method: "POST",

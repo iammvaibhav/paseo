@@ -216,19 +216,21 @@ export const steps = [
         threadIds: [thread.id],
       });
       ctx.expect(sent.sent === true, "send_all reports sent=true");
-      // The mock agent streams a run; its timeline must contain the thread prompt.
+      // The chat keeps one row for the thread, with its question, instead of the agent's prompt.
       const delivered = await pollUntil(
         async () => {
           const timeline = await ctx.host().client.fetchAgentTimeline(run.agentId, { limit: 100 });
           const items = timeline.entries ?? [];
           return items.find(
             (item) =>
-              JSON.stringify(item).includes(thread.id) && JSON.stringify(item).includes("send me"),
+              JSON.stringify(item).includes(thread.id) &&
+              JSON.stringify(item).includes("docs/send.md:1 Please explain this line"),
           );
         },
         { timeoutMs: 30000, description: `timeline to carry thread ${thread.id}` },
       );
-      ctx.expect(Boolean(delivered), "agent timeline carries the thread prompt");
+      ctx.expect(Boolean(delivered), "agent timeline carries the thread's row");
+      ctx.expect(!JSON.stringify(delivered).includes("reply_to_thread"), "without the prompt");
       return `send_all delivered thread ${thread.id}`;
     },
   },
