@@ -3,7 +3,7 @@ import {
   memo,
   useCallback,
   useContext,
-  useEffect,
+  useLayoutEffect,
   useMemo,
   useState,
   type ReactNode,
@@ -80,20 +80,24 @@ import {
 import { useWorkspaceLabelDefinitions } from "@/workspace-labels";
 
 /**
- * In a glass theme the row's hover fill is a wash, and an opaque scrim over the label would show
- * as a solid strip on it. There the trailing overlay publishes its width instead, and the title
- * and trailing content fade themselves out under it with a mask.
+ * How far the trailing overlay reaches over the title line, null while it covers nothing. The
+ * overlay publishes it because what it covers sits outside its slot: the waiting count steps aside
+ * whole, and the title and trailing content fade out.
+ *
+ * An opaque theme fades them under a scrim. In a glass theme the row's hover fill is a wash, and an
+ * opaque scrim would show as a solid strip on it, so there the content masks itself (`masks`).
  */
-interface TrailingFade {
+interface TrailingCover {
   masks: boolean;
   width: number | null;
   setWidth: (width: number | null) => void;
 }
 
-const TrailingFadeContext = createContext<TrailingFade | null>(null);
+const TrailingCoverContext = createContext<TrailingCover | null>(null);
 
 // Between the title and the trailing group; the title's mask is offset by it.
 const TITLE_ROW_GAP = SPACING[2];
+const SHORTCUT_BADGE_MIN_WIDTH = 18;
 
 const needsInputColorMapping = (theme: Theme) => ({
   color: theme.colors.background,
@@ -312,16 +316,17 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   // The workspace carries label names; their colors live in its host's catalog, so the row is
   // where the two meet — the meta line is handed finished definitions.
   const labels = useWorkspaceLabelDefinitions(workspace.serverId, workspace.labels);
-  const [trailingFadeWidth, setTrailingFadeWidth] = useState<number | null>(null);
+  const [trailingCoverWidth, setTrailingCoverWidth] = useState<number | null>(null);
   const [rowRightWidth, setRowRightWidth] = useState(0);
   const handleRowRightLayout = useCallback((event: LayoutChangeEvent) => {
     setRowRightWidth(event.nativeEvent.layout.width);
   }, []);
   const masksTrailing = isGlassThemePreference(themePreference);
-  const trailingFade = useMemo(
-    () => ({ masks: masksTrailing, width: trailingFadeWidth, setWidth: setTrailingFadeWidth }),
-    [masksTrailing, trailingFadeWidth],
+  const trailingCover = useMemo(
+    () => ({ masks: masksTrailing, width: trailingCoverWidth, setWidth: setTrailingCoverWidth }),
+    [masksTrailing, trailingCoverWidth],
   );
+  const showsShortcut = !isSelectionMode && showShortcutBadge && shortcutNumber !== null;
   const { titleStyle, leadingStyle, metaStyle } = useRowTextStyles({
     isHovered,
     isBulkSelected,
@@ -330,13 +335,17 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
     backdrop,
     isArchiving: showArchiveIndicator,
   });
+  // The shortcut badge has the title under it only when nothing holds width at the line's end.
+  const badgeCoverWidth =
+    showsShortcut && rowRightWidth < SHORTCUT_BADGE_MIN_WIDTH ? SCRIM_WIDTH : null;
+  const titleMaskWidth = masksTrailing ? (trailingCoverWidth ?? badgeCoverWidth) : null;
   const workspaceBranchTextStyle = useMemo(
     () => [
       titleStyle,
-      trailingFadeWidth !== null &&
-        trailingActionFadeMask(trailingFadeWidth, rowRightWidth + TITLE_ROW_GAP),
+      titleMaskWidth !== null &&
+        trailingActionFadeMask(titleMaskWidth, rowRightWidth + TITLE_ROW_GAP),
     ],
-    [titleStyle, trailingFadeWidth, rowRightWidth],
+    [titleStyle, titleMaskWidth, rowRightWidth],
   );
 
   // In selection mode the leading slot is the bulk-select checkbox; the row press owns it.
@@ -362,7 +371,7 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   );
 
   return (
-    <TrailingFadeContext.Provider value={trailingFade}>
+    <TrailingCoverContext.Provider value={trailingCover}>
       <View style={styles.workspaceRowContent}>
         <View style={styles.workspaceRowMain}>
           {leadingSlot}
@@ -382,6 +391,7 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
               <WorkspaceTitleTrailing
                 workspaceKey={workspace.workspaceKey}
                 waitingOn={workspace.waitingOn}
+                hidesWaitingCount={trailingCoverWidth !== null || showsShortcut}
                 onLayout={handleRowRightLayout}
               >
                 {children}
@@ -400,13 +410,13 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
             </View>
           </View>
         </View>
-        {!isSelectionMode && showShortcutBadge && shortcutNumber !== null ? (
+        {showsShortcut ? (
           <View style={styles.shortcutBadgeOverlay} pointerEvents="none">
             <SidebarWorkspaceShortcutBadge number={shortcutNumber} />
           </View>
         ) : null}
       </View>
-    </TrailingFadeContext.Provider>
+    </TrailingCoverContext.Provider>
   );
 });
 
@@ -496,11 +506,17 @@ function useRowTextStyles({
 function WorkspaceTitleTrailing({
   workspaceKey,
   waitingOn,
+  hidesWaitingCount,
   onLayout,
   children,
 }: {
   workspaceKey: string;
   waitingOn: number;
+  /**
+   * Something is drawn over the title line's end. The count keeps its width, so the title stays
+   * put, and hides whole: a ring and number cut in half by the fade read as a broken icon.
+   */
+  hidesWaitingCount: boolean;
   /** Measures the trailing end, so a glass row's title fades out before it. */
   onLayout: (event: LayoutChangeEvent) => void;
   children?: ReactNode;
@@ -509,7 +525,9 @@ function WorkspaceTitleTrailing({
   return (
     <View style={styles.workspaceTitleTrailing} onLayout={onLayout}>
       {showWaitingCount && waitingOn > 0 ? (
-        <View style={styles.titleLineBadge}>
+        <View
+          style={[styles.titleLineBadge, hidesWaitingCount && sidebarWorkspaceRowStyles.hidden]}
+        >
           <WorkspaceWaitingCount
             count={waitingOn}
             testID={`sidebar-workspace-waiting-count-${workspaceKey}`}
@@ -648,7 +666,7 @@ export const sidebarWorkspaceRowStyles = StyleSheet.create((theme) => {
       flexShrink: 0,
     },
     shortcutBadge: {
-      minWidth: 18,
+      minWidth: SHORTCUT_BADGE_MIN_WIDTH,
       height: 18,
       paddingHorizontal: theme.spacing[1],
       alignItems: "center",
@@ -692,7 +710,7 @@ export const sidebarWorkspaceRowStyles = StyleSheet.create((theme) => {
 
 export function SidebarWorkspaceShortcutBadge({ number }: { number: number }) {
   return (
-    <View style={sidebarWorkspaceRowStyles.shortcutBadge}>
+    <View style={sidebarWorkspaceRowStyles.shortcutBadge} testID="sidebar-workspace-shortcut-badge">
       <Text style={sidebarWorkspaceRowStyles.shortcutBadgeText}>{number}</Text>
     </View>
   );
@@ -772,10 +790,8 @@ export function resolveTrailingActionVisibility({
     // kebab and turn a miss into an archive.
     showArchiveButton: showKebab && isHovered && !isTouchPlatform,
     showArchivingSpinner: false,
-    // The scrim paints the row's own hover background, so it can only be drawn on a hovered
-    // row — over an unhovered one the gradient fades to the wrong color. That is also why
-    // touch, which shows the kebab without ever hovering, never gets one.
-    showScrim: showKebab && isHovered,
+    // Touch-sized rows reserve the kebab's width, so it covers nothing, hovered or not.
+    showScrim: showKebab && !isTouchPlatform,
     renderSlot: allowRowActions || hasTrailing,
     reserveSlotWidth,
   };
@@ -807,14 +823,14 @@ export function SidebarWorkspaceTrailingActionBase({
   presentation: SidebarWorkspaceTrailingPresentation;
   children: ReactNode;
 }) {
-  const fadeWidth = useContext(TrailingFadeContext)?.width ?? null;
+  const cover = useContext(TrailingCoverContext);
   if (presentation === "absent") return null;
   return (
     <View
       style={[
         sidebarWorkspaceRowStyles.trailingText,
         presentation === "hidden" && sidebarWorkspaceRowStyles.hidden,
-        fadeWidth !== null && trailingActionFadeMask(fadeWidth),
+        cover?.masks && cover.width !== null && trailingActionFadeMask(cover.width),
       ]}
     >
       {children}
@@ -832,7 +848,7 @@ export function SidebarWorkspaceTrailingActionOverlay({
   children,
 }: {
   visible: boolean;
-  /** Fade the row into the kebab when something (the timestamp) is still rendered behind it. */
+  /** Set when the actions sit over the title line rather than in width of their own. */
   scrimBackdrop?: SidebarSurfaceBackdrop;
   workspaceKey: string;
   /**
@@ -846,20 +862,21 @@ export function SidebarWorkspaceTrailingActionOverlay({
   indicatorLabel?: string;
   children: ReactNode;
 }) {
-  const fade = useContext(TrailingFadeContext);
-  const masks = fade?.masks ?? false;
-  const setFadeWidth = fade?.setWidth;
+  const cover = useContext(TrailingCoverContext);
+  const masks = cover?.masks ?? false;
+  const setCoverWidth = cover?.setWidth;
   const scrimWidth = onArchiveButtonPress ? SCRIM_WIDTH + ARCHIVE_BUTTON_FOOTPRINT : SCRIM_WIDTH;
-  let maskedFadeWidth: number | null = null;
-  if (masks && scrimBackdrop) {
-    if (showArchiveIndicator) maskedFadeWidth = SCRIM_WIDTH;
-    else if (visible && Boolean(children)) maskedFadeWidth = scrimWidth;
+  let coverWidth: number | null = null;
+  if (scrimBackdrop) {
+    if (showArchiveIndicator) coverWidth = SCRIM_WIDTH;
+    else if (visible && Boolean(children)) coverWidth = scrimWidth;
   }
-  useEffect(() => {
-    if (!setFadeWidth) return;
-    setFadeWidth(maskedFadeWidth);
-    return () => setFadeWidth(null);
-  }, [maskedFadeWidth, setFadeWidth]);
+  // Before paint: the actions must never show over content that has not stepped aside yet.
+  useLayoutEffect(() => {
+    if (!setCoverWidth) return;
+    setCoverWidth(coverWidth);
+    return () => setCoverWidth(null);
+  }, [coverWidth, setCoverWidth]);
   const { t } = useTranslation();
   if (showArchiveIndicator) {
     return (
