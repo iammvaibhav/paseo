@@ -1,0 +1,26 @@
+diff --git a/packages/host/src/node/host.ts b/packages/host/src/node/host.ts
+index 0fba80037..cafe16b98 100644
+--- a/packages/host/src/node/host.ts
++++ b/packages/host/src/node/host.ts
+@@ -323,7 +323,7 @@ export async function startHost(options: StartHostOptions): Promise<RunningHost>
+     driver.close();
+     throw new ConfigError('OA_AUTH', signInProblem);
+   }
+-  const pages = options.pages === false || config.contentSameSite ? null : (options.pages ?? {});
++  const pages = options.pages === false ? null : (options.pages ?? {});
+   // The published types run where pages run (they are pages of a type someone published).
+   const siteTypes = pages ? nodeSiteTypes({ dataDir: env.dataDir, driver: catalog.driver, log }) : null;
+   await siteTypes?.load();
+diff --git a/packages/host/src/node/main.ts b/packages/host/src/node/main.ts
+index 085c99e1b..2246e35ef 100755
+--- a/packages/host/src/node/main.ts
++++ b/packages/host/src/node/main.ts
+@@ -220,7 +220,7 @@ async function importCommand(env: Env, args: string[]): Promise<void> {
+     let imported: { type: string; title: string };
+     try {
+       // A page artifact (told by its .artifact.json) only where pages run: an artifact domain of their own.
+-      const pages = !config.contentSameSite;
++      const pages = true;
+       // A published type's artifact too (by its .artifact.json type and typeUid), where pages run.
+       const siteTypes = pages ? nodeSiteTypes({ dataDir: node.dataDir, driver }) : null;
+       await siteTypes?.load();

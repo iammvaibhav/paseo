@@ -1,0 +1,74 @@
+# open-artifacts on prod: https://artifacts.thevm.space, NetBird only. See docs/open-artifacts.md.
+name: open-artifacts
+services:
+  site:
+    # Built by build.sh from the pinned release plus patches/.
+    image: open-artifacts-host:v0.30.0-paseo
+    container_name: open-artifacts
+    user: "1001:1001"
+    init: true
+    restart: unless-stopped
+    mem_limit: 1500m
+    environment:
+      OA_APP_ORIGIN: https://artifacts.thevm.space
+      OA_CONTENT_ORIGIN: https://{id}.artifact-pages.thevm.space
+      OA_CONTENT_SAME_SITE: "true"
+      OA_TRUST_PROXY: "1"
+      OA_SIGNING_KEYS: ${OA_SIGNING_KEYS:?}
+      # Caddy signs Vaibhav in with headers only it knows; there is no other way in.
+      OA_AUTH: "[]"
+      OA_PLUGINS: '[{"use":"/plugins/header-auth.mjs","config":{"secret":{"env":"PROXY_SECRET"}}}]'
+      PROXY_SECRET: ${PROXY_SECRET:?}
+      OA_OWNERS: iammvaibhav@gmail.com
+      OA_SIGNUP: owners-only
+      OA_PUBLIC_ACCESS: "false"
+      OA_GUESTS: "false"
+      OA_SAMPLE: "off"
+      OA_FRAME_ANCESTORS: https://paseo-web.vercel.app
+      OA_PAGE_CDN_ORIGINS: https://cdn.jsdelivr.net,https://esm.sh,https://cdnjs.cloudflare.com,https://unpkg.com
+      # No usage counts, in this version or a later one.
+      DO_NOT_TRACK: "1"
+      OPEN_ARTIFACTS_STATISTICS: "off"
+    volumes:
+      - ./data/site:/data
+      - ./plugins:/plugins:ro
+    networks:
+      sealed:
+        ipv4_address: 172.28.30.2
+    logging: &logging
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
+
+  bridge:
+    image: node:22.23.5-bookworm-slim
+    container_name: open-artifacts-bridge
+    user: "1001:1001"
+    init: true
+    restart: unless-stopped
+    mem_limit: 256m
+    # On the host's network: it talks to the site, to Paseo's daemon and to Caddy, all on this machine.
+    network_mode: host
+    command: ["node", "--disable-warning=ExperimentalWarning", "/bridge/main.ts"]
+    environment:
+      BRIDGE_PORT: "3014"
+      BRIDGE_DATA_DIR: /data
+      BRIDGE_TOKEN: ${BRIDGE_TOKEN:?}
+      # Paseo's app: desktop, the web app, and the daemons' own web UI.
+      BRIDGE_ALLOWED_ORIGINS: ${BRIDGE_ALLOWED_ORIGINS:?}
+      SITE_ORIGIN: https://artifacts.thevm.space
+      SITE_URL: http://172.28.30.2:4900
+      SITE_SIGN_IN_HEADERS: ${SITE_SIGN_IN_HEADERS:?}
+      PASEO_MCP_URL: http://100.123.97.105:6767/mcp/fleet
+      PASEO_MCP_TOKEN: ${PASEO_MCP_TOKEN:?}
+    volumes:
+      - ./bridge:/bridge:ro
+      - ./data/bridge:/data
+    logging: *logging
+
+networks:
+  # `internal`: no way out. The site can answer this machine and reach nothing.
+  sealed:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.28.30.0/24
