@@ -233,12 +233,12 @@ describe("mergeProviderUsageReports", () => {
       displayName: "Antigravity",
       fetchedAt: "2026-08-18T08:00:00.000Z",
       windows: [
-        { id: "gw", label: "Gemini · Weekly Limit Remaining", usedPct: 39, remainingPct: 61 },
-        { id: "g5", label: "Gemini · Five Hour Limit Remaining", usedPct: 0, remainingPct: 100 },
-        { id: "cw", label: "Claude/GPT · Weekly Limit Remaining", usedPct: 6, remainingPct: 94 },
+        { id: "gw", label: "Gemini · Weekly", usedPct: 39, remainingPct: 61 },
+        { id: "g5", label: "Gemini · 5 Hour", usedPct: 0, remainingPct: 100 },
+        { id: "cw", label: "Claude/GPT · Weekly", usedPct: 6, remainingPct: 94 },
         {
           id: "c5",
-          label: "Claude/GPT · Five Hour Limit Remaining",
+          label: "Claude/GPT · 5 Hour",
           usedPct: 18,
           remainingPct: 82,
         },
@@ -253,10 +253,10 @@ describe("mergeProviderUsageReports", () => {
     expect(merged).toHaveLength(1);
     expect(merged[0]?.windows).toHaveLength(4);
     expect(merged[0]?.windows?.map((w) => w.label)).toEqual([
-      "Gemini · Five Hour Limit Remaining",
-      "Gemini · Weekly Limit Remaining",
-      "Claude/GPT · Five Hour Limit Remaining",
-      "Claude/GPT · Weekly Limit Remaining",
+      "Gemini · 5 Hour",
+      "Gemini · Weekly",
+      "Claude/GPT · 5 Hour",
+      "Claude/GPT · Weekly",
     ]);
     expect(merged[0]?.fetchedAt).toBe("2026-08-18T08:00:00.000Z");
   });
