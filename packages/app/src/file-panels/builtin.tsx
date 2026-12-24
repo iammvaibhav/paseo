@@ -4,6 +4,7 @@ import { useCallback, useState } from "react";
 import { ScrollView, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { ZoomableImage } from "@/components/zoomable-viewport/image";
+import { PreviewComments } from "@/file-threads/preview";
 import { useSessionStore } from "@/stores/session-store";
 import { FileHtmlPreview } from "./html-preview";
 import { FilePanelLoading } from "./loading";
@@ -18,7 +19,7 @@ function SourcePanel(props: BuiltinFilePanelProps) {
 
 /** Markdown: the text file panel with the rendered document as its Preview. */
 function MarkdownPanel(props: BuiltinFilePanelProps) {
-  return <TextFilePanel {...props} preview={MarkdownPreview} />;
+  return <TextFilePanel {...props} preview={MarkdownPreview} previewShowsThreads />;
 }
 
 /** HTML: the text file panel with the sandboxed page as its Preview. */
@@ -27,7 +28,7 @@ function HtmlPanel(props: BuiltinFilePanelProps) {
 }
 
 /** Shows Loading until the rendered Markdown has laid out once; later edits keep the content. */
-function MarkdownPreview({ text, params, workspaceId, host }: TextFilePreviewProps) {
+function MarkdownPreview({ text, params, workspaceId, host, comments }: TextFilePreviewProps) {
   const client = useSessionStore((state) => state.sessions[host.id]?.client ?? null);
   const workspaceRoot = useWorkspace(workspaceId, (workspace) => workspace.directory);
   const [rendered, setRendered] = useState(false);
@@ -36,13 +37,18 @@ function MarkdownPreview({ text, params, workspaceId, host }: TextFilePreviewPro
     <View style={styles.container}>
       <ScrollView style={styles.container} showsVerticalScrollIndicator>
         <View onLayout={handleLayout}>
-          <FileMarkdownPreview
-            source={text}
-            filePath={params.path}
-            workspaceRoot={workspaceRoot ?? ""}
-            client={client}
-            serverId={host.id}
-          />
+          <PreviewComments comments={comments} source={text}>
+            {(selectionActions) => (
+              <FileMarkdownPreview
+                source={text}
+                filePath={params.path}
+                workspaceRoot={workspaceRoot ?? ""}
+                client={client}
+                serverId={host.id}
+                selectionActions={selectionActions}
+              />
+            )}
+          </PreviewComments>
         </View>
       </ScrollView>
       {rendered ? null : <FilePanelLoading />}

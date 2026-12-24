@@ -8,7 +8,8 @@ import {
   type ComponentType,
   type ReactNode,
 } from "react";
-import { useFileText, type PluginFilePanelParams } from "@getpaseo/plugin/client";
+import { useFileText, useWorkspace, type PluginFilePanelParams } from "@getpaseo/plugin/client";
+import type { DocThread } from "@getpaseo/protocol/doc-threads/types";
 import type { BuiltinFilePanelProps } from "../panels";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -16,6 +17,7 @@ import { useTranslation } from "react-i18next";
 import { RetainedPanel } from "@/components/retained-panel";
 import { Button } from "@/components/ui/button";
 import { isWeb } from "@/constants/platform";
+import { useFileComments, type FileComments } from "@/file-threads/use-file-comments";
 import { useAppSettings } from "@/hooks/use-settings";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { formatFileSize } from "@/utils/format-file-size";
@@ -38,6 +40,8 @@ const sourceAppearance = (theme: Theme) => ({
     cursor: theme.colors.terminal.cursor,
     foregroundMuted: theme.colors.foregroundMuted,
     border: theme.colors.border,
+    accent: theme.colors.accent,
+    accentForeground: theme.colors.accentForeground,
     selection: theme.colors.terminal.selectionBackground,
     monoFont: theme.fontFamily.mono,
     codeFontSize: theme.fontSize.code,
@@ -56,11 +60,14 @@ export interface TextFilePreviewProps {
   params: BuiltinFilePanelProps["params"];
   workspaceId: string;
   host: BuiltinFilePanelProps["host"];
+  comments: FileComments | null;
 }
 
 type TextFilePanelProps = BuiltinFilePanelProps & {
   /** The panel's Preview; with one, the toolbar switches between Preview and Source. */
   preview?: ComponentType<TextFilePreviewProps>;
+  /** The Preview shows comments itself, so picking one does not leave it. */
+  previewShowsThreads?: boolean;
 };
 
 /**
@@ -97,6 +104,35 @@ function useTextFileView(
   return [view, setView];
 }
 
+/** The file's comments. Showing one leaves a view that cannot show it. */
+function usePanelComments(input: {
+  host: TextFilePanelProps["host"];
+  workspaceId: string;
+  path: string;
+  /** Null until the file is read. */
+  content: string | null;
+  /** Leaves the Preview; absent when it shows comments itself. */
+  showSource: (() => void) | null;
+}): { comments: FileComments | null; showThread: (thread: DocThread) => void } {
+  const { showSource } = input;
+  const directory = useWorkspace(input.workspaceId, (workspace) => workspace.directory);
+  const comments = useFileComments({
+    serverId: input.host.id,
+    cwd: directory,
+    path: input.path,
+    content: input.content,
+  });
+  const show = comments?.show;
+  const showThread = useCallback(
+    (thread: DocThread) => {
+      showSource?.();
+      show?.(thread);
+    },
+    [showSource, show],
+  );
+  return { comments, showThread };
+}
+
 function TooLargeTextFile({ size }: { size: number }) {
   const { t } = useTranslation();
   return (
@@ -114,11 +150,20 @@ function ReadonlyTextFile({
   workspaceId,
   host,
   preview: Preview,
+  previewShowsThreads,
   presentation,
 }: TextFilePanelProps & { presentation: "highlighted" | "plain" }) {
   const text = useFileText(file);
   const { t } = useTranslation();
   const [view, setView] = useTextFileView(params, revision);
+  const showSource = useCallback(() => setView("source"), [setView]);
+  const { comments, showThread } = usePanelComments({
+    host,
+    workspaceId,
+    path: params.path,
+    content: text.status === "ready" ? text.text : null,
+    showSource: previewShowsThreads ? null : showSource,
+  });
   const sourceLocation = useMemo(
     () => ({ path: params.path, lineStart: params.lineStart, lineEnd: params.lineEnd }),
     [params.lineEnd, params.lineStart, params.path],
@@ -139,6 +184,8 @@ function ReadonlyTextFile({
         lineCount={text.text.split("\n").length}
         view={Preview ? view : undefined}
         onViewChange={Preview ? setView : undefined}
+        threads={comments?.model.threads}
+        onShowThread={showThread}
       />
       {Preview ? (
         <RetainedPreview
@@ -148,6 +195,7 @@ function ReadonlyTextFile({
           params={params}
           workspaceId={workspaceId}
           host={host}
+          comments={comments}
         />
       ) : null}
       <RetainedView active={!showPreview}>
@@ -157,6 +205,7 @@ function ReadonlyTextFile({
           location={sourceLocation}
           navigationRevision={revision}
           presentation={presentation}
+          comments={comments}
         />
       </RetainedView>
     </View>
@@ -171,14 +220,24 @@ function EditableTextFile({
   workspaceId,
   host,
   preview: Preview,
+  previewShowsThreads,
 }: TextFilePanelProps) {
   const { settings } = useAppSettings();
   const { t } = useTranslation();
   const [model] = useState(() => new FileEditorModel({ file }));
   const [view, setView] = useTextFileView(params, revision);
+  const showSource = useCallback(() => setView("source"), [setView]);
   const [cursor, setCursor] = useState({ line: 1, column: 1 });
   const [vimMode, setVimMode] = useState<string | null>(settings.vimKeybindings ? "NORMAL" : null);
   const snapshot = useSyncExternalStore(model.subscribe, model.getSnapshot, model.getSnapshot);
+  const readable = snapshot.status !== "loading" && snapshot.status !== "failed";
+  const { comments, showThread } = usePanelComments({
+    host,
+    workspaceId,
+    path: params.path,
+    content: readable ? snapshot.content : null,
+    showSource: previewShowsThreads ? null : showSource,
+  });
 
   useEffect(() => {
     model.open();
@@ -245,6 +304,8 @@ function EditableTextFile({
         cursor={showPreview ? undefined : cursor}
         vimMode={showPreview ? null : vimMode}
         conflict={conflict}
+        threads={comments?.model.threads}
+        onShowThread={showThread}
       />
       {Preview ? (
         <RetainedPreview
@@ -254,6 +315,7 @@ function EditableTextFile({
           params={params}
           workspaceId={workspaceId}
           host={host}
+          comments={comments}
         />
       ) : null}
       <RetainedView active={!showPreview}>
@@ -265,6 +327,7 @@ function EditableTextFile({
           vimEnabled={settings.vimKeybindings}
           onCursorChange={setCursor}
           onVimModeChange={setVimMode}
+          comments={comments}
         />
       </RetainedView>
     </View>
@@ -297,13 +360,22 @@ function RetainedPreview({
   params,
   workspaceId,
   host,
+  comments,
 }: TextFilePreviewProps & { active: boolean; preview: ComponentType<TextFilePreviewProps> }) {
   const [shownText, setShownText] = useState(text);
   if (active && shownText !== text) setShownText(text);
   const previewText = active ? text : shownText;
   const preview = useMemo(
-    () => <Preview text={previewText} params={params} workspaceId={workspaceId} host={host} />,
-    [Preview, previewText, params, workspaceId, host],
+    () => (
+      <Preview
+        text={previewText}
+        params={params}
+        workspaceId={workspaceId}
+        host={host}
+        comments={comments}
+      />
+    ),
+    [Preview, previewText, params, workspaceId, host, comments],
   );
   return <RetainedView active={active}>{preview}</RetainedView>;
 }

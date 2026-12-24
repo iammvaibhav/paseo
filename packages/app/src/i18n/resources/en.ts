@@ -3482,6 +3482,27 @@ export const en = {
     archiveTooltip: "Archive ask",
     clearAll: "Clear all asks",
   },
+  fileThreads: {
+    open: "Open comment",
+    agent: "Agent",
+    you: "You",
+    reply: "Reply",
+    resolve: "Resolve",
+    reopen: "Reopen",
+    resolved: "Resolved",
+    outdated: "Outdated",
+    outdatedHint: "These lines have changed since. The comment was about:",
+    working: "{{agent}} is working on it",
+    notAnswered: "Not answered yet",
+    sendAgain: "Send again",
+    noAgent: "No agent in this workspace can answer. Start one, then comment.",
+    to: "To {{agent}}",
+    chooseAgent: "Choose the agent that answers",
+    line: "Line {{line}}",
+    lines: "Lines {{start}}–{{end}}",
+    count_one: "{{count}} open comment",
+    count_other: "{{count}} open comments",
+  },
   panels: {
     renderError: {
       title: "Unable to show this panel",
@@ -5345,11 +5366,14 @@ type ProjectConfirmationPluralKey =
 type DeviceCountPluralKey = `deviceCount_${PluralCategory}`;
 type LabelDeletePluralKey = `deleteMessage_${PluralCategory}`;
 type ProjectSuggestionsPluralKey = `addSelected_${PluralCategory}`;
+type FileThreadCountPluralKey = `count_${PluralCategory}`;
 type RepositoriesPluralKey = `${"othersChanged" | "commitsAhead"}_${PluralCategory}`;
 
 // i18next plural categories differ by locale, so locale catalogs may add the
 // explicit v4 suffixes they need while retaining the canonical fallback keys.
 export type TranslationResources = TranslationResourcesBase & {
+  fileThreads: TranslationResourcesBase["fileThreads"] &
+    Partial<Record<FileThreadCountPluralKey, string>>;
   composer: TranslationResourcesBase["composer"] & {
     queue: TranslationResourcesBase["composer"]["queue"] &
       Partial<Record<ComposerQueuePluralKey, string>>;

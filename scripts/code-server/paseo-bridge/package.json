@@ -3,7 +3,7 @@
   "displayName": "Paseo Bridge",
   "version": "0.1.0",
   "private": true,
-  "description": "Opens files in the running code-server window on request from the Paseo app, without reloading the page.",
+  "description": "Opens files in the running code-server window on request from the Paseo app, without reloading the page, and shows Paseo's file comments.",
   "publisher": "paseo",
   "main": "./extension.js",
   "contributes": {
@@ -11,6 +11,41 @@
       {
         "command": "paseo.downloadFile",
         "title": "Download..."
+      },
+      {
+        "command": "paseo.comments.send",
+        "title": "Comment"
+      },
+      {
+        "command": "paseo.comments.resolve",
+        "title": "Resolve",
+        "icon": "$(check)"
+      },
+      {
+        "command": "paseo.comments.reopen",
+        "title": "Reopen",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "paseo.comments.sendAgain",
+        "title": "Send Again",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "paseo.comments.previewComment",
+        "title": "Comment for Paseo Agent…"
+      },
+      {
+        "command": "paseo.comments.previewReply",
+        "title": "Reply…"
+      },
+      {
+        "command": "paseo.comments.previewResolve",
+        "title": "Resolve"
+      },
+      {
+        "command": "paseo.comments.previewShow",
+        "title": "Show in Editor"
       }
     ],
     "menus": {
@@ -20,6 +55,86 @@
           "when": "resourceScheme == vscode-remote || resourceScheme == file",
           "group": "1_cutcopypaste@99"
         }
+      ],
+      "comments/commentThread/context": [
+        {
+          "command": "paseo.comments.send",
+          "group": "inline",
+          "when": "commentController == paseo"
+        }
+      ],
+      "comments/commentThread/title": [
+        {
+          "command": "paseo.comments.sendAgain",
+          "group": "navigation@1",
+          "when": "commentController == paseo && commentThread == undelivered"
+        },
+        {
+          "command": "paseo.comments.resolve",
+          "group": "navigation@2",
+          "when": "commentController == paseo && commentThread =~ /^(open|undelivered)$/"
+        },
+        {
+          "command": "paseo.comments.reopen",
+          "group": "navigation@2",
+          "when": "commentController == paseo && commentThread == resolved"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "paseo.comments.send",
+          "when": "false"
+        },
+        {
+          "command": "paseo.comments.resolve",
+          "when": "false"
+        },
+        {
+          "command": "paseo.comments.reopen",
+          "when": "false"
+        },
+        {
+          "command": "paseo.comments.sendAgain",
+          "when": "false"
+        },
+        {
+          "command": "paseo.comments.previewComment",
+          "when": "false"
+        },
+        {
+          "command": "paseo.comments.previewReply",
+          "when": "false"
+        },
+        {
+          "command": "paseo.comments.previewResolve",
+          "when": "false"
+        },
+        {
+          "command": "paseo.comments.previewShow",
+          "when": "false"
+        }
+      ],
+      "webview/context": [
+        {
+          "command": "paseo.comments.previewComment",
+          "when": "(webviewId == 'markdown.preview' || webviewId == 'vscode.markdown.preview.editor') && paseo.comments && paseoStartLine",
+          "group": "paseo@1"
+        },
+        {
+          "command": "paseo.comments.previewReply",
+          "when": "(webviewId == 'markdown.preview' || webviewId == 'vscode.markdown.preview.editor') && paseo.comments && paseoThread",
+          "group": "paseo@1"
+        },
+        {
+          "command": "paseo.comments.previewResolve",
+          "when": "(webviewId == 'markdown.preview' || webviewId == 'vscode.markdown.preview.editor') && paseo.comments && paseoThread",
+          "group": "paseo@2"
+        },
+        {
+          "command": "paseo.comments.previewShow",
+          "when": "(webviewId == 'markdown.preview' || webviewId == 'vscode.markdown.preview.editor') && paseo.comments && paseoThread",
+          "group": "paseo@3"
+        }
       ]
     },
     "keybindings": [
@@ -28,6 +143,16 @@
         "key": "ctrl+o",
         "mac": "cmd+o"
       }
+    ],
+    "configurationDefaults": {
+      "comments.openView": "never"
+    },
+    "markdown.markdownItPlugins": true,
+    "markdown.previewScripts": [
+      "./media/preview.js"
+    ],
+    "markdown.previewStyles": [
+      "./media/preview.css"
     ]
   },
   "activationEvents": [

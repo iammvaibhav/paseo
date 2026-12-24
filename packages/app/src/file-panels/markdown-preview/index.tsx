@@ -1,5 +1,5 @@
 import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
-import { MarkdownRenderer } from "@/components/markdown/renderer";
+import { MarkdownRenderer, type MarkdownRendererProps } from "@/components/markdown/renderer";
 import { resolveMarkdownFileDirectory } from "@/components/markdown/image-source";
 import {
   AssistantFileLinkResolverProvider,
@@ -18,12 +18,14 @@ export function FileMarkdownPreview({
   workspaceRoot,
   client,
   serverId,
+  selectionActions,
 }: {
   source: string;
   filePath: string;
   workspaceRoot?: string;
   client?: DaemonClient | null;
   serverId?: string;
+  selectionActions?: MarkdownRendererProps["selectionActions"];
 }) {
   const isCompact = useIsCompactFormFactor();
   const document = useMemo(() => parseMarkdownPreviewDocument(source), [source]);
@@ -74,6 +76,7 @@ export function FileMarkdownPreview({
               workspaceRoot={workspaceRoot}
               client={client}
               serverId={serverId}
+              selectionActions={selectionActions}
             />
           </MarkdownOccurrenceContext.Provider>
         </AssistantFileLinkResolverProvider>

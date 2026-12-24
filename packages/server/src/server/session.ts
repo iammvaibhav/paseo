@@ -320,7 +320,8 @@ import {
   createAgentStructuredTextGeneration,
   createGitMetadataGenerator,
 } from "./session/checkout/git-metadata-generator.js";
-import { DocThreadsSession, type DocThreadsHost } from "./doc-threads/session.js";
+import type { DocThreadsService } from "./doc-threads/service.js";
+import { DocThreadsSession } from "./doc-threads/session.js";
 import { FleetBrowserSession, type FleetBrowserService } from "./fleet-browser/index.js";
 import type { PeerManager } from "./peers/peer-manager.js";
 import { type MissionControlService, NOTIFY_ARM_PEER_TOOL } from "./mission-control/service.js";
@@ -788,7 +789,7 @@ export interface SessionOptions {
   workspaceLabelService?: WorkspaceLabelService;
   filesystem?: SessionFileSystem;
   // Threaded file comments; null/absent = this daemon has no doc-thread wiring.
-  docThreads?: DocThreadsHost | null;
+  docThreads?: DocThreadsService | null;
   peerManager?: PeerManager | null;
   missionControlService?: MissionControlService | null;
   transcriptSearch?: TranscriptSearchService | null;
@@ -1809,7 +1810,7 @@ export class Session {
     });
     this.docThreadsSession = new DocThreadsSession({
       emit: (msg) => this.emit(msg),
-      host: orNull(options.docThreads),
+      service: orNull(options.docThreads),
       logger: this.sessionLogger,
     });
     this.fleetBrowserSession = new FleetBrowserSession({

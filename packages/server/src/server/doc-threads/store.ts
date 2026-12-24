@@ -188,8 +188,12 @@ export class DocThreadStore {
     });
   }
 
+  /** A user message reopens a resolved thread. */
   appendMessage(input: { threadId: string; message: DocThreadMessage; updatedAt: string }): void {
     this.withTransaction((db) => {
+      if (input.message.author === "user") {
+        db.prepare(`UPDATE doc_threads SET status = 'open' WHERE id = ?`).run(input.threadId);
+      }
       db.prepare(
         `INSERT INTO doc_thread_messages (thread_id, author, body, ts) VALUES (?, ?, ?, ?)`,
       ).run(input.threadId, input.message.author, input.message.body, input.message.ts);
@@ -217,6 +221,13 @@ export class DocThreadStore {
     const row = this.db.prepare(`SELECT * FROM doc_threads WHERE id = ?`).get(threadId);
     if (!row) return null;
     return this.hydrate(row);
+  }
+
+  listAllThreadRecords(): DocThreadRecord[] {
+    return this.db
+      .prepare(`SELECT * FROM doc_threads ORDER BY updated_at ASC, id ASC`)
+      .all()
+      .map((row) => this.hydrate(row));
   }
 
   listThreadRecords(filter: {

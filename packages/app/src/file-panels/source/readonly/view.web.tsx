@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { EditorComments, EditorCommentsModel } from "@/file-threads/editor/index.web";
+import type { FileComments } from "@/file-threads/use-file-comments";
 import { FileFind, FileFindModel } from "../find/index.web";
 import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
@@ -16,6 +18,7 @@ interface FileSourceViewProps {
   navigationRevision: number;
   presentation: Exclude<SourcePresentation, "unsupported">;
   theme: EditorVisualTheme;
+  comments: FileComments | null;
 }
 
 const languageCompartment = new Compartment();
@@ -29,8 +32,10 @@ export function FileSourceView({
   navigationRevision,
   presentation,
   theme,
+  comments,
 }: FileSourceViewProps) {
   const [find] = useState(() => new FileFindModel());
+  const [commentsModel] = useState(() => new EditorCommentsModel());
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const [ready, setReady] = useState(false);
@@ -45,6 +50,7 @@ export function FileSourceView({
         doc: values.content,
         extensions: [
           find.extension,
+          commentsModel.extension,
           EditorState.readOnly.of(true),
           EditorView.contentAttributes.of({
             tabindex: "0",
@@ -62,7 +68,7 @@ export function FileSourceView({
       view.destroy();
       viewRef.current = null;
     };
-  }, [find]);
+  }, [commentsModel, find]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -91,7 +97,11 @@ export function FileSourceView({
     <div style={FRAME_STYLE}>
       <div ref={hostRef} data-testid="file-source-editor" style={HOST_STYLE} />
       <FileFind model={find} editor={viewRef} />
-      {ready ? null : <FilePanelLoading />}
+      {ready ? (
+        <EditorComments model={commentsModel} editor={viewRef} comments={comments} />
+      ) : (
+        <FilePanelLoading />
+      )}
     </div>
   );
 }

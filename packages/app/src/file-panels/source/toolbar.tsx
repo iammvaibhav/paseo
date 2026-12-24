@@ -4,6 +4,8 @@ import { useTranslation } from "react-i18next";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { PaneContentToolbar } from "@/components/ui/pane-content-toolbar";
 import { SegmentedControl } from "@/components/ui/segmented-control";
+import type { DocThread } from "@getpaseo/protocol/doc-threads/types";
+import { FileThreadMenu } from "@/file-threads/thread-menu";
 import type { Theme } from "@/styles/theme";
 import { formatFileSize } from "@/utils/format-file-size";
 import { FileConflictAlert, type FileConflictAlertState } from "./conflict-alert";
@@ -27,6 +29,8 @@ export function TextFileToolbar({
   cursor,
   vimMode,
   conflict,
+  threads,
+  onShowThread,
 }: {
   size: number;
   lineCount: number;
@@ -36,6 +40,8 @@ export function TextFileToolbar({
   cursor?: { line: number; column: number };
   vimMode?: string | null;
   conflict?: FileConflictAlertState | null;
+  threads?: readonly DocThread[];
+  onShowThread(thread: DocThread): void;
 }) {
   const { t } = useTranslation();
   const views = [
@@ -106,6 +112,7 @@ export function TextFileToolbar({
               </Text>
             ) : null}
           </View>
+          {threads ? <FileThreadMenu threads={threads} onShow={onShowThread} /> : null}
           {view && onViewChange ? (
             <SegmentedControl
               size="sm"

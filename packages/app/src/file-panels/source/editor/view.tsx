@@ -1,6 +1,7 @@
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { HighlightStyle } from "@getpaseo/highlight/themes";
+import type { FileComments } from "@/file-threads/use-file-comments";
 import type { WorkspaceFileLocation } from "@/workspace/file-open";
 import type { FileEditorModel } from "./model";
 
@@ -15,11 +16,14 @@ export function FileEditorView(_props: {
     foreground: string;
     foregroundMuted: string;
     border: string;
+    accent: string;
+    accentForeground: string;
     selection: string;
     monoFont: string;
     codeFontSize: number;
     syntax: Record<HighlightStyle, string>;
   };
+  comments: FileComments | null;
   onCursorChange(position: { line: number; column: number }): void;
   onVimModeChange(mode: string | null): void;
   onReady(): void;

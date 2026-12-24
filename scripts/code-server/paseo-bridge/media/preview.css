@@ -1,0 +1,29 @@
+.paseo-commented {
+  background-color: var(--vscode-editor-rangeHighlightBackground, rgba(127, 127, 127, 0.15));
+  box-shadow: -3px 0 0 var(--vscode-editorCommentsWidget-unresolvedBorder, currentColor);
+}
+
+.paseo-thread {
+  margin: 0 0 1em;
+  padding: 6px 12px;
+  border: 1px solid var(--vscode-editorCommentsWidget-unresolvedBorder, currentColor);
+  border-radius: 6px;
+}
+
+.paseo-thread > summary {
+  cursor: pointer;
+}
+
+.paseo-thread-message {
+  margin-top: 8px;
+}
+
+.paseo-thread-message > p {
+  margin: 2px 0 0;
+}
+
+.paseo-thread-hint {
+  margin: 8px 0 2px;
+  font-size: 0.85em;
+  color: var(--vscode-descriptionForeground);
+}

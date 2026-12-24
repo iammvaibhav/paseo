@@ -1,11 +1,14 @@
 import { z } from "zod";
-import { DocThreadAnchorSchema, DocThreadSchema } from "./types.js";
+import { DocThreadAnchorSchema, DocThreadRecipientSchema, DocThreadSchema } from "./types.js";
 
 // Every doc_threads.* request/response pair follows docs/rpc-namespacing.md:
 // params at the top level of the request, results under `payload`, and
 // `error` null on success. `cwd` addresses the workspace (same convention as
 // file_explorer_request). Threads live on the agent's host: the daemon serves
 // them for agents it owns and errors otherwise.
+//
+// COMPAT(docThreadsWorkspace): listing without `agentId`, `content`, `send` and
+// doc_threads.recipients need features.docThreadsWorkspace, added 2026-12-24.
 
 function request<T extends string, S extends z.ZodRawShape>(type: T, shape: S) {
   return z.object({ type: z.literal(type), requestId: z.string(), ...shape });
@@ -18,33 +21,41 @@ function response<T extends string, S extends z.ZodRawShape>(type: T, shape: S) 
   });
 }
 
-/** `path` optional: omitted lists every thread for the agent in this workspace. */
+/**
+ * Without `agentId`: every agent's threads on files under `cwd`, plus the ones
+ * started from it on files outside. `path` narrows to one file, relative to
+ * `cwd` or absolute. `content` is the text the client shows for that file
+ * (unsaved edits, or another revision); `placement` then refers to it.
+ */
 export const DocThreadsListRequestSchema = request("doc_threads.list.request", {
   cwd: z.string(),
-  agentId: z.string(),
+  agentId: z.string().optional(),
   path: z.string().optional(),
+  content: z.string().max(2_000_000).optional(),
 });
 export const DocThreadsListResponseSchema = response("doc_threads.list.response", {
   threads: z.array(DocThreadSchema),
 });
 
-/** Creates the thread with the first user message. Does NOT send to the agent. */
+/** Creates the thread with the first user message. `send` also hands it to the agent. */
 export const DocThreadsCreateRequestSchema = request("doc_threads.create.request", {
   cwd: z.string(),
   agentId: z.string(),
   path: z.string().min(1),
   anchor: DocThreadAnchorSchema,
   body: z.string().trim().min(1).max(50000),
+  send: z.boolean().optional(),
 });
 export const DocThreadsCreateResponseSchema = response("doc_threads.create.response", {
   thread: DocThreadSchema.nullable(),
 });
 
-/** Appends a user message. Does NOT send to the agent; see send_all. */
+/** Appends a user message and reopens the thread. `send` also hands it to the agent. */
 export const DocThreadsReplyRequestSchema = request("doc_threads.reply.request", {
   cwd: z.string(),
   threadId: z.string(),
   body: z.string().trim().min(1).max(50000),
+  send: z.boolean().optional(),
 });
 export const DocThreadsReplyResponseSchema = response("doc_threads.reply.response", {
   thread: DocThreadSchema.nullable(),
@@ -61,8 +72,8 @@ export const DocThreadsResolveResponseSchema = response("doc_threads.resolve.res
 
 /**
  * Delivers the given open threads to the agent as ONE prompt (file path,
- * anchor quote + line range, full thread history each). Queued like a normal
- * send when the agent is running.
+ * anchor quote + line range, full thread history each). A running turn takes it
+ * as a steer. `sent` is false when the agent is already on all of them.
  */
 export const DocThreadsSendAllRequestSchema = request("doc_threads.send_all.request", {
   cwd: z.string(),
@@ -71,6 +82,14 @@ export const DocThreadsSendAllRequestSchema = request("doc_threads.send_all.requ
 });
 export const DocThreadsSendAllResponseSchema = response("doc_threads.send_all.response", {
   sent: z.boolean(),
+});
+
+/** Agents that can take a new thread from `cwd`, the most recently used first. */
+export const DocThreadsRecipientsRequestSchema = request("doc_threads.recipients.request", {
+  cwd: z.string(),
+});
+export const DocThreadsRecipientsResponseSchema = response("doc_threads.recipients.response", {
+  recipients: z.array(DocThreadRecipientSchema),
 });
 
 /** Push: emitted when any thread mutates. Clients refetch doc_threads.list. */
@@ -92,6 +111,7 @@ export const DOC_THREADS_INBOUND_SCHEMAS = [
   DocThreadsReplyRequestSchema,
   DocThreadsResolveRequestSchema,
   DocThreadsSendAllRequestSchema,
+  DocThreadsRecipientsRequestSchema,
 ] as const;
 
 export const DOC_THREADS_OUTBOUND_SCHEMAS = [
@@ -100,5 +120,6 @@ export const DOC_THREADS_OUTBOUND_SCHEMAS = [
   DocThreadsReplyResponseSchema,
   DocThreadsResolveResponseSchema,
   DocThreadsSendAllResponseSchema,
+  DocThreadsRecipientsResponseSchema,
   DocThreadsChangedMessageSchema,
 ] as const;

@@ -2998,6 +2998,28 @@ export const ja: TranslationResources = {
     archiveTooltip: "質問をアーカイブ",
     clearAll: "すべての質問をクリア",
   },
+  fileThreads: {
+    open: "コメントを開く",
+    agent: "エージェント",
+    you: "あなた",
+    reply: "返信",
+    resolve: "解決",
+    reopen: "再開",
+    resolved: "解決済み",
+    outdated: "古い内容",
+    outdatedHint: "この行はその後変更されました。コメントの対象:",
+    working: "{{agent}} が対応中",
+    notAnswered: "まだ返信がありません",
+    sendAgain: "再送信",
+    noAgent:
+      "このワークスペースには返信できるエージェントがいません。起動してからコメントしてください。",
+    to: "宛先: {{agent}}",
+    chooseAgent: "返信するエージェントを選択",
+    line: "{{line}} 行目",
+    lines: "{{start}}～{{end}} 行目",
+    count_one: "未解決のコメント {{count}} 件",
+    count_other: "未解決のコメント {{count}} 件",
+  },
   panels: {
     renderError: {
       title: "このパネルを表示できません",

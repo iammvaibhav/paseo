@@ -5446,6 +5446,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(docThreadsEventSubscription): added 2026-10-01, remove gate after 2027-04-01.
         // session.events accepts "doc_threads.changed".
         docThreadsEventSubscription: z.boolean().optional(),
+        // COMPAT(docThreadsWorkspace): added 2026-12-24, remove gate after 2027-06-24.
+        // Threads can be listed per directory and sent when posted.
+        docThreadsWorkspace: z.boolean().optional(),
         // COMPAT(fleetBrowser): added 2026-11-15, remove gate after 2027-05-15.
         // Daemon serves fleet_browser.* RPCs and session.events accepts "fleet_browser.changed".
         fleetBrowser: z.boolean().optional(),

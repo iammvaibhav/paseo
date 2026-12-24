@@ -110,6 +110,8 @@ The app calls the broker **same-origin** from the workbench page via code-server
 
 The extension is plain CommonJS (no build step). **Copying the folder into `extensions/` is not enough** — code-server only loads extensions registered in `~/.local/share/code-server/extensions/extensions.json`, so a plain copy is silently ignored (`code-server --list-extensions` won't show it and nothing binds `8766`). `install.sh` therefore packages a `.vsix` with `vsce` and runs `code-server --install-extension …vsix --force`, then restarts the service (skip the whole step with `PASEO_SKIP_CODE_SERVER_EXTENSION=1`). It activates on `onStartupFinished` while a code-server window is open. Verify with `code-server --list-extensions` (expect `paseo.paseo-bridge`) and `curl http://127.0.0.1:8765/proxy/8766/health` while a window is open; health should report `paseo-bridge-broker`.
 
+The same extension shows Paseo's comments on file lines: see [file-threads.md](file-threads.md#vs-code-web).
+
 ## Reloads and reconnects
 
 The window reloads in these cases only:
