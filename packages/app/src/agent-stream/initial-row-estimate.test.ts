@@ -22,7 +22,7 @@ function estimate(item: StreamItem, width = PHONE_WIDTH) {
 describe("estimateInitialStreamItemHeight", () => {
   it("estimates a one-line message as one line and its chrome", () => {
     expect(estimate(assistant("ok"))).toBe(24 + 21);
-    expect(estimate(user("ok"))).toBe(80 + 21);
+    expect(estimate(user("ok"))).toBe(64 + 21);
   });
 
   it("wraps prose to the column, without capping a long message at a screenful", () => {

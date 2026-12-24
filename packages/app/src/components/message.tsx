@@ -278,6 +278,8 @@ function shouldStopDetailWheelPropagation(detailRoot: HTMLElement, event: WheelE
   return canScrollHorizontally;
 }
 
+const USER_BUBBLE_MAX_WIDTH = 576;
+
 const userMessageStylesheet = StyleSheet.create((theme) => ({
   container: {
     flexDirection: "row",
@@ -298,12 +300,18 @@ const userMessageStylesheet = StyleSheet.create((theme) => ({
   containerLastInGroup: {
     marginBottom: theme.spacing[4],
   },
+  // Holds the bubble to the column where that is narrower than the bubble's own maximum.
+  bubbleRow: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    maxWidth: "100%",
+  },
   bubble: {
     backgroundColor: theme.colors.surfaceUserMessage,
     borderRadius: theme.borderRadius.xl,
     paddingHorizontal: theme.spacing[3],
     paddingVertical: theme.spacing[2],
-    maxWidth: 576,
+    maxWidth: USER_BUBBLE_MAX_WIDTH,
     minWidth: 0,
     flexShrink: 1,
   },
@@ -311,8 +319,9 @@ const userMessageStylesheet = StyleSheet.create((theme) => ({
   // because it hugs the line.
   attachmentLineRuler: {
     position: "absolute",
-    left: theme.spacing[4],
-    right: theme.spacing[4],
+    left: theme.spacing[3],
+    right: theme.spacing[3],
+    maxWidth: USER_BUBBLE_MAX_WIDTH - 2 * theme.spacing[3],
     height: 0,
   },
   text: {
@@ -513,26 +522,28 @@ export const UserMessage = memo(function UserMessage({
         {sender ? <MessageSender sender={sender} serverId={serverId} /> : null}
         <UserMessageVoiceMarker visible={isVoice} />
         <MessageAuthor serverId={serverId} author={author} />
-        <View style={userMessageStylesheet.bubble}>
-          <MessagePreview itemId={itemId}>
-            <UserMessageAttachments
-              images={images}
-              attachments={attachments}
-              hasText={hasText}
-              client={client}
-              serverId={serverId}
-              room={attachmentRoom}
-            />
-            {hasText ? (
-              <AppearanceText
-                selectable
-                style={userMessageStylesheet.text}
-                dataSet={MESSAGE_TEXT_DATASET}
-              >
-                {message}
-              </AppearanceText>
-            ) : null}
-          </MessagePreview>
+        <View style={userMessageStylesheet.bubbleRow}>
+          <View style={userMessageStylesheet.bubble}>
+            <MessagePreview itemId={itemId}>
+              <UserMessageAttachments
+                images={images}
+                attachments={attachments}
+                hasText={hasText}
+                client={client}
+                serverId={serverId}
+                room={attachmentRoom}
+              />
+              {hasText ? (
+                <AppearanceText
+                  selectable
+                  style={userMessageStylesheet.text}
+                  dataSet={MESSAGE_TEXT_DATASET}
+                >
+                  {message}
+                </AppearanceText>
+              ) : null}
+            </MessagePreview>
+          </View>
         </View>
         <View
           style={trailingRowStyle}
@@ -2309,6 +2320,7 @@ export const ToolCall = memo(function ToolCall({
 // The hover and inline-expansion callbacks are left out: they report state and never change the row.
 const TOOL_CALL_RENDER_PROPS = [
   "toolName",
+  "mcp",
   "serverId",
   "args",
   "result",

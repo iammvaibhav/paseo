@@ -139,7 +139,8 @@ describe("snapshot mutation ownership boundary", () => {
         // Running and finished.
         turn: 2,
         "mark read": 1,
-        "mark unread": 1,
+        // Mission Control publishes the agent's new board state, which stores it once more.
+        "mark unread": 2,
         title: 1,
         labels: 1,
         metadata: 1,

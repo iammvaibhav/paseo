@@ -113,8 +113,9 @@ const FOOTER_LABELS = {
   searchHosts: "Search hosts",
   usage: "Usage",
 };
+// The fork's provider usage button keeps one slot, so each width below adds one control.
 const FOOTER_TEST_INTENT = makeIntent({
-  leadingPreferredWidth: 200,
+  leadingPreferredWidth: 244,
   touchPrimaryPointer: true,
   leadingUsageItemShown: false,
 });
@@ -312,14 +313,15 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
   });
 
   it("renders real SidebarFooter inline buttons and overflow trigger on Frame 1 without an empty rowWidth=0 pass", async () => {
-    await setBrowserViewport(600, 800);
+    // Wide enough that the center's minimum width leaves the sidebar its 244px.
+    await setBrowserViewport(644, 800);
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
     await act(async () => {
       root.render(<SidebarFooterHarness queryClient={queryClient} />);
     });
 
-    // At 200px wide on touch (44px controls, 1px right border -> 199px), Frame 1 immediately
+    // At 244px wide on touch (44px controls, 1px right border -> 243px), Frame 1 immediately
     // renders add-project, hosts, overflow trigger, and settings without waiting for onLayout.
     expect(container.querySelector('[data-testid="sidebar-add-project"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="sidebar-hosts-trigger"]')).not.toBeNull();
@@ -449,10 +451,10 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     const host = "exact-fit-host";
     const plugin = "exact-fit-footer";
     const queryClient = new QueryClient();
-    // 269px sidebar = 268px rowWidth, 16px horizontal padding, 0.5px tolerance, 28px controls -> 9 slots:
-    // 7 core actions + 2 plugin footer icons fit inline without an overflow button.
+    // 297px sidebar = 296px rowWidth, 16px horizontal padding, 0.5px tolerance, 28px controls -> 10 slots:
+    // 7 core actions + 2 plugin footer icons + provider usage fit inline without an overflow button.
     const exactIntent = makeIntent({
-      leadingPreferredWidth: 269,
+      leadingPreferredWidth: 297,
       touchPrimaryPointer: false,
     });
     const bundle = `(function(require) {
@@ -571,10 +573,10 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     const plugin = "sample-footer";
     const queryClient = new QueryClient();
     recordedPluginRoutes.length = 0;
-    // 230px with 28px pointer controls and 8px padding -> 7 slots (6 inline + caret):
-    // all 6 core icons (add-project, hosts, schedules, archived, help, settings) stay inline while plugin icons overflow.
+    // 258px with 28px pointer controls and 8px padding -> 8 slots (provider usage + 6 inline + caret):
+    // the core icons but Help stay inline while plugin icons overflow.
     const narrowIntent = makeIntent({
-      leadingPreferredWidth: 230,
+      leadingPreferredWidth: 258,
       touchPrimaryPointer: false,
     });
     const bundle = `(function(require) {
@@ -630,8 +632,8 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
 
       // Core icons remain inline while plugin icons overflow.
       await expect.element(page.getByTestId("sidebar-hosts-trigger")).toBeVisible();
-      await expect.element(page.getByTestId("sidebar-schedules")).toBeVisible();
       await expect.element(page.getByTestId("sidebar-archived")).toBeVisible();
+      await expect.element(page.getByTestId("sidebar-plugins")).toBeVisible();
       await expect
         .element(page.getByRole("button", { name: "Tools (2), 2" }))
         .not.toBeInTheDocument();
@@ -654,7 +656,7 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
       await expect.element(page.getByText("Overflow popover")).toBeVisible();
 
       // When Help also overflows alongside plugin icons, plugin icons stay before Help in row order.
-      const tighterIntent = makeIntent({ leadingPreferredWidth: 185, touchPrimaryPointer: false });
+      const tighterIntent = makeIntent({ leadingPreferredWidth: 213, touchPrimaryPointer: false });
       await act(async () => {
         root.render(
           <SidebarFooterHarness key="tighter" queryClient={queryClient} intent={tighterIntent} />,

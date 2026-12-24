@@ -25,9 +25,11 @@ afterEach(() => {
   container.remove();
 });
 
+const queryClient = new QueryClient();
+
 // The fork's floating surfaces read the glass settings, which live in React Query.
 function renderWithGlass(node: ReactNode): void {
-  root.render(<QueryClientProvider client={new QueryClient()}>{node}</QueryClientProvider>);
+  root.render(<QueryClientProvider client={queryClient}>{node}</QueryClientProvider>);
 }
 
 it("keeps a focused tooltip anchored while its trigger is visible", async () => {
@@ -196,7 +198,7 @@ it("positions content that mounts after the tooltip opened against the trigger's
 
 function renderTooltip(enabled: boolean, recordChange: (open: boolean) => void) {
   act(() => {
-    root.render(
+    renderWithGlass(
       <Tooltip enabledOnDesktop={enabled} onOpenChange={recordChange}>
         <TooltipTrigger accessibilityRole="button">
           <Text>Send</Text>

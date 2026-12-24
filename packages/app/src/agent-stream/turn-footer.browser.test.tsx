@@ -107,9 +107,6 @@ describe("turn stats", () => {
     { label: "Cost", value: "$0.42", tone: "warning" },
   ];
 
-  // The stats card is a floating surface, which reads the glass settings from the query cache.
-  const queryClient = new QueryClient();
-
   function renderFooterWithMetrics(turnMetrics?: AgentMetric[]): void {
     act(() =>
       root.render(
@@ -199,6 +196,9 @@ it("renders copy, fork, and duration for a plugin-projected assistant reply", ()
   expect(host.textContent).toContain("Worked for 26s");
 });
 
+// Menus and cards are floating surfaces, which read the glass settings from the query cache.
+const queryClient = new QueryClient();
+
 it("forks at the closing thought and offers no Copy action without a reply", async () => {
   const fork = Promise.withResolvers<Parameters<AssistantTurnForkHandler>[0]>();
   const thought: StreamItem = {
@@ -211,17 +211,19 @@ it("forks at the closing thought and offers no Copy action without a reply", asy
   };
   act(() =>
     root.render(
-      <PortalProvider>
-        <CompletedTurnFooterRow
-          strategy={createNativeStreamStrategy()}
-          items={[thought]}
-          timing={COMPLETED_TIMING}
-          startIndex={0}
-          supportsTimelineCursor
-          onForkAssistantTurn={fork.resolve}
-        />
-        <FloatingPanelPortalHost />
-      </PortalProvider>,
+      <QueryClientProvider client={queryClient}>
+        <PortalProvider>
+          <CompletedTurnFooterRow
+            strategy={createNativeStreamStrategy()}
+            items={[thought]}
+            timing={COMPLETED_TIMING}
+            startIndex={0}
+            supportsTimelineCursor
+            onForkAssistantTurn={fork.resolve}
+          />
+          <FloatingPanelPortalHost />
+        </PortalProvider>
+      </QueryClientProvider>,
     ),
   );
   expect(host.textContent).toContain("Worked for 26s");

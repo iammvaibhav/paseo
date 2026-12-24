@@ -251,25 +251,21 @@ function expandRow(
   return header;
 }
 
-function expectSingleFrame(header: HTMLElement) {
+// The fork draws tool rows flat: open details hang under the label with no box around them.
+function expectNoFrame(header: HTMLElement) {
   // Sample the panels at the seam, above any controls inside the detail.
   const rect = header.getBoundingClientRect();
   const panels = document
     .elementsFromPoint(rect.left + rect.width / 2, rect.bottom + 2)
     .filter((node) => container.contains(node) && node.getBoundingClientRect().top >= rect.bottom);
-  const borders = panels
-    .map((node) => getComputedStyle(node))
-    .filter((style) => style.borderLeftWidth !== "0px");
-  expect(borders).toHaveLength(1);
-  expect(borders[0].borderLeftWidth).toBe("1px");
-  expect(borders[0].borderRightWidth).toBe("1px");
+  expect(panels.length).toBeGreaterThan(0);
   for (const panel of panels) {
-    expect(getComputedStyle(panel).borderTopLeftRadius).toBe("0px");
-    expect(getComputedStyle(panel).borderTopRightRadius).toBe("0px");
+    expect(getComputedStyle(panel).borderLeftWidth).toBe("0px");
+    expect(getComputedStyle(panel).borderRightWidth).toBe("0px");
   }
 }
 
-it("draws one frame below the expanded Thinking header", () => {
+it("draws no frame below the expanded Thinking header", () => {
   const header = expandRow((expansion) => (
     <ToolCallRunRow
       item={thoughtCall("thought", "Checking release notes")}
@@ -281,12 +277,12 @@ it("draws one frame below the expanded Thinking header", () => {
     />
   ));
   expect(container.textContent).toContain("Checking release notes");
-  expectSingleFrame(header);
+  expectNoFrame(header);
 });
 
 const readDetail = { type: "read", filePath: "notes.txt", content: "Release notes" } as const;
 const failedDetail = { type: "unknown", input: { text: "Hello" }, output: null } as const;
-it("draws one frame below the expanded Read header", () => {
+it("draws no frame below the expanded Read header", () => {
   const header = expandRow(() => (
     <ToolCall
       itemId="read"
@@ -297,7 +293,7 @@ it("draws one frame below the expanded Read header", () => {
     />
   ));
   expect(container.textContent).toContain("Release notes");
-  expectSingleFrame(header);
+  expectNoFrame(header);
 });
 
 it("keeps the inline error heading and message in the destructive color", () => {

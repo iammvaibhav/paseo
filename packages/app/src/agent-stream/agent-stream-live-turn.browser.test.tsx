@@ -273,8 +273,12 @@ describe("AgentStreamView flat live turn", () => {
         steerTop: rectOfText("Also check the retry limit").top,
       }),
     );
+    // The fork opens the live run on its current step, so while the chat follows the end the rows
+    // above move up by what opened. They move once, with the commit, and only vertically.
+    const steerTop = afterTurn2Work[0]?.steerTop;
+    expect(steerTop).toBeLessThanOrEqual(turn2Baseline.steerTop);
     for (const sample of afterTurn2Work) {
-      expect(sample).toEqual(turn2Baseline);
+      expect(sample).toEqual({ ...turn2Baseline, steerTop });
     }
   });
 

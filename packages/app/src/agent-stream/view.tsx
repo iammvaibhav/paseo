@@ -1328,14 +1328,18 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
 
     const bottomTurnFooterHost = streamLayout.auxiliaryTurnFooter;
 
+    // Keyed on its values: `context` is a new object on every agent update, and a new source
+    // context changes the renderer, which would render every history row again.
+    const sourceServerId = context.serverId ?? serverId;
+    const sourceProjectKey = context.projectPlacement?.projectKey;
     const sourceContext = useMemo(
       () => ({
         agentId,
-        serverId: context.serverId ?? serverId,
+        serverId: sourceServerId,
         cwd: context.cwd,
-        projectKey: context.projectPlacement?.projectKey,
+        projectKey: sourceProjectKey,
       }),
-      [agentId, serverId, context],
+      [agentId, sourceServerId, context.cwd, sourceProjectKey],
     );
     const renderStreamItem = useCallback<RenderStreamItem>(
       (item, layoutItem) => {
