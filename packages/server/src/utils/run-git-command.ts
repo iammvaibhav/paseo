@@ -19,6 +19,7 @@ import {
   readSafeBareRepositorySupport,
   resolveGitDiscovery,
 } from "./git-repository-discovery.js";
+import { forgetGitExecutable, resolveGitExecutable } from "./git-executable.js";
 import { spawnProcess } from "./spawn.js";
 import { terminateWithTreeKill, type ProcessTerminator } from "./tree-kill.js";
 import {
@@ -474,7 +475,7 @@ function executeGitCommand<Output>(
 
       let child: ChildProcess;
       try {
-        child = spawnProcess("git", [...launch.configArgs, ...args], {
+        child = spawnProcess(launch.executable, [...launch.configArgs, ...args], {
           cwd: options.cwd,
           envOverlay,
           shell: false,
@@ -558,8 +559,9 @@ function executeGitCommand<Output>(
         stderrBytes += buffer.length;
       });
 
-      child.on("error", (error) => {
+      child.on("error", (error: NodeJS.ErrnoException) => {
         processError = error;
+        if (error.code === "ENOENT" || error.code === "EACCES") forgetGitExecutable();
         if (logger && traceContext) {
           logger.trace(
             {
@@ -684,6 +686,8 @@ function executeGitCommand<Output>(
 }
 
 interface GitLaunch {
+  /** `git` by absolute path when it could be found on the child's PATH. */
+  executable: string;
   configArgs: string[];
   envOverlay: ProcessEnvRecord;
 }
@@ -702,9 +706,18 @@ async function resolveGitLaunch(
     safeBareRepositorySupported: await readSafeBareRepositorySupport(),
   });
   return {
+    executable: await resolveGitExecutable(childPathOf(options)),
     configArgs: [...toGitConfigArgs(DEFAULT_GIT_LAUNCH_CONFIG_ENTRIES), ...discovery.configArgs],
     envOverlay: discovery.envOverlay,
   };
+}
+
+/** The PATH the spawned git sees: overlays win over the daemon's own env, as in spawnProcess. */
+function childPathOf(options: GitCommandOptions): string | undefined {
+  for (const env of [options.envOverlay, options.env]) {
+    if (env && "PATH" in env) return env.PATH;
+  }
+  return process.env.PATH;
 }
 
 export const runGitCommand: RunGitCommand = (args, options) =>
