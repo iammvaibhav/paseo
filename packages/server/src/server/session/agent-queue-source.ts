@@ -38,6 +38,7 @@ function toQueuedMessageSender(source: PersistedQueuedMessage["source"]): Queued
     // A message from an external client (a bot through the fleet MCP) queues like a person's:
     // the wire sender kinds have no client variant, and adding one would break older apps.
     case "client-message":
+    case "file-comment":
       return { kind: "user" };
   }
 }

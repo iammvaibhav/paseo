@@ -32,18 +32,25 @@ const clientMessageSourceSchema = z.object({
   kind: z.literal("client-message"),
   name: z.string().min(1),
 });
+// The user's comment on a line of a file (doc threads). `label` is `path:line`.
+const fileCommentSourceSchema = z.object({
+  kind: z.literal("file-comment"),
+  label: z.string().min(1),
+});
 /** Senders a delivery names. A daemon notice is marked by formatSystemNotificationPrompt alone. */
 export const agentPromptSourceSchema = z.discriminatedUnion("kind", [
   changeRequestSourceSchema,
   agentMessageSourceSchema,
   agentNotificationSourceSchema,
   clientMessageSourceSchema,
+  fileCommentSourceSchema,
 ]);
 const markedSourceSchema = z.discriminatedUnion("kind", [
   changeRequestSourceSchema,
   agentMessageSourceSchema,
   agentNotificationSourceSchema,
   clientMessageSourceSchema,
+  fileCommentSourceSchema,
   z.object({ kind: z.literal("schedule") }),
 ]);
 export type AgentPromptSource = z.infer<typeof agentPromptSourceSchema>;
@@ -128,6 +135,7 @@ function markerAttributes(message: AgentMessage): Array<[string, string]> {
   const { source } = message;
   const attributes: Array<[string, string]> = [["kind", source?.kind ?? "user-message"]];
   if (source?.kind === "client-message") attributes.push(["source-name", source.name]);
+  if (source?.kind === "file-comment") attributes.push(["source-label", source.label]);
   attributes.push(["message-id", message.id]);
   if (source?.kind === "agent-message" || source?.kind === "agent-notification") {
     attributes.push(["source-agent-id", source.agentId]);
@@ -175,6 +183,7 @@ function toMessage(attributes: Map<string, string>, text: string): AgentMessage 
     title: attributes.get("source-agent-title"),
     url: attributes.get("source-url"),
     name: attributes.get("source-name"),
+    label: attributes.get("source-label"),
   });
   return source.success ? { id, source: source.data, text } : null;
 }
@@ -406,6 +415,15 @@ function projectAgentMessage(
         status: "completed",
         error: null,
         detail: { type: "plain_text", label: source.url, text: message.text },
+      };
+    case "file-comment":
+      return {
+        type: "tool_call",
+        callId: `${AGENT_MESSAGE_CALL}${message.id}`,
+        name: "file_comment",
+        status: "completed",
+        error: null,
+        detail: { type: "plain_text", label: source.label, text: message.text },
       };
     case "agent-notification":
       return {

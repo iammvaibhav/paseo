@@ -1,54 +1,61 @@
 import path from "node:path";
 import type { Logger } from "pino";
+import { isDelegatedAgent, isSelectionAskAgent } from "@getpaseo/protocol/agent-labels";
+import type { AgentManager } from "../agent/agent-manager.js";
+import type { AgentStorage } from "../agent/agent-storage.js";
+import { createAgentRunner } from "./delivery.js";
 import { DocThreadsService } from "./service.js";
 import { DocThreadStore } from "./store.js";
-import type { AgentStorage } from "../agent/agent-storage.js";
-import type { AgentManager } from "../agent/agent-manager.js";
-import type { DocThreadsHost } from "./session.js";
 
+/** Null when node:sqlite is missing: the feature is off. */
 export async function openDocThreads(options: {
   paseoHome: string;
   logger: Logger;
   agentStorage: AgentStorage;
   agentManager: AgentManager;
-}): Promise<{ host: DocThreadsHost; store: DocThreadStore } | null> {
+}): Promise<{ service: DocThreadsService; store: DocThreadStore } | null> {
+  const { agentManager, agentStorage, logger } = options;
   const store = await DocThreadStore.open({
     directory: path.join(options.paseoHome, "doc-threads"),
-    logger: options.logger,
+    logger,
   });
   if (!store) return null;
   const service = new DocThreadsService({
     store,
-    logger: options.logger,
+    logger,
+    runner: createAgentRunner({ agentManager, agentStorage, logger }),
     agents: {
       async getAgentWorkspace(agentId) {
-        const live = options.agentManager.getAgent(agentId);
-        if (live) {
-          return {
-            workspaceId: live.workspaceId ?? "",
-            cwd: live.cwd,
-          };
-        }
-        const stored = await options.agentStorage.get(agentId);
-        if (!stored) return null;
-        return { workspaceId: stored.workspaceId ?? "", cwd: stored.cwd };
+        const agent = agentManager.getAgent(agentId) ?? (await agentStorage.get(agentId));
+        return agent ? { workspaceId: agent.workspaceId ?? "", cwd: agent.cwd } : null;
+      },
+      async getAgentTitle(agentId) {
+        return (await agentStorage.get(agentId))?.title ?? null;
+      },
+      async listAgents() {
+        const records = await agentStorage.listActive();
+        return records
+          .filter(
+            (record) =>
+              !record.internal && !isDelegatedAgent(record) && !isSelectionAskAgent(record),
+          )
+          .sort((left, right) => lastUsed(right).localeCompare(lastUsed(left)))
+          .map((record) => ({
+            agentId: record.id,
+            title: record.title?.trim() || record.id.slice(0, 8),
+            provider: record.provider,
+            running: agentManager.hasInFlightRun(record.id),
+            cwd: record.cwd,
+          }));
       },
     },
   });
-  return {
-    store,
-    host: {
-      service,
-      delivery: {
-        agentManager: options.agentManager,
-        agentStorage: options.agentStorage,
-        logger: options.logger,
-      },
-    },
-  };
+  return { service, store };
 }
 
-export { DocThreadsService, DocThreadsError } from "./service.js";
-export { DocThreadStore, newDocThreadId } from "./store.js";
-export { DocThreadsSession, isServingDocThreads, formatDocThreadPrompt } from "./session.js";
-export type { DocThreadsHost } from "./session.js";
+function lastUsed(record: { lastUserMessageAt?: string | null; updatedAt: string }): string {
+  return record.lastUserMessageAt ?? record.updatedAt;
+}
+
+export { DocThreadsService } from "./service.js";
+export { createDocThreadsJsonParser, createDocThreadsRouter } from "./http.js";

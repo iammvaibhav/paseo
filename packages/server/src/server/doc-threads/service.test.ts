@@ -1,28 +1,50 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DocThread, DocThreadAnchor } from "@getpaseo/protocol/doc-threads/types";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { DocThreadsError, DocThreadsService, type DocThreadChangedEvent } from "./service.js";
 import { DocThreadStore, newDocThreadId } from "./store.js";
-import {
-  DocThreadsSession,
-  formatDocThreadPrompt,
-  SEND_ALL_CLIENT_TIMEOUT_MS,
-  SEND_ALL_IDLE_WAIT_MS,
-  type DocThreadsHost,
-} from "./session.js";
+import { formatDocThreadPrompt, type DocThreadsAgentRunner } from "./delivery.js";
+import { DocThreadsSession } from "./session.js";
 import { registerDocThreadTools } from "./tools.js";
 import type { PaseoToolDefinition } from "../agent/tools/types.js";
-import type { AgentManager } from "../agent/agent-manager.js";
-import type { AgentStorage } from "../agent/agent-storage.js";
 import type { SessionOutboundMessage } from "../messages.js";
 
 let directory: string;
 let store: DocThreadStore;
 let service: DocThreadsService;
 const agentWorkspaces = new Map<string, { workspaceId: string; cwd: string }>();
+
+/** An agent whose turns end when the test says so. */
+class FakeRunner implements DocThreadsAgentRunner {
+  readonly sent: Array<{ agentId: string; prompt: string; label: string }> = [];
+  busy = false;
+  message: string | null = null;
+  private finish: ((result: { failed: boolean }) => void) | null = null;
+
+  async send(input: { agentId: string; prompt: string; label: string }) {
+    this.sent.push(input);
+    return this.busy ? ("steered" as const) : ("turn_started" as const);
+  }
+  settled() {
+    return new Promise<{ failed: boolean }>((resolve) => {
+      this.finish = resolve;
+    });
+  }
+  async lastMessage() {
+    return this.message;
+  }
+  async endTurn(message: string | null, failed = false) {
+    await vi.waitFor(() => expect(this.finish).not.toBeNull());
+    this.message = message;
+    this.finish?.({ failed });
+    this.finish = null;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+let runner: FakeRunner;
 
 beforeEach(async () => {
   directory = await mkdtemp(path.join(os.tmpdir(), "paseo-doc-threads-"));
@@ -35,13 +57,24 @@ beforeEach(async () => {
   agentWorkspaces.set("ag-1", { workspaceId: "ws-1", cwd: "/repo" });
   agentWorkspaces.set("ag-2", { workspaceId: "ws-1", cwd: "/repo" });
 
+  runner = new FakeRunner();
   service = new DocThreadsService({
     store,
+    runner,
     logger: createTestLogger(),
     agents: {
       async getAgentWorkspace(agentId) {
         return agentWorkspaces.get(agentId) ?? null;
       },
+      getAgentTitle: async (agentId) => `Title of ${agentId}`,
+      listAgents: async () =>
+        [...agentWorkspaces].map(([agentId, { cwd }]) => ({
+          agentId,
+          title: agentId,
+          provider: "omp",
+          running: false,
+          cwd,
+        })),
     },
   });
 });
@@ -260,7 +293,7 @@ describe("DocThreadsService", () => {
     ).rejects.toThrow(DocThreadsError);
   });
 
-  it("validates threadsForSend and rejects invalid/resolved/cross-agent threads", async () => {
+  it("sends several threads once and rejects invalid/resolved/cross-agent threads", async () => {
     const t1 = await service.createThread({
       cwd: "/repo",
       agentId: "ag-1",
@@ -283,43 +316,40 @@ describe("DocThreadsService", () => {
       body: "b3",
     });
 
-    const forSend = await service.threadsForSend({
+    const forSend = await service.sendThreads({
       cwd: "/repo",
       agentId: "ag-1",
       threadIds: [t1.id, t2.id, t1.id], // duplicates deduplicated
     });
-    expect(forSend.map((t) => t.id)).toEqual([t1.id, t2.id]);
+    expect(forSend).toBe(true);
+    expect(runner.sent).toHaveLength(1);
+    expect(runner.sent[0]!.label).toBe("1.ts:1, 2.ts:1");
 
     await expect(
-      service.threadsForSend({ cwd: "/repo", agentId: "ag-1", threadIds: [t3.id] }),
+      service.sendThreads({ cwd: "/repo", agentId: "ag-1", threadIds: [t3.id] }),
     ).rejects.toThrow(/belongs to another agent/);
 
     await service.resolveThread({ cwd: "/repo", threadId: t1.id, resolved: true });
     await expect(
-      service.threadsForSend({ cwd: "/repo", agentId: "ag-1", threadIds: [t1.id] }),
+      service.sendThreads({ cwd: "/repo", agentId: "ag-1", threadIds: [t1.id] }),
     ).rejects.toThrow(/is resolved/);
   });
 
-  it("normalizes and rejects invalid paths", async () => {
-    await expect(
+  it("keeps paths relative inside the agent's directory and absolute outside", async () => {
+    const create = (filePath: string) =>
       service.createThread({
         cwd: "/repo",
         agentId: "ag-1",
-        path: "../outside.ts",
+        path: filePath,
         anchor: { quote: "q", startLine: 1, endLine: 1 },
-        body: "bad path",
-      }),
-    ).rejects.toThrow(/Invalid thread path/);
-
-    await expect(
-      service.createThread({
-        cwd: "/repo",
-        agentId: "ag-1",
-        path: "/absolute/path.ts",
-        anchor: { quote: "q", startLine: 1, endLine: 1 },
-        body: "bad path",
-      }),
-    ).rejects.toThrow(/Invalid thread path/);
+        body: "body",
+      });
+    expect(await create("/repo/nested/repo/a.ts")).toMatchObject({
+      path: "nested/repo/a.ts",
+      filePath: "/repo/nested/repo/a.ts",
+    });
+    expect(await create("../other/b.ts")).toMatchObject({ path: "/other/b.ts" });
+    await expect(create("/repo")).rejects.toThrow(/Invalid thread path/);
   });
 
   it("rejects operations for unknown agents", async () => {
@@ -329,8 +359,141 @@ describe("DocThreadsService", () => {
   });
 });
 
+describe("Threads of a directory", () => {
+  const anchor = { quote: "const total = sum(items);", startLine: 2, endLine: 2 };
+
+  it("lists every agent's threads and places them in the current text", async () => {
+    const cwd = path.join(directory, "workspace");
+    const file = path.join(directory, "workspace-notes.txt");
+    agentWorkspaces.set("ag-1", { workspaceId: "ws-1", cwd });
+    agentWorkspaces.set("ag-2", { workspaceId: "ws-2", cwd: path.join(cwd, "nested") });
+    await writeFile(file, "one\nconst total = sum(items);\nthree\n");
+    await service.createThread({ cwd, agentId: "ag-1", path: file, anchor, body: "outside" });
+    await service.createThread({ cwd, agentId: "ag-2", path: "a.ts", anchor, body: "nested" });
+    agentWorkspaces.set("ag-3", { workspaceId: "ws-3", cwd: "/elsewhere" });
+    await service.createThread({ cwd, agentId: "ag-3", path: "a.ts", anchor, body: "elsewhere" });
+
+    await writeFile(file, "zero\none\n  const total = sum(items);\nthree\n");
+    const threads = await service.listThreads({ cwd });
+    expect(threads.map((thread) => thread.messages[0]!.body)).toEqual(["outside", "nested"]);
+    expect(threads[0]!.placement).toEqual({ startLine: 3, endLine: 3, outdated: false });
+    // The file is gone.
+    expect(threads[1]!.placement).toEqual({ startLine: 2, endLine: 2, outdated: true });
+
+    // The client's unsaved text wins over the file.
+    const [edited] = await service.listThreads({ cwd, path: file, content: "const total = 0;\n" });
+    expect(edited!.placement).toEqual({ startLine: 2, endLine: 2, outdated: true });
+  });
+});
+
+describe("A workspace opened through a symlink", () => {
+  it("finds its threads and agents, and names files as the client does", async () => {
+    const real = path.join(directory, "real");
+    const link = path.join(directory, "link");
+    await mkdir(real);
+    await symlink(real, link);
+    agentWorkspaces.set("ag-1", { workspaceId: "ws-1", cwd: real });
+    const created = await service.createThread({
+      cwd: link,
+      agentId: "ag-1",
+      path: path.join(link, "a.ts"),
+      anchor: { quote: "a", startLine: 1, endLine: 1 },
+      body: "through the link",
+    });
+    expect(created.path).toBe("a.ts");
+    const [thread] = await service.listThreads({ cwd: link });
+    expect(thread!.filePath).toBe(path.join(link, "a.ts"));
+    expect(await service.listThreads({ cwd: real, path: "a.ts" })).toHaveLength(1);
+    expect(await service.listRecipients(link)).toMatchObject([{ agentId: "ag-1" }]);
+  });
+});
+
+describe("Delivery to the agent", () => {
+  const create = () =>
+    service.createThread({
+      cwd: "/repo",
+      agentId: "ag-1",
+      path: "a.ts",
+      anchor: { quote: "const a = 1;", startLine: 1, endLine: 1 },
+      body: "Why 1?",
+      send: true,
+    });
+  const current = async () => (await service.listThreads({ cwd: "/repo" }))[0]!;
+
+  it("shows the agent working until it replies in the thread", async () => {
+    const thread = await create();
+    expect(thread.delivery).toEqual({ state: "working" });
+    expect(runner.sent[0]).toMatchObject({ agentId: "ag-1", label: "a.ts:1" });
+    const request = { cwd: "/repo", threadId: thread.id, body: "Because." };
+    await service.replyToThread(request, "agent", "ag-1");
+    expect((await current()).delivery).toEqual({ state: "idle" });
+    await runner.endTurn("I replied in the thread.");
+    expect((await current()).messages.map((message) => message.body)).toEqual([
+      "Why 1?",
+      "Because.",
+    ]);
+  });
+
+  it("posts the chat answer of a turn that ended without a thread reply", async () => {
+    await create();
+    await runner.endTurn("It is the first index.");
+    const thread = await current();
+    expect(thread.messages.at(-1)).toMatchObject({
+      author: "agent",
+      body: "It is the first index.",
+    });
+    expect(thread.delivery).toEqual({ state: "idle" });
+  });
+
+  it("reports no answer when the message is about other work", async () => {
+    runner.busy = true;
+    await create();
+    await runner.endTurn("Finished the refactoring.");
+    const thread = await current();
+    expect(thread.messages).toHaveLength(1);
+    expect(thread.delivery?.state).toBe("failed");
+  });
+
+  it("does not repeat an old message as the answer", async () => {
+    runner.message = "Earlier answer.";
+    await create();
+    await runner.endTurn("Earlier answer.");
+    expect((await current()).delivery?.state).toBe("failed");
+  });
+
+  it("keeps the comment when the agent cannot take it, and sends it again", async () => {
+    vi.spyOn(runner, "send").mockRejectedValueOnce(new Error("No API key"));
+    const thread = await create();
+    expect(thread.delivery).toEqual({ state: "failed", error: "No API key" });
+    const again = { cwd: "/repo", agentId: "ag-1", threadIds: [thread.id] };
+    expect(await service.sendThreads(again)).toBe(true);
+    expect((await current()).delivery).toEqual({ state: "working" });
+  });
+
+  it("sends a follow-up with the history and reopens a resolved thread", async () => {
+    const thread = await create();
+    await service.replyToThread(
+      { cwd: "/repo", threadId: thread.id, body: "Because." },
+      "agent",
+      "ag-1",
+    );
+    await service.resolveThread({ cwd: "/repo", threadId: thread.id, resolved: true });
+    const reply = await service.replyToThread(
+      { cwd: "/repo", threadId: thread.id, body: "Make it 2", send: true },
+      "user",
+    );
+    expect(reply.status).toBe("open");
+    expect(reply.delivery).toEqual({ state: "working" });
+    expect(runner.sent[1]!.prompt).toMatch(
+      /\[user\] Why 1\?[\s\S]*\[agent\] Because\.[\s\S]*\[user\] Make it 2/,
+    );
+    // The first turn ending must not touch the second comment.
+    await runner.endTurn("Done");
+  });
+});
+
 describe("DocThreadsSession RPCs & Prompt Formatting", () => {
-  it("formats multi-thread prompts with thread ID, file path, anchor and history", () => {
+  it("formats a thread with its ID, file, lines, quote and history", () => {
     const prompt = formatDocThreadPrompt([
       {
         id: "dth-123",
@@ -338,10 +501,11 @@ describe("DocThreadsSession RPCs & Prompt Formatting", () => {
         workspaceId: "ws-1",
         cwd: "/repo",
         path: "src/app.ts",
-        anchor: { quote: "const a = 42;", startLine: 5, endLine: 5, before: "// preamble\n" },
+        anchor: { quote: "const a = 42;", startLine: 5, endLine: 5 },
         messages: [
           { author: "user", body: "Why 42?", ts: "2026-10-01T00:00:00Z" },
           { author: "agent", body: "The answer.", ts: "2026-10-01T00:01:00Z" },
+          { author: "user", body: "To what?", ts: "2026-10-01T00:02:00Z" },
         ],
         status: "open",
         createdAt: "2026-10-01T00:00:00Z",
@@ -349,37 +513,19 @@ describe("DocThreadsSession RPCs & Prompt Formatting", () => {
       },
     ]);
 
-    expect(prompt).toContain("## Thread 1: src/app.ts");
-    expect(prompt).toContain("Thread ID: dth-123");
-    expect(prompt).toContain("Anchor (lines 5-5):");
+    expect(prompt).toContain("Thread dth-123, /repo/src/app.ts, line 5 when it was started:");
     expect(prompt).toContain("> const a = 42;");
-    expect(prompt).toContain("Before:\n// preamble");
-    expect(prompt).toContain("[user @ 2026-10-01T00:00:00Z]\nWhy 42?");
-    expect(prompt).toContain("[agent @ 2026-10-01T00:01:00Z]\nThe answer.");
+    expect(prompt).toContain("Earlier in the thread:\n\n[user] Why 42?\n\n[agent] The answer.");
+    expect(prompt).toContain("[user] To what?");
+    expect(prompt).toContain("reply_to_thread");
   });
 
   it("dispatches RPC messages and emits correlated responses", async () => {
     const emitted: SessionOutboundMessage[] = [];
 
-    const mockAgentManager = {
-      hasInFlightRun: () => false,
-      getAgent: () => ({ provider: "codex" }),
-    } as unknown as AgentManager;
-
-    const mockAgentStorage = {} as unknown as AgentStorage;
-
-    const host: DocThreadsHost = {
-      service,
-      delivery: {
-        agentManager: mockAgentManager,
-        agentStorage: mockAgentStorage,
-        logger: createTestLogger(),
-      },
-    };
-
     const session = new DocThreadsSession({
       emit: (msg) => emitted.push(msg),
-      host,
+      service,
       logger: createTestLogger(),
     });
 
@@ -449,70 +595,8 @@ describe("DocThreadsSession RPCs & Prompt Formatting", () => {
     expect(resolveResp.payload.thread?.status).toBe("resolved");
   });
 
-  it("dispatches send_all, waiting for in-flight run to become idle before delivery", async () => {
+  it("does not send twice while the agent is on the threads", async () => {
     const emitted: SessionOutboundMessage[] = [];
-    let inFlightRuns = 2; // simulates busy agent for 2 iterations
-    const runsStarted: Array<{ agentId: string; prompt: unknown }> = [];
-
-    const thread = await service.createThread({
-      cwd: "/repo",
-      agentId: "ag-1",
-      path: "queued.ts",
-      anchor: { quote: "busy", startLine: 1, endLine: 1 },
-      body: "User comment to queue",
-    });
-
-    const mockAgentManager = {
-      hasInFlightRun: () => {
-        if (inFlightRuns > 0) {
-          inFlightRuns--;
-          return true;
-        }
-        return false;
-      },
-      getAgent: () => ({ provider: "codex" }),
-      tryRunOutOfBand: (_id: string, prompt: unknown) => {
-        runsStarted.push({ agentId: "ag-1", prompt });
-        return true;
-      },
-    } as unknown as AgentManager;
-
-    const host: DocThreadsHost = {
-      service,
-      delivery: {
-        agentManager: mockAgentManager,
-        agentStorage: {} as unknown as AgentStorage,
-        logger: createTestLogger(),
-      },
-    };
-
-    const session = new DocThreadsSession({
-      emit: (msg) => emitted.push(msg),
-      host,
-      logger: createTestLogger(),
-    });
-
-    await session.dispatch({
-      type: "doc_threads.send_all.request",
-      requestId: "s1",
-      cwd: "/repo",
-      agentId: "ag-1",
-      threadIds: [thread.id],
-    });
-
-    expect(emitted).toHaveLength(1);
-    const resp = emitted[0];
-    expect(resp.type).toBe("doc_threads.send_all.response");
-    if (resp.type !== "doc_threads.send_all.response") throw new Error("wrong type");
-    expect(resp.payload.sent).toBe(true);
-    expect(resp.payload.error).toBeNull();
-    expect(runsStarted).toHaveLength(1);
-    expect(inFlightRuns).toBe(0);
-  });
-
-  it("deduplicates a repeated send_all for the same threads", async () => {
-    const emitted: SessionOutboundMessage[] = [];
-    let runsStarted = 0;
     const thread = await service.createThread({
       cwd: "/repo",
       agentId: "ag-1",
@@ -520,44 +604,25 @@ describe("DocThreadsSession RPCs & Prompt Formatting", () => {
       anchor: { quote: "dup", startLine: 1, endLine: 1 },
       body: "Same comment twice",
     });
-    const mockAgentManager = {
-      hasInFlightRun: () => false,
-      getAgent: () => ({ provider: "codex" }),
-      tryRunOutOfBand: () => {
-        runsStarted += 1;
-        return true;
-      },
-    } as unknown as AgentManager;
     const session = new DocThreadsSession({
       emit: (msg) => emitted.push(msg),
-      host: {
-        service,
-        delivery: {
-          agentManager: mockAgentManager,
-          agentStorage: {} as unknown as AgentStorage,
-          logger: createTestLogger(),
-        },
-      },
+      service,
       logger: createTestLogger(),
     });
-    const send = (requestId: string) =>
-      session.dispatch({
+    for (const requestId of ["dup-1", "dup-2"]) {
+      await session.dispatch({
         type: "doc_threads.send_all.request",
         requestId,
         cwd: "/repo",
         agentId: "ag-1",
         threadIds: [thread.id],
       });
-    await send("dup-1");
-    await send("dup-2");
-    expect(runsStarted).toBe(1);
-    expect(emitted).toHaveLength(2);
-    expect(emitted[1]?.type).toBe("doc_threads.send_all.response");
-  });
-  it("bounds the send_all idle wait below the 60 s client timeout", () => {
-    expect(SEND_ALL_CLIENT_TIMEOUT_MS).toBe(60_000);
-    expect(SEND_ALL_IDLE_WAIT_MS).toBe(25_000);
-    expect(SEND_ALL_IDLE_WAIT_MS).toBeLessThan(SEND_ALL_CLIENT_TIMEOUT_MS);
+    }
+    expect(runner.sent).toHaveLength(1);
+    expect(emitted.map((message) => "payload" in message && message.payload)).toMatchObject([
+      { sent: true, error: null },
+      { sent: false, error: null },
+    ]);
   });
 });
 

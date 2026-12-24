@@ -12,7 +12,11 @@ import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
-import { EnrichedMarkdownText, type LinkPressEvent } from "react-native-enriched-markdown";
+import {
+  EnrichedMarkdownText,
+  type TextContextMenuItem,
+  type LinkPressEvent,
+} from "react-native-enriched-markdown";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
   useAssistantFileLinkActions,
@@ -143,6 +147,8 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
   softBreaks?: MarkdownSoftBreaks;
   /** Stable occurrence identity for workspace image acquisitions across virtualization remounts. */
   occurrenceKey?: string;
+  /** Entries added to the text selection menu. Native only: the web has the browser's own. */
+  selectionActions?: TextContextMenuItem[];
 }
 
 /** All Markdown surfaces share the same engine and source adaptation. */
@@ -343,6 +349,7 @@ const MarkdownPart = memo(function MarkdownPart({
   occurrenceKey: _occurrenceKey,
   imageOccurrence,
   ephemeralOccurrence,
+  selectionActions,
   ...imageContext
 }: MarkdownPartProps & { commandHints?: CommandHints | null }) {
   const httpsOnly = destinations === "https";
@@ -449,6 +456,7 @@ const MarkdownPart = memo(function MarkdownPart({
                 streamingAnimation={false}
                 onLinkPress={pressLink}
                 onImagePress={pressImage}
+                contextMenuItems={selectionActions}
                 renderers={isWeb ? WEB_RENDERERS : undefined}
               />
             ),

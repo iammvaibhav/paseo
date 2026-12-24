@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { EditorComments, EditorCommentsModel } from "@/file-threads/editor/index.web";
+import type { FileComments } from "@/file-threads/use-file-comments";
 import { FileFind, FileFindModel } from "../find/index.web";
 import { Annotation, Compartment, EditorState, Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
@@ -15,6 +17,7 @@ interface FileEditorViewProps {
   navigationRevision: number;
   vimEnabled: boolean;
   theme: EditorVisualTheme;
+  comments: FileComments | null;
   onCursorChange(position: { line: number; column: number }): void;
   onVimModeChange(mode: string | null): void;
   /** The editor shows the file's content. */
@@ -41,11 +44,14 @@ export function FileEditorView({
   navigationRevision,
   vimEnabled,
   theme,
+  comments,
   onCursorChange,
   onVimModeChange,
   onReady,
 }: FileEditorViewProps) {
   const [find] = useState(() => new FileFindModel());
+  const [commentsModel] = useState(() => new EditorCommentsModel());
+  const [ready, setReady] = useState(false);
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const snapshot = useSyncExternalStore(model.subscribe, model.getSnapshot, model.getSnapshot);
@@ -70,6 +76,7 @@ export function FileEditorView({
         extensions: [
           vimCompartment.of(values.vimEnabled ? vim() : []),
           find.extension,
+          commentsModel.extension,
           ...editorBaseExtensions(() => void values.model.save()),
           languageCompartment.of(getLanguageForFile(values.filename)?.extension ?? []),
           wrappingCompartment.of(wrappingForFile(values.filename)),
@@ -93,12 +100,13 @@ export function FileEditorView({
     });
     viewRef.current = view;
     onCursorChangeRef.current({ line: 1, column: 1 });
+    setReady(true);
     values.onReady();
     return () => {
       view.destroy();
       viewRef.current = null;
     };
-  }, [find]);
+  }, [commentsModel, find]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -169,6 +177,7 @@ export function FileEditorView({
         style={HOST_STYLE}
       />
       <FileFind model={find} editor={viewRef} />
+      {ready ? <EditorComments model={commentsModel} editor={viewRef} comments={comments} /> : null}
     </div>
   );
 }

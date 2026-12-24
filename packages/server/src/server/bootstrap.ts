@@ -216,7 +216,12 @@ import { resolveWorktreeDefaultBranch } from "./worktree-default-branch.js";
 import { CentralMissionControlConfigStore } from "./mission-control/config.js";
 import { AgentNamingService } from "./mission-control/naming.js";
 import { runIdentityBackfill } from "./mission-control/backfill.js";
-import { openDocThreads, type DocThreadsHost } from "./doc-threads/index.js";
+import {
+  createDocThreadsJsonParser,
+  createDocThreadsRouter,
+  openDocThreads,
+  type DocThreadsService,
+} from "./doc-threads/index.js";
 import { openFleetBrowser } from "./fleet-browser/index.js";
 import {
   archiveOrphanedItsaplanBoards,
@@ -641,7 +646,7 @@ export interface PaseoDaemon {
   scriptRuntimeStore: WorkspaceScriptRuntimeStore;
   browserToolsBroker: BrowserToolsBroker;
   missionControlService?: MissionControlService;
-  docThreadsHost: DocThreadsHost | null;
+  docThreadsService: DocThreadsService | null;
   start(): Promise<void>;
   /** Stops the daemon. Terminals keep running for the next daemon only with keepTerminals. */
   stop(options?: { keepTerminals?: boolean }): Promise<void>;
@@ -1370,6 +1375,7 @@ async function assemblePaseoDaemon({
   // MCP tool calls carry base64 images; they get a larger body cap and
   // JSON-RPC parser errors. The global parser below skips an already-parsed body.
   app.use(["/mcp/agents", "/mcp/fleet"], createMcpJsonBodyParser());
+  app.use("/api/doc-threads", createDocThreadsJsonParser());
   app.use(express.json());
 
   // Health check endpoint
@@ -2733,10 +2739,13 @@ async function assemblePaseoDaemon({
     agentStorage,
     agentManager,
   });
-  const docThreadsHost = docThreadsRuntime?.host ?? null;
-  docThreadsRuntime?.host.service?.onChange((change) => {
-    wsServer?.broadcast(wrapSessionMessage({ type: "doc_threads.changed", ...change }));
-  });
+  const docThreadsService = docThreadsRuntime?.service ?? null;
+  if (docThreadsService) {
+    docThreadsService.onChange((change) => {
+      wsServer?.broadcast(wrapSessionMessage({ type: "doc_threads.changed", ...change }));
+    });
+    app.use("/api/doc-threads", createDocThreadsRouter(docThreadsService, logger));
+  }
   const fleetBrowser = await openFleetBrowser({
     paseoHome: config.paseoHome,
     logger,
@@ -3029,7 +3038,7 @@ async function assemblePaseoDaemon({
     memoryService,
     secureInput,
     secretCards,
-    resolveDocThreads: docThreadsHost?.service ? () => docThreadsHost.service! : null,
+    resolveDocThreads: docThreadsService ? () => docThreadsService : null,
     fleetBrowser,
     hostAlias: missionControlHostAlias,
     hostName: getHostName(),
@@ -3746,7 +3755,7 @@ async function assemblePaseoDaemon({
               workspaceLabelService,
               (workspaceId) => itsaplanBridge?.handleWorkspaceArchived(workspaceId),
               warmWorktreePool,
-              docThreadsHost,
+              docThreadsService,
               {
                 pagePortProxy,
                 pageStore,
@@ -4049,7 +4058,7 @@ async function assemblePaseoDaemon({
     scriptRuntimeStore,
     browserToolsBroker,
     missionControlService,
-    docThreadsHost,
+    docThreadsService,
     start,
     stop,
     getListenTarget: () => boundListenTarget,

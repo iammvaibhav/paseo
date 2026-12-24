@@ -135,7 +135,7 @@ import {
 } from "./session.js";
 import type { WarmWorktreePool } from "./warm-worktree-pool.js";
 import type { HubRelationshipManagement } from "./hub/relationship-controller.js";
-import { isServingDocThreads, type DocThreadsHost } from "./doc-threads/session.js";
+import type { DocThreadsService } from "./doc-threads/service.js";
 import { WorkspaceSetupObservation } from "./workspace-setup-observation.js";
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import { WorkspaceArchiveOperations } from "./workspace-archive-operations.js";
@@ -1142,7 +1142,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly orchestrationSkills: SessionOptions["orchestrationSkills"];
   private readonly onWorkspaceArchived?: (workspaceId: string) => void | Promise<void>;
   private readonly warmWorktreePool?: WarmWorktreePool;
-  private docThreadsHost!: DocThreadsHost | null;
+  private docThreadsService!: DocThreadsService | null;
 
   private async validateCompletedCreation(snapshot: CreationSnapshot): Promise<void> {
     if (snapshot.workspace && snapshot.kind === "workspace") {
@@ -1212,7 +1212,7 @@ export class VoiceAssistantWebSocketServer {
     workspaceLabelService?: WorkspaceLabelService,
     onWorkspaceArchived?: (workspaceId: string) => void | Promise<void>,
     warmWorktreePool?: WarmWorktreePool,
-    docThreadsHost?: DocThreadsHost | null,
+    docThreadsService?: DocThreadsService | null,
     websocketServices?: {
       pagePortProxy?: PagePortProxy | null;
       pageStore?: PageStore | null;
@@ -1460,7 +1460,7 @@ export class VoiceAssistantWebSocketServer {
       getDaemonTcpPort,
       getDaemonTcpHost,
       resolveScriptHealth,
-      docThreadsHost,
+      docThreadsService,
     });
     if (!providerSnapshotManager) {
       throw new Error("providerSnapshotManager is required");
@@ -1516,7 +1516,7 @@ export class VoiceAssistantWebSocketServer {
     resolveScriptHealth:
       | ((workspaceId: string, scriptName: string) => ScriptHealthState | null)
       | undefined;
-    docThreadsHost?: DocThreadsHost | null | undefined;
+    docThreadsService?: DocThreadsService | null | undefined;
   }): void {
     this.speech = params.speech ?? null;
     this.terminalManager = params.terminalManager ?? null;
@@ -1551,7 +1551,7 @@ export class VoiceAssistantWebSocketServer {
     this.getDaemonTcpPort = params.getDaemonTcpPort ?? null;
     this.getDaemonTcpHost = params.getDaemonTcpHost ?? null;
     this.resolveScriptHealth = params.resolveScriptHealth ?? null;
-    this.docThreadsHost = params.docThreadsHost ?? null;
+    this.docThreadsService = params.docThreadsService ?? null;
   }
 
   private createWebSocketServer(
@@ -2707,7 +2707,7 @@ export class VoiceAssistantWebSocketServer {
       warmWorktreePool: this.warmWorktreePool,
       pluginRuntime: this.pluginRuntime,
       orchestrationSkills: this.orchestrationSkills,
-      docThreads: this.docThreadsHost,
+      docThreads: this.docThreadsService,
       mcpBaseUrl: this.mcpBaseUrl,
       stt: () => this.speech?.resolveStt() ?? null,
       sttLanguage: this.speech?.resolveSttLanguage() ?? "en",
@@ -4065,8 +4065,9 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(missionControlInbox): added 2026-09-30, remove gate after 2027-03-30.
         missionControlInbox: true,
         // Doc threads are available on any host with node:sqlite and owned agents.
-        docThreads: isServingDocThreads(this.docThreadsHost),
-        docThreadsEventSubscription: isServingDocThreads(this.docThreadsHost),
+        docThreads: this.docThreadsService !== null,
+        docThreadsEventSubscription: this.docThreadsService !== null,
+        docThreadsWorkspace: this.docThreadsService !== null,
         // COMPAT(projectSuggestions): added in v0.14.1, remove gate after 2027-05-01.
         projectSuggestions: true,
         // COMPAT(worktreeRestore): keep through 2027-01-11 for clients older than v0.1.105.

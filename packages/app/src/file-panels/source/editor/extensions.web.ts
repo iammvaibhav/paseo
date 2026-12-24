@@ -22,6 +22,8 @@ export interface EditorVisualTheme {
   cursor: string;
   foregroundMuted: string;
   border: string;
+  accent: string;
+  accentForeground: string;
   selection: string;
   monoFont: string;
   codeFontSize: number;
@@ -75,6 +77,10 @@ export function editorTheme(theme: EditorVisualTheme) {
           backgroundColor: theme.background,
           color: theme.foregroundMuted,
           borderRight: `1px solid ${theme.border}`,
+        },
+        ".cm-paseo-comment-add": {
+          backgroundColor: theme.accent,
+          color: theme.accentForeground,
         },
         ".cm-activeLine": { backgroundColor: "transparent" },
         ".cm-activeLineGutter": { backgroundColor: "transparent", color: theme.foreground },

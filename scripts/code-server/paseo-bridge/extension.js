@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { execFile } = require("node:child_process");
+const { PaseoComments } = require("./comments");
 
 const HOST = "127.0.0.1";
 // The trial instance in multiroot-trial.sh sets its own so it never registers
@@ -1517,6 +1518,13 @@ function activate(context) {
   context.subscriptions.push(
     vscode.commands.registerCommand("paseo.downloadFile", downloadFileToBrowser),
   );
+  const comments = new PaseoComments({
+    vscode,
+    projectFolder: currentWorkspaceFolder,
+    log: writeLog,
+  });
+  comments.activate();
+  context.subscriptions.push(comments);
   if (vscode.workspace.workspaceFile) {
     const project = currentWorkspaceFolder();
     if (project && (vscode.workspace.workspaceFolders?.length ?? 0) > 1) {
@@ -1536,6 +1544,8 @@ function activate(context) {
       watcher.onDidDelete(remirror),
     );
   }
+  // VS Code's Markdown preview takes its plugins from here.
+  return { extendMarkdownIt: comments.extendMarkdownIt };
 }
 
 /**
