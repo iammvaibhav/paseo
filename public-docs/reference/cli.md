@@ -229,6 +229,22 @@ paseo agent update abc123 --thinking high
 
 :::
 
+:::entry[`paseo secret <show|revoke>` — Show the user a secret {#paseo-secret}]
+Shows a password, code, or key on a card in an agent's chat. The value stays in the daemon's memory until the user dismisses the card or it expires, and never enters the transcript. The command prints a ref and a status only.
+
+| Subcommand                  | Flags and behavior                                                                                                                                                                                                                                                                                                                                                            |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `paseo secret show`         | Show the card. `--title <title>` (required) and `--description <text>` are saved in the transcript. `--field <label=source>` adds a field (repeatable): `Label=-` reads stdin and `Label=@path` reads a file (default `Secret=-`). `--ttl <duration>` sets how long the card stays (default `10m`, at most `4h`). `--agent <id>` picks the chat (default: the calling agent). |
+| `paseo secret revoke <ref>` | Remove the card before it expires.                                                                                                                                                                                                                                                                                                                                            |
+
+```bash
+my-vault get github | paseo secret show --title "GitHub password" --field Password=-
+paseo secret show --title "GitHub login" --field Username=@user.txt --field Password=@pass.txt --ttl 5m
+paseo secret revoke <ref>
+```
+
+:::
+
 ## Workspaces, projects, and scripts {#workspaces-projects-and-scripts}
 
 :::entry[`paseo workspace <create|ls|rename|archive|setup>` — Manage workspaces {#paseo-workspace}]

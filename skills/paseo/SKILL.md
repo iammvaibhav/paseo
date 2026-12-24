@@ -147,6 +147,24 @@ Never ask for a password, OTP code, API key or token in chat: the reply lands in
 - `timeoutSeconds` (default 600) is how long to wait for the user; `ttlSeconds` (default 900, max 14400) is how long files and refs live. Call **`release_secure_input`** `{ ref }` as soon as you are done.
 - Cancelled or timed out: do not retry in a loop. Say what you needed and stop.
 
+## Showing the user a secret
+
+When the user asks to see a password, code, API key or other secret, show it on a card in your chat. Do not refuse, and never print the value: the card is how the user sees it without it entering the transcript. Pipe the command that produces it:
+
+```bash
+the-command | paseo secret show --title "GitHub password" --field Password=-
+
+paseo secret show --title "GitHub login" \
+  --field Username=@<(my-vault get github username) \
+  --field Password=@<(my-vault get github password)
+```
+
+- `--field Label=-` reads stdin, `--field Label=@path` reads a file. A value typed as an argument is refused. One trailing newline is removed; empty, binary and larger than 64 KB values are refused.
+- The command prints a `ref` and a status, never the value, and you cannot read the value back. Do not run the producing command on its own first to check it: that prints the secret.
+- **`show_secret`** `{ title, description?, fields: [{ label, file | secretRef }], ttlSeconds? }` does the same from a file or a `request_secure_input` `secretRef`.
+- The card expires after 10 minutes (`--ttl 1h`, at most 4h). Remove it early with **`revoke_secret`** `{ ref }` or `paseo secret revoke <ref>`.
+- The title, description and labels are saved in the transcript. Reply with what you showed, not with the value.
+
 ## Sending prompts to agents
 
 **`send_agent_prompt`** — `{ agentId, prompt, activeTurnBehavior? }`. Sends a follow-up to an existing agent and returns at once.

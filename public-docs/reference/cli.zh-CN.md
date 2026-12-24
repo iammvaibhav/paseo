@@ -229,6 +229,22 @@ paseo agent update abc123 --thinking high
 
 :::
 
+:::entry[`paseo secret <show|revoke>` — 向用户展示密钥 {#paseo-secret}]
+在 Agent 的聊天中以卡片形式展示密码、验证码或密钥。值只保存在 daemon 的内存中，直到用户关闭卡片或卡片过期，不会写入对话记录。该命令只输出引用（ref）和状态。
+
+| 子命令                      | 参数与行为                                                                                                                                                                                                                                                                                                           |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `paseo secret show`         | 展示卡片。`--title <title>`（必填）和 `--description <text>` 会保存到对话记录中。`--field <label=source>` 添加字段（可重复）：`Label=-` 读取标准输入，`Label=@path` 读取文件（默认 `Secret=-`）。`--ttl <duration>` 设置卡片保留时间（默认 `10m`，最长 `4h`）。`--agent <id>` 指定聊天（默认：调用该命令的 Agent）。 |
+| `paseo secret revoke <ref>` | 在过期前移除卡片。                                                                                                                                                                                                                                                                                                   |
+
+```bash
+my-vault get github | paseo secret show --title "GitHub password" --field Password=-
+paseo secret show --title "GitHub login" --field Username=@user.txt --field Password=@pass.txt --ttl 5m
+paseo secret revoke <ref>
+```
+
+:::
+
 ## 工作区、项目与脚本 {#workspaces-projects-and-scripts}
 
 :::entry[`paseo workspace <create|ls|rename|archive|setup>` — 管理工作区 {#paseo-workspace}]

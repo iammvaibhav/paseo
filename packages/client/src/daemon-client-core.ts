@@ -1575,6 +1575,21 @@ export type FleetBrowserRequestParams<TType extends FleetBrowserRequestType> = O
   Extract<FleetBrowserRequestMessage, { type: TType }>,
   "type" | "requestId"
 >;
+type SecretCardRequestMessage = Extract<
+  SessionInboundMessage,
+  { type: `secret_card.${string}.request` }
+>;
+export type SecretCardRequestType = SecretCardRequestMessage["type"];
+export type SecretCardRequestParams<TType extends SecretCardRequestType> = Omit<
+  Extract<SecretCardRequestMessage, { type: TType }>,
+  "type" | "requestId"
+>;
+type SecretCardResponseType<TType extends SecretCardRequestType> =
+  TType extends `${infer Prefix}.request`
+    ? Extract<`${Prefix}.response`, CorrelatedResponseType>
+    : never;
+export type SecretCardResponsePayload<TType extends SecretCardRequestType> =
+  CorrelatedResponsePayload<SecretCardResponseType<TType>>;
 type FleetBrowserResponseType<TType extends FleetBrowserRequestType> =
   TType extends `${infer Prefix}.request`
     ? Extract<`${Prefix}.response`, CorrelatedResponseType>
@@ -9762,6 +9777,25 @@ export class DaemonClientCore {
       responseType,
       timeout: options.timeout,
     }) as Promise<FleetBrowserResponsePayload<TType>>;
+  }
+
+  /**
+   * Secret cards RPC. `type` is any `secret_card.*.request`. Gate on server_info
+   * `features.secretCards`. To read a value use `revealSecret` (secret-card.ts), which makes
+   * the key the daemon seals it to.
+   */
+  async secretCardRequest<TType extends SecretCardRequestType>(
+    type: TType,
+    params: SecretCardRequestParams<TType>,
+    options: { requestId?: string; timeout?: number } = {},
+  ): Promise<SecretCardResponsePayload<TType>> {
+    const responseType = type.replace(/\.request$/, ".response") as SecretCardResponseType<TType>;
+    return this.sendCorrelatedSessionRequest({
+      requestId: options.requestId,
+      message: { ...params, type },
+      responseType,
+      timeout: options.timeout,
+    }) as Promise<SecretCardResponsePayload<TType>>;
   }
 
   /**

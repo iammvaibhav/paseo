@@ -298,7 +298,7 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
     );
 
     // A daemon registers these only with a service the minimal deps leave out: file threads, the
-    // fleet browser, fleet memory, the upload store, page previews and secure input.
+    // fleet browser, fleet memory, the upload store, page previews, secure input and secret cards.
     const serviceToolNames = new Set([
       "comment_on_file",
       "list_threads",
@@ -317,6 +317,8 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
       "show_page",
       "release_secure_input",
       "request_secure_input",
+      "show_secret",
+      "revoke_secret",
     ]);
     const typedBuiltins = [...catalog.tools.values()].filter((tool) => tool.group !== "plugin");
     const expectedTypedBuiltinNames = Object.entries(BUILTIN_TOOL_METADATA)

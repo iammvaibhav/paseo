@@ -1,3 +1,4 @@
+import { isSecretCardToolCall } from "@/secret-card/model";
 import { isTurnTrigger, isTurnBoundary } from "@/agent-stream/turn-membership";
 import type { ToolCallDetail, McpToolIdentity } from "@getpaseo/protocol/agent-types";
 import {
@@ -106,7 +107,8 @@ export function isGroupableToolCall(
     item.kind !== "tool_call" ||
     isTurnTrigger(item) ||
     isStatusReportToolCall(item) ||
-    isShowPageToolCall(item)
+    isShowPageToolCall(item) ||
+    isSecretCardToolCall(item)
   ) {
     return false;
   }

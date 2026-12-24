@@ -10,6 +10,7 @@ import {
 } from "@/types/stream";
 import { summarizeToolCalls, type OverviewSummary } from "@/tool-calls/detail-level/overview/model";
 import { isShowPageToolCall } from "@/tool-calls/detail-level/grouping";
+import { isSecretCardToolCall } from "@/secret-card/model";
 
 /** The turn still running, and the ids of the calls the reader could have opened inside it. */
 export interface LiveTurnInfo {
@@ -117,12 +118,13 @@ function summaryRow(
 }
 
 function staysVisibleWhenCollapsed(item: StreamItem): boolean {
-  // A show_page row is the page itself: part of the reply, not the work before it.
+  // A show_page row is the page itself, and a secret card is what the user asked for: part of
+  // the reply, not the work before it.
   return (
     isTurnTrigger(item) ||
     item.kind === "compaction" ||
     item.kind === "provider_switch" ||
-    (item.kind === "tool_call" && isShowPageToolCall(item))
+    (item.kind === "tool_call" && (isShowPageToolCall(item) || isSecretCardToolCall(item)))
   );
 }
 

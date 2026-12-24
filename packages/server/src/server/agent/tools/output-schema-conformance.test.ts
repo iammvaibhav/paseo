@@ -752,6 +752,8 @@ const FORK_TOOLS_WITHOUT_FIXTURES = new Set([
   "preview_page",
   "request_secure_input",
   "release_secure_input",
+  "show_secret",
+  "revoke_secret",
   "list_threads",
   "reply_to_thread",
   "comment_on_file",

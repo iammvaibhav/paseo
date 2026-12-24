@@ -24,5 +24,7 @@ export {
   importPublicKey,
   exportSecretKey,
   importSecretKey,
+  openSealed,
+  sealToPublicKey,
 } from "./crypto.js";
 export type { KeyPair, SharedKey } from "./crypto.js";

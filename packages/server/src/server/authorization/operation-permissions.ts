@@ -318,6 +318,11 @@ const INBOUND_PERMISSION = {
   "fleet_browser.window.show.request": "workspace.write",
   "fleet_browser.window.control.request": "workspace.write",
   "fleet_browser.window.close.request": "workspace.write",
+  "secret_card.show.request": "workspace.write",
+  "secret_card.get_status.request": "workspace.read",
+  // A secret is more than a transcript: read-only clients see the card, not its values.
+  "secret_card.reveal.request": "workspace.write",
+  "secret_card.remove.request": "workspace.write",
   // COMPAT(tickets-removed): native tickets removed 2026-10-12, remove after 2027-01-12.
   "tickets.attachment.add.request": "workspace.write",
   "tickets.attachment.delete.request": "workspace.write",
@@ -720,6 +725,11 @@ const OUTBOUND_PERMISSION = {
   "fleet_browser.window.control.response": "workspace.write",
   "fleet_browser.window.close.response": "workspace.write",
   "fleet_browser.changed": "workspace.read",
+  "secret_card.show.response": "workspace.write",
+  "secret_card.get_status.response": "workspace.read",
+  "secret_card.reveal.response": "workspace.write",
+  "secret_card.remove.response": "workspace.write",
+  "secret_card.changed": "workspace.read",
   "terminal.rename.response": "workspace.write",
   terminal_attention_required: "workspace.read",
   terminal_stream_exit: "workspace.read",
