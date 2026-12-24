@@ -108,6 +108,27 @@ describe("createLoopbackAgentEndpoint", () => {
     expect(endpoint.getTerminalActivityUrl()).toBeNull();
   });
 
+  test("takes a tool call with an inline screenshot on the dedicated server", async () => {
+    const sizes: number[] = [];
+    const endpoint = createLoopbackAgentEndpoint({
+      handleAgentMcpRequest: (req, res) => {
+        sizes.push(req.body.image.length);
+        res.status(200).json({ ok: true });
+      },
+      handleTerminalActivityRequest: (_req, res) => res.status(204).end(),
+    });
+    endpoints.push(endpoint);
+
+    const { target } = await endpoint.start({ type: "tcp", host: "100.101.102.103", port: 6767 });
+    const response = await fetch(`http://127.0.0.1:${target.port}/_internal/mcp/agents`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ image: "a".repeat(300_000) }),
+    });
+    expect(response.status).toBe(200);
+    expect(sizes).toEqual([300_000]);
+  });
+
   test.each([
     { name: "Unix socket", primary: { type: "socket" as const, path: "/tmp/paseo.sock" } },
     { name: "Windows pipe", primary: { type: "pipe" as const, path: "\\\\.\\pipe\\paseo" } },

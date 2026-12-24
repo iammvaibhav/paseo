@@ -1374,7 +1374,7 @@ async function assemblePaseoDaemon({
 
   // MCP tool calls carry base64 images; they get a larger body cap and
   // JSON-RPC parser errors. The global parser below skips an already-parsed body.
-  app.use(["/mcp/agents", "/mcp/fleet"], createMcpJsonBodyParser());
+  app.use(["/_internal/mcp/agents", "/mcp/fleet"], createMcpJsonBodyParser());
   app.use("/api/doc-threads", createDocThreadsJsonParser());
   app.use(express.json());
 

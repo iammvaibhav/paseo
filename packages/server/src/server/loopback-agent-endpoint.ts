@@ -1,6 +1,7 @@
 import express from "express";
 import { createServer as createHTTPServer, type Server as HttpServer } from "node:http";
 import { formatHostForHttpUrl, type ListenTarget } from "./listeners.js";
+import { createMcpJsonBodyParser } from "./mcp-fleet/json-body.js";
 
 interface LoopbackTcpTarget {
   type: "tcp";
@@ -107,7 +108,7 @@ export interface LoopbackAgentEndpoint {
 /**
  * Terminal activity hooks send small uncompressed JSON payloads over loopback,
  * so body inflation is disabled on this unauthenticated route. `/_internal/mcp/agents`
- * keeps standard `express.json()` parsing for general MCP HTTP clients.
+ * inflates bodies, for general MCP HTTP clients, and takes large ones, for inline images.
  */
 export function createTerminalActivityJsonParser(): express.RequestHandler {
   return express.json({ inflate: false });
@@ -156,7 +157,7 @@ export function createLoopbackAgentEndpoint(
       }
       next();
     });
-    const parseJson = express.json();
+    const parseJson = createMcpJsonBodyParser();
     internalApp.post("/_internal/mcp/agents", parseJson, options.handleAgentMcpRequest);
     internalApp.get("/_internal/mcp/agents", parseJson, options.handleAgentMcpRequest);
     internalApp.delete("/_internal/mcp/agents", parseJson, options.handleAgentMcpRequest);

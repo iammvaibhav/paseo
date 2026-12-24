@@ -1,7 +1,7 @@
 import express from "express";
 
 /**
- * Request body cap for the MCP endpoints (/mcp/agents, /mcp/fleet). Tool calls
+ * Request body cap for the MCP endpoints (/_internal/mcp/agents, /mcp/fleet). Tool calls
  * carry base64 images inline (fleet_create_agent/fleet_send_prompt images,
  * fleet_upload_file chunks), so express's 100kb default rejected ordinary
  * screenshots. Larger files go through fleet_upload_file in chunks.

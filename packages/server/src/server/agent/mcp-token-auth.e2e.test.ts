@@ -117,6 +117,24 @@ describe("Agent MCP per-agent capability token authentication", () => {
     expect(disabledAuth.status).toBe(404);
   });
 
+  test("takes a request as large as a tool call with an inline screenshot", async () => {
+    const daemon = await createTestPaseoDaemon({
+      mcpEnabled: true,
+      auth: { password: hashDaemonPassword("secret-pass") },
+    });
+    daemons.push(daemon);
+    const response = await fetch(`http://127.0.0.1:${daemon.port}/_internal/mcp/agents`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        Authorization: "Bearer secret-pass",
+      },
+      body: MCP_INIT_BODY + " ".repeat(300_000),
+    });
+    expect(response.status).toBe(200);
+  });
+
   test("binds callerAgentId, paseoToolPolicy, and agent-caller-policy from the per-agent token without query params and rejects mismatched callerAgentId", async () => {
     const workdir = await makeWorkdir();
     const launches: Array<{ provider: string; config: AgentSessionConfig }> = [];
