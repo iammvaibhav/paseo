@@ -46,6 +46,9 @@ export function cloneQueuedMessage(record: PersistedQueuedMessage): PersistedQue
     held: record.held,
     state: record.state,
   };
+  if (record.author !== undefined) {
+    cloned.author = structuredClone(record.author);
+  }
   if (record.sessionMode !== undefined) {
     cloned.sessionMode = record.sessionMode;
   }
@@ -159,6 +162,7 @@ export function enqueueIntoQueue(
     urgency: input.urgency,
     held: input.held,
     state: "queued",
+    ...(input.author !== undefined ? { author: structuredClone(input.author) } : {}),
     ...(input.sessionMode !== undefined ? { sessionMode: input.sessionMode } : {}),
     ...(input.replaceOrigin !== undefined ? { replaceOrigin: input.replaceOrigin } : {}),
     ...(input.providerSwitch !== undefined

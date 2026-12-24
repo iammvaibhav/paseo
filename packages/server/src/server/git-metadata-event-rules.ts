@@ -1,8 +1,5 @@
 export type GitMetadataScope = "worktree" | "common";
 
-/** Config keys treated as repo-wide even though only one branch's config line changed. */
-export const GIT_METADATA_CONFIG_GLOBAL_PREFIXES = ["remote.", "core.", "extensions."] as const;
-
 type GitMetadataEventRule = {
   id: string;
   scope: GitMetadataScope | "both";
@@ -13,16 +10,12 @@ type GitMetadataEventRule = {
   | { match: "exact" | "prefix" | "suffix"; route: "ignore" }
   | { match: "exact" | "prefix" | "suffix"; route: "owner" | "all"; refreshBase: boolean }
   | { match: "prefix"; route: "local-ref" | "remote-ref" }
-  | { match: "exact"; route: "config" }
-  | { match: "exact" | "prefix"; route: "packed-refs" }
 );
 
 export type GitMetadataEffect =
   | { kind: "ignore" }
   | { kind: "owner" | "all"; refreshBase: boolean }
-  | { kind: "ref"; namespace: "local" | "remote"; ref: string }
-  | { kind: "config" }
-  | { kind: "packed-refs" };
+  | { kind: "ref"; namespace: "local" | "remote"; ref: string };
 
 export const GIT_METADATA_EVENT_RULES = [
   { id: "lock", scope: "both", match: "suffix", path: ".lock", route: "ignore" },
@@ -102,14 +95,16 @@ export const GIT_METADATA_EVENT_RULES = [
     scope: "common",
     match: "exact",
     path: "packed-refs",
-    route: "packed-refs",
+    route: "all",
+    refreshBase: true,
   },
   {
     id: "reftable",
     scope: "common",
     match: "prefix",
     path: "reftable/",
-    route: "packed-refs",
+    route: "all",
+    refreshBase: true,
   },
   {
     id: "shared-config",
@@ -117,7 +112,8 @@ export const GIT_METADATA_EVENT_RULES = [
     scope: "common",
     match: "exact",
     path: "config",
-    route: "config",
+    route: "all",
+    refreshBase: true,
   },
   {
     id: "shared-attributes",
@@ -187,8 +183,6 @@ export function classifyGitMetadataPath(
   if (rule.route === "owner" || rule.route === "all") {
     return { kind: rule.route, refreshBase: rule.refreshBase };
   }
-  if (rule.route === "config") return { kind: "config" };
-  if (rule.route === "packed-refs") return { kind: "packed-refs" };
   return {
     kind: "ref",
     namespace: rule.route === "local-ref" ? "local" : "remote",

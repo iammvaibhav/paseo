@@ -1,25 +1,31 @@
 import { useState, useCallback, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
-import { View, type LayoutChangeEvent, type ViewStyle } from "react-native";
+import { Text, View, type LayoutChangeEvent, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import Webhook from "lucide-react-native/icons/webhook";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
+import { HostAccountAvatar } from "@/accounts";
 import { Button } from "@/components/ui/button";
+import { CONTROL_HEIGHTS } from "@/components/ui/control-geometry";
 import { EdgeFade } from "@/components/ui/edge-fade";
 import { useProviderIcon } from "@/components/provider-icons";
 import { useSessionStore } from "@/stores/session-store";
+import type { ResolvedAuthor } from "@/types/stream";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { isNative } from "@/constants/platform";
+import { LRUCache } from "@/utils/lru-cache";
 import { useDisclosureHold } from "@/agent-stream/disclosure";
 import { useUserMessageExpanded } from "./expansion-context";
+import { USER_MESSAGE_PREVIEW_HEIGHT } from "./preview-height";
 
-const PREVIEW_HEIGHT = 240;
 // Show more and show less sit under the text they open and close.
 const TRIGGER_BELOW_CONTENT = { triggerEdge: "bottom" } as const;
 // Native View still clips with "scroll", but Yoga measures its children without
 // the height cap. "hidden" caps the measured body too, hiding the expand control.
+// The control sits under the capped text, outside the faded view, so the pair is as tall as the
+// collapsed height the row estimate assumes.
 const previewStyle: ViewStyle = {
-  maxHeight: PREVIEW_HEIGHT,
+  maxHeight: USER_MESSAGE_PREVIEW_HEIGHT,
   overflow: isNative ? "scroll" : "hidden",
 };
 // Web fades the text itself, so the fade matches any bubble fill, including glass tints.
@@ -27,16 +33,26 @@ const FADE_MASK = "linear-gradient(to bottom, black calc(100% - 48px), transpare
 // React Native Web passes CSS mask properties through; ViewStyle has no type for them.
 const webFadeStyle = { maskImage: FADE_MASK, WebkitMaskImage: FADE_MASK } as unknown as ViewStyle;
 
+// Mount the control with the prompt on revisits. A changed width or edited
+// message can invalidate the hint, so layout still checks it before paint.
+const previewOverflow = new LRUCache<string, boolean>(128);
+
 /** Caps a long message at the preview height, with a control to read the rest. */
 export function MessagePreview({ itemId, children }: { itemId: string; children: ReactNode }) {
   const { t } = useTranslation();
   const { expanded, toggle: toggleExpanded } = useUserMessageExpanded(itemId);
   const bodyRef = useRef<View>(null);
-  const [overflowing, setOverflowing] = useState(false);
+  const [overflowing, setOverflowing] = useState(() => previewOverflow.peek(itemId) ?? false);
   // A hidden panel lays out at zero height, which says nothing about the message.
-  const applyBodyHeight = useCallback((height: number) => {
-    if (height > 0) setOverflowing(height > PREVIEW_HEIGHT);
-  }, []);
+  const applyBodyHeight = useCallback(
+    (height: number) => {
+      if (height <= 0) return;
+      const next = height > USER_MESSAGE_PREVIEW_HEIGHT;
+      previewOverflow.set(itemId, next);
+      setOverflowing(next);
+    },
+    [itemId],
+  );
   // Measure in the commit that mounts the body: an update from a layout effect paints with it, so
   // the first frame already shows the fade and the control. `onLayout` only lands after paint.
   useLayoutEffect(() => {
@@ -148,8 +164,52 @@ function AgentSender({ sender, serverId }: { sender: AgentMessage["sender"]; ser
   );
 }
 
+const AUTHOR_AVATAR_SIZE = 18;
+
+/**
+ * Who wrote a prompt, on the line above its bubble where `MessageSender` sits for an agent.
+ * Draws nothing without an author, which is how a solo thread stays as it was.
+ */
+export function MessageAuthor({
+  serverId,
+  author,
+}: {
+  serverId?: string;
+  author: ResolvedAuthor | null;
+}) {
+  if (!serverId || !author) {
+    return null;
+  }
+  return (
+    <View style={styles.author} testID="user-message-author">
+      <HostAccountAvatar
+        serverId={serverId}
+        accountId={author.accountId}
+        label={author.label}
+        avatarRevision={author.avatarRevision}
+        size={AUTHOR_AVATAR_SIZE}
+      />
+      <Text style={styles.authorName} numberOfLines={1}>
+        {author.label}
+      </Text>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create((theme) => ({
   body: { flexShrink: 0 },
+  author: {
+    height: CONTROL_HEIGHTS.sm,
+    maxWidth: "100%",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1.5],
+  },
+  authorName: {
+    flexShrink: 1,
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+  },
   sender: { paddingRight: 0, borderRightWidth: 0, maxWidth: "100%" },
   senderText: { flexShrink: 1 },
   toggle: { alignSelf: "flex-start", paddingHorizontal: 0, minHeight: 0, borderWidth: 0 },

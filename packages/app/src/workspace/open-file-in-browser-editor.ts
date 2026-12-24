@@ -10,7 +10,7 @@ import {
   runInBrowserEditor,
 } from "@/workspace/preload-browser-editor";
 
-interface BrowserEditorTabActions {
+export interface BrowserEditorTabActions {
   workspaceTabs: ReadonlyArray<{ tabId: string; target: WorkspaceTabTarget }>;
   openWorkspaceTabFocused: (target: WorkspaceTabTarget) => string | null;
   navigateToTabId: (tabId: string) => void;

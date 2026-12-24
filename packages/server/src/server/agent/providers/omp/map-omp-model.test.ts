@@ -33,6 +33,23 @@ function effortModel(
 }
 
 describe("mapOmpModel thinking options", () => {
+  test("offers persistent thinking when the model reports it", () => {
+    const model = baseModel({
+      reasoning: true,
+      thinking: { mode: "effort", efforts: ["high", "persistent"] },
+    });
+
+    const result = mapOmpModel(model, "omp", null);
+
+    expect(result.thinkingOptions?.map((option) => option.id)).toEqual([
+      "off",
+      "auto",
+      "high",
+      "persistent",
+    ]);
+    expect(result.defaultThinkingOptionId).toBe("high");
+  });
+
   test("limits thinking options to the model's reported efforts", () => {
     const model = baseModel({
       reasoning: true,

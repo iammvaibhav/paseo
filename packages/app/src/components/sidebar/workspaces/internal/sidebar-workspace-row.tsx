@@ -1,13 +1,11 @@
+import { sidebarMetrics, SIDEBAR_CONTENT_END_INSET } from "@/components/sidebar/sidebar-metrics";
 import { useWorkspaceRowPress } from "../../../../../modules/paseo-press-feedback";
 import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
 import { router } from "expo-router";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import {
-  SIDEBAR_CONTENT_END_INSET,
-  SIDEBAR_ROW_PADDING,
-} from "@/components/sidebar/sidebar-metrics";
+
 import { getSidebarRowBackdrop } from "@/components/sidebar/sidebar-row-backdrop";
 import { SidebarWorkspaceAgentsSection } from "@/components/sidebar/sidebar-workspace-agents";
 import { SidebarWorkspaceAgentDropIndicator } from "@/components/sidebar/sidebar-workspace-drop-indicator";
@@ -52,7 +50,6 @@ import {
   useWorkspaceSelectionPress,
 } from "@/sidebar-selection";
 import { useProjectHostPreferenceStore } from "@/stores/project-host-preference-store";
-import { density } from "@/styles/density";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { buildSessionsRoute } from "@/utils/host-routes";
@@ -677,39 +674,42 @@ function getSidebarWorkspaceRowStyle({
   ];
 }
 
-const styles = StyleSheet.create((theme) => ({
-  workspaceRowContainer: {
-    position: "relative",
-  },
-  workspaceRow: {
-    minHeight: density.rowHeight,
-    marginBottom: theme.spacing[0.5],
-    paddingVertical: SIDEBAR_ROW_PADDING,
-    paddingLeft: theme.spacing[2],
-    paddingRight: SIDEBAR_CONTENT_END_INSET,
-    // The fork's Mono restyle rounds sidebar rows less.
-    borderRadius: theme.borderRadius.md,
-    flexDirection: "column",
-    alignItems: "stretch",
-    justifyContent: "center",
-    gap: theme.spacing[1],
-    userSelect: "none",
-  },
-  workspaceRowHovered: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
-  },
-  workspaceRowPressed: {
-    backgroundColor: theme.colors.surfaceSidebarSelected,
-  },
-  workspaceRowDragging: {
-    backgroundColor: theme.colors.surfaceSidebarSelected,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    transform: [{ scale: 1.02 }],
-    zIndex: 3,
-    ...theme.shadow.md,
-  },
-  sidebarRowSelected: {
-    backgroundColor: theme.colors.surfaceSidebarSelected,
-  },
-}));
+const styles = StyleSheet.create((theme) => {
+  const metrics = sidebarMetrics(theme.fontSize.base);
+  return {
+    workspaceRowContainer: {
+      position: "relative",
+    },
+    workspaceRow: {
+      minHeight: metrics.rowHeight,
+      marginBottom: metrics.itemGap,
+      paddingVertical: metrics.rowPadding,
+      paddingLeft: theme.spacing[2],
+      paddingRight: SIDEBAR_CONTENT_END_INSET,
+      // The fork's Mono restyle rounds sidebar rows less.
+      borderRadius: theme.borderRadius.md,
+      flexDirection: "column",
+      alignItems: "stretch",
+      justifyContent: "center",
+      gap: theme.spacing[1],
+      userSelect: "none",
+    },
+    workspaceRowHovered: {
+      backgroundColor: theme.colors.surfaceSidebarHover,
+    },
+    workspaceRowPressed: {
+      backgroundColor: theme.colors.surfaceSidebarSelected,
+    },
+    workspaceRowDragging: {
+      backgroundColor: theme.colors.surfaceSidebarSelected,
+      borderWidth: 1,
+      borderColor: theme.colors.border,
+      transform: [{ scale: 1.02 }],
+      zIndex: 3,
+      ...theme.shadow.md,
+    },
+    sidebarRowSelected: {
+      backgroundColor: theme.colors.surfaceSidebarSelected,
+    },
+  };
+});

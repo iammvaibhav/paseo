@@ -13,6 +13,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import pino from "pino";
+import { readStoredAgentRecords } from "./read-stored-agents.mjs";
 
 import { ACPAgentSession } from "../packages/server/src/server/agent/providers/acp-agent.js";
 import { GenericACPAgentClient } from "../packages/server/src/server/agent/providers/generic-acp-agent.js";
@@ -47,22 +48,7 @@ function home(): string {
 }
 
 function loadAgentRecords(): AgentRecord[] {
-  const root = path.join(home(), "agents");
-  const out: AgentRecord[] = [];
-  if (!fs.existsSync(root)) return out;
-  for (const dir of fs.readdirSync(root)) {
-    const full = path.join(root, dir);
-    if (!fs.statSync(full).isDirectory()) continue;
-    for (const file of fs.readdirSync(full)) {
-      if (!file.endsWith(".json")) continue;
-      try {
-        out.push(JSON.parse(fs.readFileSync(path.join(full, file), "utf8")) as AgentRecord);
-      } catch {
-        // skip
-      }
-    }
-  }
-  return out;
+  return readStoredAgentRecords(home()) as AgentRecord[];
 }
 
 function parseIdsArg(): string[] | null {

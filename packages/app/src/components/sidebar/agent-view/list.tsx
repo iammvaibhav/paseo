@@ -152,7 +152,6 @@ export function SidebarAgentViewList({
         >
           <SidebarPinnedAgentRows
             rows={pinnedSection.rows}
-            active={active}
             onAgentPress={onAgentPress}
             parentGestureRef={parentGestureRef}
           />

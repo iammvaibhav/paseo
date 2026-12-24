@@ -1,4 +1,4 @@
-import { isSyntaxThemeId, type SyntaxThemeId } from "@getpaseo/highlight";
+import { isSyntaxThemeId, type SyntaxThemeId } from "@getpaseo/highlight/themes";
 import type { ActiveTurnBehavior, LiveVoiceMode } from "@getpaseo/protocol/messages";
 import {
   DEFAULT_NOTIFICATION_PREFERENCES,

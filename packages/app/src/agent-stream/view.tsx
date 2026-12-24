@@ -85,6 +85,7 @@ import {
   isShowPageToolCall,
   isStatusReportToolCall,
 } from "@/tool-calls/detail-level/grouping";
+import { useUserAttribution } from "./use-user-attribution";
 import {
   TOOL_CALL_RUN_DETAIL_MAX_HEIGHT,
   ToolCallRunRow,
@@ -96,6 +97,7 @@ import type { LiveTurnInfo } from "./turn-collapse/model";
 import { TurnSummaryLine } from "./turn-collapse/summary-line";
 import { type AgentStreamRenderModel, buildAgentStreamRenderModel } from "./model";
 import { resolveStreamRenderStrategy } from "./strategy-resolver";
+import { getInitialEndPinMode } from "./native-end-pin";
 import { type StreamSegmentRenderers, type StreamViewportHandle } from "./strategy";
 import { estimateStreamItemHeight } from "./web-virtualization";
 import { renderStreamRow, type RenderStreamItem } from "./stream-row";
@@ -160,9 +162,8 @@ import { useInstalledPlugins } from "@/plugins/registry";
 function renderLiveAuxiliaryNode(input: {
   pendingPermissions: ReactNode;
   turnFooter: ReactNode;
-  bottomOverlayInset: number;
 }): ReactNode {
-  if (!input.pendingPermissions && !input.turnFooter && input.bottomOverlayInset === 0) {
+  if (!input.pendingPermissions && !input.turnFooter) {
     return null;
   }
   return (
@@ -173,16 +174,8 @@ function renderLiveAuxiliaryNode(input: {
           <View style={stylesheet.listHeaderContent}>{input.pendingPermissions}</View>
         </View>
       ) : null}
-      {input.bottomOverlayInset > 0 ? (
-        <BottomOverlayInset height={input.bottomOverlayInset} />
-      ) : null}
     </>
   );
-}
-
-function BottomOverlayInset({ height }: { height: number }) {
-  const style = useMemo(() => ({ height }), [height]);
-  return <View style={style} />;
 }
 
 function renderPendingPermissionsNode(input: {
@@ -232,6 +225,7 @@ function renderStreamItemWithTurnFooter(input: {
       timing={footerHost.timing}
       startIndex={footerHost.startIndex}
       turnMetrics={footerHost.turnMetrics}
+      nextTurnCursor={input.layoutItem.belowItem?.timelineCursor}
       supportsTimelineCursor={input.supportsTimelineCursor}
       onForkAssistantTurn={input.onForkAssistantTurn}
       onJumpToUserMessage={input.onJumpToUserMessage}
@@ -296,6 +290,14 @@ export interface AgentStreamViewHandle {
   prepareForViewportChange(): void;
 }
 
+/**
+ * True when the active stream viewport synchronously pins cached history to the end before Frame 1
+ * paints, so the host pane can render cached history visible on Commit 1 without a loading cover.
+ */
+export function hasSynchronousInitialStreamPlacement(): boolean {
+  return !isWeb && getInitialEndPinMode() === "synchronous";
+}
+
 export interface AgentStreamViewProps {
   agentId: string;
   serverId?: string;
@@ -310,6 +312,7 @@ export interface AgentStreamViewProps {
   isAuthoritativeHistoryReady?: boolean;
   isInitialHistoryLoading?: boolean;
   revealInitialHistory?: boolean;
+  suppressInitialHide?: boolean;
   /** When supplied, the host pane owns the full-pane initial-fill loading overlay. */
   onInitialHistoryVisibilityChange?: (visible: boolean) => void;
   /** Tail space required by a transparent overlay rendered at the bottom edge. */
@@ -349,7 +352,6 @@ const AGENT_CAPABILITY_FLAG_KEYS: (keyof AgentCapabilityFlags)[] = [
   "supportsRewindConversation",
   "supportsRewindFiles",
   "supportsRewindBoth",
-  "supportsActiveTurnSteering",
 ];
 
 const EMPTY_STREAM_HEAD: StreamItem[] = [];
@@ -493,6 +495,18 @@ function ScrollToBottomButton({
   );
 }
 
+/** The stream's host: the one passed in, else the agent context's. */
+function resolveStreamServerId(
+  serverId: string | undefined,
+  context: AgentStreamViewProps["context"],
+): string {
+  return serverId ?? context.serverId ?? "";
+}
+
+function resolveStreamWorkspaceRoot(context: AgentStreamViewProps["context"]): string {
+  return context.cwd?.trim() || "";
+}
+
 const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamViewProps>(
   function AgentStreamView(
     {
@@ -509,6 +523,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       isAuthoritativeHistoryReady = true,
       isInitialHistoryLoading,
       revealInitialHistory,
+      suppressInitialHide,
       onInitialHistoryVisibilityChange,
       bottomOverlayTailClearance = 0,
       bottomOverlayControlClearance,
@@ -553,8 +568,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const toolCallExpansion = useAgentToolCallExpansion(agentId);
     const userMessageExpansion = useAgentUserMessageExpansion(agentId);
     const expandedToolCallGroups = useExpandedToolCallGroups(toolCallExpansion);
-    // Get serverId (fallback to agent's serverId if not provided)
-    const resolvedServerId = serverId ?? context.serverId ?? "";
+    const resolvedServerId = resolveStreamServerId(serverId, context);
     const transformTimelineItem = useInstalledTimelineTransform(resolvedServerId);
 
     const client = useSessionStore((state) => state.sessions[resolvedServerId]?.client ?? null);
@@ -579,7 +593,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       (state) => state.sessions[resolvedServerId]?.agentTimelineHasNewer.get(agentId) === true,
     );
 
-    const workspaceRoot = context.cwd?.trim() || "";
+    const workspaceRoot = resolveStreamWorkspaceRoot(context);
     const toolCallImageSource = useMemo(
       () => ({ client, serverId: resolvedServerId, workspaceRoot }),
       [client, resolvedServerId, workspaceRoot],
@@ -755,6 +769,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       toolCallExpansion,
     });
     const { expandedTurnHostIds, unfoldedTurnHostIds } = turnCollapse;
+    const pendingPermissionItems = useMemo(
+      () => Array.from(pendingPermissions.values()).filter((perm) => perm.agentId === agentId),
+      [pendingPermissions, agentId],
+    );
+
     const presentStream = useMemo(() => createStreamPresentation(), []);
     const presentation = useMemo(
       () =>
@@ -769,9 +788,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           isTurnActive,
           gaps: historyGaps,
           activeTurnId: effectiveTurnPresentation.turnId,
+          hasPendingPermission: pendingPermissionItems.length > 0,
         }),
       [
         presentStream,
+        pendingPermissionItems.length,
         effectiveStreamItems,
         effectiveStreamHead,
         transformTimelineItem,
@@ -785,6 +806,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       ],
     );
     turnCollapse.syncLiveTurn(presentation.turns.liveTurn);
+    const userAttribution = useUserAttribution(resolvedServerId, presentation);
     const {
       start: historyWindowStart,
       hasLocalHistory,
@@ -990,6 +1012,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           return <PaseoSystemRow text={item.text} timestamp={item.timestamp.getTime()} />;
         }
         const canRewindPrompt = isPromptInActiveSegment(item.timelineCursor, activeSegmentStartSeq);
+        const attribution = userAttribution.describe(
+          item,
+          layoutItem.aboveItem?.kind === "user_message" ? layoutItem.aboveItem : null,
+          layoutItem.belowItem?.kind === "user_message" ? layoutItem.belowItem : null,
+        );
         return (
           <UserMessage
             itemId={item.id}
@@ -998,14 +1025,15 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             messageId={item.messageId}
             message={item.text}
             sender={item.sender}
+            author={attribution.author}
             images={item.images}
             attachments={item.attachments}
             timestamp={item.timestamp.getTime()}
             capabilities={canRewindPrompt && !isVoice ? context.capabilities : undefined}
             isVoice={isVoice}
             client={client}
-            isFirstInGroup={layoutItem.isFirstInUserGroup}
-            isLastInGroup={layoutItem.isLastInUserGroup}
+            isFirstInGroup={layoutItem.isFirstInUserGroup || attribution.startsRun}
+            isLastInGroup={layoutItem.isLastInUserGroup || attribution.endsRun}
             isPending={
               item.clientMessageId !== undefined &&
               pendingClientMessageIds.has(item.clientMessageId)
@@ -1021,6 +1049,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         pendingClientMessageIds,
         resolvedServerId,
         verbose,
+        userAttribution,
       ],
     );
 
@@ -1355,11 +1384,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       ],
     );
 
-    const pendingPermissionItems = useMemo(
-      () => Array.from(pendingPermissions.values()).filter((perm) => perm.agentId === agentId),
-      [pendingPermissions, agentId],
-    );
-
     const pendingPermissionsNode = useMemo(
       () =>
         renderPendingPermissionsNode({
@@ -1506,24 +1530,20 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         ) : null,
       [readOnly, insideChatFooter, hasChatFooterItems, agentId, resolvedServerId],
     );
-    const renderLiveAuxiliary = useCallback<StreamSegmentRenderers["renderLiveAuxiliary"]>(() => {
-      const existingTailSpacing =
-        auxiliary.turnFooter && !auxiliary.pendingPermissions ? turnFooterBottomSpacing : 0;
-      const bottomOverlayInset = resolveBottomOverlayTailInset({
-        requiredTailClearance: bottomOverlayTailClearance,
-        existingTailSpacing,
-      });
-      return renderLiveAuxiliaryNode({
-        pendingPermissions: auxiliary.pendingPermissions,
-        turnFooter: auxiliary.turnFooter,
-        bottomOverlayInset,
-      });
-    }, [
-      auxiliary.pendingPermissions,
-      auxiliary.turnFooter,
-      bottomOverlayTailClearance,
-      turnFooterBottomSpacing,
-    ]);
+    const renderLiveAuxiliary = useCallback<StreamSegmentRenderers["renderLiveAuxiliary"]>(
+      () =>
+        renderLiveAuxiliaryNode({
+          pendingPermissions: auxiliary.pendingPermissions,
+          turnFooter: auxiliary.turnFooter,
+        }),
+      [auxiliary.pendingPermissions, auxiliary.turnFooter],
+    );
+    // Padding under the content, not a footer row: an idle chat then has no footer to lay out.
+    const bottomOverlayInset = resolveBottomOverlayTailInset({
+      requiredTailClearance: bottomOverlayTailClearance,
+      existingTailSpacing:
+        auxiliary.turnFooter && !auxiliary.pendingPermissions ? turnFooterBottomSpacing : 0,
+    });
 
     const renderers = useMemo<StreamSegmentRenderers>(
       () => ({
@@ -1603,6 +1623,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                       isAuthoritativeHistoryReady,
                       isInitialHistoryLoading,
                       revealInitialHistory,
+                      suppressInitialHide,
                       onInitialHistoryVisibilityChange,
                       onNearBottomChange: nearBottom.set,
                       onReadingPositionChange: handleReadingPositionChange,
@@ -1620,6 +1641,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                       estimateItemSize: estimateStreamRowHeight,
                       contentMaxWidth,
                       outlineInset,
+                      bottomOverlayInset,
                     })}
                   </UserMessageExpansionContext.Provider>
                 </ToolCallExpansionContext.Provider>
@@ -1745,6 +1767,7 @@ const STREAM_VIEW_SHALLOW_PROPS = [
   "isAuthoritativeHistoryReady",
   "isInitialHistoryLoading",
   "revealInitialHistory",
+  "suppressInitialHide",
   "onInitialHistoryVisibilityChange",
   "bottomOverlayTailClearance",
   "bottomOverlayControlClearance",
@@ -1914,7 +1937,9 @@ function PermissionActionButton({
         <ThemedLoadingSpinner size="small" uniProps={colorMapping} />
       ) : (
         <View style={permissionStyles.optionContent}>
-          <Icon size={14} uniProps={colorMapping} />
+          <View style={permissionStyles.optionIcon}>
+            <Icon size={14} uniProps={colorMapping} />
+          </View>
           <Text style={optionTextStyle}>{action.label}</Text>
         </View>
       )}
@@ -2319,7 +2344,10 @@ const permissionStyles = StyleSheet.create((theme) => ({
     alignItems: "center",
     width: "100%",
   },
+  // Buttons sit in a wrapping row on desktop. Capping them at the row width lets a long
+  // option label wrap inside its button instead of running past the card.
   optionButton: {
+    maxWidth: "100%",
     paddingVertical: theme.spacing[2],
     paddingHorizontal: theme.spacing[3],
     borderRadius: theme.borderRadius.md,
@@ -2335,11 +2363,17 @@ const permissionStyles = StyleSheet.create((theme) => ({
     opacity: 0.9,
   },
   optionContent: {
+    flexShrink: 1,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
   },
+  // Keeps the icon at full size when the label beside it wraps.
+  optionIcon: {
+    flexShrink: 0,
+  },
   optionText: {
+    flexShrink: 1,
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.normal,
     color: theme.colors.foregroundMuted,

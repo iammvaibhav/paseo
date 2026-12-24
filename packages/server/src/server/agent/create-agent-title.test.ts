@@ -5,8 +5,12 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { AgentManager } from "./agent-manager.js";
-import { AgentStorage } from "./agent-storage.js";
-import { deriveFallbackAgentTitle, resolveCreateAgentTitles } from "./create-agent-title.js";
+import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
+import {
+  deriveFallbackAgentTitle,
+  isFallbackAgentTitle,
+  resolveCreateAgentTitles,
+} from "./create-agent-title.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 
 describe("create-agent-title (spec 06: registration always produces a title)", () => {
@@ -82,6 +86,12 @@ describe("create-agent-title (spec 06: registration always produces a title)", (
     const fixed = new Date("2026-08-16T10:00:00.000Z");
     expect(deriveFallbackAgentTitle(fixed)).toBe("Agent started 2026-08-16T10:00:00.000Z");
     expect(deriveFallbackAgentTitle(fixed)).toBe(deriveFallbackAgentTitle(fixed));
+  });
+
+  test("only the stub itself reads as one", () => {
+    expect(isFallbackAgentTitle(deriveFallbackAgentTitle())).toBe(true);
+    expect(isFallbackAgentTitle("Agent started from the CLI")).toBe(false);
+    expect(isFallbackAgentTitle("Fix the store layer")).toBe(false);
   });
 
   test("a no-prompt create (internal/MCP) is registered with the derived stub — title never null", async () => {

@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { isAbsolute, posix, resolve, win32 } from "node:path";
+import { posix, resolve, win32 } from "node:path";
 
 export function assertAbsolutePath(cwd: string): void {
   if (!posix.isAbsolute(cwd) && !win32.isAbsolute(cwd)) {
@@ -14,30 +14,25 @@ function hasHomePrefix(value: string, platform: NodeJS.Platform = process.platfo
 }
 
 export function expandUserPath(value: string, options?: { platform?: NodeJS.Platform }): string {
-  const platform = options?.platform ?? process.platform;
-  const trimmed = value.trim();
-  if (hasHomePrefix(trimmed, platform)) {
-    const relative =
-      platform === "win32" && trimmed.startsWith("~\\")
-        ? trimmed.slice(1).replace(/\\/g, "/")
-        : trimmed.slice(1);
-    // Keep the separator after "~" — `resolve(homedir(), "/x")` would discard the home dir.
-    return resolve(`${homedir()}${relative}`);
-  }
-  return resolve(trimmed);
+  return resolvePathFromBase(".", value.trim(), options);
 }
 
+// A directory listing can supply an exact filename, including leading or trailing whitespace.
 export function resolvePathFromBase(
   baseCwd: string,
   requestedPath: string,
   options?: { platform?: NodeJS.Platform },
 ): string {
   const platform = options?.platform ?? process.platform;
-  const trimmed = requestedPath.trim();
-  if (hasHomePrefix(trimmed, platform) || isAbsolute(trimmed)) {
-    return expandUserPath(trimmed, { platform });
+  if (hasHomePrefix(requestedPath, platform)) {
+    const relative =
+      platform === "win32" && requestedPath.startsWith("~\\")
+        ? requestedPath.slice(1).replace(/\\/g, "/")
+        : requestedPath.slice(1);
+    // Keep the separator after "~" — `resolve(homedir(), "/x")` would discard the home dir.
+    return resolve(`${homedir()}${relative}`);
   }
-  return resolve(baseCwd, trimmed);
+  return resolve(baseCwd, requestedPath);
 }
 
 export function isSameOrDescendantPath(

@@ -1,5 +1,4 @@
 import type { EdgeInsets } from "react-native-safe-area-context";
-import type { SidebarFooterAction } from "@/components/sidebar-footer-layout";
 import type {
   DesktopDivisionLayout,
   TopBand,
@@ -59,11 +58,8 @@ export interface ShellIntent {
   readonly activeOverlay: ActiveShellOverlay;
   readonly floatingHeaderEligible: boolean;
   readonly hasTopLeftWindowControls: boolean;
-  /**
-   * Footer buttons the fork always keeps in the leading sidebar's icon line (fleet stats in the
-   * desktop app, provider usage). The shared footer actions split the width left after them.
-   */
-  readonly leadingFooterReservedSlots?: number;
+  /** True when the leading sidebar's Usage row is shown above the footer icon line. */
+  readonly leadingUsageItemShown?: boolean;
   /** True when the leading region has been mounted for docked presentation (default true). */
   readonly leadingMounted?: boolean;
   /** Optional pointer-capability override for pure solver tests. */
@@ -87,8 +83,7 @@ export interface LeadingRegionGeometry extends RegionGeometry {
   readonly resizable: boolean;
   /** Inner width available to the footer icon line after insets and divider border. */
   readonly footerRowWidth: number;
-  readonly footerInlineActions: readonly SidebarFooterAction[];
-  readonly footerOverflowActions: readonly SidebarFooterAction[];
+  readonly footerControlSize: number;
 }
 
 export interface CenterChromeGeometry {

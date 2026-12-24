@@ -35,7 +35,7 @@ const DIVISION_INTENT: ShellIntent = {
   activeOverlay: "none",
   floatingHeaderEligible: false,
   hasTopLeftWindowControls: false,
-  leadingFooterReservedSlots: 0,
+  leadingUsageItemShown: false,
   consumesWideTopInset: false,
 };
 

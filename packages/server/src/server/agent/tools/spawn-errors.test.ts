@@ -78,7 +78,7 @@ describe("actionable spawn provider rejections", () => {
       })
       .catch((caught: unknown) => caught as Error);
     expect(error.message).toContain('create_agent rejected provider "opencode-zen" on host local');
-    expect(error.message).toContain("provider must be provider/model, for example codex/gpt-5.4");
+    expect(error.message).toContain("provider must use the <provider>/<model> format");
     expect(error.message).toContain(
       "Valid invocable provider/model strings on local (exactly what create_agent/fleet_create_agent accept)",
     );

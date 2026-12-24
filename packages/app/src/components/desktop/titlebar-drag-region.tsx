@@ -1,5 +1,6 @@
 import { createContext, useContext, type ReactNode } from "react";
-import { getIsElectronRuntime } from "@/constants/layout";
+import { useIsMobilePanelActive } from "@/mobile-panels/settled-panel";
+import { getIsElectronRuntime, useIsCompactFormFactor } from "@/constants/layout";
 import { isNative } from "@/constants/platform";
 
 const TitlebarDragRegionEnabledContext = createContext(true);
@@ -83,9 +84,12 @@ export function TitlebarDragRegionEnabled({
  * Static drag overlay and top-edge resizer. Returns null on non-Electron.
  * Place as FIRST child of any positioned container that should be draggable.
  */
-export function TitlebarDragRegion() {
+export function TitlebarDragRegion({ inWorkspaceDrawer = false }: { inWorkspaceDrawer?: boolean }) {
+  // Electron hit-tests drag regions through overlays. Keep only the drawer's blank strip draggable.
+  const sidebarOpen = useIsMobilePanelActive("agent-list");
+  const drawerOpen = useIsCompactFormFactor() && sidebarOpen;
   const enabled = useContext(TitlebarDragRegionEnabledContext);
-  if (isNative || !getIsElectronRuntime() || !enabled) {
+  if (isNative || !getIsElectronRuntime() || !enabled || drawerOpen !== inWorkspaceDrawer) {
     return null;
   }
 

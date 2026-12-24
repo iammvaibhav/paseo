@@ -94,6 +94,7 @@ export function createMarkdownStyles(
         borderColor: theme.colors.border,
         borderRadius: 8,
         padding: 12,
+        syntaxColors: { ...theme.colors.syntax },
       },
       // One frame around the whole table on a single fill, without striped rows.
       table: {

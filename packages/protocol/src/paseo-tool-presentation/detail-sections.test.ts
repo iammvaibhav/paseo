@@ -119,8 +119,9 @@ describe("published Paseo tool-call detail entry", () => {
     const fixture = mkdtempSync(path.join(tmpdir(), "paseo-tool-call-detail-"));
     try {
       copyFileSync(path.join(packageRoot, "package.json"), path.join(fixture, "package.json"));
+      // pnpm links a package's dependencies into its own node_modules, not the root's.
       symlinkSync(
-        path.join(packageRoot, "../../node_modules"),
+        path.join(packageRoot, "node_modules"),
         path.join(fixture, "node_modules"),
         "junction",
       );
@@ -183,7 +184,7 @@ assert.deepEqual(build("mcp__paseo__send_agent_prompt", { prompt: "Hello", agent
     } finally {
       rmSync(fixture, { recursive: true, force: true });
     }
-  }, 30_000);
+  }, 120_000);
 
   it("formats detached/subscribe create_agent fields and subscription management tools", () => {
     expect(

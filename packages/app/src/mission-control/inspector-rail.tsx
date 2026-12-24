@@ -4,7 +4,7 @@ import { Gesture } from "react-native-gesture-handler";
 import Animated, { runOnJS, useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
 import { StyleSheet } from "react-native-unistyles";
-import { SidebarResizeHandle } from "@/components/sidebar-resize-handle";
+import { ResizeHandle } from "@/components/resize-handle";
 import { clampInspectorWidth, usePanelStore } from "@/stores/panel-store";
 
 interface InspectorRailProps {
@@ -120,6 +120,8 @@ export function InspectorRail({
     ],
   );
 
+  const resizeDrag = useMemo(() => ({ gesture: resizeGesture }), [resizeGesture]);
+
   const animatedStyle = useAnimatedStyle(() => ({
     width: resizeWidth.value,
   }));
@@ -130,9 +132,9 @@ export function InspectorRail({
       style={[styles.rail, animatedStyle, useFlexFill ? styles.railFill : null]}
       testID={testID}
     >
-      <SidebarResizeHandle
-        edge="left"
-        gesture={resizeGesture}
+      <ResizeHandle
+        placement="left-edge"
+        drag={resizeDrag}
         pressed={resizePressed}
         testID="mission-control-inspector-resize-handle"
       />

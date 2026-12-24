@@ -6,6 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import pino from "pino";
+import { readStoredAgentRecords } from "./read-stored-agents.mjs";
 import { ClaudeAgentClient } from "../packages/server/src/server/agent/providers/claude/agent.js";
 import { GenericACPAgentClient } from "../packages/server/src/server/agent/providers/generic-acp-agent.js";
 import type {
@@ -23,27 +24,7 @@ function loadAgents(): Array<{
   title?: string;
   persistence?: { sessionId?: string; nativeHandle?: string; metadata?: Record<string, unknown> };
 }> {
-  const root = path.join(home, "agents");
-  const out: Array<{
-    id: string;
-    provider: string;
-    cwd: string;
-    title?: string;
-    persistence?: { sessionId?: string; nativeHandle?: string; metadata?: Record<string, unknown> };
-  }> = [];
-  for (const dir of fs.readdirSync(root)) {
-    const full = path.join(root, dir);
-    if (!fs.statSync(full).isDirectory()) continue;
-    for (const file of fs.readdirSync(full)) {
-      if (!file.endsWith(".json")) continue;
-      try {
-        out.push(JSON.parse(fs.readFileSync(path.join(full, file), "utf8")));
-      } catch {
-        // skip
-      }
-    }
-  }
-  return out;
+  return readStoredAgentRecords(home) as ReturnType<typeof loadAgents>;
 }
 
 async function collect(

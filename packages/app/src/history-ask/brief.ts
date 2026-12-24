@@ -41,12 +41,18 @@ export function buildHistoryAskBrief(input: {
     );
   }
 
-  const paseoLines =
+  const legacyPaseoLines =
     roots.paseoAgentDirs.length > 0
-      ? roots.paseoAgentDirs.map((path) => `- \`${path}/\` (agent JSON files)`)
+      ? roots.paseoAgentDirs.map((path) => `  - \`${path}/\``)
       : [
-          "- `~/.paseo/agents/{sanitized-cwd}/` — sanitize cwd by stripping the FS root and replacing path separators with `-`",
+          "  - `~/.paseo/agents/{sanitized-cwd}/` — sanitize cwd by stripping the FS root and replacing path separators with `-`",
         ];
+  const scopeQueryLines =
+    roots.cwds.length > 0
+      ? [
+          `- This scope's rows: \`SELECT id, title, cwd, updated_at FROM agents WHERE cwd IN (${roots.cwds.map(sqlStringLiteral).join(", ")})\``,
+        ]
+      : [];
 
   const nativeLines: string[] = [
     "### OMP (Oh My Pi / Pi / OpenCode)",
@@ -90,7 +96,7 @@ export function buildHistoryAskBrief(input: {
   howToSearch.push(
     "   - Rank by title/keywords from the user question, recency (`lastActivityAt` / `updatedAt`), and provider.",
     "2. **Read transcripts**",
-    "   - Open matching Paseo agent JSON under the catalog paths.",
+    "   - Read the matching agents' `record_json` from the catalog (their JSON files on an older daemon).",
     "   - Follow `persistence` / native handles into OMP / Claude / Codex / Grok / other native transcript files when needed.",
     "   - Skim logs and message text for answers — do not invent sessions that are not on disk.",
     "3. **Answer with clickable citations (required)**",
@@ -123,11 +129,13 @@ export function buildHistoryAskBrief(input: {
     "",
     "## PASEO CATALOG",
     "",
-    "Paseo stores one JSON file per agent:",
+    "Paseo keeps one row per agent in the `agents` table of `~/.paseo/paseo.db` (SQLite):",
     "",
-    ...paseoLines,
-    "",
-    "Each file includes id, title, provider, cwd, workspaceId, labels, timestamps, and often a persistence handle.",
+    "- Columns: `id`, `provider`, `cwd`, `workspace_id`, `title`, `last_status`, `created_at`, `updated_at`, `last_activity_at`, `archived_at`, and `record_json`, the full record with labels, timestamps and often a persistence handle.",
+    "- Open it read-only so the running daemon is not disturbed: `sqlite3 -readonly ~/.paseo/paseo.db`, or Python's `sqlite3.connect('file:<path>?mode=ro', uri=True)`.",
+    ...scopeQueryLines,
+    "- A daemon older than v0.23 has no `agents` table yet and keeps one JSON file per agent instead:",
+    ...legacyPaseoLines,
     "",
     "## NATIVE TRANSCRIPT PATHS",
     "",
@@ -142,4 +150,8 @@ export function buildHistoryAskBrief(input: {
     question || "(empty question)",
     "",
   ].join("\n");
+}
+
+function sqlStringLiteral(value: string): string {
+  return `'${value.replaceAll("'", "''")}'`;
 }

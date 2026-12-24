@@ -4,7 +4,7 @@ import Globe from "lucide-react-native/icons/globe";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import invariant from "tiny-invariant";
 import { BrowserPane } from "@/desktop/browser/pane";
-import { usePaneContext, usePaneFocus } from "@/panels/pane-context";
+import { usePaneContext, usePaneTarget, usePaneFocus } from "@/panels/pane-context";
 import { definePanel, type PanelDescriptor, type PanelIconProps } from "@/panels/panel-registry";
 import { browserTabLabel } from "@/panels/tab-labels";
 import { resolveBrowserChromeMode, useBrowserStore } from "@/desktop/browser/store";
@@ -58,7 +58,8 @@ function useBrowserPanelDescriptor(target: {
 }
 
 function BrowserPanel() {
-  const { workspace, target } = usePaneContext();
+  const { workspace } = usePaneContext();
+  const target = usePaneTarget();
   const { serverId, workspaceId } = workspace;
   const { focusPane, isInteractive, isWorkspaceFocused } = usePaneFocus();
   const isVisibleTab = useRetainedPanelActive();

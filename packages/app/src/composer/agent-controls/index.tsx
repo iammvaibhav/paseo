@@ -28,6 +28,8 @@ import { filterSelectableModels } from "@/provider-selection/model-catalog";
 import { useSessionStore } from "@/stores/session-store";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useDraftProviderOptions } from "@/hooks/use-draft-provider-options";
+import { useKeyedState } from "@/hooks/use-keyed-state";
+import { buildComposerTargetKey } from "@/composer/target-key";
 import {
   clearStagedProviderSwitch,
   isStagedProviderSwitchInFlight,
@@ -166,6 +168,8 @@ function resolveModeIdForProviderSwitch(input: {
 }
 
 interface ControlledAgentControlsProps {
+  /** The agent or draft these controls configure; open menus and sheets belong to it. */
+  targetKey: string;
   provider: string;
   modelOptions?: AgentControlOption[];
   selectedModelId?: string;
@@ -521,6 +525,7 @@ function resolveControlsCompactMode(input: {
 }
 
 function ControlledAgentControls({
+  targetKey,
   provider,
   modelOptions,
   selectedModelId,
@@ -560,8 +565,8 @@ function ControlledAgentControls({
   const toolbarSizing = controlSizingForLayout(isCompactFormFactor);
   const toolbarGeometry = useMemo(() => composerToolbarGeometry(toolbarSizing), [toolbarSizing]);
   const { fontScale } = useWindowDimensions();
-  const [activeSheet, setActiveSheet] = useState<ActiveSheet>(null);
-  const [openSelector, setOpenSelector] = useState<string | null>(null);
+  const [activeSheet, setActiveSheet] = useKeyedState<ActiveSheet>(targetKey, null);
+  const [openSelector, setOpenSelector] = useKeyedState<string | null>(targetKey, null);
   useAgentModeCycleShortcut(modeControl);
   // A compact composer always folds its controls into the model sheet; the width budget only
   // decides whether the model keeps its label.
@@ -656,7 +661,7 @@ function ControlledAgentControls({
       densityRef.current = nextDensity;
       setDensity(nextDensity);
     },
-    [controlPresence, minimumDensity, toolbarGeometry],
+    [controlPresence, minimumDensity, setActiveSheet, setOpenSelector, toolbarGeometry],
   );
 
   const handleLayout = useCallback(
@@ -712,7 +717,7 @@ function ControlledAgentControls({
       setOpenSelector(id);
       if (id === null) onDropdownClose?.();
     },
-    [onDropdownClose],
+    [onDropdownClose, setOpenSelector],
   );
 
   const handleDesktopModelSelect = useCallback(
@@ -728,15 +733,18 @@ function ControlledAgentControls({
     [onSelectModel, onSelectProviderAndModel, provider],
   );
 
-  const handleOpenSheet = useCallback((sheet: Exclude<ActiveSheet, null>) => {
-    Keyboard.dismiss();
-    setActiveSheet(sheet);
-  }, []);
+  const handleOpenSheet = useCallback(
+    (sheet: Exclude<ActiveSheet, null>) => {
+      Keyboard.dismiss();
+      setActiveSheet(sheet);
+    },
+    [setActiveSheet],
+  );
 
   const handleCloseSheet = useCallback(() => {
     setActiveSheet(null);
     if (!presentation.foldControls) onDropdownClose?.();
-  }, [onDropdownClose, presentation.foldControls]);
+  }, [onDropdownClose, presentation.foldControls, setActiveSheet]);
 
   const handleSheetModelSelect = useCallback(
     (nextProviderId: string, modelId: string) => {
@@ -756,9 +764,15 @@ function ControlledAgentControls({
 
   return (
     <ComposerControlLayoutProvider value={layoutContextValue}>
-      <View style={styles.container} onLayout={handleLayout} testID="agent-controls-toolbar">
+      <View
+        style={styles.container}
+        onLayout={handleLayout}
+        testID="agent-controls-toolbar"
+        dataSet={agentControlsToolbarDataSet}
+      >
         {!presentation.foldControls ? (
           <DesktopAgentControlsContent
+            targetKey={targetKey}
             provider={provider}
             selectedModelId={selectedModelId}
             thinkingItems={items.thinking}
@@ -792,6 +806,7 @@ function ControlledAgentControls({
           />
         ) : (
           <SheetAgentControlsContent
+            targetKey={targetKey}
             provider={provider}
             selectedModelId={selectedModelId}
             thinkingItems={items.thinking}
@@ -833,6 +848,7 @@ function ControlledAgentControls({
 }
 
 interface AgentControlsContentProps {
+  targetKey: string;
   provider: string;
   selectedModelId?: string;
   thinkingItems: ComposerControlItem[];
@@ -873,6 +889,7 @@ function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
   const {
+    targetKey,
     provider,
     selectedModelId,
     thinkingItems,
@@ -925,6 +942,7 @@ function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
       {canSelectModel ? (
         <View style={styles.modelControl}>
           <CombinedModelSelector
+            key={targetKey}
             providers={modelSelectorProviders}
             selectedProvider={provider}
             selectedModel={selectedModelId ?? ""}
@@ -957,7 +975,9 @@ function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
         onOpenIdChange={handleToolbarOpenChange}
       />
 
-      {modeControl ? <AgentModeControl {...modeControl} onClose={onDropdownClose} /> : null}
+      {modeControl ? (
+        <AgentModeControl key={targetKey} {...modeControl} onClose={onDropdownClose} />
+      ) : null}
 
       {presentation.aggregateFeatures && hasFeatures ? (
         <>
@@ -1018,6 +1038,7 @@ interface SheetAgentControlsContentProps extends AgentControlsContentProps {
 function SheetAgentControlsContent(props: SheetAgentControlsContentProps) {
   const sheetBridge = useComposerSheetBridge();
   const {
+    targetKey,
     provider,
     selectedModelId,
     thinkingItems,
@@ -1060,6 +1081,7 @@ function SheetAgentControlsContent(props: SheetAgentControlsContentProps) {
 
   return canSelectModel ? (
     <CompactModelSheet
+      targetKey={targetKey}
       providers={modelSelectorProviders}
       selectedProvider={provider}
       selectedModel={selectedModelId ?? ""}
@@ -1578,7 +1600,8 @@ export const AgentControls = memo(function AgentControls({
     target: profileTarget,
   });
   const handleEditAgentProfiles = useEditAgentProfilesNavigation(serverId, agentProfiles !== null);
-  const profileEditor = useAgentProfileEditor(serverId);
+  const targetKey = buildComposerTargetKey(serverId, agentId);
+  const profileEditor = useAgentProfileEditor(serverId, targetKey);
   const profileActions = resolveAgentProfileEditorActions(agentProfiles !== null, profileEditor);
 
   const handleSelectThinkingOption = useCallback(
@@ -1710,7 +1733,9 @@ export const AgentControls = memo(function AgentControls({
   );
 
   const handleModelSelectorOpen = useCallback(() => {
-    refetchSnapshotIfStale(supportsProviderSwitching ? undefined : effectiveProvider);
+    refetchSnapshotIfStale(supportsProviderSwitching ? undefined : effectiveProvider, {
+      fixedProvider: !supportsProviderSwitching,
+    });
   }, [effectiveProvider, refetchSnapshotIfStale, supportsProviderSwitching]);
 
   const handleRetryModelProvider = useCallback(
@@ -1748,6 +1773,7 @@ export const AgentControls = memo(function AgentControls({
         <>
           {profileEditor.element}
           <ControlledAgentControls
+            targetKey={targetKey}
             {...resolvedControlProps}
             modelSelectorProviders={agentModelSelectorProviders}
             modelOptions={modelOptions}
@@ -1848,7 +1874,10 @@ export function DraftAgentControls({
     modelSelectorServerId,
     agentProfiles !== null,
   );
-  const profileEditor = useAgentProfileEditor(modelSelectorServerId);
+  const profileEditor = useAgentProfileEditor(
+    modelSelectorServerId,
+    buildComposerTargetKey(modelSelectorServerId ?? serverId, draftId),
+  );
   const profileActions = resolveAgentProfileEditorActions(agentProfiles !== null, profileEditor);
 
   const modeControl = useMemo<AgentModeControlValue | null>(
@@ -1968,6 +1997,7 @@ export function DraftAgentControls({
           <>
             {profileEditor.element}
             <ControlledAgentControls
+              targetKey={draftId}
               provider={selectedProvider ?? ""}
               modelSelectorProviders={modelSelectorProviders}
               modelOptions={modelOptions}
@@ -1999,6 +2029,8 @@ export function DraftAgentControls({
     </ComposerAgentProvider>
   );
 }
+
+const agentControlsToolbarDataSet = { agentControlsToolbar: "true" };
 
 const styles = StyleSheet.create((theme) => ({
   container: {

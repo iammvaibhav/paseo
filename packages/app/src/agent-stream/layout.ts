@@ -7,7 +7,9 @@ import {
   continuesResponse,
   continuesTurn,
   isResponseBoundary,
+  isTurnTrigger,
   isVoiceRow,
+  turnSource,
 } from "./turn-membership";
 
 export type StreamToolSequence = "single" | "first" | "middle" | "last" | "none";
@@ -78,10 +80,7 @@ function createTurnFooterHost(input: {
   timingByItemId: Map<string, TurnTiming>;
 }): TurnFooterHost {
   const assistantItem = input.item.kind === "assistant_message" ? input.item : null;
-  const turnMetrics =
-    input.item.kind === "tool_call"
-      ? input.item.turnMetrics
-      : getAssistantReply(input.item)?.turnMetrics;
+  const { turnMetrics } = turnSource(input.item);
   return {
     itemId: input.item.id,
     items: input.items,
@@ -99,13 +98,12 @@ function findTurnFooterSource(input: {
   boundaryAboveItems?: StreamItem[] | null;
   boundaryAboveIndex?: number | null;
 }): TurnFooterSource | null {
-  const last = input.items[input.startIndex];
   // A live voice conversation is not an agent turn: no footer, however it was spoken.
+  const last = input.items[input.startIndex];
   if (last && isVoiceRow(last)) {
     return null;
   }
-  const toolFallback: TurnFooterSource | null =
-    last?.kind === "tool_call" ? { item: last, items: input.items, index: input.startIndex } : null;
+  let fallback: TurnFooterSource | null = null;
   let items = input.items;
   let index = input.startIndex;
   let canCrossBoundary = true;
@@ -119,11 +117,12 @@ function findTurnFooterSource(input: {
     ) {
       const item = items[index];
       if (!item || (laterItem && !continuesResponse(item, laterItem))) {
-        return toolFallback;
+        return fallback;
       }
       if (getAssistantReply(item)) {
         return { item, items, index };
       }
+      if (!fallback && !isTurnTrigger(item)) fallback = { item, items, index };
       laterItem = item;
     }
 
@@ -133,7 +132,7 @@ function findTurnFooterSource(input: {
       input.boundaryAboveIndex === null ||
       input.boundaryAboveIndex === undefined
     ) {
-      return toolFallback;
+      return fallback;
     }
 
     items = input.boundaryAboveItems;
@@ -157,6 +156,8 @@ function resolveAuxiliaryTurnFooter(input: StreamLayoutInput): TurnFooterHost | 
     strategy: input.strategy,
     items: footerItems,
     startIndex: latestIndex,
+    boundaryAboveItems: input.liveHead.length ? input.history : null,
+    boundaryAboveIndex: input.strategy.getHistoryLiveBoundaryIndex(input.history),
   });
   if (!source) {
     return null;
@@ -181,7 +182,7 @@ function resolveCompletedFooter(input: {
   boundaryAboveItems: StreamItem[] | null;
   boundaryAboveIndex: number | null;
 }): TurnFooterHost | null {
-  if (input.item.kind === "user_message" || !isResponseBoundary(input.item, input.belowItem)) {
+  if (!isResponseBoundary(input.item, input.belowItem)) {
     return null;
   }
 
@@ -363,6 +364,13 @@ function layoutSegmentItem(
 // kind and id don't change when only its text grows.
 const historyLayoutCache = new WeakMap<StreamItem[], Map<string, StreamLayoutItem[]>>();
 
+// Fork depends on where the next turn starts. Its latest streaming seq can keep changing.
+function liveBoundaryKey(item: StreamItem | null): string {
+  if (!item) return "null";
+  const cursor = item.timelineCursor;
+  return JSON.stringify([item.id, item.kind, item.turnId, cursor?.epoch, cursor?.anchorSeq]);
+}
+
 export function layoutStream(input: StreamLayoutInput): StreamLayout {
   const auxiliaryTurnFooter = resolveAuxiliaryTurnFooter(input);
   const hasAuxiliaryFooter = input.isTurnActive || auxiliaryTurnFooter !== null;
@@ -381,9 +389,7 @@ export function layoutStream(input: StreamLayoutInput): StreamLayout {
     const historyCacheKey = [
       frameOrder,
       historyBoundaryIndex ?? "null",
-      liveHeadBoundaryItem?.id ?? "null",
-      liveHeadBoundaryItem?.kind ?? "null",
-      liveHeadBoundaryItem?.turnId ?? "null",
+      liveBoundaryKey(liveHeadBoundaryItem),
       auxiliaryTurnFooter?.itemId ?? "null",
       hasAuxiliaryFooter ? "footer" : "no-footer",
     ].join(":");

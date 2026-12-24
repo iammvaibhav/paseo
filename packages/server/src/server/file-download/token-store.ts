@@ -12,6 +12,8 @@ export interface DownloadTokenEntry {
   size: number;
   kind: DownloadTokenKind;
   expiresAt: number;
+  /** Live authorization predicate evaluated at HTTP download time (e.g. session scope). */
+  isAllowed?: () => boolean;
 }
 
 interface DownloadTokenStoreOptions {

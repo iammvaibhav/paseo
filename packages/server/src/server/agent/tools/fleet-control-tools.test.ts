@@ -71,6 +71,7 @@ describe("fleet_cancel_agent", () => {
       getAgent: (id: string) =>
         id === LOCAL_AGENT_ID ? { id, cwd: "/work", lifecycle: "running" as const } : null,
       hasInFlightRun: (id: string) => id === LOCAL_AGENT_ID,
+      stopPendingResume: async () => {},
       cancelAgentRun,
       listAgents: () => [{ id: LOCAL_AGENT_ID, name: "worker" }],
     } as unknown as AgentManager;
@@ -96,6 +97,7 @@ describe("fleet_cancel_agent", () => {
       getAgent: (id: string) =>
         id === LOCAL_AGENT_ID ? { id, cwd: "/work", lifecycle: "idle" as const } : null,
       hasInFlightRun: () => false,
+      stopPendingResume: async () => {},
       cancelAgentRun,
       listAgents: () => [{ id: LOCAL_AGENT_ID, name: "idle-worker" }],
     } as unknown as AgentManager;
@@ -185,6 +187,7 @@ describe("fleet_kill_agent", () => {
     const agentManager = {
       getAgent: (id: string) =>
         id === LOCAL_AGENT_ID ? { id, cwd: "/work", lifecycle: "idle" as const } : null,
+      stopPendingResume: async () => {},
       closeAgent,
       listAgents: () => [{ id: LOCAL_AGENT_ID, name: "worker" }],
     } as unknown as AgentManager;
@@ -194,7 +197,7 @@ describe("fleet_kill_agent", () => {
       agentId: LOCAL_AGENT_ID,
     });
 
-    expect(closeAgent).toHaveBeenCalledWith(LOCAL_AGENT_ID);
+    expect(closeAgent).toHaveBeenCalledWith(LOCAL_AGENT_ID, undefined);
     expect(result.structuredContent).toEqual({
       ok: true,
       host: "local",
@@ -243,19 +246,13 @@ describe("fleet_kill_agent", () => {
 describe("fleet_update_agent", () => {
   test("updates mode, model, thinking, features, title and labels on local agent", async () => {
     const { peerManager } = createFakePeerHarness();
-    const setAgentMode = vi.fn(async () => null);
-    const setAgentModel = vi.fn(async () => undefined);
-    const setAgentThinkingOption = vi.fn(async () => null);
-    const setAgentOptions = vi.fn(async () => undefined);
+    const applyAgentConfig = vi.fn(async () => undefined);
     const updateAgentMetadata = vi.fn(async () => undefined);
 
     const agentManager = {
       getAgent: (id: string) =>
         id === LOCAL_AGENT_ID ? { id, cwd: "/work", lifecycle: "idle" as const } : null,
-      setAgentMode,
-      setAgentModel,
-      setAgentThinkingOption,
-      setAgentOptions,
+      applyAgentConfig,
       updateAgentMetadata,
       listAgents: () => [{ id: LOCAL_AGENT_ID, name: "worker" }],
     } as unknown as AgentManager;
@@ -271,10 +268,13 @@ describe("fleet_update_agent", () => {
       features: { webSearch: true },
     });
 
-    expect(setAgentMode).toHaveBeenCalledWith(LOCAL_AGENT_ID, "bypassPermissions");
-    expect(setAgentModel).toHaveBeenCalledWith(LOCAL_AGENT_ID, "claude-3-5-sonnet");
-    expect(setAgentThinkingOption).toHaveBeenCalledWith(LOCAL_AGENT_ID, "deep");
-    expect(setAgentOptions).toHaveBeenCalledWith(LOCAL_AGENT_ID, { webSearch: true });
+    // One call: a rejected field leaves the others unapplied.
+    expect(applyAgentConfig).toHaveBeenCalledExactlyOnceWith(LOCAL_AGENT_ID, {
+      modeId: "bypassPermissions",
+      modelId: "claude-3-5-sonnet",
+      thinkingOptionId: "deep",
+      options: { webSearch: true },
+    });
     expect(updateAgentMetadata).toHaveBeenCalledWith(LOCAL_AGENT_ID, {
       title: "Worker 2.0",
       labels: { environment: "staging", priority: "1" },

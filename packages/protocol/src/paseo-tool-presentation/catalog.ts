@@ -435,6 +435,11 @@ export const PASEO_TOOL_CATALOG = {
     completedLabel: "Renamed agent",
     context: field("title"),
   },
+  fleet_set_agent_notify: {
+    label: "Set agent callbacks",
+    completedLabel: "Set agent callbacks",
+    context: targetAgent(),
+  },
   fleet_remind_agent: {
     label: "Set reminder",
     completedLabel: "Set reminder",

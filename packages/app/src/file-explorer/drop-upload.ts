@@ -1,26 +1,19 @@
-import { getMimeTypeFromPath } from "@/attachments/file-types";
-import { readDesktopFileBytes, type SelectedFile } from "@/attachments/selected-file";
+import { readDesktopFileBytes } from "@/attachments/read-desktop-file-bytes";
+import {
+  selectedFileFromDesktopPath,
+  selectedFileFromWebFile,
+  type SelectedFile,
+} from "@/attachments/selected-file";
 import type { DroppedItem } from "@/components/file-drop/types";
 import type { ExplorerEntry } from "@/stores/session-store";
 
 interface DroppedExplorerFilesRuntime {
-  readDesktopFileBytes(path: string): Promise<Uint8Array>;
+  readDesktopFileBytes: typeof readDesktopFileBytes;
 }
 
 const defaultRuntime: DroppedExplorerFilesRuntime = {
   readDesktopFileBytes,
 };
-
-function fileNameFromPath(path: string): string {
-  const segments = path.split(/[/\\]/);
-  for (let index = segments.length - 1; index >= 0; index -= 1) {
-    const segment = segments[index];
-    if (segment) {
-      return segment;
-    }
-  }
-  return path;
-}
 
 /** Convert drop payloads into uploadable files (includes images — unlike composer drops). */
 export async function droppedItemsToExplorerFiles(
@@ -30,22 +23,11 @@ export async function droppedItemsToExplorerFiles(
   const files: SelectedFile[] = [];
 
   for (const item of items) {
-    if (item.kind === "web-file") {
-      const { file } = item;
-      files.push({
-        fileName: file.name,
-        mimeType: file.type || getMimeTypeFromPath(file.name),
-        readBytes: async () => new Uint8Array(await file.arrayBuffer()),
-      });
-      continue;
-    }
-
-    const { path } = item;
-    files.push({
-      fileName: fileNameFromPath(path),
-      mimeType: getMimeTypeFromPath(path),
-      readBytes: () => runtime.readDesktopFileBytes(path),
-    });
+    files.push(
+      item.kind === "web-file"
+        ? selectedFileFromWebFile(item.file)
+        : selectedFileFromDesktopPath(item.path, runtime.readDesktopFileBytes),
+    );
   }
 
   return files;
@@ -57,7 +39,7 @@ export async function droppedItemsToExplorerFiles(
  */
 export function resolveExplorerDropDirectoryPath(input: {
   selectedEntryPath: string | null | undefined;
-  directories: Map<string, { entries: ExplorerEntry[] }>;
+  directories: ReadonlyMap<string, { entries: readonly ExplorerEntry[] }>;
 }): string {
   const selected = input.selectedEntryPath?.trim();
   if (!selected || selected === "." || selected === "/") {

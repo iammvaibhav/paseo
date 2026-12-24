@@ -56,7 +56,7 @@ test("a child that closed on its own reports its own outcome, not a restart inte
 test("an interrupted child that resumes within the grace period reports nothing yet", async () => {
   const child = scenario(storedChild(interruptedByShutdown));
   const result = awaitResumedRun({ ...child.input, graceMs: 60_000 });
-  await expect.poll(() => child.listeners.length).toBe(1);
+  await expect.poll(() => child.listeners.length, { timeout: 10_000 }).toBe(1);
   child.resume();
   await expect(result).resolves.toBeNull();
   expect(child.listeners).toHaveLength(0);

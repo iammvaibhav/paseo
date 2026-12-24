@@ -1,3 +1,4 @@
+import { getOverlayRoot } from "@/lib/overlay-root";
 import React, {
   act,
   Profiler,
@@ -17,7 +18,6 @@ import { createRegistriesRoot } from "@/core-actions/testing";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { PortalProvider } from "@gorhom/portal";
-import { getOverlayRoot } from "@/lib/overlay-root";
 import { RetainedPanelActivity, useRetainedPanelActive } from "@/components/retained-panel";
 import {
   FloatingPanelPortalHost,
@@ -31,7 +31,7 @@ import {
 } from "@/components/ui/hover-card";
 import { RetainedChatContent as NativeChat } from "./retained-chat-content.native";
 import { RetainedChatContent as WebChat } from "./retained-chat-content.web";
-import { useMountedTabSet } from "@/screens/workspace/use-mounted-tab-set";
+import { useMountedTabs } from "@/screens/workspace/use-mounted-tabs";
 
 import {
   ComposerEditingScope,
@@ -39,10 +39,6 @@ import {
   WorkspaceComposerEditingSessionsProvider,
   useComposerEditingSession,
 } from "@/composer/editing-session";
-import {
-  DiffDocumentWorkspaceCacheProvider,
-  useDiffDocumentWorkspaceCache,
-} from "@/git/diff-document/workspace-cache";
 import {
   AssistantFileLinkResolverProvider,
   useAssistantFileLinkEnvironment,
@@ -62,7 +58,8 @@ import {
   WorkspaceScreenModelProvider,
 } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
-import { createWorkspaceHostPort, createWorkspaceScreenModel } from "@/workspace/screen-model";
+import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
+import type { MountedTabs } from "@/workspace/screen-model";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useAssistantFileLinkActions, type InlinePathTarget } from "@/assistant-file-links";
 
@@ -70,9 +67,6 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const WORKSPACE_REF = workspaceRef("host", "workspace");
 const SHEET_PANE_HOST: SheetPaneHost = {
   isWorkspaceFocused: true,
-  buildContent: () => {
-    throw new Error("The environment probe builds no pane content");
-  },
 };
 let root: Root;
 let container: HTMLDivElement;
@@ -142,48 +136,61 @@ for (const [runtime, Chat] of [
 }
 
 it("retains modified panels beyond the LRU cap and evicts them normally after save", () => {
-  let mounted: string[] = [];
-  const allTabIds = ["a", "b", "c", "d", "e"];
-  function Host({ active, modified }: { active: string; modified: Set<string> }) {
-    const { mountedTabIds } = useMountedTabSet({
-      activeTabId: active,
-      allTabIds,
-      retainedTabIds: modified,
-      cap: 3,
-    });
-    mounted = [...mountedTabIds];
+  let mounted: readonly string[] = [];
+  let renders = 0;
+  const tabIds = ["a", "b", "c", "d", "e"];
+  const first = createTestWorkspaceScreenModel(WORKSPACE_REF);
+  const second = createTestWorkspaceScreenModel(workspaceRef("host", "other"));
+  function Host({
+    mountedTabs,
+    activeTabId,
+    retainedTabIds,
+  }: {
+    mountedTabs: MountedTabs;
+    activeTabId: string;
+    retainedTabIds: ReadonlySet<string>;
+  }) {
+    renders++;
+    mounted = useMountedTabs(mountedTabs, { activeTabId, tabIds, retainedTabIds, cap: 3 });
     return null;
   }
-  const render = (active: string, modified = new Set<string>()) =>
-    act(() => root.render(<Host active={active} modified={modified} />));
+  const render = (active: string, modified = new Set<string>(), model = first) =>
+    act(() =>
+      root.render(
+        <Host mountedTabs={model.mountedTabs} activeTabId={active} retainedTabIds={modified} />,
+      ),
+    );
   render("a");
   render("b");
   render("c");
   render("d");
-  expect(mounted).toEqual(["d", "c", "b"]);
+  expect(mounted).toEqual(["b", "c", "d"]);
+  // The newly active tab is selected in the render that activates it, with no second pass.
+  expect(renders).toBe(4);
   render("e", new Set(["a", "b", "c", "d"]));
-  expect(mounted).toEqual(["e", "a", "b", "c", "d"]);
+  expect(mounted).toEqual(["a", "b", "c", "d", "e"]);
   render("e");
-  expect(mounted).toEqual(["e", "a", "b"]);
+  expect(mounted).toEqual(["a", "b", "e"]);
+  // A host pointed at another workspace's model carries no history over, despite equal tab ids.
+  render("c", new Set(), second);
+  expect(mounted).toEqual(["c"]);
+  first.dispose();
+  second.dispose();
 });
 
 describe("workspace sheet environment", () => {
-  it("shares editing sessions and diff cache across the host, keeping resolver updates live", async () => {
+  it("shares editing sessions and the workspace model across the host, keeping resolver updates live", async () => {
     let bridge: ContextBridge = (children) => children;
     const observations = new Map<string, ReturnType<typeof useEnvironment>>();
     let mounts = 0;
     const queryClient = new QueryClient();
     const opened: Array<{ root: string; path: string }> = [];
-    const workspaceModel = createWorkspaceScreenModel(
-      WORKSPACE_REF,
-      createWorkspaceHostPort({ onUserAction: () => {} }),
-    );
+    const workspaceModel = createTestWorkspaceScreenModel(WORKSPACE_REF);
     function useEnvironment() {
       return {
         workspace: useWorkspaceRef(),
         model: useWorkspaceScreenModel(),
         session: useComposerEditingSession("chat"),
-        cache: useDiffDocumentWorkspaceCache(),
         files: useAssistantFileLinkEnvironment(),
         active: useRetainedPanelActive(),
         actions: useAssistantFileLinkActions(),
@@ -229,16 +236,14 @@ describe("workspace sheet environment", () => {
               workspaceKey="host:workspace"
               tabIds={["file"]}
             >
-              <DiffDocumentWorkspaceCacheProvider>
-                <AssistantFileLinkResolverProvider
-                  workspaceRoot={workspaceRoot}
-                  onOpenWorkspaceFile={onOpenFile}
-                >
-                  <RetainedPanelActivity active={active}>
-                    <Capture />
-                  </RetainedPanelActivity>
-                </AssistantFileLinkResolverProvider>
-              </DiffDocumentWorkspaceCacheProvider>
+              <AssistantFileLinkResolverProvider
+                workspaceRoot={workspaceRoot}
+                onOpenWorkspaceFile={onOpenFile}
+              >
+                <RetainedPanelActivity active={active}>
+                  <Capture />
+                </RetainedPanelActivity>
+              </AssistantFileLinkResolverProvider>
             </WorkspaceComposerEditingSessionsProvider>
           </ComposerEditingSessionsProvider>
         </QueryClientProvider>
@@ -259,7 +264,6 @@ describe("workspace sheet environment", () => {
     expect(observations.get("sheet")?.model).toBe(workspaceModel);
     expect(observations.get("sheet")?.model).toBe(pane.model);
     expect(observations.get("sheet")?.session).toBe(pane.session);
-    expect(observations.get("sheet")?.cache).toBe(pane.cache);
     expect(observations.get("sheet")?.files.workspaceRoot).toBe("/before");
     const actions = observations.get("sheet")!.actions;
     act(() => pane.session.setFullscreen(true));
@@ -272,7 +276,6 @@ describe("workspace sheet environment", () => {
     );
     expect(observations.get("sheet")?.session).toBe(pane.session);
     expect(observations.get("sheet")?.session.getFullscreen()).toBe(true);
-    expect(observations.get("sheet")?.cache).toBe(pane.cache);
     expect(observations.get("sheet")?.files.workspaceRoot).toBe("/after");
     expect(observations.get("sheet")?.active).toBe(false);
     expect(mounts).toBe(1);
@@ -376,24 +379,22 @@ function withGlassSettings(node: ReactElement): ReactElement {
   return <QueryClientProvider client={new QueryClient()}>{node}</QueryClientProvider>;
 }
 
-function overlayDialogs(): HTMLElement[] {
-  return Array.from(getOverlayRoot().querySelectorAll<HTMLElement>('[role="dialog"]'));
-}
-
 it("web removes an open hover card portal before passive effects flush and across live host changes", async () => {
   act(() =>
     root.render(
-      <HoverCard>
-        <HoverCardTrigger focusable accessibilityLabel="Context window">
-          <span>trigger</span>
-        </HoverCardTrigger>
-        <HoverCardContent placement="top" role="dialog" accessibilityLabel="Context window">
-          <span>25% used</span>
-        </HoverCardContent>
-      </HoverCard>,
+      withGlassSettings(
+        <HoverCard>
+          <HoverCardTrigger focusable accessibilityLabel="Context window">
+            <span>trigger</span>
+          </HoverCardTrigger>
+          <HoverCardContent placement="top" role="dialog" accessibilityLabel="Context window">
+            <span>25% used</span>
+          </HoverCardContent>
+        </HoverCard>,
+      ),
     ),
   );
-  expect(container.querySelector('[role="dialog"]')).toBeNull();
+  expect(getOverlayRoot().querySelector('[role="dialog"]')).toBeNull();
 
   let deactivate!: () => void;
   let switchHost!: (next: string) => void;
@@ -456,25 +457,20 @@ it("web removes an open hover card portal before passive effects flush and acros
   act(() => root.render(withGlassSettings(<Harness />)));
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
   try {
-    const hostA = container.querySelector('[data-testid="host-a"]')!;
-    const hostB = container.querySelector('[data-testid="host-b"]')!;
+    const overlay = getOverlayRoot();
 
     await page.getByRole("button", { name: "Context window" }).hover();
     await expect.element(page.getByRole("dialog", { name: "Context window" })).toBeVisible();
-    // This fork renders web hover cards in the overlay root, above embedded browser panes, so the
-    // card sits in neither portal host.
-    expect(hostA.querySelector('[role="dialog"]')).toBeNull();
-    expect(overlayDialogs()).toHaveLength(1);
+    expect(overlay.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    // Switching workspace hosts must leave exactly one card in the shared overlay.
 
-    // Switch portal host while the card is open without leaving a second, fading card behind.
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     act(() => switchHost("host-b"));
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
     await new Promise<void>((resolve) => queueMicrotask(resolve));
-    expect(hostB.querySelector('[role="dialog"]')).toBeNull();
-    expect(overlayDialogs()).toHaveLength(1);
+    expect(overlay.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    const card = overlay.querySelector<HTMLElement>('[role="dialog"]')!;
 
-    const card = overlayDialogs()[0]!;
     const fade = observeFadeOut(card, { pause: true });
     try {
       await userEvent.keyboard("{Escape}");
@@ -484,7 +480,7 @@ it("web removes an open hover card portal before passive effects flush and acros
       (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
       act(() => switchHost("host-a"));
       (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
-      expect(overlayDialogs()).toHaveLength(0);
+      expect(overlay.querySelector('[role="dialog"]')).toBeNull();
     } finally {
       fade.disconnect();
     }
@@ -492,7 +488,7 @@ it("web removes an open hover card portal before passive effects flush and acros
     await page.getByRole("button", { name: "Outside" }).hover();
     await page.getByRole("button", { name: "Context window" }).hover();
     await expect.element(page.getByRole("dialog", { name: "Context window" })).toBeVisible();
-    expect(overlayDialogs()).toHaveLength(1);
+    expect(overlay.querySelector('[role="dialog"]')).not.toBeNull();
 
     // Sample at the microtask checkpoint right after the non-discrete deactivation commit finishes
     // (after commitRoot + sync PortalHost flush, before React's queued MessageChannel passive flush).
@@ -501,7 +497,7 @@ it("web removes an open hover card portal before passive effects flush and acros
         onActiveTabCommitted = () => {
           resolve({
             activeTabMounted: container.querySelector('[data-testid="active-tab-probe"]') !== null,
-            dialogCount: overlayDialogs().length,
+            dialogCount: getOverlayRoot().querySelectorAll('[role="dialog"]').length,
           });
         };
         setTimeout(() => deactivate(), 0);
@@ -638,7 +634,6 @@ it("web preserves the 80 ms fade-out on normal dismissal while removing the fadi
   act(() => root.render(withGlassSettings(<FadeHarness />)));
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
   try {
-    // This fork renders web hover cards in the overlay root, above embedded browser panes.
     const host = getOverlayRoot();
 
     // A normal pointer dismissal fades the same card and removes it when the fade ends.
@@ -768,7 +763,6 @@ it("web fades out a sibling hover card when switching triggers and removes both 
   act(() => root.render(withGlassSettings(<SiblingHarness />)));
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
   try {
-    // This fork renders web hover cards in the overlay root, above embedded browser panes.
     const host = getOverlayRoot();
     const triggerA = page.getByRole("button", { name: "Sibling A" });
     const triggerB = page.getByRole("button", { name: "Sibling B" });
@@ -841,7 +835,7 @@ it("web fades out a sibling hover card when switching triggers and removes both 
   }
 });
 
-it("web keeps an open hover card while a Suspense boundary hides the portal host", async () => {
+it("web keeps the hover card visible while a Suspense boundary temporarily hides the portal host", async () => {
   let setSuspendedState!: (next: boolean) => void;
   let resumeSuspense: (() => void) | null = null;
   let suspensePromise: Promise<void> | null = null;
@@ -906,7 +900,6 @@ it("web keeps an open hover card while a Suspense boundary hides the portal host
   act(() => root.render(withGlassSettings(<SuspenseHarness />)));
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
   try {
-    // This fork renders web hover cards in the overlay root, above embedded browser panes.
     const host = getOverlayRoot();
     await page.getByRole("button", { name: "Context window" }).hover();
     await expect.element(page.getByRole("dialog", { name: "Context window" })).toBeVisible();
@@ -916,7 +909,6 @@ it("web keeps an open hover card while a Suspense boundary hides the portal host
     act(() => setSuspendedState(true));
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
     await expect.element(page.getByText("loading")).toBeVisible();
-    // The card lives in the overlay root, outside the suspended subtree, so it stays on screen.
     expect(visibleDialogs(host).map((d) => d.textContent)).toEqual(["25% used"]);
     expect(hookOpen).toBe(true);
 
@@ -954,4 +946,36 @@ it("web keeps an open hover card while a Suspense boundary hides the portal host
   } finally {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnv;
   }
+});
+
+const chatStyle = { width: 240 };
+
+it("dismisses a hover card when a sidebar shifts its trigger without resizing the window", async () => {
+  act(() =>
+    root.render(
+      withGlassSettings(
+        <div data-testid="chat" style={chatStyle}>
+          <HoverCard>
+            <HoverCardTrigger focusable accessibilityLabel="Turn stats">
+              <span>Stats</span>
+            </HoverCardTrigger>
+            <HoverCardContent
+              placement="top"
+              alignment="start"
+              role="dialog"
+              accessibilityLabel="Turn stats"
+            >
+              <span>Details</span>
+            </HoverCardContent>
+          </HoverCard>
+        </div>,
+      ),
+    ),
+  );
+  await page.getByRole("button", { name: "Turn stats" }).hover();
+  await expect.element(page.getByRole("dialog", { name: "Turn stats" })).toBeVisible();
+  await page.getByRole("dialog", { name: "Turn stats" }).hover();
+  container.querySelector<HTMLElement>('[data-testid="chat"]')!.style.transform =
+    "translateX(80px)";
+  await expect.poll(() => getOverlayRoot().querySelector('[role="dialog"]')).toBeNull();
 });

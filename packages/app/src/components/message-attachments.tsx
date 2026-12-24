@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
+import type { MeasuredWidthReader } from "@/hooks/use-measured-width";
 import { getAgentAttachmentPillContent } from "@/attachments/attachment-pill-content";
 import { getSentWorkspaceFileSubtitle } from "@/attachments/workspace-file";
 import { useDaemonUploadedImages } from "@/attachments/use-daemon-uploaded-image";
@@ -33,14 +34,14 @@ export function CompactMessageAttachments({
   attachments,
   client,
   serverId,
-  availableWidth,
+  room,
 }: {
   images: readonly UserMessageImage[];
   attachments: readonly AgentAttachment[];
   client?: DaemonClient | null;
   serverId?: string;
-  /** The room the line has inside the message's bubble; null until it is measured. */
-  availableWidth: number | null;
+  /** The room the line has inside the message's bubble. */
+  room: MeasuredWidthReader;
 }) {
   const { t } = useTranslation();
   const nativeImages = useMemo(() => images.filter(isNativeTimelineImage), [images]);
@@ -118,7 +119,7 @@ export function CompactMessageAttachments({
       .map((attachment, index) => sentAttachmentEntry(attachment, index, t));
     return [...imageEntries, ...uploadedImageEntries, ...attachmentEntries];
   }, [attachments, downloaded, images, nativeImages, nativeStates, t, uploadedImages, uploads]);
-  return <CompactAttachments entries={entries} availableWidth={availableWidth} />;
+  return <CompactAttachments entries={entries} room={room} />;
 }
 
 function sentAttachmentEntry(

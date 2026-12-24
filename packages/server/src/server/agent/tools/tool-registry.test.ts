@@ -8,7 +8,9 @@ import type { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
 import type { BrowserToolsBroker } from "../../browser-tools/broker.js";
 import type { ChangeRequestWatches } from "../change-request-watches/index.js";
 import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
+import { BUILTIN_TOOL_METADATA, isToolAllowedInScope } from "./tool-metadata.js";
 import { createPaseoToolCatalog, type PaseoToolHostDependencies } from "./paseo-tools.js";
+import { serializePaseoToolOutputSchema } from "./paseo-tool-serialization.js";
 
 function createMinimalDeps(
   overrides: Partial<PaseoToolHostDependencies> = {},
@@ -275,5 +277,69 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
     for (const tool of readOnlyTopLevel.tools.values()) {
       expect(["daemon.read", "workspace.read"]).toContain(tool.permission);
     }
+  });
+
+  test("every built-in tool (including list_hosts and browser tools) declares a serializable outputSchema while plugin tools omit it", () => {
+    const catalog = createPaseoToolCatalog(
+      createMinimalDeps({
+        callerAgentId: "agent-1",
+        enableVoiceTools: true,
+        browserToolsEnabled: true,
+        toolsConfig: {
+          enabled: true,
+          groups: {
+            orchestration: true,
+            schedules: true,
+            changeRequests: true,
+            browser: true,
+          },
+        },
+      }),
+    );
+
+    // A daemon registers these only with a service the minimal deps leave out: file threads, the
+    // fleet browser, fleet memory, the upload store, page previews and secure input.
+    const serviceToolNames = new Set([
+      "comment_on_file",
+      "list_threads",
+      "reply_to_thread",
+      "fleet_browser_close",
+      "fleet_browser_handoff",
+      "fleet_browser_list",
+      "fleet_browser_open",
+      "fleet_playbook",
+      "memory_get",
+      "memory_search",
+      "memory_write",
+      "fleet_read_image",
+      "fleet_upload_file",
+      "preview_page",
+      "show_page",
+      "release_secure_input",
+      "request_secure_input",
+    ]);
+    const typedBuiltins = [...catalog.tools.values()].filter((tool) => tool.group !== "plugin");
+    const expectedTypedBuiltinNames = Object.entries(BUILTIN_TOOL_METADATA)
+      .filter(
+        ([name, meta]) => isToolAllowedInScope(meta.scope, "agent") && !serviceToolNames.has(name),
+      )
+      .map(([name]) => name)
+      .sort();
+    expect(typedBuiltins.map((tool) => tool.name).sort()).toEqual(expectedTypedBuiltinNames);
+
+    const missingOutputSchema = typedBuiltins
+      .filter((tool) => tool.outputSchema === undefined)
+      .map((tool) => tool.name);
+    expect(missingOutputSchema).toEqual([]);
+
+    for (const tool of typedBuiltins) {
+      const serialized = serializePaseoToolOutputSchema(tool);
+      expect(serialized, `${tool.name} outputSchema`).toMatchObject({ type: "object" });
+    }
+
+    const pluginTool = catalog.getTool("demo_plugin_tool");
+    expect(pluginTool).toBeDefined();
+    expect(pluginTool?.outputSchema).toBeUndefined();
+    expect(serializePaseoToolOutputSchema(pluginTool!)).toBeUndefined();
   });
 });

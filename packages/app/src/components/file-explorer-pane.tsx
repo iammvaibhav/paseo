@@ -1,4 +1,10 @@
 import {
+  buildListRows,
+  type ExplorerListRow,
+  type ExplorerPendingEdit,
+  type ExplorerEntryRef,
+} from "@/file-explorer/list-rows";
+import {
   useCallback,
   useEffect,
   useMemo,
@@ -147,9 +153,6 @@ function DirectoryChevronIcon({ loading, expanded }: { loading: boolean; expande
   return <TreeChevron expanded={expanded} />;
 }
 
-/** What a row needs to know about its entry; tree entries and filter matches both have it. */
-type ExplorerEntryRef = Pick<ExplorerEntry, "kind" | "name" | "path">;
-
 /** What every row can do with its entry, whether the tree or the filter lists it. */
 interface EntryRowActions {
   onEntryPress: (entry: ExplorerEntryRef) => void;
@@ -210,20 +213,6 @@ function sortTriggerStyle({
   pressed,
 }: PressableStateCallbackType & { hovered?: boolean }) {
   return [styles.sortTrigger, (Boolean(hovered) || pressed) && styles.sortTriggerHovered];
-}
-
-type ExplorerListRow =
-  | { type: "entry"; row: ExplorerTreeRow }
-  | { type: "draft"; parentPath: string; kind: "file" | "directory"; depth: number }
-  | { type: "rename"; entry: ExplorerEntryRef; depth: number };
-
-type ExplorerPendingEdit =
-  | { type: "create"; parentPath: string; kind: "file" | "directory" }
-  | { type: "rename"; entry: ExplorerEntryRef };
-
-function listRowPath(row: ExplorerListRow): string | null {
-  if (row.type === "entry") return row.row.entry.path;
-  return row.type === "rename" ? row.entry.path : null;
 }
 
 function listRowKeyExtractor(row: ExplorerListRow) {
@@ -674,6 +663,7 @@ export function FileExplorerPane({
     revealDirectory,
     requestDirectoryListing,
     invalidateDirectoryListings,
+    reloadDirectoryBatch,
     createEntry,
     renameEntry,
     duplicateEntry,
@@ -1124,8 +1114,15 @@ export function FileExplorerPane({
         showHiddenFiles: usePanelStore.getState().explorerShowHiddenFiles,
         requestDirectoryListing,
         invalidateDirectoryListings,
+        reloadDirectoryBatch,
       }),
-    [invalidateDirectoryListings, expandedPaths, hasWorkspaceScope, requestDirectoryListing],
+    [
+      invalidateDirectoryListings,
+      expandedPaths,
+      hasWorkspaceScope,
+      requestDirectoryListing,
+      reloadDirectoryBatch,
+    ],
   );
   const { refetch: refetchExplorer, isFetching: isRefreshFetching } = useQuery({
     queryKey: ["fileExplorerRefresh", workspace.key],
@@ -1158,37 +1155,12 @@ export function FileExplorerPane({
     [directories, expandedPaths, showHiddenFiles, sortOption],
   );
 
-  const listRows = useMemo<ExplorerListRow[]>(() => {
-    const rows: ExplorerListRow[] = treeRows.map((row) =>
-      pendingEdit?.type === "rename" && pendingEdit.entry.path === row.entry.path
-        ? { type: "rename", entry: row.entry, depth: row.depth }
-        : { type: "entry", row },
-    );
-    if (pendingEdit?.type !== "create") {
-      return rows;
-    }
-    let insertionIndex = 0;
-    let depth = 0;
-    if (pendingEdit.parentPath !== ".") {
-      const parentIndex = treeRows.findIndex((row) => row.entry.path === pendingEdit.parentPath);
-      if (parentIndex >= 0) {
-        insertionIndex = parentIndex + 1;
-        depth = treeRows[parentIndex].depth + 1;
-      }
-    }
-    rows.splice(insertionIndex, 0, {
-      type: "draft",
-      parentPath: pendingEdit.parentPath,
-      kind: pendingEdit.kind,
-      depth,
-    });
-    return rows;
-  }, [pendingEdit, treeRows]);
+  const listRows = useMemo(() => buildListRows(treeRows, pendingEdit), [pendingEdit, treeRows]);
 
   const revealScroll = useScrollToRevealedEntry({
     workspace,
     listRef: treeListRef,
-    rowPaths: useMemo(() => listRows.map(listRowPath), [listRows]),
+    rows: listRows,
     onLayout: scrollbar.onLayout,
   });
 
@@ -1436,7 +1408,7 @@ function FileExplorerDropTarget({
   disabled: boolean;
   client: FileExplorerDropClient | null;
   cwd: string;
-  directories: Map<string, { entries: ExplorerEntry[] }>;
+  directories: ReadonlyMap<string, { entries: readonly ExplorerEntry[] }>;
   selectedEntryPath: string | null;
   onUploaded: () => void;
 }) {
@@ -1483,7 +1455,7 @@ function FileExplorerDropTarget({
             directoryPath,
             fileName: file.fileName,
             mimeType: file.mimeType,
-            bytes: await file.readBytes(),
+            bytes: await file.readBytes(null),
           });
           if (response.error) {
             throw new Error(response.error);

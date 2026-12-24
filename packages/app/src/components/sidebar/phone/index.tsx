@@ -16,7 +16,7 @@ import {
   SidebarListBottomInsetsProvider,
   type SidebarListBottomInsets,
 } from "@/components/sidebar/sidebar-list-scroll";
-import { leadingLineGap, SIDEBAR_ITEM_GAP } from "@/components/sidebar/sidebar-metrics";
+import { leadingLineGap, sidebarMetrics } from "@/components/sidebar/sidebar-metrics";
 import { SidebarSectionRule } from "@/components/sidebar/sidebar-section-header";
 import { iconSizeFor } from "@/components/ui/control-geometry";
 import { FloatingCapsule } from "@/components/ui/floating-action-button";
@@ -239,7 +239,7 @@ const styles = StyleSheet.create((theme) => ({
   // Spaced like the Plugins group's rows: each with the item gap under it.
   placesRows: {
     paddingHorizontal: theme.spacing[2],
-    rowGap: SIDEBAR_ITEM_GAP,
-    paddingBottom: SIDEBAR_ITEM_GAP,
+    rowGap: sidebarMetrics(theme.fontSize.base).itemGap,
+    paddingBottom: sidebarMetrics(theme.fontSize.base).itemGap,
   },
 }));

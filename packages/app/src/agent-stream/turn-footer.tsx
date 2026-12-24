@@ -9,7 +9,7 @@ import {
   type TurnFooterDensity,
 } from "./turn-footer-spacing";
 import type { TurnTiming } from "@/timeline/turn-time";
-import { getAssistantReply, type StreamItem } from "@/types/stream";
+import { getAssistantReply, type StreamItem, type TimelinePosition } from "@/types/stream";
 import {
   collectAssistantResponseContentForStreamRenderStrategy,
   type StreamStrategy,
@@ -132,6 +132,7 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
   timing,
   startIndex,
   turnMetrics,
+  nextTurnCursor,
   supportsTimelineCursor,
   onForkAssistantTurn,
   onJumpToUserMessage,
@@ -145,6 +146,7 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
   timing?: TurnTiming;
   startIndex: number;
   turnMetrics?: AgentMetric[];
+  nextTurnCursor?: TimelinePosition;
   supportsTimelineCursor: boolean;
   onForkAssistantTurn?: AssistantTurnForkHandler;
   onJumpToUserMessage?: JumpToUserMessageHandler;
@@ -161,6 +163,7 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
         timing={timing}
         startIndex={startIndex}
         turnMetrics={turnMetrics}
+        nextTurnCursor={nextTurnCursor}
         supportsTimelineCursor={supportsTimelineCursor}
         onForkAssistantTurn={onForkAssistantTurn}
         onJumpToUserMessage={onJumpToUserMessage}
@@ -232,6 +235,7 @@ function CompletedTurnFooter({
   timing,
   startIndex,
   turnMetrics,
+  nextTurnCursor,
   supportsTimelineCursor,
   onForkAssistantTurn,
   onJumpToUserMessage,
@@ -245,6 +249,7 @@ function CompletedTurnFooter({
   timing?: TurnTiming;
   startIndex: number;
   turnMetrics?: AgentMetric[];
+  nextTurnCursor?: TimelinePosition;
   supportsTimelineCursor: boolean;
   onForkAssistantTurn?: AssistantTurnForkHandler;
   onJumpToUserMessage?: JumpToUserMessageHandler;
@@ -271,6 +276,7 @@ function CompletedTurnFooter({
   const boundary = resolveAssistantTurnForkBoundary({
     items,
     startIndex,
+    nextTurnCursor,
     supportsTimelineCursor,
   });
   const precedingUserMessage = useMemo(

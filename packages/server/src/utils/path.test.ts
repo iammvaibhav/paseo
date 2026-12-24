@@ -8,9 +8,12 @@ import {
   canonicalizePath,
   createPathContainmentMatcher,
   createPathEquivalenceMatcher,
+  createPathIdentityNormalizer,
+  createPathIdentityResolver,
   getRealpathAwareRelativePath,
   getRealpathAwareRelativePathAsync,
   isPathInsideRoot,
+  type SyncRealpath,
 } from "./path.js";
 
 describe("path equivalence", () => {
@@ -43,6 +46,16 @@ describe("path equivalence", () => {
     expect(isPathInsideRoot("C:\\Paseo\\node_modules", "C:\\Paseo\\node_modules-other")).toBe(
       false,
     );
+  });
+
+  test("accepts filesystem roots as parents", () => {
+    expect(isPathInsideRoot("/", "/")).toBe(true);
+    expect(isPathInsideRoot("/", "/repo")).toBe(true);
+    expect(isPathInsideRoot("/", "/repo/nested")).toBe(true);
+    expect(isPathInsideRoot("C:\\", "C:\\")).toBe(true);
+    expect(isPathInsideRoot("C:\\", "C:\\repo")).toBe(true);
+    expect(isPathInsideRoot("C:\\", "c:/repo/nested")).toBe(true);
+    expect(isPathInsideRoot("C:\\", "D:\\repo")).toBe(false);
   });
 
   test.each([
@@ -159,6 +172,44 @@ describe.skipIf(process.platform === "win32")("canonicalizePath", () => {
 
   test("leaves Windows-shaped paths to lexical comparison on POSIX hosts", () => {
     expect(canonicalizePath("C:\\Users\\Paseo\\Repo")).toBe("C:\\Users\\Paseo\\Repo");
+  });
+});
+
+describe.each([
+  [
+    "createPathIdentityNormalizer",
+    (value: string, realpath: SyncRealpath) => createPathIdentityNormalizer(realpath)(value),
+  ],
+  [
+    "createPathIdentityResolver",
+    (value: string, realpath: SyncRealpath) => createPathIdentityResolver(realpath)(value),
+  ],
+])("%s realpath lookups", (_entryPoint, identify) => {
+  function recordingRealpath(native: (path: string) => string) {
+    const javascriptLookups: string[] = [];
+    const realpath = Object.assign(
+      (path: string) => {
+        javascriptLookups.push(path);
+        return "/javascript";
+      },
+      { native },
+    );
+    return { realpath, javascriptLookups };
+  }
+
+  test("skips the JavaScript resolver when the native one succeeds", () => {
+    const { realpath, javascriptLookups } = recordingRealpath(() => "/native");
+
+    expect(identify(tmpdir(), realpath)).toBe("/native");
+    expect(javascriptLookups).toEqual([]);
+  });
+
+  test("falls back to the JavaScript resolver when the native one fails", () => {
+    const { realpath } = recordingRealpath(() => {
+      throw Object.assign(new Error("unresolvable"), { code: "ENOENT" });
+    });
+
+    expect(identify(tmpdir(), realpath)).toBe("/javascript");
   });
 });
 

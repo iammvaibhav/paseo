@@ -6,16 +6,26 @@ import React, { useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { workspaceRef } from "@/workspace/ref";
+import { WorkspaceScreenModelProvider } from "@/workspace/context";
+import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
+import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import {
-  buildWorkspacePaneContentModel,
   WorkspacePaneContent,
+  type WorkspacePaneContentProps,
 } from "@/screens/workspace/workspace-pane-content";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
-import { usePaneContext, usePaneFocus, type PaneContextValue } from "@/panels/pane-context";
+import {
+  usePaneContext,
+  usePaneFocus,
+  usePaneTarget,
+  type PaneContextValue,
+} from "@/panels/pane-context";
 import { definePanel, registerPanel } from "@/panels/panel-registry";
+import { createPaneCommands, type PaneCommandsInput } from "@/screens/workspace/pane-commands";
 
 interface ProbeSnapshot {
   paneContextValue: PaneContextValue;
+  target: WorkspaceTabTarget;
   focus: ReturnType<typeof usePaneFocus>;
 }
 
@@ -25,8 +35,9 @@ const unmountCount = vi.fn();
 
 function ProbePanel() {
   const paneContextValue = usePaneContext();
+  const target = usePaneTarget();
   const focus = usePaneFocus();
-  snapshots.push({ paneContextValue, focus });
+  snapshots.push({ paneContextValue, target, focus });
 
   useEffect(() => {
     mountCount();
@@ -57,20 +68,22 @@ const agentTab: WorkspaceTabDescriptor = {
   target: { kind: "agent", agentId: "agent-a" },
 };
 
-function buildContent(tab: WorkspaceTabDescriptor = agentTab, host: "main" | "explorer" = "main") {
-  return buildWorkspacePaneContentModel({
-    tab,
-    workspace: workspaceRef("server-a", "workspace-a"),
-    host,
-    onOpenTab: vi.fn(),
-    onOpenPreferredTarget: vi.fn(),
-    onOpenTargetToSide: vi.fn(),
-    onCloseCurrentTab: vi.fn(),
-    onRetargetCurrentTab: vi.fn(),
-    onSetCurrentTabState: vi.fn(),
-    onOpenWorkspaceFile: vi.fn(),
-    onOpenImportSheet: vi.fn(),
-  });
+const model = createTestWorkspaceScreenModel(workspaceRef("server-a", "workspace-a"));
+
+function paneContent(props: Partial<WorkspacePaneContentProps> = {}) {
+  return (
+    <WorkspaceScreenModelProvider model={model}>
+      <WorkspacePaneContent
+        tab={agentTab}
+        panelRevision={0}
+        paneId="pane-a"
+        host="main"
+        isPaneFocused
+        isWorkspaceFocused
+        {...props}
+      />
+    </WorkspaceScreenModelProvider>
+  );
 }
 
 describe("WorkspacePaneContent", () => {
@@ -95,17 +108,12 @@ describe("WorkspacePaneContent", () => {
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
-    const content = buildContent();
 
     act(() => {
-      root?.render(
-        <WorkspacePaneContent content={content} isPaneFocused={false} isWorkspaceFocused={true} />,
-      );
+      root?.render(paneContent({ isPaneFocused: false }));
     });
     act(() => {
-      root?.render(
-        <WorkspacePaneContent content={content} isPaneFocused isWorkspaceFocused={true} />,
-      );
+      root?.render(paneContent());
     });
 
     expect(mountCount).toHaveBeenCalledTimes(1);
@@ -132,13 +140,7 @@ describe("WorkspacePaneContent", () => {
     root = createRoot(container);
 
     act(() => {
-      root?.render(
-        <WorkspacePaneContent
-          content={buildContent(agentTab, "explorer")}
-          isPaneFocused
-          isWorkspaceFocused
-        />,
-      );
+      root?.render(paneContent({ host: "explorer" }));
     });
 
     expect(snapshots[0]?.paneContextValue.host).toBe("explorer");
@@ -149,79 +151,96 @@ describe("WorkspacePaneContent", () => {
     document.body.appendChild(container);
     root = createRoot(container);
 
-    const draftContent = buildContent({
+    const draftTab: WorkspaceTabDescriptor = {
       key: "draft-a",
       tabId: "draft-a",
       kind: "draft",
       target: { kind: "draft", draftId: "draft-a" },
-    });
-    const agentContent = buildContent({
+    };
+    const retargeted: WorkspaceTabDescriptor = {
       key: "draft-a",
       tabId: "draft-a",
       kind: "agent",
       target: { kind: "agent", agentId: "agent-a" },
-    });
+    };
 
     act(() => {
-      root?.render(
-        <WorkspacePaneContent content={draftContent} isPaneFocused isWorkspaceFocused={true} />,
-      );
+      root?.render(paneContent({ tab: draftTab }));
     });
     act(() => {
-      root?.render(
-        <WorkspacePaneContent content={agentContent} isPaneFocused isWorkspaceFocused={true} />,
-      );
+      root?.render(paneContent({ tab: retargeted }));
     });
 
     expect(mountCount).toHaveBeenCalledTimes(1);
     expect(unmountCount).not.toHaveBeenCalled();
     expect(snapshots).toHaveLength(2);
     expect(snapshots[1]?.paneContextValue.tabId).toBe("draft-a");
-    expect(snapshots[1]?.paneContextValue.target).toEqual({
+    expect(snapshots[1]?.paneContextValue).toBe(snapshots[0]?.paneContextValue);
+    expect(snapshots[1]?.target).toEqual({
       kind: "agent",
       agentId: "agent-a",
     });
   });
+});
 
-  it("omits openDiffInBrowserEditor when the builder does not supply one", () => {
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
+describe("createPaneCommands with VS Code Web", () => {
+  const paneInput: PaneCommandsInput = {
+    model,
+    tabId: agentTab.tabId,
+    paneId: "pane-a",
+    focusPaneBeforeOpen: false,
+    canOpenToSide: false,
+    closeCurrentTab: () => {},
+  };
 
-    act(() => {
-      root?.render(
-        <WorkspacePaneContent content={buildContent()} isPaneFocused isWorkspaceFocused />,
-      );
-    });
+  function spyOnPaseoFileOpens() {
+    return vi.spyOn(model.commands.files, "openFromPane").mockImplementation(() => {});
+  }
 
-    expect(snapshots[0]?.paneContextValue.openDiffInBrowserEditor).toBeUndefined();
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
-  it("forwards openDiffInBrowserEditor calls to the supplied handler", () => {
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    const onOpenDiff = vi.fn();
-    const content = buildWorkspacePaneContentModel({
-      tab: agentTab,
-      workspace: workspaceRef("server-a", "workspace-a"),
-      host: "main",
-      onOpenTab: vi.fn(),
-      onOpenPreferredTarget: vi.fn(),
-      onOpenTargetToSide: vi.fn(),
-      onCloseCurrentTab: vi.fn(),
-      onRetargetCurrentTab: vi.fn(),
-      onSetCurrentTabState: vi.fn(),
-      onOpenWorkspaceFile: vi.fn(),
-      onOpenImportSheet: vi.fn(),
-      onOpenDiff,
+  it("sends diffs and file opens to VS Code Web, and side opens to Paseo", () => {
+    const openFromPane = spyOnPaseoFileOpens();
+    const openDiff = vi.fn();
+    const tryOpenFile = vi.fn(() => true);
+    const commands = createPaneCommands({ ...paneInput, browserEditor: { tryOpenFile, openDiff } });
+
+    commands.openDiffInBrowserEditor?.("src/a.ts", "main");
+    commands.openFileInWorkspace({ location: { path: "src/a.ts" }, disposition: "preferred" });
+    commands.openFileInWorkspace({ location: { path: "src/b.ts" }, disposition: "main" });
+
+    expect(openDiff).toHaveBeenCalledWith("src/a.ts", "main");
+    expect(tryOpenFile.mock.calls).toEqual([[{ path: "src/a.ts" }], [{ path: "src/b.ts" }]]);
+    expect(openFromPane).not.toHaveBeenCalled();
+
+    commands.openFileInWorkspace({ location: { path: "src/c.ts" }, disposition: "side" });
+
+    expect(tryOpenFile).toHaveBeenCalledTimes(2);
+    expect(openFromPane).toHaveBeenCalledWith({
+      request: { location: { path: "src/c.ts" }, disposition: "side" },
+      paneId: "pane-a",
+      parentTabId: agentTab.tabId,
+      focusPaneBeforeOpen: false,
+    });
+  });
+
+  it("opens Paseo's file tab when VS Code Web cannot take the file", () => {
+    const openFromPane = spyOnPaseoFileOpens();
+    const commands = createPaneCommands({
+      ...paneInput,
+      browserEditor: { tryOpenFile: () => false, openDiff: () => {} },
     });
 
-    act(() => {
-      root?.render(<WorkspacePaneContent content={content} isPaneFocused isWorkspaceFocused />);
-    });
+    commands.openFileInWorkspace({ location: { path: "src/a.ts" }, disposition: "preferred" });
 
-    snapshots[0]?.paneContextValue.openDiffInBrowserEditor?.("src/a.ts", "main");
-    expect(onOpenDiff).toHaveBeenCalledWith("src/a.ts", "main");
+    expect(openFromPane).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves diffs to the Changes panel without VS Code Web", () => {
+    expect(
+      createPaneCommands({ ...paneInput, browserEditor: null }).openDiffInBrowserEditor,
+    ).toBeUndefined();
   });
 });

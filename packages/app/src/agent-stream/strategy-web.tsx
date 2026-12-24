@@ -59,6 +59,7 @@ const BOTTOM_OVERSCROLL_TOLERANCE_PX = 2;
 const AUTO_SCROLL_BOTTOM_THRESHOLD_PX = 64;
 const AUTO_SCROLL_RESUME_THRESHOLD_PX = 1;
 const HISTORY_START_SETTLE_FRAMES = 2;
+const HISTORY_START_SETTLE_MAX_PASSES = 24;
 const HISTORY_START_SLOT_HEIGHT_PX = 32;
 const CONTENT_PADDING_TOP_PX = 16;
 const CONTENT_PADDING_BOTTOM_PX = 16;
@@ -383,6 +384,7 @@ interface ActiveFollowOutputLayout<T> {
   isActivationReady: boolean;
   renderLiveAuxiliary: StreamRenderInput<T>["renderers"]["renderLiveAuxiliary"];
   pluginFooters: StreamRenderInput<T>["pluginFooters"];
+  bottomOverlayInset: number;
   historyMounted: StreamRenderInput<T>["segments"]["historyMounted"];
   historyVirtualized: StreamRenderInput<T>["segments"]["historyVirtualized"];
   liveHead: StreamRenderInput<T>["segments"]["liveHead"];
@@ -400,6 +402,7 @@ function activeFollowOutputLayoutsEqual<T>(
     previous.activationKey === next.activationKey &&
     previous.isActivationReady === next.isActivationReady &&
     previous.renderLiveAuxiliary === next.renderLiveAuxiliary &&
+    previous.bottomOverlayInset === next.bottomOverlayInset &&
     previous.pluginFooters === next.pluginFooters &&
     previous.historyMounted === next.historyMounted &&
     previous.historyVirtualized === next.historyVirtualized &&
@@ -464,6 +467,12 @@ function renderStreamRowContent<T>({ item, index, items, render }: StreamRowCont
 // from virtual measurements while retaining the same component across lanes.
 const StreamRowContent = React.memo(renderStreamRowContent) as typeof renderStreamRowContent;
 
+/** Sits in the measured footer, so following output keeps the tail clear of bottom overlays. */
+function BottomOverlaySpacer({ height }: { height: number }) {
+  const style = useMemo(() => ({ height, flexShrink: 0 }), [height]);
+  return height > 0 ? <div style={style} /> : null;
+}
+
 function isPluginRow(item: unknown): boolean {
   return typeof item === "object" && item !== null && "kind" in item && item.kind === "plugin";
 }
@@ -492,6 +501,7 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
     scrollEnabled,
     contentMaxWidth,
     outlineInset = 0,
+    bottomOverlayInset = 0,
     isMobileBreakpoint,
     keyExtractor,
     estimateItemSize,
@@ -779,20 +789,18 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
   });
   useLayoutEffect(() => {
     reportInitialHistoryVisibility(historyStartPaginationState.visible);
-  }, [historyStartPaginationState.visible, reportInitialHistoryVisibility]);
+  }, [props.agentId, historyStartPaginationState.visible, reportInitialHistoryVisibility]);
   const rearmHistoryStartFromUserIntent = useStableEvent(() => historyStartPagination.rearm());
   const scheduleHistoryStartPrependSettle = useStableEvent(() => {
     let scheduler = historyStartSettleSchedulerRef.current;
     if (!scheduler) {
       scheduler = createHistoryStartSettleScheduler({
         settleFrames: HISTORY_START_SETTLE_FRAMES,
+        maxPasses: HISTORY_START_SETTLE_MAX_PASSES,
         requestFrame: (callback) => window.requestAnimationFrame(callback),
         cancelFrame: (frame) => window.cancelAnimationFrame(frame),
         isSettling: () => isHistoryStartSettling(),
-        isLoading: () => {
-          const input = getHistoryStartPaginationInput();
-          return !input || input.isLoadingOlderHistory;
-        },
+        isLoading: () => getHistoryStartPaginationInput()?.isLoadingOlderHistory === true,
         onSettle: () => historyStartPagination.settle(),
       });
       historyStartSettleSchedulerRef.current = scheduler;
@@ -1409,6 +1417,7 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
       isActivationReady,
       renderLiveAuxiliary,
       pluginFooters,
+      bottomOverlayInset,
       historyMounted: segments.historyMounted,
       historyVirtualized: segments.historyVirtualized,
       liveHead: segments.liveHead,
@@ -1435,6 +1444,7 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
     }
   }, [
     activationKey,
+    bottomOverlayInset,
     cancelPendingStickToBottom,
     isActive,
     isActivationReady,
@@ -1501,7 +1511,16 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
         reportReadingPosition();
         const previousGeometry = lastObservedViewportGeometryRef.current;
         lastObservedViewportGeometryRef.current = nextGeometry;
-        if (previousGeometry && observedViewportGeometriesEqual(previousGeometry, nextGeometry)) {
+        // Matching the pre-hide geometry only proves nothing moved while hidden. A sibling
+        // in the same frozen subtree (the composer editor) can still resize during the
+        // reveal commit, after the activation scroll measured the viewport.
+        const needsBottomCorrection =
+          followOutputRef.current && !isScrollContainerAtBottom(scrollContainer);
+        if (
+          previousGeometry &&
+          observedViewportGeometriesEqual(previousGeometry, nextGeometry) &&
+          !needsBottomCorrection
+        ) {
           return;
         }
       } else {
@@ -1891,7 +1910,8 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
     !boundary.hasMountedHistory &&
     !boundary.hasVirtualizedHistory &&
     !boundary.hasLiveHead &&
-    !liveAuxiliary;
+    !liveAuxiliary &&
+    bottomOverlayInset === 0;
 
   return (
     <div style={viewportStyle}>
@@ -1940,6 +1960,7 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
           <div ref={auxiliaryRef} style={streamRowStyle}>
             {pluginFooters}
             {liveAuxiliary}
+            <BottomOverlaySpacer height={bottomOverlayInset} />
           </div>
         </div>
       </div>

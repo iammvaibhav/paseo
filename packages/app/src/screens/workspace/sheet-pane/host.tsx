@@ -6,9 +6,10 @@ import { useForgeShorthandBridge } from "@/git/forge-shorthand";
 import { useComposerEditingEnvironmentBridge } from "@/composer/editing-session";
 import { RetainedPanelActivity, useRetainedPanelActive } from "@/components/retained-panel";
 import type { ContextBridge } from "@/components/ui/isolated-bottom-sheet-modal";
-import { useDiffDocumentWorkspaceCacheBridge } from "@/git/diff-document/workspace-cache";
-import type { WorkspacePaneContentModel } from "@/screens/workspace/workspace-pane-content";
-import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
+import {
+  BrowserEditorPaneOpenersContext,
+  usePaneBrowserEditorOpeners,
+} from "@/workspace/browser-editor-pane-openers";
 import {
   useWorkspaceRef,
   useWorkspaceScreenModel,
@@ -19,11 +20,6 @@ import {
 /** What a sheet pane needs from the workspace it shows a tab of. */
 export interface SheetPaneHost {
   isWorkspaceFocused: boolean;
-  /** The pane content for a sheet's tab. Closing the tab from inside it runs `closeCurrentTab`. */
-  buildContent: (
-    tab: WorkspaceTabDescriptor,
-    closeCurrentTab: () => void,
-  ) => WorkspacePaneContentModel;
 }
 
 const SheetPaneHostContext = createContext<SheetPaneHost | null>(null);
@@ -59,29 +55,42 @@ export function useSheetPaneBridge(): ContextBridge {
   const model = useWorkspaceScreenModel();
   const host = useSheetPaneHost();
   const editing = useComposerEditingEnvironmentBridge();
-  const cache = useDiffDocumentWorkspaceCacheBridge();
   const files = useAssistantFileLinkEnvironmentBridge();
   const forgeShorthand = useForgeShorthandBridge();
   const active = useRetainedPanelActive();
   const navigation = useContext(NavigationContext);
   const route = useContext(NavigationRouteContext);
+  const browserEditorOpeners = usePaneBrowserEditorOpeners();
   return useCallback(
     (children) => {
-      const content = editing(cache(files(forgeShorthand(children))));
+      const content = editing(files(forgeShorthand(children)));
       return (
         <WorkspaceProvider workspace={workspace}>
           <WorkspaceScreenModelProvider model={model}>
             <SheetPaneHostContext.Provider value={host}>
-              <NavigationContext.Provider value={navigation}>
-                <NavigationRouteContext.Provider value={route}>
-                  <RetainedPanelActivity active={active}>{content}</RetainedPanelActivity>
-                </NavigationRouteContext.Provider>
-              </NavigationContext.Provider>
+              <BrowserEditorPaneOpenersContext.Provider value={browserEditorOpeners}>
+                <NavigationContext.Provider value={navigation}>
+                  <NavigationRouteContext.Provider value={route}>
+                    <RetainedPanelActivity active={active}>{content}</RetainedPanelActivity>
+                  </NavigationRouteContext.Provider>
+                </NavigationContext.Provider>
+              </BrowserEditorPaneOpenersContext.Provider>
             </SheetPaneHostContext.Provider>
           </WorkspaceScreenModelProvider>
         </WorkspaceProvider>
       );
     },
-    [workspace, model, host, editing, cache, files, forgeShorthand, active, navigation, route],
+    [
+      workspace,
+      model,
+      host,
+      browserEditorOpeners,
+      editing,
+      files,
+      forgeShorthand,
+      active,
+      navigation,
+      route,
+    ],
   );
 }

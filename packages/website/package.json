@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/website",
-  "version": "0.21.5",
+  "version": "0.22.4",
   "private": true,
   "type": "module",
   "scripts": {
@@ -32,16 +32,19 @@
     "rehype-slug": "6.0.0",
     "remark-directive": "4.0.0",
     "remark-gfm": "4.0.1",
+    "remark-parse": "11.0.0",
     "shiki": "4.4.3",
     "wrangler": "4.127.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "4.3.3",
+    "@testing-library/react": "16.3.2",
     "@types/mdast": "4.0.4",
     "@types/node": "22.19.21",
     "@types/react": "19.2.18",
     "@types/react-dom": "19.2.5",
     "@vitejs/plugin-react": "4.7.0",
+    "jsdom": "20.0.3",
     "mdast": "3.0.0",
     "parse5": "7.3.0",
     "typescript": "5.9.3",

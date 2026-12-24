@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import type { PluginSidebarGroup } from "@/plugins/sidebar-groups";
 import {
   builtinSidebarNavShortcutAction,
   moveSidebarNavItem,
@@ -9,20 +8,10 @@ import {
   type SidebarNavItem,
   type SidebarNavPreference,
 } from "./model";
+import { testFooterSidebarGroup, testHeaderSidebarGroup } from "./testing";
 
-function group(pluginId: string, contributionId: string): PluginSidebarGroup {
-  return {
-    kind: "item",
-    key: `${pluginId}/sidebar/${contributionId}`,
-    pluginId,
-    contributionId,
-    title: contributionId,
-    targets: [],
-  };
-}
-
-const kanban = group("kanban", "board");
-const notes = group("notes", "inbox");
+const kanban = testHeaderSidebarGroup("kanban", "board");
+const notes = testHeaderSidebarGroup("notes", "inbox");
 const kanbanKey = pluginSidebarNavKey(kanban);
 const notesKey = pluginSidebarNavKey(notes);
 
@@ -300,7 +289,7 @@ describe("builtinSidebarNavShortcutAction", () => {
 });
 
 describe("footer section", () => {
-  const sync = group("sync", "status");
+  const sync = testFooterSidebarGroup("sync", "status");
   const syncKey = pluginSidebarNavKey(sync);
 
   it("resolves only plugin rows: the footer has no built-in items", () => {
@@ -341,25 +330,27 @@ describe("footer section", () => {
   });
 
   it("moves and hides footer rows while keeping an unavailable plugin's entry", () => {
+    const board = testFooterSidebarGroup("kanban", "board");
+    const boardKey = pluginSidebarNavKey(board);
     const notesPreference = { key: notesKey, visible: false };
     const previous: SidebarNavPreference[] = [notesPreference];
     const items = resolveSidebarNavItems({
       section: "footer",
-      pluginGroups: [sync, kanban],
+      pluginGroups: [sync, board],
       preferences: previous,
     });
 
     const moved = moveSidebarNavItem({
       items,
       among: items.map((item) => item.key),
-      key: kanbanKey,
+      key: boardKey,
       direction: "up",
       previous,
     });
     const hidden = setSidebarNavItemVisible({
       items: resolveSidebarNavItems({
         section: "footer",
-        pluginGroups: [sync, kanban],
+        pluginGroups: [sync, board],
         preferences: moved,
       }),
       key: syncKey,
@@ -369,7 +360,7 @@ describe("footer section", () => {
 
     expect(hidden).toEqual([
       notesPreference,
-      { key: kanbanKey, visible: true },
+      { key: boardKey, visible: true },
       { key: syncKey, visible: false },
     ]);
   });

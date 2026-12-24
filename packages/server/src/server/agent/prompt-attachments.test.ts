@@ -1,5 +1,14 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import photon from "@silvia-odwyer/photon-node";
@@ -11,7 +20,6 @@ import { readStoredUpload } from "../file-upload/index.js";
 import {
   buildAgentBranchNameSeed,
   buildAgentPrompt,
-  renderPromptAttachmentAsText,
   resolveAgentPrompt,
   storePromptImages,
 } from "./prompt-attachments.js";
@@ -45,137 +53,6 @@ describe("prompt attachments", () => {
       { type: "image", data: "image-data", mimeType: "image/png" },
       issue,
     ]);
-  });
-
-  it("renders github_pr attachments as readable text", () => {
-    expect(
-      renderPromptAttachmentAsText({
-        type: "github_pr",
-        mimeType: "application/github-pr",
-        number: 123,
-        title: "Fix race in worktree setup",
-        url: "https://github.com/getpaseo/paseo/pull/123",
-        body: "PR body",
-        baseRefName: "main",
-        headRefName: "fix/worktree-race",
-      }),
-    ).toContain("GitHub PR #123: Fix race in worktree setup");
-  });
-
-  it("renders GitLab change request attachments with MR numbering", () => {
-    expect(
-      renderPromptAttachmentAsText({
-        type: "forge_change_request",
-        mimeType: "application/paseo-forge-change-request",
-        forge: "gitlab",
-        number: 123,
-        title: "Fix race in worktree setup",
-        url: "https://gitlab.com/getpaseo/paseo/-/merge_requests/123",
-        body: "MR body",
-        projectPath: "getpaseo/paseo",
-        baseRefName: "main",
-        headRefName: "fix/worktree-race",
-      }),
-    ).toContain("GitLab MR !123: Fix race in worktree setup");
-  });
-
-  it.each(["base", "uncommitted", "all"] as const)("renders %s reviews", (mode) => {
-    expect(
-      renderPromptAttachmentAsText({
-        type: "review",
-        mimeType: "application/paseo-review",
-        cwd: "/tmp/repo",
-        mode,
-        baseRef: "main",
-        comments: [
-          {
-            filePath: "src/index.ts",
-            side: "new",
-            lineNumber: 42,
-            body: "Please guard this nullable value.",
-            context: {
-              hunkHeader: "@@ -40,3 +40,4 @@",
-              targetLine: {
-                oldLineNumber: null,
-                newLineNumber: 42,
-                type: "add",
-                content: "const value = maybeNull.name;",
-              },
-              lines: [
-                {
-                  oldLineNumber: 41,
-                  newLineNumber: 41,
-                  type: "context",
-                  content: "const before = true;",
-                },
-                {
-                  oldLineNumber: null,
-                  newLineNumber: 42,
-                  type: "add",
-                  content: "const value = maybeNull.name;",
-                },
-              ],
-            },
-          },
-        ],
-      }),
-    ).toBe(
-      [
-        `Paseo review attachment (${mode})`,
-        "CWD: /tmp/repo",
-        "Base: main",
-        "",
-        "Comment 1: src/index.ts:new:42",
-        "Please guard this nullable value.",
-        "@@ -40,3 +40,4 @@",
-        "  41 41  const before = true;",
-        ">  - 42 +const value = maybeNull.name;",
-      ].join("\n"),
-    );
-  });
-
-  it("renders github_issue attachments as readable text", () => {
-    expect(
-      renderPromptAttachmentAsText({
-        type: "github_issue",
-        mimeType: "application/github-issue",
-        number: 55,
-        title: "Issue",
-        url: "https://github.com/getpaseo/paseo/issues/55",
-      }),
-    ).toContain("GitHub Issue #55: Issue");
-  });
-
-  it("renders text attachments as their client-provided prompt text", () => {
-    expect(
-      renderPromptAttachmentAsText({
-        type: "text",
-        mimeType: "text/plain",
-        title: "Browser element",
-        text: "<browser-element>button.primary</browser-element>",
-      }),
-    ).toBe("<browser-element>button.primary</browser-element>");
-  });
-
-  it("renders uploaded file attachments as local file references", () => {
-    expect(
-      renderPromptAttachmentAsText({
-        type: "uploaded_file",
-        id: "upload_req-upload",
-        fileName: "notes.txt",
-        mimeType: "text/plain",
-        size: 11,
-        path: "/tmp/paseo/uploads/upload_req-upload/notes.txt",
-      }),
-    ).toBe(
-      [
-        "Uploaded file: notes.txt",
-        "fileId: upload_req-upload",
-        "Path: /tmp/paseo/uploads/upload_req-upload/notes.txt",
-        "MIME: text/plain",
-        "Size: 11 bytes",
-      ].join("\n"),
-    );
   });
 
   describe("storePromptImages", () => {
@@ -333,6 +210,99 @@ describe("resolveAgentPrompt uploaded images", () => {
         path: imagePath,
       },
     ]);
+    expect(resolved.clientUploadedImages).toEqual(resolved.uploadedImages);
+  });
+
+  it("keeps only the client's uploaded images in clientUploadedImages when inline images are saved too", async () => {
+    const home = await makeHome();
+    const rawBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const imagePath = join(home, "uploads", "upload_1", "photo.png");
+    await writeFile(imagePath, rawBytes);
+
+    const resolved = await resolveAgentPrompt({
+      paseoHome: home,
+      text: "Two images",
+      images: [{ data: rawBytes.toString("base64"), mimeType: "image/png" }],
+      attachments: [
+        {
+          type: "uploaded_file",
+          id: "upload_1",
+          fileName: "photo.png",
+          mimeType: "image/png",
+          size: rawBytes.byteLength,
+          path: imagePath,
+          role: "image",
+        },
+      ],
+    });
+
+    expect(resolved.uploadedImages).toHaveLength(2);
+    expect(resolved.clientUploadedImages.map((image) => image.id)).toEqual(["upload_1"]);
+  });
+
+  it("saves inline images as uploaded files so history can show them", async () => {
+    const home = await makeHome();
+    const rawBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+    const resolved = await resolveAgentPrompt({
+      paseoHome: home,
+      text: "What is in this image?",
+      images: [{ data: rawBytes.toString("base64"), mimeType: "image/png" }],
+    });
+
+    expect(resolved.uploadedImages).toHaveLength(1);
+    expect(resolved.clientUploadedImages).toEqual([]);
+    const [saved] = resolved.uploadedImages;
+    const typed = [
+      { type: "text", text: "What is in this image?" },
+      { type: "image", data: rawBytes.toString("base64"), mimeType: "image/png" },
+    ];
+    expect(resolved.prompt).toEqual([...typed, { type: "uploaded_file", ...saved }]);
+    // The saved file's id is random. A repeated request must still read as the same one.
+    expect(resolved.requestPrompt).toEqual(typed);
+    expect(saved?.path.startsWith(join(home, "uploads"))).toBe(true);
+    expect(await readFile(saved!.path)).toEqual(rawBytes);
+    expect(resolved.attachments).toEqual([
+      {
+        type: "uploaded_file",
+        role: "image",
+        id: saved!.id,
+        fileName: saved!.fileName,
+        mimeType: "image/png",
+        size: rawBytes.byteLength,
+        path: saved!.path,
+      },
+    ]);
+  });
+
+  it("does not save an inline image again when its stored file is attached too", async () => {
+    const home = await makeHome();
+    const rawBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const stored = {
+      type: "uploaded_file" as const,
+      id: "upload_1",
+      fileName: "shot.png",
+      mimeType: "image/png",
+      size: rawBytes.byteLength,
+      path: join(home, "uploads", "upload_1", "shot.png"),
+    };
+    await writeFile(stored.path, rawBytes);
+
+    const resolved = await resolveAgentPrompt({
+      paseoHome: home,
+      text: "See the shot",
+      images: [{ data: rawBytes.toString("base64"), mimeType: "image/png" }],
+      attachments: [stored],
+    });
+
+    expect(resolved.prompt).toEqual([
+      { type: "text", text: "See the shot" },
+      { type: "image", data: rawBytes.toString("base64"), mimeType: "image/png" },
+      stored,
+    ]);
+    expect(resolved.requestPrompt).toEqual(resolved.prompt);
+    expect(resolved.clientUploadedImages.map((image) => image.id)).toEqual(["upload_1"]);
+    expect(await readdir(join(home, "uploads"))).toEqual(["upload_1"]);
   });
 
   it("supports image-only prompts with empty text", async () => {
@@ -418,13 +388,17 @@ describe("resolveAgentPrompt uploaded images", () => {
       "image",
       "uploaded_file",
       "uploaded_file",
+      "uploaded_file",
     ]);
+    const [saved] = resolved.uploadedImages;
     expect(resolved.prompt.slice(4)).toEqual([
+      { type: "uploaded_file", ...saved },
       { type: "uploaded_file", ...first },
       { type: "uploaded_file", ...second },
     ]);
     expect(resolved.prompt.slice(4).some((block) => "role" in block)).toBe(false);
-    expect(resolved.uploadedImages).toEqual([first, second]);
+    expect(resolved.uploadedImages).toEqual([saved, first, second]);
+    expect(resolved.clientUploadedImages).toEqual([first, second]);
   });
 
   it("rejects path traversal, outside paths, prefix-collision paths, symlinks escaping uploads/, and directories", async () => {

@@ -10,6 +10,7 @@ import {
   type MatchScore,
   matchRanges,
   scoreMatch,
+  prepareTextFieldsMatcher,
   tokenizeQuery,
 } from "@getpaseo/protocol/search/text-match";
 import type { PersistedWorkspaceRecord } from "./workspace-registry.js";
@@ -25,7 +26,7 @@ import type { PersistedWorkspaceRecord } from "./workspace-registry.js";
  */
 
 export interface AgentHistorySearchCandidate {
-  agent: AgentSnapshotPayload;
+  agent: Pick<AgentSnapshotPayload, "title">;
   project: ProjectPlacementPayload | null;
   /** Names a workspace without a project, which has no placement to read them from. */
   workspace?: Pick<PersistedWorkspaceRecord, "title" | "displayName" | "branch"> | null;
@@ -231,7 +232,9 @@ export interface RankedAgentHistoryCandidateWithSnippet<
  * Hits whose agent is not in `candidates` are ignored — History already chose
  * the set, including archived sessions.
  */
-export function rankAgentHistoryWithTranscripts<T extends AgentHistorySearchCandidate>(
+export function rankAgentHistoryWithTranscripts<
+  T extends AgentHistorySearchCandidate & { agent: Pick<AgentSnapshotPayload, "id" | "title"> },
+>(
   query: string,
   candidates: readonly T[],
   transcriptHits: readonly TranscriptHistoryHit[],
@@ -276,4 +279,24 @@ export function rankAgentHistoryWithTranscripts<T extends AgentHistorySearchCand
   });
 
   return [...ranked, ...transcriptOnly];
+}
+
+/** Search the names people recall, never an incomplete subset of transcripts. */
+export function prepareAgentHistoryQuery(
+  query: string,
+  scope: AgentHistorySearchScope = { oneWorkspace: false },
+): (candidate: AgentHistorySearchCandidate) => boolean {
+  const matches = prepareTextFieldsMatcher(query, { typoTolerant: true });
+  return ({ agent, project, workspace }) => {
+    const title = agent.title ?? "";
+    const fields = scope.oneWorkspace
+      ? [title]
+      : [
+          project?.workspaceName ?? workspace?.title ?? workspace?.displayName ?? "",
+          title,
+          project?.checkout.currentBranch ?? workspace?.branch ?? "",
+          project?.projectName ?? "",
+        ];
+    return matches(fields);
+  };
 }

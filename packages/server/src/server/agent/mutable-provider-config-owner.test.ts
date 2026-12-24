@@ -247,11 +247,9 @@ describe("mutable provider config owner", () => {
       await vi.waitFor(() => expect(catalogResolvers).toHaveLength(1));
       expect(events).toEqual([]);
 
-      // A catalog-affecting field (command) must accompany the label change: a
-      // cosmetic-only edit no longer invalidates an in-flight/ready catalog.
       await store.patch({
         providers: {
-          codex: { enabled: true, label: "Reloaded Codex", command: ["mock-codex"] },
+          codex: { enabled: true, label: "Reloaded Codex", env: { CODEX_ENV: "reloaded" } },
         },
       });
       expect(events).toEqual(["loading:none"]);

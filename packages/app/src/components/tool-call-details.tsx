@@ -23,11 +23,11 @@ import {
   type PaseoToolDetailSection,
 } from "@getpaseo/protocol/paseo-tool-presentation/index";
 import { buildLineDiff, parseUnifiedDiff, type DiffLine } from "@/utils/tool-call-parsers";
-import { highlightDiffLines } from "@/utils/diff-highlight";
+import { useHighlightedDiffLines } from "@/utils/diff-highlight";
 import { hasMeaningfulToolCallDetail } from "@/utils/tool-call-detail-state";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
-import { highlightToKeyedLines } from "@/utils/highlight-cache";
+import { plainToKeyedLines, useKeyedHighlightedLines } from "@/utils/highlight-cache";
 import { parseEvalToolCallDetail, type EvalCell, type EvalDetailModel } from "@/utils/eval-detail";
 import { parseWebSearchToolCallDetail, type WebSearchDetailModel } from "@/utils/web-search-detail";
 import { parseHubToolCallDetail, type HubDetailModel } from "@/utils/hub-detail";
@@ -75,6 +75,7 @@ function DetailSectionBody({
 // ---- Content Component ----
 
 interface ToolCallDetailsContentProps {
+  borderless?: boolean;
   toolName?: string;
   mcp?: McpToolIdentity;
   detail?: ToolCallDetail;
@@ -162,11 +163,18 @@ function resolveShouldFill(
   return t === "shell" || t === "edit" || t === "write" || t === "read";
 }
 
-function useDetailStyles(
-  detail: ToolCallDetail | undefined,
-  fillAvailableHeight: boolean,
-  isEval: boolean,
-): DetailStyles {
+function useDetailStyles({
+  detail,
+  fillAvailableHeight,
+  borderless,
+  isEval,
+}: {
+  detail: ToolCallDetail | undefined;
+  fillAvailableHeight: boolean;
+  borderless: boolean;
+  /** Eval, web search, hub and ToolHive details fill the sheet like a full-bleed body. */
+  isEval: boolean;
+}): DetailStyles {
   const isFullBleed = resolveIsFullBleed(detail);
   const shouldFill = resolveShouldFill(detail, fillAvailableHeight, isEval);
   const codeBlockStyle = isFullBleed ? styles.fullBleedBlock : styles.diffContainer;
@@ -183,12 +191,12 @@ function useDetailStyles(
     () => [styles.codeVerticalScroll, shouldFill && styles.fillHeight],
     [shouldFill],
   );
+  const scrollAreaStyle = borderless ? styles.borderless : styles.scrollArea;
   const scrollAreaFillStyle = useMemo(
-    () => [styles.scrollArea, shouldFill && styles.fillHeight],
-    [shouldFill],
+    () => [scrollAreaStyle, shouldFill && styles.fillHeight],
+    [scrollAreaStyle, shouldFill],
   );
-  const scrollAreaStyle = useMemo(() => [styles.scrollArea], []);
-  const jsonScrollCombined = styles.jsonScroll;
+  const jsonScrollCombined = borderless ? styles.borderless : styles.jsonScroll;
   const fullBleedContainerStyle = useMemo(
     () => [
       isFullBleed ? styles.fullBleedContainer : styles.paddedContainer,
@@ -216,14 +224,14 @@ function useDetailStyles(
   };
 }
 
-function useDiffLines(detail: ToolCallDetail | undefined): DiffLine[] | undefined {
-  return useMemo(() => {
-    if (!detail || detail.type !== "edit") return undefined;
-    const diffLines = detail.unifiedDiff
-      ? parseUnifiedDiff(detail.unifiedDiff)
-      : buildLineDiff(detail.oldString ?? "", detail.newString ?? "");
-    return highlightDiffLines(diffLines, detail.filePath);
+function useEditDiffLines(detail: Extract<ToolCallDetail, { type: "edit" }>): DiffLine[] {
+  const baseDiffLines = useMemo(() => {
+    if (detail.unifiedDiff) {
+      return parseUnifiedDiff(detail.unifiedDiff);
+    }
+    return buildLineDiff(detail.oldString ?? "", detail.newString ?? "");
   }, [detail]);
+  return useHighlightedDiffLines(baseDiffLines, detail.filePath);
 }
 
 interface ShellDetailProps {
@@ -284,10 +292,7 @@ function EvalCellMeta({ cell }: { cell: EvalCell }) {
 }
 
 function EvalCellBlock({ cell }: { cell: EvalCell }) {
-  const keyedLines = useMemo(
-    () => highlightToKeyedLines(cell.code, cell.highlightExtension),
-    [cell.code, cell.highlightExtension],
-  );
+  const keyedLines = useKeyedHighlightedLines(cell.code, cell.highlightExtension);
   return (
     <View style={styles.evalCell}>
       <View style={styles.evalCellHeader}>
@@ -480,18 +485,17 @@ function WebSearchDetailSection({ model, ds }: { model: WebSearchDetailModel; ds
 }
 
 interface EditDetailProps {
-  diffLines: DiffLine[] | undefined;
+  detail: Extract<ToolCallDetail, { type: "edit" }>;
   ds: DetailStyles;
 }
 
-function EditDetailSection({ diffLines, ds }: EditDetailProps) {
+function EditDetailSection({ detail, ds }: EditDetailProps) {
+  const diffLines = useEditDiffLines(detail);
   return (
     <View style={ds.sectionFillStyle}>
-      {diffLines ? (
-        <View style={ds.codeBlockFillStyle}>
-          <DiffViewer diffLines={diffLines} fillAvailableHeight={ds.shouldFill} />
-        </View>
-      ) : null}
+      <View style={ds.codeBlockFillStyle}>
+        <DiffViewer diffLines={diffLines} fillAvailableHeight={ds.shouldFill} />
+      </View>
     </View>
   );
 }
@@ -512,10 +516,14 @@ function ScrollableTextSection({
   filePath,
   startLine,
 }: ScrollableContentProps) {
-  const keyedLines = useMemo(
-    () => highlightToKeyedLines(content, filePath ?? null),
-    [content, filePath],
-  );
+  const highlighted = useKeyedHighlightedLines(content, filePath);
+  const keyedLines = useMemo(() => {
+    if (highlighted) return highlighted;
+    // Preserve line-number gutters on file-backed Read blocks while syntax highlighting loads or
+    // when it is unavailable, keeping the MAX_HIGHLIGHT_CHARS cap enforced inside plainToKeyedLines.
+    if (!filePath || startLine === undefined) return null;
+    return plainToKeyedLines(content);
+  }, [content, filePath, highlighted, startLine]);
   const body = (
     <DetailSectionBody
       fillAvailableHeight={ds.fillAvailableHeight}
@@ -836,7 +844,6 @@ function buildDetailSections(
   toolName: string | undefined,
   mcp: McpToolIdentity | undefined,
   detail: ToolCallDetail | undefined,
-  diffLines: DiffLine[] | undefined,
   ds: DetailStyles,
   t: TFunction,
   evalModel: EvalDetailModel | null,
@@ -857,7 +864,7 @@ function buildDetailSections(
   }
   if (detail.type === "worktree_setup" || detail.type === "sub_agent") return [];
   if (detail.type === "edit") {
-    return [<EditDetailSection key="edit" diffLines={diffLines} ds={ds} />];
+    return [<EditDetailSection key="edit" detail={detail} ds={ds} />];
   }
   if (detail.type === "write") {
     return [
@@ -968,12 +975,62 @@ function LoadingSkeleton({ containerStyle }: { containerStyle: StyleProp<ViewSty
   );
 }
 
+interface SpecialDetailBodyProps<Model> {
+  model: Model;
+  ds: DetailStyles;
+  errorText: string | undefined;
+  maxHeight: number | undefined;
+  followTail: boolean;
+}
+
+function PreviewPageDetailBody({
+  model,
+  ds,
+  errorText,
+  maxHeight,
+  followTail,
+}: SpecialDetailBodyProps<NonNullable<ReturnType<typeof parsePreviewPageToolCallDetail>>>) {
+  const { t } = useTranslation();
+  return (
+    <DetailBody maxHeight={maxHeight} followTail={followTail} style={ds.fullBleedContainerStyle}>
+      <PreviewPageDetail model={model} />
+      {model.html ? (
+        <View style={styles.section}>
+          <Text style={styles.previewSourceTitle}>{t("toolCallDetails.previewPage.source")}</Text>
+          <ScrollableTextSection content={model.html} ds={ds} filePath="page.html" />
+        </View>
+      ) : null}
+      {errorText ? <ErrorSection errorText={errorText} ds={ds} /> : null}
+    </DetailBody>
+  );
+}
+
+function ToolHiveDetailBody({
+  model,
+  ds,
+  errorText,
+  maxHeight,
+  followTail,
+}: SpecialDetailBodyProps<NonNullable<ReturnType<typeof parseToolHiveToolCallDetail>>>) {
+  return (
+    <DetailBody maxHeight={maxHeight} followTail={followTail} style={ds.fullBleedContainerStyle}>
+      <ToolHiveDetail
+        model={model}
+        fillStyle={ds.sectionFillStyle}
+        scrollStyle={ds.codeVerticalScrollStyle}
+      />
+      {errorText ? <ErrorSection errorText={errorText} ds={ds} /> : null}
+    </DetailBody>
+  );
+}
+
 export function ToolCallDetailsContent({
   toolName,
   mcp,
   detail,
   errorText,
   maxHeight,
+  borderless = false,
   fillAvailableHeight = false,
   showLoadingSkeleton = false,
   resolveHost,
@@ -996,46 +1053,34 @@ export function ToolCallDetailsContent({
     [detail, toolName],
   );
   // The allowance belongs to the whole disclosure, rather than each section.
-  const ds = useDetailStyles(
+  const ds = useDetailStyles({
     detail,
     fillAvailableHeight,
-    evalModel !== null || webSearchModel !== null || hubModel !== null || toolHiveModel !== null,
-  );
-  const diffLines = useDiffLines(detail);
+    borderless,
+    isEval:
+      evalModel !== null || webSearchModel !== null || hubModel !== null || toolHiveModel !== null,
+  });
 
   if (previewPageModel) {
     return (
-      <DetailBody
+      <PreviewPageDetailBody
+        model={previewPageModel}
+        ds={ds}
+        errorText={errorText}
         maxHeight={resolvedMaxHeight}
         followTail={followTail}
-        style={ds.fullBleedContainerStyle}
-      >
-        <PreviewPageDetail model={previewPageModel} />
-        {previewPageModel.html ? (
-          <View style={styles.section}>
-            <Text style={styles.previewSourceTitle}>{t("toolCallDetails.previewPage.source")}</Text>
-            <ScrollableTextSection content={previewPageModel.html} ds={ds} filePath="page.html" />
-          </View>
-        ) : null}
-        {errorText ? <ErrorSection errorText={errorText} ds={ds} /> : null}
-      </DetailBody>
+      />
     );
   }
-
   if (toolHiveModel) {
     return (
-      <DetailBody
+      <ToolHiveDetailBody
+        model={toolHiveModel}
+        ds={ds}
+        errorText={errorText}
         maxHeight={resolvedMaxHeight}
         followTail={followTail}
-        style={ds.fullBleedContainerStyle}
-      >
-        <ToolHiveDetail
-          model={toolHiveModel}
-          fillStyle={ds.sectionFillStyle}
-          scrollStyle={ds.codeVerticalScrollStyle}
-        />
-        {errorText ? <ErrorSection errorText={errorText} ds={ds} /> : null}
-      </DetailBody>
+      />
     );
   }
 
@@ -1043,7 +1088,6 @@ export function ToolCallDetailsContent({
     toolName,
     mcp,
     detail,
-    diffLines,
     ds,
     t,
     evalModel,
@@ -1207,6 +1251,9 @@ const styles = StyleSheet.create((theme) => {
       minWidth: "100%",
       paddingHorizontal: insets.padding,
       paddingVertical: insets.padding,
+    },
+    borderless: {
+      backgroundColor: theme.colors.surface2,
     },
     // Plain text and raw output read as text under the row's label, not as a boxed panel.
     scrollArea: {},

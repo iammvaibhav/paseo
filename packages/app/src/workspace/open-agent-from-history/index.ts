@@ -32,8 +32,9 @@ export function openAgentFromHistory(input: OpenAgentFromHistoryInput): Promise<
         // The archived workspace and project come back first, so the agent opens
         // in a live workspace with a working composer. When they cannot, the host
         // keeps the agent archived and the workspace route explains why.
-        if (hostSupportsFeature(session?.serverInfo, "agentUnarchive")) {
-          await client.unarchiveAgentWithWorkspace(agentId);
+        if (hostSupportsFeature(session?.serverInfo, "unarchiveAgent")) {
+          // Same budget as workspace.recovery.restore: recreating a worktree runs git.
+          await client.unarchiveAgent(agentId, { timeout: 150_000 });
         }
         // Same path as the archived callout's Unarchive button: native unarchive
         // + resume so ensureAgentIsInitialized and timeline catch-up can run.

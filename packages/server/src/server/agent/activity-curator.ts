@@ -21,6 +21,7 @@ const FORK_CONTEXT_KINDS: readonly AgentTimelineItem["type"][] = [
 ];
 
 interface ActivityCuratorOptions {
+  includeErrorNotifications?: boolean;
   maxItems?: number;
   labelAssistantMessages?: boolean;
   includeKinds?: readonly AgentTimelineItem["type"][];
@@ -101,6 +102,12 @@ export function projectAgentActivityItems(
 }
 
 function shouldIncludeItem(item: AgentTimelineItem, options?: ActivityCuratorOptions): boolean {
+  if (
+    item.type === "notification" &&
+    (!options?.includeErrorNotifications || item.level !== "error")
+  ) {
+    return false;
+  }
   if (!options?.includeKinds) {
     return true;
   }
@@ -156,6 +163,22 @@ function appendToolCallEntries(
     appendBody(entries, call.detail.text);
 }
 
+function userMessageActivityText(item: Extract<AgentTimelineItem, { type: "user_message" }>) {
+  const label = item.voiceMirrorKind !== undefined ? "[User, by voice]" : "[User]";
+  return `${label} ${item.text.trim()}`;
+}
+
+function appendTodoEntries(
+  entries: ActivityEntry[],
+  item: Extract<AgentTimelineItem, { type: "todo" }>,
+): void {
+  entries.push(activityEntry("[Tasks]"));
+  for (const entry of item.items) {
+    const checkbox = entry.completed ? "[x]" : "[ ]";
+    entries.push(activityEntry(`- ${checkbox} ${entry.text}`));
+  }
+}
+
 export function curateProjectedActivityEntries(
   items: readonly AgentTimelineItem[],
   options?: ActivityCuratorOptions,
@@ -176,11 +199,7 @@ export function curateProjectedActivityEntries(
 
     switch (item.type) {
       case "user_message":
-        entries.push(
-          activityEntry(
-            `${item.voiceMirrorKind !== undefined ? "[User, by voice]" : "[User]"} ${item.text.trim()}`,
-          ),
-        );
+        entries.push(activityEntry(userMessageActivityText(item)));
         break;
       case "assistant_message":
       case "reasoning":
@@ -190,13 +209,9 @@ export function curateProjectedActivityEntries(
         appendToolCallEntries(entries, item, options);
         break;
       case "todo":
-        entries.push(activityEntry("[Tasks]"));
-        for (const entry of item.items) {
-          const checkbox = entry.completed ? "[x]" : "[ ]";
-          const text = `- ${checkbox} ${entry.text}`;
-          entries.push(activityEntry(text));
-        }
+        appendTodoEntries(entries, item);
         break;
+      case "notification":
       case "error":
         entries.push(activityEntry(`[Error] ${item.message}`));
         break;

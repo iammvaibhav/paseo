@@ -1,12 +1,12 @@
-import { getFileExtension, getMimeTypeFromPath } from "@/attachments/file-types";
-import { copyDesktopAttachmentFile } from "@/desktop/attachments/desktop-file-commands";
-import { readDesktopFileBase64 } from "@/desktop/attachments/desktop-preview-url";
-import { decodeBase64OrThrow } from "@/utils/base64";
+import { getMimeTypeFromPath } from "@/attachments/file-types";
+import { readDesktopFileBytes } from "@/attachments/read-desktop-file-bytes";
+import { getFileNameFromPath } from "@/attachments/utils";
 
 export interface SelectedFile {
   fileName: string;
   mimeType: string;
-  readBytes(): Promise<Uint8Array>;
+  /** Readers that can size a file first reject one over `maxBytes` without reading it. */
+  readBytes(maxBytes: number | null): Promise<Uint8Array>;
 }
 
 export function selectedFileFromWebFile(file: File): SelectedFile {
@@ -17,12 +17,13 @@ export function selectedFileFromWebFile(file: File): SelectedFile {
   };
 }
 
-export async function readDesktopFileBytes(path: string): Promise<Uint8Array> {
-  const { path: managedPath } = await copyDesktopAttachmentFile({
-    attachmentId: crypto.randomUUID(),
-    sourcePath: path,
-    extension: getFileExtension(path) || null,
-  });
-  const base64 = await readDesktopFileBase64(managedPath);
-  return decodeBase64OrThrow(base64, `Desktop file ${path}`);
+export function selectedFileFromDesktopPath(
+  path: string,
+  readBytes: typeof readDesktopFileBytes = readDesktopFileBytes,
+): SelectedFile {
+  return {
+    fileName: getFileNameFromPath(path) ?? path,
+    mimeType: getMimeTypeFromPath(path),
+    readBytes: (maxBytes) => readBytes(path, maxBytes),
+  };
 }

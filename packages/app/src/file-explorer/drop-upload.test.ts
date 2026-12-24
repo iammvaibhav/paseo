@@ -67,7 +67,7 @@ describe("droppedItemsToExplorerFiles", () => {
     expect(files).toHaveLength(1);
     expect(files[0]?.fileName).toBe("shot.png");
     expect(files[0]?.mimeType).toBe("image/png");
-    await expect(files[0]?.readBytes()).resolves.toEqual(new Uint8Array([1, 2, 3]));
+    await expect(files[0]?.readBytes(null)).resolves.toEqual(new Uint8Array([1, 2, 3]));
   });
 
   it("reads desktop path drops via the runtime", async () => {
@@ -81,6 +81,6 @@ describe("droppedItemsToExplorerFiles", () => {
       },
     );
     expect(files[0]?.fileName).toBe("notes.txt");
-    await expect(files[0]?.readBytes()).resolves.toEqual(new TextEncoder().encode("hi"));
+    await expect(files[0]?.readBytes(null)).resolves.toEqual(new TextEncoder().encode("hi"));
   });
 });

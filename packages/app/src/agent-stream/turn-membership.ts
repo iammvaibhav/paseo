@@ -1,15 +1,39 @@
 import { continuesTimelineTurn, isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
-import type { StreamItem } from "@/types/stream";
+import { getIncomingAgentMessage, isAgentToolCallItem, type StreamItem } from "@/types/stream";
 
 /**
- * Canonical turn IDs take precedence. Timelines without them retain the legacy
- * trigger boundary rule; missing IDs cannot reconstruct historical batching.
+ * Runtime turn membership shared with daemon pagination and turnMetrics stamping.
+ * Canonical turn IDs take precedence over trigger-shaped rows steered into that run.
+ */
+export function continuesRuntimeTurn(
+  previous: StreamItem | null,
+  next: StreamItem | null,
+): boolean {
+  if (!previous || !next) return false;
+  return continuesTimelineTurn(
+    previous.turnId,
+    next.turnId,
+    isTurnTrigger(next) && !continuesProjectedTrigger(previous, next),
+  );
+}
+
+/**
+ * Visual turn membership: every user prompt starts a new visual turn even when
+ * steered into the same provider runtime turn. Non-user / autonomous turns still
+ * split on runtime turn IDs (or trigger fallback when IDs are absent).
  */
 export function continuesTurn(previous: StreamItem | null, next: StreamItem | null): boolean {
   if (!previous || !next) return false;
   // Voice rows sit between agent turns: nothing continues one, and it continues nothing.
   if (isVoiceRow(previous)) return false;
-  return continuesTimelineTurn(previous.turnId, next.turnId, isTurnTrigger(next));
+  const source = turnSource(next);
+  if (
+    source.kind === "user_message" ||
+    (next.kind === "plugin" && getIncomingAgentMessage(source))
+  ) {
+    return continuesProjectedTrigger(previous, next);
+  }
+  return continuesRuntimeTurn(previous, next);
 }
 
 /**
@@ -45,13 +69,28 @@ export function isVoiceRow(item: StreamItem): boolean {
   );
 }
 
+export function turnSource(item: StreamItem): StreamItem {
+  return item.kind === "plugin" ? (item.source ?? item) : item;
+}
+
 /** Inputs that start a turn when older history has no canonical turn IDs. */
 export function isTurnTrigger(item: StreamItem): boolean {
-  if (item.kind === "tool_call" && item.payload.source === "agent") {
-    return isTimelineTurnTrigger({ type: item.kind, ...item.payload.data });
+  const source = turnSource(item);
+  if (isAgentToolCallItem(source)) {
+    return isTimelineTurnTrigger({ type: source.kind, name: source.payload.data.name });
   }
-  if (item.kind === "user_message" || item.kind === "assistant_message") {
-    return isTimelineTurnTrigger({ type: item.kind, voiceMirrorKind: item.voiceMirrorKind });
+  if (source.kind === "user_message" || source.kind === "assistant_message") {
+    return isTimelineTurnTrigger({ type: source.kind, voiceMirrorKind: source.voiceMirrorKind });
   }
-  return isTimelineTurnTrigger({ type: item.kind });
+  return isTimelineTurnTrigger({ type: source.kind });
+}
+
+/** Consecutive replacement rows for one prompt represent a single trigger. */
+export function continuesProjectedTrigger(previous: StreamItem, next: StreamItem): boolean {
+  return (
+    previous.kind === "plugin" &&
+    next.kind === "plugin" &&
+    previous.source === next.source &&
+    isTurnTrigger(next)
+  );
 }

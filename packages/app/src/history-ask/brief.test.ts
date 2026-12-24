@@ -27,6 +27,8 @@ describe("buildHistoryAskBrief", () => {
     expect(brief).toContain("`srv_local`");
     expect(brief).toContain("/Users/vaibhav/paseo");
     expect(brief).toContain("## PASEO CATALOG");
+    expect(brief).toContain("`agents` table of `~/.paseo/paseo.db`");
+    expect(brief).toContain("WHERE cwd IN ('/Users/vaibhav/paseo')");
     expect(brief).toContain("~/.paseo/agents/");
     expect(brief).toContain("## NATIVE TRANSCRIPT PATHS");
     expect(brief).toContain("~/.claude/projects/");

@@ -2,7 +2,7 @@ import { Platform, type ViewStyle } from "react-native";
 import { isWeb } from "@/constants/platform";
 import { GLASS_FROST_FILTER_ID } from "@/styles/glass-frost-filter";
 import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
-import { darkHighlightColors, lightHighlightColors } from "@getpaseo/highlight";
+import { darkHighlightColors, lightHighlightColors } from "@getpaseo/highlight/themes";
 import {
   deriveBorderLadder,
   derivePageSurfaceStates,

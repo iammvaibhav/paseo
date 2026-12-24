@@ -17,9 +17,9 @@ import { Dimensions, View, type Role, type StyleProp, type ViewStyle } from "rea
 import { FadeIn, FadeOut } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
 import { Portal, usePortal } from "@gorhom/portal";
-import { OverlayLayerProvider, useOverlayLayer, getOverlayRoot } from "@/lib/overlay-root";
-import { useRetainedPanelActive } from "@/components/retained-panel";
 import { createPortal } from "react-dom";
+import { getOverlayRoot, OverlayLayerProvider, useOverlayLayer } from "@/lib/overlay-root";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import { FloatingSurface } from "@/components/ui/floating";
 import { useFloatingPanelPortalHostName } from "@/components/ui/floating-panel-portal";
 import { isWeb } from "@/constants/platform";
@@ -175,12 +175,25 @@ function PointerHoverCard({
     return releaseLayer;
   }, [isOpen, releaseLayer]);
 
+  const dismiss = useCallback(() => {
+    const content = contentRef.current;
+    const trigger = triggerRef.current;
+    if (
+      isWeb &&
+      content instanceof HTMLElement &&
+      content.contains(document.activeElement) &&
+      trigger instanceof HTMLElement
+    ) {
+      trigger.focus({ preventScroll: true });
+    }
+    closeWithFade();
+  }, [closeWithFade]);
+
   const keyPressed = useCallback(
     (event: KeyboardInputEvent): boolean => {
       if (event.key === "Escape" && isOpen) {
         event.preventDefault();
-        if (focusInside()) (triggerRef.current as unknown as HTMLElement | null)?.focus();
-        closeWithFade();
+        dismiss();
         return true;
       }
       if (!isWeb) return false;
@@ -204,7 +217,7 @@ function PointerHoverCard({
       }
       return false;
     },
-    [closeWithFade, focusInside, isOpen, openNow],
+    [dismiss, focusInside, isOpen, openNow],
   );
 
   const { ref: setOverlayScope } = useOverlayRegistration({
@@ -273,6 +286,25 @@ function PointerHoverCard({
       window.removeEventListener("resize", closeWithFade);
     };
   }, [clearGraceTimer, closeWithFade, enabled, isOpen, keyPressed, openNow, scheduleClose]);
+
+  // The fixed web overlay does not move with the workspace when a sidebar slides.
+  useLayoutEffect(() => {
+    if (!isWeb || !isOpen) return;
+    const trigger = triggerRef.current;
+    if (!(trigger instanceof HTMLElement)) return;
+    const { left, right } = trigger.getBoundingClientRect();
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry && Math.abs(entry.boundingClientRect.left - left) > 1) dismiss();
+      },
+      {
+        rootMargin: `0px ${Math.ceil(right) + 1 - window.innerWidth}px 0px ${1 - Math.floor(left)}px`,
+        threshold: 1,
+      },
+    );
+    observer.observe(trigger);
+    return () => observer.disconnect();
+  }, [dismiss, isOpen]);
 
   // While open, the safe zone covers trigger + content + the bridge between
   // them. Close only fires when the pointer leaves the safe zone; re-entering
@@ -412,9 +444,7 @@ export function HoverCardContent(props: HoverCardContentProps): ReactElement | n
       pointerHandlers={ctx.contentPointerHandlers}
     />
   );
-  // On web the card goes in the shared overlay root like menus and tooltips. The app tree sits
-  // on the same plane as embedded browser panes, so a card portaled there paints under VS Code.
-  if (isWeb) return createPortal(surface, getOverlayRoot());
+  if (isWeb) return createPortal(surface, getOverlayRoot(), portalHostName);
   return (
     <HoverCardPortal key={portalHostName} hostName={portalHostName}>
       {surface}

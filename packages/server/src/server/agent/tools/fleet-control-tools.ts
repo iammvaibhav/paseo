@@ -409,21 +409,21 @@ export function registerFleetControlTools(options: RegisterFleetControlToolsOpti
     agentManager: AgentManager,
   ): Promise<{ ok: true } | { ok: false; error: string; guidance?: string }> {
     try {
-      if (updates.modeId !== undefined && typeof agentManager.setAgentMode === "function") {
-        await agentManager.setAgentMode(agentId, updates.modeId);
-      }
-      if (updates.model !== undefined && typeof agentManager.setAgentModel === "function") {
-        await agentManager.setAgentModel(agentId, updates.model);
-      }
       if (
-        updates.thinkingOptionId !== undefined &&
-        typeof agentManager.setAgentThinkingOption === "function"
+        updates.modeId !== undefined ||
+        updates.model !== undefined ||
+        updates.thinkingOptionId !== undefined ||
+        updates.features !== undefined
       ) {
-        await agentManager.setAgentThinkingOption(agentId, updates.thinkingOptionId);
-      }
-      // `features` keeps its tool-facing name; the daemon applies it as provider options.
-      if (updates.features !== undefined && typeof agentManager.setAgentOptions === "function") {
-        await agentManager.setAgentOptions(agentId, updates.features);
+        await agentManager.applyAgentConfig(agentId, {
+          ...(updates.modeId !== undefined ? { modeId: updates.modeId } : {}),
+          ...(updates.model !== undefined ? { modelId: updates.model } : {}),
+          ...(updates.thinkingOptionId !== undefined
+            ? { thinkingOptionId: updates.thinkingOptionId }
+            : {}),
+          // `features` keeps its tool-facing name; the daemon applies it as provider options.
+          ...(updates.features !== undefined ? { options: updates.features } : {}),
+        });
       }
       if (updates.title !== undefined || updates.labels !== undefined) {
         const updateResult = await updateAgentCommand(

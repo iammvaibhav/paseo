@@ -1,8 +1,8 @@
 import { homedir } from "node:os";
-import { sep } from "node:path";
+import { resolve, sep } from "node:path";
 
 import { canonicalizePath } from "../utils/path.js";
-import type { PersistedWorkspaceRecord } from "./workspace-registry.js";
+import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "./workspace-registry.js";
 
 // external path→workspace adapter, not ownership.
 //
@@ -49,4 +49,22 @@ export function resolveWorkspaceIdForPath(
   }
 
   return bestMatch?.workspaceId ?? null;
+}
+
+/** The same resolution, reading only the records that can decide it. */
+export async function findWorkspaceIdForPath(
+  registry: Pick<WorkspaceRegistry, "listActive" | "listByDirectories">,
+  cwd: string,
+): Promise<string | null> {
+  // Archived workspaces only count on an exact match; any active one can enclose the path.
+  // The exact match compares realpaths, so read both spellings of the directory.
+  const resolvedCwd = resolve(cwd);
+  const canonicalCwd = canonicalizePath(cwd);
+  const [active, atDirectory] = await Promise.all([
+    registry.listActive(),
+    registry.listByDirectories(
+      canonicalCwd === resolvedCwd ? [resolvedCwd] : [resolvedCwd, canonicalCwd],
+    ),
+  ]);
+  return resolveWorkspaceIdForPath(cwd, [...active, ...atDirectory]);
 }

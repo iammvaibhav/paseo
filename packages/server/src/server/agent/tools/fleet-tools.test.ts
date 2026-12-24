@@ -11,7 +11,8 @@ import {
 import { createTestAgentClients } from "../../test-utils/fake-agent-client.js";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { AgentManager } from "../agent-manager.js";
-import { AgentStorage } from "../agent-storage.js";
+import type { AgentStorage } from "../agent-storage.js";
+import { TestAgentStorage } from "../../test-utils/agent-storage.js";
 import { ForegroundPromptStart } from "../agent-run-state.js";
 import type { RoutingService } from "../../routing/routing-service.js";
 import type { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
@@ -282,6 +283,9 @@ describe("fleet_list_agents roster enrichment", () => {
       listAgents: () => [],
       getRegisteredProviderIds: () => [],
       getAgentBackgroundWorkSummary: () => undefined,
+      getAgentLocalWaitingOn: () => 0,
+      getAgentWaitingOn: () => 0,
+      resolveCapabilitiesFor: () => null,
       effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
       getTimeline: () => [],
     } as unknown as AgentManager);
@@ -316,6 +320,9 @@ describe("fleet_list_agents roster enrichment", () => {
         getAgent: (id: string) => (id === "caller" ? { id, cwd: "/work/mine" } : undefined),
         getRegisteredProviderIds: () => ["omp"],
         getAgentBackgroundWorkSummary: () => undefined,
+        getAgentLocalWaitingOn: () => 0,
+        getAgentWaitingOn: () => 0,
+        resolveCapabilitiesFor: () => null,
         effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
         getTimeline: () => [],
         getPluginTools: () => [],
@@ -365,6 +372,9 @@ describe("fleet_list_agents roster enrichment", () => {
       listAgents: () => [],
       getRegisteredProviderIds: () => [],
       getAgentBackgroundWorkSummary: () => undefined,
+      getAgentLocalWaitingOn: () => 0,
+      getAgentWaitingOn: () => 0,
+      resolveCapabilitiesFor: () => null,
       effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
       getTimeline: () => [],
     } as unknown as AgentManager);
@@ -411,6 +421,9 @@ describe("fleet_list_agents roster enrichment", () => {
       listAgents: () => [],
       getRegisteredProviderIds: () => [],
       getAgentBackgroundWorkSummary: () => undefined,
+      getAgentLocalWaitingOn: () => 0,
+      getAgentWaitingOn: () => 0,
+      resolveCapabilitiesFor: () => null,
       effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
       getTimeline: () => [],
     } as unknown as AgentManager);
@@ -433,6 +446,9 @@ describe("fleet_list_agents roster enrichment", () => {
         listAgents: () => [],
         getRegisteredProviderIds: () => ["omp"],
         getAgentBackgroundWorkSummary: () => undefined,
+        getAgentLocalWaitingOn: () => 0,
+        getAgentWaitingOn: () => 0,
+        resolveCapabilitiesFor: () => null,
         effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
         getTimeline: () => [],
       } as unknown as AgentManager,
@@ -575,7 +591,7 @@ describe("fleet_send_prompt mode", () => {
     async (mode, state) => {
       const root = mkdtempSync(path.join(tmpdir(), "fleet-send-queue-stored-"));
       const logger = createTestLogger();
-      const storage = new AgentStorage(path.join(root, "agents"), logger);
+      const storage = new TestAgentStorage(path.join(root, "agents"), logger);
       const agentManager = new AgentManager({
         clients: createTestAgentClients(),
         registry: storage,
@@ -755,6 +771,8 @@ describe("fleet_send_prompt mode", () => {
     const appendTimelineItem = vi.fn(async () => undefined);
     const agentManager = {
       getAgent: vi.fn(() => ({ provider: "omp" })),
+      ensureAgentInitialized: vi.fn(async () => ({ provider: "omp" })),
+      ensureInteractiveSession: vi.fn(async () => ({ provider: "omp" })),
       hasInFlightRun: vi.fn(() => false),
       tryRunOutOfBand: vi.fn(() => false),
       streamAgent,
@@ -999,6 +1017,8 @@ describe("fleet_send_prompt mode", () => {
     const streamAgent = vi.fn(async function* () {});
     const agentManager = {
       getAgent: vi.fn(() => ({ provider: "codex" })),
+      ensureAgentInitialized: vi.fn(async () => ({ provider: "codex" })),
+      ensureInteractiveSession: vi.fn(async () => ({ provider: "codex" })),
       hasInFlightRun: vi.fn(() => false),
       tryRunOutOfBand,
       streamAgent,
@@ -1177,6 +1197,9 @@ describe("fleet_list_agents roster fields (spec 03)", () => {
         listAgents: () => [],
         getRegisteredProviderIds: () => ["omp"],
         getAgentBackgroundWorkSummary: () => undefined,
+        getAgentLocalWaitingOn: () => 0,
+        getAgentWaitingOn: () => 0,
+        resolveCapabilitiesFor: () => null,
         effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
         getTimeline: () => [],
       } as unknown as AgentManager,
@@ -1254,6 +1277,9 @@ describe("fleet_list_agents roster fields (spec 03)", () => {
       listAgents: () => [],
       getRegisteredProviderIds: () => [],
       getAgentBackgroundWorkSummary: () => undefined,
+      getAgentLocalWaitingOn: () => 0,
+      getAgentWaitingOn: () => 0,
+      resolveCapabilitiesFor: () => null,
       effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
       getTimeline: () => [],
     } as unknown as AgentManager);
@@ -1296,6 +1322,9 @@ describe("fleet_list_agents roster fields (spec 03)", () => {
       listAgents: () => [],
       getRegisteredProviderIds: () => [],
       getAgentBackgroundWorkSummary: () => undefined,
+      getAgentLocalWaitingOn: () => 0,
+      getAgentWaitingOn: () => 0,
+      resolveCapabilitiesFor: () => null,
       effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
       getTimeline: () => [],
     } as unknown as AgentManager);
@@ -1358,6 +1387,9 @@ describe("fleet_list_agents roster fields (spec 03)", () => {
       listAgents: () => [],
       getRegisteredProviderIds: () => [],
       getAgentBackgroundWorkSummary: () => undefined,
+      getAgentLocalWaitingOn: () => 0,
+      getAgentWaitingOn: () => 0,
+      resolveCapabilitiesFor: () => null,
       effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
       getTimeline: () => [],
     } as unknown as AgentManager);
@@ -1466,6 +1498,9 @@ describe("fleet_list_agents roster fields (spec 03)", () => {
         listAgents: () => [],
         getRegisteredProviderIds: () => ["omp"],
         getAgentBackgroundWorkSummary: () => undefined,
+        getAgentLocalWaitingOn: () => 0,
+        getAgentWaitingOn: () => 0,
+        resolveCapabilitiesFor: () => null,
         effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
         getTimeline: () => [],
       } as unknown as AgentManager,
@@ -1613,6 +1648,9 @@ describe("fleet_send_prompt agentId contract (spec 03)", () => {
         ],
         getRegisteredProviderIds: () => [],
         getAgentBackgroundWorkSummary: () => undefined,
+        getAgentLocalWaitingOn: () => 0,
+        getAgentWaitingOn: () => 0,
+        resolveCapabilitiesFor: () => null,
         effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
       } as unknown as AgentManager,
       agentStorage: asAgentStorage({
@@ -1672,7 +1710,9 @@ describe("list_agents stored roster (Mission Control caller)", () => {
       listAgents: () => [],
       getRegisteredProviderIds: () => ["claude", "omp"],
       getAgentBackgroundWorkSummary: () => undefined,
-      getAgentWaitingOn: () => undefined,
+      getAgentLocalWaitingOn: () => 0,
+      getAgentWaitingOn: () => 0,
+      resolveCapabilitiesFor: () => null,
       effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
       getAgent: () => null,
       getTimeline: () => {
@@ -1777,7 +1817,7 @@ describe("fleet_create_agent placement and model form from a remote MCP client",
     const root = mkdtempSync(path.join(tmpdir(), "fleet-create-placement-"));
     const workspaceCwd = path.join(root, "worktree");
     mkdirSync(workspaceCwd);
-    const storage = new AgentStorage(path.join(root, "agents"), createTestLogger());
+    const storage = new TestAgentStorage(path.join(root, "agents"), createTestLogger());
     const agentManager = new AgentManager({
       clients: createTestAgentClients(),
       registry: storage,
@@ -2018,7 +2058,7 @@ describe("fleet_create_agent host names (PASEO-96)", () => {
     const root = mkdtempSync(path.join(tmpdir(), "fleet-create-prod-"));
     const workspaceCwd = path.join(root, "worktree");
     mkdirSync(workspaceCwd);
-    const storage = new AgentStorage(path.join(root, "agents"), createTestLogger());
+    const storage = new TestAgentStorage(path.join(root, "agents"), createTestLogger());
     const agentManager = new AgentManager({
       clients: createTestAgentClients(),
       registry: storage,

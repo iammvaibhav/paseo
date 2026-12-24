@@ -1,7 +1,9 @@
 import { useActionHandler, type ActionDeclined, type ActionInvocation } from "@/actions";
 import { getIsElectron } from "@/constants/platform";
-import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
-import { runBrowserEditorCommand } from "@/workspace/open-file-in-browser-editor";
+import {
+  runBrowserEditorCommand,
+  type BrowserEditorTabActions,
+} from "@/workspace/open-file-in-browser-editor";
 
 const DECLINED: ActionDeclined = { handled: false };
 
@@ -18,10 +20,8 @@ export function useEditorQuickOpenShortcut(input: {
   workspaceDirectory: string | null;
   /** The host's workspace file; see ensureBrowserEditorInstance. */
   workspaceFile: string | null | undefined;
-  workspaceTabs: ReadonlyArray<{ tabId: string; target: WorkspaceTabTarget }>;
-  /** Opens (or focuses) a tab in this workspace and returns its tab id. */
-  openWorkspaceTabFocused: (target: WorkspaceTabTarget) => string | null;
-  navigateToTabId: (tabId: string) => void;
+  /** The workspace's tabs and tab callbacks, read when the shortcut runs. */
+  readTabActions: () => BrowserEditorTabActions;
 }): void {
   const { browserEditorUrl, workspaceDirectory, workspaceFile } = input;
   useActionHandler(
@@ -33,9 +33,7 @@ export function useEditorQuickOpenShortcut(input: {
         workspaceDirectory,
         workspaceFile,
         command: actionId === "paseo/workspace.editor.open-file" ? "openFile" : "quickOpen",
-        workspaceTabs: input.workspaceTabs,
-        openWorkspaceTabFocused: input.openWorkspaceTabFocused,
-        navigateToTabId: input.navigateToTabId,
+        ...input.readTabActions(),
       });
       return ran ? undefined : DECLINED;
     },

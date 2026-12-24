@@ -488,6 +488,35 @@ describe("tool call detail-level projection", () => {
     expect(second.historyGroupUpdatesByHostId).toBe(first.historyGroupUpdatesByHostId);
   });
 
+  it("closes a retained group at the last thought before an optimistic prompt", () => {
+    const call = toolCall("1", { type: "shell", command: "one" });
+    call.timelineCursor = { epoch: "e", anchorSeq: 1, seq: 1 };
+    const lastThought: StreamItem = {
+      kind: "thought",
+      id: "after",
+      text: "finished",
+      timestamp: new Date(9000),
+      status: "ready",
+      timelineCursor: { epoch: "e", anchorSeq: 3, seq: 3 },
+    };
+    const prompt: StreamItem = {
+      kind: "user_message",
+      id: "next",
+      text: "next",
+      timestamp: new Date(10000),
+    };
+    const result = project({
+      level: "overview",
+      tail: [call],
+      head: [lastThought, prompt],
+      isTurnActive: true,
+    });
+    expect(result.tail).toEqual([
+      { ...lastThought, id: call.id, timelineCursor: { epoch: "e", anchorSeq: 1, seq: 3 } },
+    ]);
+    expect(result.head).toEqual([prompt]);
+  });
+
   it("forms one group across the retained-history and live-head boundary", () => {
     const tail = [
       assistant("before"),

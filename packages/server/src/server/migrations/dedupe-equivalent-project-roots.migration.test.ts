@@ -3,11 +3,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
-import { AgentStorage } from "../agent/agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
+import type { SqliteWorkspaceRegistry } from "../sqlite-workspace-registry.js";
+import { createTestWorkspaceRegistry } from "../test-utils/workspace-registry.js";
 import {
   FileBackedProjectRegistry,
-  FileBackedWorkspaceRegistry,
   createPersistedProjectRecord,
   createPersistedWorkspaceRecord,
 } from "../workspace-registry.js";
@@ -24,7 +25,7 @@ describe.skipIf(process.platform === "win32")("dedupeEquivalentProjectRoots", ()
   let linkRoot: string;
   let agentStorage: AgentStorage;
   let projectRegistry: FileBackedProjectRegistry;
-  let workspaceRegistry: FileBackedWorkspaceRegistry;
+  let workspaceRegistry: SqliteWorkspaceRegistry;
 
   beforeEach(async () => {
     home = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-dedupe-")));
@@ -38,10 +39,7 @@ describe.skipIf(process.platform === "win32")("dedupeEquivalentProjectRoots", ()
       path.join(home, "projects", "projects.json"),
       createTestLogger(),
     );
-    workspaceRegistry = new FileBackedWorkspaceRegistry(
-      path.join(home, "projects", "workspaces.json"),
-      createTestLogger(),
-    );
+    workspaceRegistry = createTestWorkspaceRegistry({ paseoHome: home });
     await Promise.all([projectRegistry.initialize(), workspaceRegistry.initialize()]);
   });
 

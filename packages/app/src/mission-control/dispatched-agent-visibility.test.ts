@@ -24,7 +24,15 @@ describe("Commander-dispatched worker, live values", () => {
     // parent workspace to compare against. It used to answer "not a root
     // agent", which hid the agent from its own workspace.
     expect(
-      isWorkspaceRootAgent({ parentAgentId: COMMANDER_ID, workspaceId: WORKSPACE_ID }, undefined),
+      isWorkspaceRootAgent(
+        {
+          serverId: SERVER_ID,
+          parentAgentId: COMMANDER_ID,
+          workspaceId: WORKSPACE_ID,
+          labels: { "paseo.parent-agent-id": COMMANDER_ID },
+        },
+        undefined,
+      ),
     ).toBe(true);
   });
 

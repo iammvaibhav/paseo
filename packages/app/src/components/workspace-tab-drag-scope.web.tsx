@@ -1,8 +1,6 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { View, Text } from "react-native";
 import { useTranslation } from "react-i18next";
-import { StyleSheet } from "react-native-unistyles";
 import {
   DndContext,
   DragOverlay,
@@ -18,27 +16,21 @@ import {
   type DragOverEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
-import { arrayMove, sortableKeyboardCoordinates } from "@dnd-kit/sortable";
-import { computeTabDropPreview, type TabDropPreview } from "./split-container-tab-drop-preview";
-import { resolveSplitDropPosition, type SplitDropZoneHover } from "./split-drop-zone";
-import { getWorkspacePaneDescriptors } from "@/screens/workspace/workspace-pane-state";
+import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
+import { WorkspaceTabDragContext } from "./workspace-tab-drag-context";
+import { WorkspaceTabDragGhost } from "./workspace-tab-drag-ghost";
 import {
-  WorkspaceTabPresentationResolver,
-  WorkspaceTabIcon,
-} from "@/screens/workspace/workspace-tab-presentation";
+  useWorkspaceTabDragSession,
+  type WorkspaceTabDragContextInput,
+  type WorkspaceTabDropRects,
+} from "./workspace-tab-drag-session";
 import type { WorkspaceRef } from "@/workspace/ref";
-import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
-import {
-  collectAllPanes,
-  createWorkspaceLayoutWithExplorerSidebar,
-  useWorkspaceLayoutStore,
-  type WorkspaceLayout,
-  type SplitPane,
-} from "@/stores/workspace-layout-store";
+import { suspendBrowserSurfacePointerEvents } from "@/desktop/browser/resident-webviews";
+import { getOverlayRoot } from "@/lib/overlay-root";
 import { useToast } from "@/contexts/toast-context";
 import { useSessionStore } from "@/stores/session-store";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
-import type { WorkspaceTab } from "@/workspace-tabs/model";
+import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { useAgentTabDropTracking } from "@/workspace-tabs/use-agent-tab-drop";
 import {
   buildMoveAgentTabMessages,
@@ -46,116 +38,13 @@ import {
   moveAgentTabToExistingWorkspace,
   sessionFromStore,
 } from "@/workspace-tabs/move-agent-tab";
-import { panelTargetSupportsHost } from "@/plugins/workspace-panels/locations";
-import { acceptsWorkspaceTabDrop } from "./workspace-tab-drag-policy";
-import { WorkspaceTabDragContext } from "./workspace-tab-drag-context";
-import { suspendBrowserSurfacePointerEvents } from "@/desktop/browser/resident-webviews";
-import { getOverlayRoot } from "@/lib/overlay-root";
-interface WorkspaceTabDragData {
-  kind: "workspace-tab";
-  paneId: string;
-  tabId: string;
-}
-
-interface SplitPaneDropData {
-  kind: "split-pane-drop";
-  paneId: string;
-}
-
-function isWorkspaceTabDragData(data: unknown): data is WorkspaceTabDragData {
-  return typeof data === "object" && data !== null && Reflect.get(data, "kind") === "workspace-tab";
-}
-
-function isSplitPaneDropData(data: unknown): data is SplitPaneDropData {
-  return (
-    typeof data === "object" && data !== null && Reflect.get(data, "kind") === "split-pane-drop"
-  );
-}
-
-function asWorkspaceTabDragData(data: unknown): WorkspaceTabDragData | undefined {
-  return isWorkspaceTabDragData(data) ? data : undefined;
-}
-
-function asDragOverData(data: unknown): WorkspaceTabDragData | SplitPaneDropData | undefined {
-  if (isWorkspaceTabDragData(data)) return data;
-  if (isSplitPaneDropData(data)) return data;
-  return undefined;
-}
-
-interface DragMoveRects {
-  translatedRect: { left: number; top: number; width: number; height: number };
-  overRect: { left: number; top: number; width: number; height: number };
-}
 
 function resolveDragMoveRects(
   event: Pick<DragMoveEvent, "active" | "over"> | Pick<DragOverEvent, "active" | "over">,
-): DragMoveRects | null {
-  const translatedRect = event.active.rect.current.translated;
+): WorkspaceTabDropRects | null {
+  const activeRect = event.active.rect.current.translated;
   const overRect = event.over?.rect;
-  if (!translatedRect || !overRect || overRect.width <= 0 || overRect.height <= 0) {
-    return null;
-  }
-  return { translatedRect, overRect };
-}
-
-function computeTabOverDropPreview(input: {
-  activeData: WorkspaceTabDragData;
-  overData: WorkspaceTabDragData;
-  rects: DragMoveRects;
-  panesById: Map<string, SplitPane>;
-  uiTabs: WorkspaceTab[];
-}): TabDropPreview | null {
-  const { activeData, overData, rects, panesById, uiTabs } = input;
-  const targetPane = panesById.get(overData.paneId) ?? null;
-  if (!targetPane) {
-    return null;
-  }
-  const targetTabs = getWorkspacePaneDescriptors({ pane: targetPane, tabs: uiTabs });
-  return computeTabDropPreview({
-    activePaneId: activeData.paneId,
-    activeTabId: activeData.tabId,
-    overPaneId: overData.paneId,
-    overTabId: overData.tabId,
-    targetTabs,
-    activeRect: {
-      left: rects.translatedRect.left,
-      width: rects.translatedRect.width,
-    },
-    overRect: {
-      left: rects.overRect.left,
-      width: rects.overRect.width,
-    },
-  });
-}
-
-function computePaneOverDropPreview(input: {
-  overData: SplitPaneDropData;
-  rects: DragMoveRects;
-}): SplitDropZoneHover | null {
-  const { overData, rects } = input;
-  const centerX = rects.translatedRect.left + rects.translatedRect.width / 2;
-  const centerY = rects.translatedRect.top + rects.translatedRect.height / 2;
-  const relativeX = centerX - rects.overRect.left;
-  const relativeY = centerY - rects.overRect.top;
-  if (
-    Number.isNaN(relativeX) ||
-    Number.isNaN(relativeY) ||
-    relativeX < 0 ||
-    relativeX > rects.overRect.width ||
-    relativeY < 0 ||
-    relativeY > rects.overRect.height
-  ) {
-    return null;
-  }
-  return {
-    paneId: overData.paneId,
-    position: resolveSplitDropPosition({
-      width: rects.overRect.width,
-      height: rects.overRect.height,
-      x: relativeX,
-      y: relativeY,
-    }),
-  };
+  return activeRect && overRect ? { activeRect, overRect } : null;
 }
 
 const dropCollisionDetection: CollisionDetection = (args) => {
@@ -177,39 +66,17 @@ const dropCollisionDetection: CollisionDetection = (args) => {
   return closestCenter(args);
 };
 
-const EMPTY_LAYOUT = createWorkspaceLayoutWithExplorerSidebar();
 // The overlay root ignores the pointer; the dragged tab keeps it so nothing under it hovers.
 const DRAG_OVERLAY_STYLE = { pointerEvents: "auto" } as const;
 
-interface WorkspaceTabDragScopeProps {
+interface WorkspaceTabDragScopeProps extends WorkspaceTabDragContextInput {
   children: ReactNode;
-  layout: WorkspaceLayout | null;
-  explorerSidebarPaneId: string | null;
-  allowCrossPane: boolean;
   workspace: WorkspaceRef;
-  uiTabs: WorkspaceTab[];
-  onMoveTabToPane: (tabId: string, paneId: string) => void;
-  onReorderTabsInPane: (paneId: string, tabIds: string[]) => void;
-  onSplitPane: (input: {
-    tabId: string;
-    targetPaneId: string;
-    position: "left" | "right" | "top" | "bottom";
-  }) => void;
 }
-export function WorkspaceTabDragScope({
-  children,
-  layout,
-  explorerSidebarPaneId,
-  allowCrossPane,
-  workspace,
-  uiTabs,
-  onMoveTabToPane,
-  onReorderTabsInPane,
-  onSplitPane,
-}: WorkspaceTabDragScopeProps) {
-  const [activeDragTabId, setActiveDragTabId] = useState<string | null>(null);
-  const [dropPreview, setDropPreview] = useState<SplitDropZoneHover | null>(null);
-  const [tabDropPreview, setTabDropPreview] = useState<TabDropPreview | null>(null);
+export function WorkspaceTabDragScope({ children, ...input }: WorkspaceTabDragScopeProps) {
+  const { context, session } = useWorkspaceTabDragSession(input);
+  const { workspace, uiTabs } = input;
+  const { activeDragTabId } = context;
   const sensors = useSensors(
     useSensor(PointerSensor, {
       activationConstraint: {
@@ -227,47 +94,13 @@ export function WorkspaceTabDragScope({
     return suspendBrowserSurfacePointerEvents();
   }, [isDraggingTab]);
 
-  const panesById = useMemo(
-    () => new Map(collectAllPanes((layout ?? EMPTY_LAYOUT).root).map((pane) => [pane.id, pane])),
-    [layout],
-  );
   const { t } = useTranslation();
   const toast = useToast();
   const agentTabDropTracking = useAgentTabDropTracking();
 
-  const handleDragStart = useCallback(
-    (event: DragStartEvent) => {
-      const data = asWorkspaceTabDragData(event.active.data.current);
-      if (!data) {
-        setActiveDragTabId(null);
-        setDropPreview(null);
-        setTabDropPreview(null);
-        return;
-      }
-      setActiveDragTabId(data.tabId);
-      const target = uiTabs.find((tab) => tab.tabId === data.tabId)?.target;
-      if (target?.kind === "agent") {
-        agentTabDropTracking.begin({
-          serverId: workspace.serverId,
-          sourceWorkspaceId: workspace.workspaceId,
-          agentId: target.agentId,
-          tabId: data.tabId,
-        });
-      }
-    },
-    [agentTabDropTracking, workspace, uiTabs],
-  );
-
-  const handleDragCancel = useCallback(() => {
-    agentTabDropTracking.end();
-    setActiveDragTabId(null);
-    setDropPreview(null);
-    setTabDropPreview(null);
-  }, [agentTabDropTracking]);
-
   /** Drops onto a sidebar workspace row, which lives outside this DndContext. */
   const applySidebarWorkspaceDrop = useCallback(
-    async (input: {
+    async (drop: {
       agentId: string;
       tabId: string;
       targetWorkspaceId: string;
@@ -281,16 +114,15 @@ export function WorkspaceTabDragScope({
         messages: buildMoveAgentTabMessages(t),
         serverId: workspace.serverId,
         sourceWorkspaceId: workspace.workspaceId,
-        targetWorkspaceId: input.targetWorkspaceId,
-        targetServerId: input.targetServerId,
-        agentId: input.agentId,
-        tabId: input.tabId,
+        targetWorkspaceId: drop.targetWorkspaceId,
+        targetServerId: drop.targetServerId,
+        agentId: drop.agentId,
+        tabId: drop.tabId,
       });
-      const targetSession = input.targetServerId
-        ? useSessionStore.getState().sessions[input.targetServerId]
+      const targetSession = drop.targetServerId
+        ? useSessionStore.getState().sessions[drop.targetServerId]
         : sourceSession;
-      const targetWorkspaceName =
-        targetSession?.workspaces.get(input.targetWorkspaceId)?.name ?? "";
+      const targetWorkspaceName = targetSession?.workspaces.get(drop.targetWorkspaceId)?.name ?? "";
       const described = describeMoveAgentTabResult(result, {
         existing: t("workspace.tabs.toasts.movedToWorkspace", {
           workspaceName: targetWorkspaceName,
@@ -306,195 +138,71 @@ export function WorkspaceTabDragScope({
     [workspace, t, toast],
   );
 
-  const updateDropPreview = useCallback(
-    (event: Pick<DragMoveEvent, "active" | "over"> | Pick<DragOverEvent, "active" | "over">) => {
-      const activeData = asWorkspaceTabDragData(event.active.data.current);
-      const overData = asDragOverData(event.over?.data.current);
-
-      if (
-        !activeData ||
-        !overData ||
-        !acceptsWorkspaceTabDrop(allowCrossPane, activeData.paneId, overData)
-      ) {
-        setDropPreview(null);
-        setTabDropPreview(null);
-        return;
-      }
-
-      const rects = resolveDragMoveRects(event);
-      if (!rects) {
-        setDropPreview(null);
-        setTabDropPreview(null);
-        return;
-      }
-
-      const activeTab = uiTabs.find((tab) => tab.tabId === activeData.tabId) ?? null;
-      const destinationPaneId =
-        overData?.kind === "workspace-tab" || overData?.kind === "split-pane-drop"
-          ? overData.paneId
-          : null;
-      const destinationHost = destinationPaneId === explorerSidebarPaneId ? "explorer" : "main";
-      if (
-        !activeTab ||
-        !panelTargetSupportsHost(workspace.serverId, activeTab.target, destinationHost)
-      ) {
-        setDropPreview(null);
-        setTabDropPreview(null);
-        return;
-      }
-
-      if (overData?.kind === "workspace-tab") {
-        const preview = computeTabOverDropPreview({
-          activeData,
-          overData,
-          rects,
-          panesById,
-          uiTabs,
+  const handleDragStart = useCallback(
+    (event: DragStartEvent) => {
+      session.start(event.active.data.current);
+      // An agent tab can also leave the workspace: dropped on a sidebar workspace row, it moves there.
+      const tabId = session.getSnapshot().activeDragTabId;
+      const target = tabId ? uiTabs.find((tab) => tab.tabId === tabId)?.target : undefined;
+      if (tabId && target?.kind === "agent") {
+        agentTabDropTracking.begin({
+          serverId: workspace.serverId,
+          sourceWorkspaceId: workspace.workspaceId,
+          agentId: target.agentId,
+          tabId,
         });
-        setDropPreview(null);
-        setTabDropPreview(preview);
-        return;
       }
-
-      setTabDropPreview(null);
-      if (overData?.kind !== "split-pane-drop") {
-        setDropPreview(null);
-        return;
-      }
-
-      setDropPreview(computePaneOverDropPreview({ overData, rects }));
     },
-    [allowCrossPane, workspace.serverId, panesById, explorerSidebarPaneId, uiTabs],
+    [agentTabDropTracking, session, uiTabs, workspace],
   );
-
-  const applyTabDropEnd = useCallback(
-    (input: { activeData: WorkspaceTabDragData; overData: WorkspaceTabDragData }): void => {
-      const { activeData, overData } = input;
-      const sourcePane = panesById.get(activeData.paneId) ?? null;
-      const targetPane = panesById.get(overData.paneId) ?? null;
-      if (!sourcePane || !targetPane) {
-        return;
-      }
-
-      const sourceTabs = getWorkspacePaneDescriptors({ pane: sourcePane, tabs: uiTabs });
-      const targetTabs = getWorkspacePaneDescriptors({ pane: targetPane, tabs: uiTabs });
-      const sourceIndex = sourceTabs.findIndex((tab) => tab.tabId === activeData.tabId);
-      const resolvedTabDropPreview =
-        tabDropPreview?.paneId === overData.paneId ? tabDropPreview : null;
-      if (sourceIndex < 0 || !resolvedTabDropPreview) {
-        return;
-      }
-
-      if (activeData.paneId === overData.paneId) {
-        if (sourceIndex !== resolvedTabDropPreview.insertionIndex) {
-          const nextTabs = arrayMove(
-            sourceTabs,
-            sourceIndex,
-            resolvedTabDropPreview.insertionIndex,
-          );
-          onReorderTabsInPane(
-            activeData.paneId,
-            nextTabs.map((tab) => tab.tabId),
-          );
-        }
-        return;
-      }
-
-      const nextTargetTabIds = targetTabs.map((tab) => tab.tabId);
-      nextTargetTabIds.splice(resolvedTabDropPreview.insertionIndex, 0, activeData.tabId);
-      onMoveTabToPane(activeData.tabId, overData.paneId);
-      onReorderTabsInPane(overData.paneId, nextTargetTabIds);
+  const handleDragCancel = useCallback(() => {
+    agentTabDropTracking.end();
+    session.cancel();
+  }, [agentTabDropTracking, session]);
+  const handleDragMove = useCallback(
+    (event: Pick<DragMoveEvent, "active" | "over"> | Pick<DragOverEvent, "active" | "over">) => {
+      session.hover(event.over?.data.current, resolveDragMoveRects(event));
     },
-    [onMoveTabToPane, onReorderTabsInPane, panesById, tabDropPreview, uiTabs],
+    [session],
   );
-
-  const applyPaneDropEnd = useCallback(
-    (input: { activeData: WorkspaceTabDragData; overData: SplitPaneDropData }): void => {
-      const { activeData, overData } = input;
-      if (dropPreview?.paneId !== overData.paneId) {
-        return;
-      }
-      if (dropPreview.position === "center") {
-        if (activeData.paneId !== overData.paneId) {
-          onMoveTabToPane(activeData.tabId, overData.paneId);
-        }
-        return;
-      }
-      onSplitPane({
-        tabId: activeData.tabId,
-        targetPaneId: overData.paneId,
-        position: dropPreview.position,
-      });
-    },
-    [dropPreview, onMoveTabToPane, onSplitPane],
-  );
-
   const handleDragEnd = useCallback(
     (event: DragEndEvent) => {
-      const activeData = asWorkspaceTabDragData(event.active.data.current);
-      const overData = asDragOverData(event.over?.data.current);
+      const tabId = session.getSnapshot().activeDragTabId;
       const sidebarDrop = agentTabDropTracking.end();
-
-      setActiveDragTabId(null);
-
-      // A sidebar workspace row wins over any in-workspace pane drop: the tab
-      // leaves this workspace entirely.
-      if (activeData && sidebarDrop) {
-        setDropPreview(null);
-        setTabDropPreview(null);
+      // A sidebar workspace row wins over any in-workspace pane drop: the tab leaves this
+      // workspace entirely.
+      if (tabId && sidebarDrop) {
+        session.cancel();
         void applySidebarWorkspaceDrop({
           agentId: sidebarDrop.drag.agentId,
-          tabId: activeData.tabId,
+          tabId,
           targetWorkspaceId: sidebarDrop.target.workspaceId,
           targetServerId: sidebarDrop.target.serverId,
         });
         return;
       }
-
-      if (
-        activeData &&
-        overData &&
-        event.over &&
-        acceptsWorkspaceTabDrop(allowCrossPane, activeData.paneId, overData)
-      ) {
-        if (overData?.kind === "workspace-tab") {
-          applyTabDropEnd({ activeData, overData });
-        } else if (overData?.kind === "split-pane-drop") {
-          applyPaneDropEnd({ activeData, overData });
-        }
-      }
-
-      setDropPreview(null);
-      setTabDropPreview(null);
+      session.release(event.over?.data.current);
     },
-    [
-      agentTabDropTracking,
-      allowCrossPane,
-      applySidebarWorkspaceDrop,
-      applyTabDropEnd,
-      applyPaneDropEnd,
-    ],
+    [agentTabDropTracking, applySidebarWorkspaceDrop, session],
   );
 
-  const context = useMemo(
-    () => ({ activeDragTabId, dropPreview, tabDropPreview, externalDndContext: true }),
-    [activeDragTabId, dropPreview, tabDropPreview],
-  );
   return (
     <DndContext
       sensors={sensors}
       collisionDetection={dropCollisionDetection}
       onDragStart={handleDragStart}
-      onDragMove={updateDropPreview}
-      onDragOver={updateDropPreview}
+      onDragMove={handleDragMove}
+      onDragOver={handleDragMove}
       onDragCancel={handleDragCancel}
       onDragEnd={handleDragEnd}
     >
       <WorkspaceTabDragContext value={context}>{children}</WorkspaceTabDragContext>
+      {/* Keep pointer moves and release in the document that owns the drag. */}
+      {isDraggingTab && <style>{"iframe { pointer-events: none !important; }"}</style>}
       {createPortal(
         <DragOverlay dropAnimation={null} style={DRAG_OVERLAY_STYLE}>
           {activeDragTabId ? (
-            <DragOverlayTabChip tabId={activeDragTabId} uiTabs={uiTabs} workspace={workspace} />
+            <WorkspaceTabDragGhost tabId={activeDragTabId} uiTabs={uiTabs} workspace={workspace} />
           ) : null}
         </DragOverlay>,
         getOverlayRoot(),
@@ -502,77 +210,3 @@ export function WorkspaceTabDragScope({
     </DndContext>
   );
 }
-function DragOverlayTabChip({
-  tabId,
-  uiTabs,
-  workspace,
-}: {
-  tabId: string;
-  uiTabs: WorkspaceTab[];
-  workspace: WorkspaceRef;
-}) {
-  const tab = uiTabs.find((t) => t.tabId === tabId);
-  const descriptor = useMemo<WorkspaceTabDescriptor | null>(
-    () =>
-      tab
-        ? {
-            key: tab.tabId,
-            tabId: tab.tabId,
-            kind: tab.target.kind,
-            target: tab.target,
-          }
-        : null,
-    [tab],
-  );
-  if (!descriptor) {
-    return null;
-  }
-  return <DragOverlayTabChipInner tab={descriptor} workspace={workspace} />;
-}
-
-function DragOverlayTabChipInner({
-  tab,
-  workspace,
-}: {
-  tab: WorkspaceTabDescriptor;
-  workspace: WorkspaceRef;
-}) {
-  const { t } = useTranslation();
-  return (
-    <WorkspaceTabPresentationResolver tab={tab} workspace={workspace}>
-      {(presentation) => {
-        const label =
-          presentation.titleState === "loading" ? t("common.states.loading") : presentation.label;
-
-        return (
-          <View testID="workspace-tab-drag-ghost" style={styles.dragOverlayChip}>
-            <WorkspaceTabIcon presentation={presentation} active size={14} backdrop="surface1" />
-            <Text numberOfLines={1} style={styles.dragOverlayLabel}>
-              {label}
-            </Text>
-          </View>
-        );
-      }}
-    </WorkspaceTabPresentationResolver>
-  );
-}
-
-const styles = StyleSheet.create((theme) => ({
-  dragOverlayChip: {
-    backgroundColor: theme.colors.surface1,
-    borderColor: theme.colors.borderAccent,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-    paddingHorizontal: theme.spacing[3],
-    paddingVertical: theme.spacing[1],
-    borderRadius: theme.borderRadius.md,
-    borderWidth: 1,
-    maxWidth: 200,
-  },
-  dragOverlayLabel: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
-    flexShrink: 1,
-  },
-}));

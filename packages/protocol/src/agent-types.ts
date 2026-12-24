@@ -5,7 +5,9 @@ import type {
   AgentOptionControlSchema,
   AgentOptionSelectControlSchema,
   AgentOptionToggleControlSchema,
+  UserMessageAuthorSchema,
 } from "./messages.js";
+import type { ProviderInstanceSettingsSnapshot } from "./provider-config.js";
 import type { z } from "zod";
 
 export type AgentProvider = string;
@@ -134,10 +136,12 @@ export function normalizeAgentModelCatalog(models: AgentModelDefinition[]): Agen
 }
 
 export interface ProviderSnapshotEntry {
+  authentication?: { sourceId: string; credentialType?: string };
   provider: AgentProvider;
   status: ProviderStatus;
   enabled: boolean;
   source?: "builtin" | "custom";
+  extends?: string;
   error?: string;
   models?: AgentModelDefinition[];
   modes?: AgentMode[];
@@ -152,6 +156,10 @@ export interface ProviderSnapshotEntry {
   launchWrap?: boolean;
   /** User-picked model IDs, in display order. Pickers show these first and fold the rest. */
   shownModels?: string[];
+  /** Absent when the provider declares no instance settings. */
+  instanceSettings?: ProviderInstanceSettingsSnapshot;
+  /** A line to paste into a terminal on the host to sign this instance in. Holds no secret. */
+  signInCommand?: string;
 }
 
 export interface AgentFeatureToggle {
@@ -205,7 +213,6 @@ export interface AgentCapabilityFlags {
   supportsRewindConversation?: boolean;
   supportsRewindFiles?: boolean;
   supportsRewindBoth?: boolean;
-  supportsActiveTurnSteering?: boolean;
 }
 
 export interface AgentPersistenceHandle {
@@ -480,6 +487,8 @@ export interface UploadedImage {
   path: string;
 }
 
+export type UserMessageAuthor = z.infer<typeof UserMessageAuthorSchema>;
+
 export type AgentTimelineItem =
   | {
       type: "user_message";
@@ -496,6 +505,7 @@ export type AgentTimelineItem =
       // row renders them as it rendered in the composer. Optional so older
       // daemons still parse timeline rows.
       attachments?: AgentAttachment[];
+      author?: UserMessageAuthor;
     }
   | {
       type: "assistant_message";

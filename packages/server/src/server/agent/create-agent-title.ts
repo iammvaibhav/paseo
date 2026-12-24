@@ -3,6 +3,8 @@ import type { FirstAgentContext } from "@getpaseo/protocol/messages";
 
 const MAX_INITIAL_AGENT_TITLE_CHARS = Math.min(60, MAX_EXPLICIT_AGENT_TITLE_CHARS);
 
+const FALLBACK_AGENT_TITLE_PREFIX = "Agent started ";
+
 /**
  * Deterministic last-resort title for registrations with no explicit title
  * and no usable first prompt line (internal/MCP creates without prompts).
@@ -11,7 +13,15 @@ const MAX_INITIAL_AGENT_TITLE_CHARS = Math.min(60, MAX_EXPLICIT_AGENT_TITLE_CHAR
  * is never null.
  */
 export function deriveFallbackAgentTitle(timestamp: Date = new Date()): string {
-  return `Agent started ${timestamp.toISOString()}`;
+  return `${FALLBACK_AGENT_TITLE_PREFIX}${timestamp.toISOString()}`;
+}
+
+/** Whether a title is the derived stub. It names no work, so nothing else may take its name from it. */
+export function isFallbackAgentTitle(title: string): boolean {
+  return (
+    title.startsWith(FALLBACK_AGENT_TITLE_PREFIX) &&
+    !Number.isNaN(Date.parse(title.slice(FALLBACK_AGENT_TITLE_PREFIX.length)))
+  );
 }
 
 function deriveInitialAgentTitle(prompt: string): string | null {

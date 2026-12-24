@@ -1,8 +1,10 @@
 import Archive from "lucide-react-native/icons/archive";
 import CircleGauge from "lucide-react-native/icons/circle-gauge";
+import Blocks from "lucide-react-native/icons/blocks";
 import CircleHelp from "lucide-react-native/icons/circle-question-mark";
 import Ellipsis from "lucide-react-native/icons/ellipsis";
 import FolderPlus from "lucide-react-native/icons/folder-plus";
+import { router } from "expo-router";
 import { useCallback, useMemo, useRef, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { View, type Insets, type StyleProp, type ViewStyle } from "react-native";
@@ -27,6 +29,7 @@ import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import { shownSidebarItems, type PluginSidebarNavItem, type SidebarPlace } from "@/sidebar-nav";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useOpenSidebarUsage } from "@/usage";
+import { buildPluginsRoute } from "@/utils/host-routes";
 
 /** What the More sheet's rows do. The sidebar owns these. */
 export interface PhoneMoreActions {
@@ -42,14 +45,15 @@ export interface PhoneMoreActions {
 const ThemedEllipsis = withUnistyles(Ellipsis);
 const archivedLeading = <DensityIcon icon={Archive} size="sm" color="foregroundMuted" />;
 const usageLeading = <DensityIcon icon={CircleGauge} size="sm" color="foregroundMuted" />;
+const pluginsLeading = <DensityIcon icon={Blocks} size="sm" color="foregroundMuted" />;
 const addProjectLeading = <DensityIcon icon={FolderPlus} size="sm" color="foregroundMuted" />;
 const helpLeading = <DensityIcon icon={CircleHelp} size="sm" color="foregroundMuted" />;
 
 const HELP_PAGE_ID = "help";
 
 /**
- * The More button and the sheet it opens: Usage at the top, followed by Archived, the footer
- * plugin items its place shows, then Add project and Help.
+ * The More button and the sheet it opens: Usage at the top, followed by Archived and Plugins, the
+ * footer plugin items its place shows, then Add project and Help.
  */
 export function PhoneMoreSheet({
   place,
@@ -58,7 +62,7 @@ export function PhoneMoreSheet({
   triggerHitSlop = iconButtonChromeHitSlop("floating"),
   glyphSize,
 }: {
-  place: SidebarPlace<PluginSidebarNavItem>;
+  place: SidebarPlace<PluginSidebarNavItem<"footer">>;
   actions: PhoneMoreActions;
   triggerStyle: (state: IconButtonChromeState) => StyleProp<ViewStyle>;
   triggerHitSlop?: Insets;
@@ -75,6 +79,10 @@ export function PhoneMoreSheet({
   const openArchived = useCallback(() => {
     setCommandCenterOpen(true, { tab: "archived" });
   }, [setCommandCenterOpen]);
+  const openPlugins = useCallback(() => {
+    closeSidebar();
+    router.push(buildPluginsRoute());
+  }, [closeSidebar]);
   const beforePluginNavigate = useCallback(() => {
     setOpen(false);
     closeSidebar();
@@ -117,6 +125,9 @@ export function PhoneMoreSheet({
           onSelect={openArchived}
         >
           {t("sidebar.archived.title")}
+        </DropdownMenuItem>
+        <DropdownMenuItem testID="sidebar-plugins" leading={pluginsLeading} onSelect={openPlugins}>
+          {t("sidebar.plugins.title")}
         </DropdownMenuItem>
         {pluginItems.length > 0 ? (
           <>

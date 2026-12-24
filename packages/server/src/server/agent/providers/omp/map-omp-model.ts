@@ -22,9 +22,13 @@ export const OMP_THINKING_OPTIONS: ReadonlyArray<{
   { id: "high", label: "High", description: "Deeper reasoning" },
   { id: "xhigh", label: "XHigh", description: "Extra-high reasoning" },
   { id: "max", label: "Max", description: "Maximum reasoning" },
+  { id: "persistent", label: "Persistent", description: "Long-running reasoning" },
 ] as const;
 
-/** Canonical effort order: minimal < low < medium < high < xhigh < max. */
+/**
+ * Canonical effort order: minimal < low < medium < high < xhigh < max < persistent. A requested
+ * `persistent` the model does not offer clamps down to its highest effort.
+ */
 const OMP_EFFORT_ORDER: readonly OmpThinkingLevel[] = [
   "minimal",
   "low",
@@ -32,6 +36,7 @@ const OMP_EFFORT_ORDER: readonly OmpThinkingLevel[] = [
   "high",
   "xhigh",
   "max",
+  "persistent",
 ];
 
 function mapThinkingOption(
@@ -88,13 +93,15 @@ function resolveOmpThinkingConfig(
   );
   if (!efforts || efforts.length === 0 || recognized.length === 0) {
     // Older omp versions don't report per-model thinking config, or all reported
-    // efforts are unrecognized; expose the full set.
+    // efforts are unrecognized; expose the full set. Persistent requires explicit
+    // model support, so the full set leaves it out.
+    const fullSet = OMP_THINKING_OPTIONS.filter((option) => option.id !== "persistent");
     const defaultThinkingOptionId = clampThinkingDefault(
       requestedThinkingDefault(model, settingsDefault),
-      OMP_THINKING_OPTIONS.filter((option) => option.id !== "auto" && option.id !== "off"),
+      fullSet.filter((option) => option.id !== "auto" && option.id !== "off"),
     );
     return {
-      thinkingOptions: OMP_THINKING_OPTIONS.map((option) =>
+      thinkingOptions: fullSet.map((option) =>
         mapThinkingOption(option, option.id === defaultThinkingOptionId),
       ),
       defaultThinkingOptionId,

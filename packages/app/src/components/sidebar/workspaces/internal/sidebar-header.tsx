@@ -135,6 +135,7 @@ const askHistoryLeadingIcon = (
 );
 
 function DisplayMenuAction() {
+  const { t } = useTranslation();
   return (
     <>
       <SidebarViewToggle />
@@ -145,7 +146,7 @@ function DisplayMenuAction() {
           </View>
         </TooltipTrigger>
         <TooltipContent side="bottom" align="center" offset={8}>
-          <Text style={styles.tooltipText}>Display preferences</Text>
+          <Text style={styles.tooltipText}>{t("sidebar.display.trigger")}</Text>
         </TooltipContent>
       </Tooltip>
     </>

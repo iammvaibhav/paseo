@@ -9,17 +9,19 @@ import {
   formatSystemNotificationPrompt,
   isSystemInjectedEnvelope,
 } from "./agent-messages/index.js";
-import { AgentManager } from "./agent-manager.js";
-import { AgentStorage } from "./agent-storage.js";
+import { AgentManager, type ManagedAgent } from "./agent-manager.js";
 import {
+  AgentModeUnavailableError,
+  sendPreparedPromptToAgent,
   sendPromptToAgent,
   waitForAgentRunStartWithTimeout,
   type SendDirectPromptParams,
 } from "./agent-prompt.js";
-import type { ManagedAgent } from "./agent-manager.js";
+import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import { ForegroundPromptStart } from "./agent-run-state.js";
 import type {
   AgentClient,
+  AgentMode,
   AgentRunResult,
   AgentSession,
   AgentStreamEvent,
@@ -36,12 +38,34 @@ const directAgentMessages: SendDirectPromptParams["agentMessages"] = {
     send({
       prompt: direct.prompt,
       uploadedImages: direct.uploadedImages ?? [],
+      authorsByMessageId: new Map(),
       messageId: direct.messageId,
       sessionMode: direct.sessionMode,
       replaceOrigin: direct.replaceOrigin,
       unarchive: direct.unarchive !== false,
     }),
 };
+
+/** The agent is live, so the send path finds it loaded and leaves its session alone. */
+function stubLoadedAgent(agentManager: AgentManager, agent: ManagedAgent): void {
+  for (const method of ["ensureAgentInitialized", "ensureInteractiveSession"]) {
+    Reflect.set(
+      agentManager,
+      method,
+      vi.fn(async () => agent),
+    );
+  }
+  Reflect.set(
+    agentManager,
+    "getAgent",
+    vi.fn(() => agent),
+  );
+  Reflect.set(
+    agentManager,
+    "reloadStalePluginSession",
+    vi.fn(async () => undefined),
+  );
+}
 
 test("sendPromptToAgent forwards the client message id as run options", async () => {
   const agent: ManagedAgent = Object.create(null);
@@ -50,11 +74,7 @@ test("sendPromptToAgent forwards the client message id as run options", async ()
 
   const streamAgentSpy = vi.fn(() => (async function* noop() {})());
   const agentManager: AgentManager = Object.create(AgentManager.prototype);
-  Reflect.set(
-    agentManager,
-    "getAgent",
-    vi.fn(() => agent),
-  );
+  stubLoadedAgent(agentManager, agent);
   Reflect.set(agentManager, "tryRunOutOfBand", vi.fn().mockReturnValue(false));
   Reflect.set(agentManager, "hasInFlightRun", vi.fn().mockReturnValue(false));
   Reflect.set(agentManager, "streamAgent", streamAgentSpy);
@@ -77,10 +97,15 @@ test("sendPromptToAgent forwards the client message id as run options", async ()
     logger: createTestLogger(),
   });
 
-  expect(streamAgentSpy).toHaveBeenCalledWith("agent-1", "hello", {
-    outputSchema: { type: "object" },
-    clientMessageId: "msg-client-1",
-  });
+  expect(streamAgentSpy).toHaveBeenCalledWith(
+    "agent-1",
+    "hello",
+    expect.objectContaining({
+      outputSchema: { type: "object" },
+      clientMessageId: "msg-client-1",
+    }),
+    expect.any(ForegroundPromptStart),
+  );
 });
 
 function createPromptScenario(isRuntimeAlive?: () => boolean) {
@@ -93,11 +118,7 @@ function createPromptScenario(isRuntimeAlive?: () => boolean) {
   const streamAgent = vi.fn(() => (async function* noop() {})());
   const reloadAgentSession = vi.fn(async () => agent);
   const agentManager: AgentManager = Object.create(AgentManager.prototype);
-  Reflect.set(
-    agentManager,
-    "getAgent",
-    vi.fn(() => agent),
-  );
+  stubLoadedAgent(agentManager, agent);
   Reflect.set(agentManager, "tryRunOutOfBand", vi.fn().mockReturnValue(false));
   Reflect.set(agentManager, "hasInFlightRun", vi.fn().mockReturnValue(false));
   Reflect.set(agentManager, "streamAgent", streamAgent);
@@ -234,7 +255,7 @@ class SlowStartAgentSession implements AgentSession {
     return { provider: this.provider, sessionId: this.id, model: null, modeId: null };
   }
 
-  async getAvailableModes() {
+  async getAvailableModes(): Promise<AgentMode[]> {
     return [];
   }
 
@@ -242,7 +263,7 @@ class SlowStartAgentSession implements AgentSession {
     return null;
   }
 
-  async setMode(): Promise<void> {}
+  async setMode(_modeId: string): Promise<void> {}
 
   getPendingPermissions() {
     return [];
@@ -386,5 +407,60 @@ test("waiting for a run start still gives up at the run start budget", async () 
   } finally {
     vi.useRealTimers();
     await scenario.cleanup();
+  }
+});
+
+/** A Codex-like session: it lists its modes and refuses others with a plain Error. */
+class StrictModeSession extends SlowStartAgentSession {
+  constructor() {
+    super(0);
+  }
+
+  async getAvailableModes() {
+    return [{ id: "auto", label: "Auto" }];
+  }
+
+  async setMode(modeId: string): Promise<void> {
+    if (modeId !== "auto") throw new Error(`Invalid Codex mode "${modeId}". Valid modes are: auto`);
+  }
+}
+
+class StrictModeClient extends SlowStartAgentClient {
+  constructor() {
+    super(0);
+  }
+
+  async createSession(): Promise<AgentSession> {
+    const session = new StrictModeSession();
+    this.sessions.push(session);
+    return session;
+  }
+}
+
+test("a provider's refusal of an unlisted session mode reaches delivery as AgentModeUnavailableError", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-prompt-mode-"));
+  const logger = createTestLogger();
+  const agentManager = new AgentManager({
+    clients: { codex: new StrictModeClient() },
+    logger,
+  });
+  const agentStorage = new AgentStorage(join(workdir, "agents"), logger);
+  const snapshot = await agentManager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    await expect(
+      sendPreparedPromptToAgent({
+        agentManager,
+        agentStorage,
+        agentId: snapshot.id,
+        prompt: "hello",
+        sessionMode: "code",
+        logger,
+      }),
+    ).rejects.toBeInstanceOf(AgentModeUnavailableError);
+  } finally {
+    await agentManager.closeAgent(snapshot.id);
+    rmSync(workdir, { recursive: true, force: true });
   }
 });

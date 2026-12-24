@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { darkHighlightColors, resolveSyntaxColors } from "@getpaseo/highlight";
+import { darkHighlightColors, resolveSyntaxColors } from "@getpaseo/highlight/themes";
 import {
   DEFAULT_GLASS_TUNING,
   DEFAULT_UI_FONT_STACK,

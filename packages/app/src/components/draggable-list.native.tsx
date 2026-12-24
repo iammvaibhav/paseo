@@ -15,6 +15,7 @@ import DraggableFlatList, {
 } from "react-native-draggable-flatlist";
 import type { GestureType } from "react-native-gesture-handler";
 import { withUnistyles } from "react-native-unistyles";
+import { RetainedPanelActiveContext } from "./retained-panel";
 import { useContentDrag } from "@/components/ui/content-drag";
 import { supportsTouchHaptics } from "@/constants/touch-timing";
 import { createDragHold } from "./drag-reorder/drag-hold";
@@ -117,7 +118,7 @@ export function DraggableList<T>({
   onRefresh,
   extraData,
   simultaneousGestureRef,
-  gestureHostPresented,
+  retainedGestureHost,
   waitFor,
   onDragBegin: onDragBeginProp,
   nestable = false,
@@ -212,9 +213,7 @@ export function DraggableList<T>({
       windowSize={nestable ? NESTED_WINDOW_SIZE : undefined}
       extraData={extraData}
       simultaneousHandlers={simultaneousHandlers}
-      // @ts-ignore - patched prop (patches/react-native-draggable-flatlist@4.0.3.patch);
-      // missing from published types when the patch is not applied in this install.
-      dragGestureHostPresented={gestureHostPresented}
+      dragGestureHostContext={retainedGestureHost ? RetainedPanelActiveContext : undefined}
       dragGestureRef={attachContentDrag ? dragGestureRef : undefined}
       // Higher activation distance reduces accidental drag capture while nested
       // lists are inside a scroll container.

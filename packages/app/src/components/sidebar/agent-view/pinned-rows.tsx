@@ -62,8 +62,6 @@ export function useResolveAgentProjectViewKey(): (row: LifecycleRow) => string |
 
 export interface SidebarPinnedAgentRowsProps {
   rows: LifecycleRow[];
-  /** Whether the sidebar hosting the list is presented; drags only start while it is. */
-  active: boolean;
   onAgentPress?: () => void;
   parentGestureRef?: MutableRefObject<GestureType | undefined>;
   testID?: string;
@@ -76,7 +74,6 @@ export interface SidebarPinnedAgentRowsProps {
  */
 export function SidebarPinnedAgentRows({
   rows,
-  active,
   onAgentPress,
   parentGestureRef,
   testID = "sidebar-agent-view-pinned-list",
@@ -121,7 +118,7 @@ export function SidebarPinnedAgentRows({
       useDragHandle
       nestable={platformIsNative}
       simultaneousGestureRef={parentGestureRef}
-      gestureHostPresented={active}
+      retainedGestureHost
     />
   );
 }

@@ -7,9 +7,14 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 
 import { createPaseoDaemon, type PaseoDaemonConfig } from "../bootstrap.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
+import type { DaemonDatabase } from "../database/index.js";
+import type { SqliteWorkspaceRegistry } from "../sqlite-workspace-registry.js";
+import {
+  createTestWorkspaceRegistry,
+  openTestWorkspaceDatabase,
+} from "../test-utils/workspace-registry.js";
 import {
   FileBackedProjectRegistry,
-  FileBackedWorkspaceRegistry,
   createPersistedWorkspaceRecord,
 } from "../workspace-registry.js";
 import type { StoredAgentRecord } from "../agent/agent-storage.js";
@@ -34,10 +39,10 @@ const PASEOS_HOME = DEV_HOME ?? join(TEMP_HOME_ROOT!, ".paseo");
 const STATIC_DIR = await mkdtemp(join(tmpdir(), "paseo-m5-e2e-static-"));
 
 // The daemon's PaseoDaemon handle does not expose the registries; construct
-// file-backed instances on the same store so the executor sees identical
-// records (the service function is the only writer in this test).
+// instances on the same store so the executor sees identical records (the
+// service function is the only writer in this test).
 const projectsPath = join(PASEOS_HOME, "projects", "projects.json");
-const workspacesPath = join(PASEOS_HOME, "projects", "workspaces.json");
+const databasePath = join(PASEOS_HOME, "paseo.db");
 
 const EXP_ROOT = join(PASEOS_HOME, "experiments");
 const EXP_WS_CWD = join(EXP_ROOT, "e2e-throwaway");
@@ -47,7 +52,8 @@ const AGENT_IDS = ["agent-m5-e2e-a", "agent-m5-e2e-b"];
 let logger: ReturnType<typeof pino>;
 let daemon: Awaited<ReturnType<typeof createPaseoDaemon>>;
 let projectRegistry: FileBackedProjectRegistry;
-let workspaceRegistry: FileBackedWorkspaceRegistry;
+let workspaceDatabase: DaemonDatabase;
+let workspaceRegistry: SqliteWorkspaceRegistry;
 let deps: MetaActionsDependencies;
 let experimentsProjectId: string;
 
@@ -105,7 +111,12 @@ beforeAll(async () => {
   await daemon.start();
 
   projectRegistry = new FileBackedProjectRegistry(projectsPath, logger);
-  workspaceRegistry = new FileBackedWorkspaceRegistry(workspacesPath, logger);
+  workspaceDatabase = openTestWorkspaceDatabase(databasePath);
+  workspaceRegistry = createTestWorkspaceRegistry({
+    paseoHome: PASEOS_HOME,
+    logger,
+    database: workspaceDatabase,
+  });
   await projectRegistry.initialize();
   await workspaceRegistry.initialize();
 
@@ -185,6 +196,7 @@ afterAll(async () => {
   for (const agentId of AGENT_IDS) {
     await daemon.agentStorage.remove(agentId).catch(() => undefined);
   }
+  workspaceDatabase.close();
   await rm(EXP_ROOT, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   await daemon.stop().catch(() => undefined);
   if (!DEV_HOME) {

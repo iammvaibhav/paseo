@@ -123,6 +123,8 @@ export interface StreamRenderInput<T = StreamItem> {
   isAuthoritativeHistoryReady: boolean;
   isInitialHistoryLoading?: boolean;
   revealInitialHistory?: boolean;
+  /** An opaque cover is up over the stream, so a native list need not hide while it places. */
+  suppressInitialHide?: boolean;
   /** When supplied, the host pane owns the full-pane initial-fill loading overlay. */
   onInitialHistoryVisibilityChange?: (visible: boolean) => void;
   onNearBottomChange: (value: boolean) => void;
@@ -149,6 +151,8 @@ export interface StreamRenderInput<T = StreamItem> {
   // The chat column's max width. The web viewport lays out the column and its gutters with it.
   contentMaxWidth: number | undefined;
   outlineInset?: number;
+  /** Room kept under the last content so bottom overlays do not cover it. */
+  bottomOverlayInset?: number;
 }
 
 export interface ResolveStreamRenderStrategyInput {

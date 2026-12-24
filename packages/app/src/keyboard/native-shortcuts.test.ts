@@ -67,6 +67,7 @@ describe("overlay and focus precedence in the source pipeline", () => {
     });
     let dismissals = 0;
     const remove = registry.register({
+      manageFocus: true,
       getLayer: () => 20,
       getKeys: () => ["Escape"],
       onKeyDown: (event) => {
@@ -91,6 +92,7 @@ describe("overlay and focus precedence in the source pipeline", () => {
     const registry = createOverlayRegistry();
     let selections = 0;
     const remove = registry.register({
+      manageFocus: true,
       getLayer: () => 20,
       getKeys: () => ["Enter"],
       onKeyDown: () => {
@@ -134,6 +136,7 @@ describe("hardware source adapter", () => {
       const releaseFocus = focusSurfaces.declare("message-input");
       const { pipeline, ranIds } = createCorePipeline({ isMac });
       const detach = createHardwareKeyboardSource({
+        claimPolicy: "typing-keys",
         subscribe(handler) {
           events.add(handler);
           return () => {
@@ -172,6 +175,7 @@ describe("hardware source adapter", () => {
     const { focusSurfaces } = await import("./internal/focus-surfaces");
     let claimed: string[] = [];
     const source = createHardwareKeyboardSource({
+      claimPolicy: "typing-keys",
       subscribe: () => () => {},
       setOverlayKeys() {},
       setClaimedShortcuts(shortcuts) {
@@ -264,6 +268,7 @@ describe("hardware source adapter", () => {
     const blurListeners = new Set<() => void>();
     let blurCalls = 0;
     const detach = createHardwareKeyboardSource({
+      claimPolicy: "typing-keys",
       subscribe: () => () => {},
       subscribeBlur(listener) {
         blurListeners.add(listener);
@@ -295,6 +300,7 @@ describe("hardware source adapter", () => {
     const { focusSurfaces } = await import("./internal/focus-surfaces");
     let claimed: string[] = [];
     const source = createHardwareKeyboardSource({
+      claimPolicy: "typing-keys",
       subscribe: () => () => {},
       setOverlayKeys() {},
       setClaimedShortcuts(shortcuts) {
@@ -339,6 +345,7 @@ describe("hardware source adapter", () => {
     const { createHardwareKeyboardSource } = await import("./internal/sources/native");
     let claimed: string[] = [];
     const source = createHardwareKeyboardSource({
+      claimPolicy: "typing-keys",
       subscribe: () => () => {},
       setOverlayKeys() {},
       setClaimedShortcuts(shortcuts) {
@@ -409,6 +416,7 @@ describe("hardware source adapter", () => {
     const { focusSurfaces } = await import("./internal/focus-surfaces");
     let claimed: string[] = [];
     const source = createHardwareKeyboardSource({
+      claimPolicy: "typing-keys",
       subscribe: () => () => {},
       setOverlayKeys() {},
       setClaimedShortcuts(shortcuts) {
@@ -477,6 +485,7 @@ describe("hardware source adapter", () => {
     let sharedOverlayKeys: readonly string[] = [];
     let sharedClaims: readonly { code: string }[] = [];
     const shared = createHardwareKeyboardSource({
+      claimPolicy: "typing-keys",
       subscribe: () => () => {},
       setOverlayKeys(keys) {
         sharedOverlayKeys = keys;
@@ -504,6 +513,7 @@ describe("hardware source adapter", () => {
       },
     });
     const ios = createHardwareKeyboardSource({
+      claimPolicy: "typing-keys",
       subscribe: () => () => {},
       setOverlayKeys: bridge.setOverlayKeys,
       setClaimedShortcuts: bridge.setClaimedShortcuts,
@@ -521,6 +531,7 @@ describe("hardware source adapter", () => {
 
     // An overlay that already holds Enter keeps it after the chord ends.
     const releaseOverlay = overlays.register({
+      manageFocus: true,
       getLayer: () => 20,
       getKeys: () => ["Enter"],
       onKeyDown: () => false,

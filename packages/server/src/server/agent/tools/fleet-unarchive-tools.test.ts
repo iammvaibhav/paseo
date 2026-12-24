@@ -6,10 +6,14 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import type { MissionControlService } from "../../mission-control/service.js";
 import type { PeerManager } from "../../peers/peer-manager.js";
-import { createProviderSnapshotManagerStub } from "../../test-utils/session-stubs.js";
+import {
+  createAgentMessageDeliveryStub,
+  createProviderSnapshotManagerStub,
+} from "../../test-utils/session-stubs.js";
 import { createTestAgentClients } from "../../test-utils/fake-agent-client.js";
 import { AgentManager } from "../agent-manager.js";
-import { AgentStorage, type StoredAgentRecord } from "../agent-storage.js";
+import type { StoredAgentRecord } from "../agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../../test-utils/agent-storage.js";
 import type { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
 import { createPaseoToolCatalog } from "./paseo-tools.js";
 
@@ -56,6 +60,7 @@ function createHarness(
   const createProposal = vi.fn();
   const catalog = createPaseoToolCatalog({
     agentManager,
+    agentMessages: () => createAgentMessageDeliveryStub(),
     agentStorage: storage,
     providerSnapshotManager: createProviderSnapshotManagerStub()
       .manager as unknown as ProviderSnapshotManager,

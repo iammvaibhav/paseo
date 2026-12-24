@@ -1,4 +1,4 @@
-import { useMemo, type ReactElement } from "react";
+import type { ReactElement } from "react";
 import {
   ScrollView as RNScrollView,
   Text,
@@ -10,7 +10,7 @@ import { ScrollView as GHScrollView } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
 import { isWeb } from "@/constants/platform";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
-import { highlightToKeyedLines } from "@/utils/highlight-cache";
+import { useKeyedHighlightedLines } from "@/utils/highlight-cache";
 import type {
   ToolHiveDetailModel,
   ToolHiveFoundTool,
@@ -200,7 +200,7 @@ function ResultGroup({ result }: { result: ToolHiveResult | null }) {
 
 function CodeBlock({ code }: { code: string }) {
   // Starlark is Python syntax.
-  const lines = useMemo(() => highlightToKeyedLines(code, "py"), [code]);
+  const lines = useKeyedHighlightedLines(code, "py");
   return (
     <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator>
       <View style={styles.code} dataSet={CODE_SURFACE_DATASET}>

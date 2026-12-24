@@ -75,7 +75,7 @@ Navigation uses `buildSessionsRoute()` and the History Ask zustand store (`pendi
 
 Mirrors daemon/native layout so the agent can find files:
 
-- Paseo catalog: `~/.paseo/agents/{sanitizePaseoAgentDir(cwd)}/`
+- Paseo catalog: the `agents` table of `~/.paseo/paseo.db`, read-only and filtered by `cwd`. Daemons older than v0.23 keep JSON under `~/.paseo/agents/{sanitizePaseoAgentDir(cwd)}/` instead.
 - Claude: `~/.claude/projects/{encodeClaudeProjectDir(cwd)}/`
 - Grok: `~/.grok/sessions/{encodeURIComponent(cwd)}/`
 - Codex: `~/.codex/sessions/` (+ Paseo persistence handles)

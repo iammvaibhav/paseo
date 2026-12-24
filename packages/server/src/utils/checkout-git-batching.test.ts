@@ -1,10 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, realpathSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { startGitCommandMetrics, stopGitCommandMetrics } from "@server/utils/run-git-command.js";
 
+import { createGitFixture } from "../test-utils/git-fixture.js";
 import * as runGitCommandModule from "./run-git-command.js";
 import {
   collectTrackedBlobSpecs,
@@ -14,47 +14,28 @@ import {
 import type { CheckoutFileChange } from "./checkout-git.js";
 import type { ParsedDiffFile } from "../server/utils/diff-highlighter.js";
 
-function initRepoWithTrackedChanges(
-  fileCount: number,
-  untrackedCount = 0,
-): { tempDir: string; repoDir: string } {
-  const tempDir = realpathSync(mkdtempSync(join(tmpdir(), "checkout-git-batch-test-")));
-  const repoDir = join(tempDir, "repo");
-
-  mkdirSync(repoDir, { recursive: true });
-  execFileSync("git", ["init", "-b", "main"], { cwd: repoDir });
-  execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: repoDir });
-  execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir });
+async function createRepoWithTrackedChanges(fileCount: number): Promise<string> {
+  const repo = await createGitFixture();
+  const repoDir = repo.dir;
 
   for (let i = 0; i < fileCount; i += 1) {
     writeFileSync(join(repoDir, `file-${i}.txt`), `before-${i}\n`);
   }
-  execFileSync("git", ["add", "."], { cwd: repoDir });
-  execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "initial"], {
-    cwd: repoDir,
-  });
+  await repo.git(["add", "."]);
+  await repo.git(["commit", "-m", "add tracked files"]);
 
   for (let i = 0; i < fileCount; i += 1) {
     writeFileSync(join(repoDir, `file-${i}.txt`), `after-${i}\n`);
   }
-  for (let i = 0; i < untrackedCount; i += 1) {
-    writeFileSync(join(repoDir, `untracked-${i}.txt`), `untracked-${i}\n`);
-  }
 
-  return { tempDir, repoDir };
+  return repoDir;
 }
 
 describe("checkout git diff batching", () => {
-  let tempDir: string;
   let repoDir: string;
 
-  beforeEach(() => {
-    const setup = initRepoWithTrackedChanges(20);
-    tempDir = setup.tempDir;
-    repoDir = setup.repoDir;
-  });
-  afterEach(() => {
-    rmSync(tempDir, { recursive: true, force: true });
+  beforeEach(async () => {
+    repoDir = await createRepoWithTrackedChanges(20);
   });
 
   it("collects ordinary tracked patches with one bounded Git command", async () => {
@@ -68,11 +49,11 @@ describe("checkout git diff batching", () => {
     expect(result.diff).toContain("file-19.txt");
     const metrics = stopGitCommandMetrics();
     expect(
-      metrics.commands.filter(({ args }) => args[0] === "diff" && args.includes("--")),
+      metrics.commands.filter(({ args }) => args.includes("diff") && args.includes("--")),
     ).toHaveLength(1);
   });
 
-  it("batches committed file contents and preserves the highlighted diff", async () => {
+  it("reads no committed file contents for plain text and keeps the structured diff", async () => {
     execFileSync("git", ["checkout", "-b", "feature"], { cwd: repoDir });
     execFileSync("git", ["add", "."], { cwd: repoDir });
     execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "change"], { cwd: repoDir });
@@ -87,8 +68,9 @@ describe("checkout git diff batching", () => {
     expect(result.structured?.every((file) => file.additions === 1 && file.deletions === 1)).toBe(
       true,
     );
+    // Plain text has no highlighter, so no file contents are read at all.
     expect(metrics.commands.filter(({ args }) => args[0] === "show")).toHaveLength(0);
-    expect(metrics.commands.filter(({ args }) => args[0] === "cat-file")).toHaveLength(1);
+    expect(metrics.commands.filter(({ args }) => args[0] === "cat-file")).toHaveLength(0);
   });
 
   it("keeps small neighbors when a patch exceeds the entire batch budget", async () => {

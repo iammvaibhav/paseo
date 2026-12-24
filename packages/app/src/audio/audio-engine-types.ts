@@ -57,3 +57,11 @@ export class AudioCaptureStartError extends Error {
     this.name = "AudioCaptureStartError";
   }
 }
+
+export function microphonePermissionDenied(cause?: unknown): AudioCaptureStartError {
+  return new AudioCaptureStartError(
+    "permissionDenied",
+    "Allow microphone access in system settings and try again.",
+    { cause },
+  );
+}

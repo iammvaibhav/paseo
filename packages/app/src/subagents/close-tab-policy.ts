@@ -8,8 +8,11 @@ import { isWorkspaceRootAgent } from "./workspace-root-policy";
 export type CloseAgentTabPolicy = { kind: "archive-on-close" } | { kind: "layout-only" };
 
 export function resolveCloseAgentTabPolicy(
-  agent: Pick<Agent, "parentAgentId" | "labels" | "workspaceId"> | null | undefined,
-  parentAgent?: Pick<Agent, "labels" | "workspaceId"> | null | undefined,
+  agent:
+    | (Parameters<typeof isWorkspaceRootAgent>[0] & Partial<Pick<Agent, "archivedAt">>)
+    | null
+    | undefined,
+  parentAgent?: Pick<Agent, "workspaceId" | "archivedAt"> & Partial<Pick<Agent, "labels">>,
 ): CloseAgentTabPolicy {
   // System-owned agents (Commander, verifiers, machinery) are never
   // archivable — closing their tab only closes the tab.
@@ -18,6 +21,9 @@ export function resolveCloseAgentTabPolicy(
   }
   if (!agent) {
     return { kind: "archive-on-close" };
+  }
+  if (agent.archivedAt != null) {
+    return { kind: "layout-only" };
   }
   // Command parentage is not nesting. A worker whose parent record is the
   // Commander was dispatched (fleet_create_agent), not spawned as a
@@ -28,7 +34,11 @@ export function resolveCloseAgentTabPolicy(
   if (agent.parentAgentId && parentAgent && isCommanderLabels(parentAgent.labels)) {
     return { kind: "archive-on-close" };
   }
-  return isWorkspaceRootAgent(agent, parentAgent ?? undefined)
-    ? { kind: "archive-on-close" }
-    : { kind: "layout-only" };
+  if (isWorkspaceRootAgent(agent, parentAgent)) {
+    return { kind: "archive-on-close" };
+  }
+  if (!parentAgent || parentAgent.archivedAt != null) {
+    return { kind: "archive-on-close" };
+  }
+  return { kind: "layout-only" };
 }

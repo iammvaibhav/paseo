@@ -2,7 +2,7 @@
  * Mission Control lifecycle-bucket audit (spec 01, "Audit script").
  *
  * Read-only diagnostic. Without starting a daemon, this script inspects a
- * paseo home directly — agent records under agents/, mission-control
+ * paseo home directly — agent records (paseo.db, or the legacy agents/ JSON), mission-control
  * review-state.json, proposals.jsonl, stop-origins.json, events.jsonl — and
  * prints, for every stored agent, the three legacy bucket derivations versus
  * the new canonical bucket (spec 01 precedence), flagging disagreement rows.
@@ -14,9 +14,10 @@
  * Run: npx tsx packages/server/src/server/mission-control/audit-lifecycle-buckets.ts [--home ~/.paseo] [--json-only]
  */
 
-import { readFile, readdir, writeFile } from "node:fs/promises";
+import { access, readFile, readdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import {
   deriveAgentStateBucket,
   deriveLifecycleBucket,
@@ -197,7 +198,60 @@ const PROPOSALS_FILENAME = "proposals.jsonl";
 const STOP_ORIGINS_FILENAME = "stop-origins.json";
 const AUDIT_JSON_PATH = "/tmp/bucket-audit.json";
 
-async function loadAgentRecords(agentsDir: string): Promise<StoredAgentRecord[]> {
+function parseAgentRecord(json: string, source: string): StoredAgentRecord | null {
+  try {
+    const parsed: unknown = JSON.parse(json);
+    if (isStoredAgentRecord(parsed)) {
+      return parsed;
+    }
+    process.stderr.write(`Skipping invalid agent record ${source}\n`);
+  } catch {
+    process.stderr.write(`Skipping unreadable agent record ${source}\n`);
+  }
+  return null;
+}
+
+/** The `agents` table of paseo.db, or null until the daemon has imported its JSON records. */
+async function loadDatabaseAgentRecords(databasePath: string): Promise<StoredAgentRecord[] | null> {
+  try {
+    await access(databasePath);
+  } catch {
+    return null;
+  }
+  const database = new DatabaseSync(databasePath, { readOnly: true, timeout: 5000 });
+  try {
+    const hasMeta = database
+      .prepare("SELECT 1 FROM sqlite_master WHERE name = 'agent_storage_meta'")
+      .get();
+    const imported =
+      hasMeta &&
+      database
+        .prepare("SELECT 1 FROM agent_storage_meta WHERE key = 'legacy_json_import_v1'")
+        .get();
+    if (!imported) {
+      return null;
+    }
+    const records: StoredAgentRecord[] = [];
+    for (const row of database.prepare("SELECT id, record_json FROM agents").all()) {
+      const record = parseAgentRecord(String(row.record_json), `paseo.db:${String(row.id)}`);
+      if (record) {
+        records.push(record);
+      }
+    }
+    return records;
+  } finally {
+    database.close();
+  }
+}
+
+async function loadAgentRecords(home: string): Promise<StoredAgentRecord[]> {
+  return (
+    (await loadDatabaseAgentRecords(join(home, "paseo.db"))) ??
+    loadLegacyAgentRecords(join(home, "agents"))
+  );
+}
+
+async function loadLegacyAgentRecords(agentsDir: string): Promise<StoredAgentRecord[]> {
   const records: StoredAgentRecord[] = [];
   const walk = async (dir: string): Promise<void> => {
     const entries = await readdir(dir, { withFileTypes: true });
@@ -210,15 +264,9 @@ async function loadAgentRecords(agentsDir: string): Promise<StoredAgentRecord[]>
       if (!entry.isFile() || !entry.name.endsWith(".json")) {
         continue;
       }
-      try {
-        const parsed: unknown = JSON.parse(await readFile(fullPath, "utf8"));
-        if (isStoredAgentRecord(parsed)) {
-          records.push(parsed);
-        } else {
-          process.stderr.write(`Skipping invalid agent record ${fullPath}\n`);
-        }
-      } catch {
-        process.stderr.write(`Skipping unreadable agent record ${fullPath}\n`);
+      const record = parseAgentRecord(await readFile(fullPath, "utf8"), fullPath);
+      if (record) {
+        records.push(record);
       }
     }
   };
@@ -599,11 +647,10 @@ function parseArgs(argv: readonly string[]): AuditArgs {
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
-  const agentsDir = join(args.home, "agents");
   const mcDir = join(args.home, MC_DIR);
 
   const [records, reviewStateRaw, stopOriginsRaw, proposals, events] = await Promise.all([
-    loadAgentRecords(agentsDir),
+    loadAgentRecords(args.home),
     loadJsonObject(join(mcDir, REVIEW_STATE_FILENAME)),
     loadJsonObject(join(mcDir, STOP_ORIGINS_FILENAME)),
     loadJsonLines(join(mcDir, PROPOSALS_FILENAME), isStoredProposal),

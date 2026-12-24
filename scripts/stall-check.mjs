@@ -30,6 +30,9 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+// Older Node has no node:sqlite; a host running it still keeps its agents in JSON files.
+const sqlite = await import("node:sqlite").catch(() => null);
+
 const FLEET_HOSTS = (process.env.PASEO_FLEET_HOSTS || "blrofc3,iammvaibhav")
   .split(",")
   .map((h) => h.trim())
@@ -111,49 +114,89 @@ function classify(toolsInFlight, ageSeconds, threshold) {
   return ageSeconds > threshold ? "DORMANT" : "ok";
 }
 
-function collectLocal(threshold) {
-  const root = join(homedir(), ".paseo", "agents");
-  if (!existsSync(root)) return [];
-  const out = [];
-  for (const dir of readdirSync(root)) {
-    const dirPath = join(root, dir);
-    if (!statSync(dirPath).isDirectory()) continue;
-    for (const file of readdirSync(dirPath)) {
-      if (!file.endsWith(".json")) continue;
-      let record;
-      try {
-        record = JSON.parse(readFileSync(join(dirPath, file), "utf8"));
-      } catch {
-        continue;
-      }
-      if (record.lastStatus !== "running") continue;
-      const sessionFile = record.persistence?.nativeHandle;
-      const entry = {
-        id: String(record.id || "?").slice(0, 8),
-        title: String(record.title || "").slice(0, 34),
-        model: record.runtimeInfo?.model || "?",
-        ageSeconds: null,
-        toolsInFlight: null,
-        verdict: "unknown",
-      };
-      if (!sessionFile || !existsSync(sessionFile)) {
-        entry.verdict = "no-session-file";
-        out.push(entry);
-        continue;
-      }
-      const { lastTs, toolsInFlight } = inspectSession(sessionFile);
-      if (!lastTs) {
-        entry.verdict = "empty-transcript";
-        out.push(entry);
-        continue;
-      }
-      entry.ageSeconds = Math.round((Date.now() - Date.parse(lastTs)) / 1000);
-      entry.toolsInFlight = toolsInFlight;
-      // A tool in flight means the agent is legitimately working, however long
-      // it takes. Only silence with nothing in flight is a park.
-      entry.verdict = classify(toolsInFlight, entry.ageSeconds, threshold);
-      out.push(entry);
+function parseAgentRecord(json) {
+  try {
+    return JSON.parse(json);
+  } catch {
+    return null;
+  }
+}
+
+/** Null unless the daemon has imported its JSON agents into paseo.db. */
+function readDatabaseAgentRecords(databasePath) {
+  if (!sqlite || !existsSync(databasePath)) return null;
+  const database = new sqlite.DatabaseSync(databasePath, { readOnly: true, timeout: 5000 });
+  try {
+    const hasMeta = database
+      .prepare("SELECT 1 FROM sqlite_master WHERE name = 'agent_storage_meta'")
+      .get();
+    if (!hasMeta) return null;
+    const imported = database
+      .prepare("SELECT 1 FROM agent_storage_meta WHERE key = 'legacy_json_import_v1'")
+      .get();
+    if (!imported) return null;
+    return database
+      .prepare("SELECT record_json FROM agents")
+      .all()
+      .map((row) => parseAgentRecord(row.record_json))
+      .filter(Boolean);
+  } finally {
+    database.close();
+  }
+}
+
+function readLegacyAgentFiles(directory) {
+  if (!existsSync(directory)) return [];
+  const records = [];
+  for (const name of readdirSync(directory)) {
+    const path = join(directory, name);
+    if (statSync(path).isDirectory()) {
+      records.push(...readLegacyAgentFiles(path));
+    } else if (name.endsWith(".json")) {
+      const record = parseAgentRecord(readFileSync(path, "utf8"));
+      if (record) records.push(record);
     }
+  }
+  return records;
+}
+
+// Self-contained on purpose: --fleet sends this file to other hosts on stdin.
+function readAgentRecords(home) {
+  return (
+    readDatabaseAgentRecords(join(home, "paseo.db")) ?? readLegacyAgentFiles(join(home, "agents"))
+  );
+}
+
+function collectLocal(threshold) {
+  const out = [];
+  for (const record of readAgentRecords(join(homedir(), ".paseo"))) {
+    if (record.lastStatus !== "running") continue;
+    const sessionFile = record.persistence?.nativeHandle;
+    const entry = {
+      id: String(record.id || "?").slice(0, 8),
+      title: String(record.title || "").slice(0, 34),
+      model: record.runtimeInfo?.model || "?",
+      ageSeconds: null,
+      toolsInFlight: null,
+      verdict: "unknown",
+    };
+    if (!sessionFile || !existsSync(sessionFile)) {
+      entry.verdict = "no-session-file";
+      out.push(entry);
+      continue;
+    }
+    const { lastTs, toolsInFlight } = inspectSession(sessionFile);
+    if (!lastTs) {
+      entry.verdict = "empty-transcript";
+      out.push(entry);
+      continue;
+    }
+    entry.ageSeconds = Math.round((Date.now() - Date.parse(lastTs)) / 1000);
+    entry.toolsInFlight = toolsInFlight;
+    // A tool in flight means the agent is legitimately working, however long
+    // it takes. Only silence with nothing in flight is a park.
+    entry.verdict = classify(toolsInFlight, entry.ageSeconds, threshold);
+    out.push(entry);
   }
   return out.sort((a, b) => (b.ageSeconds ?? -1) - (a.ageSeconds ?? -1));
 }

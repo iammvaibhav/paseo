@@ -6,11 +6,8 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../test-utils/test-logger.js";
 import { createNoopWorkspaceGitService } from "./test-utils/workspace-git-service-stub.js";
-import {
-  createPersistedWorkspaceRecord,
-  FileBackedProjectRegistry,
-  FileBackedWorkspaceRegistry,
-} from "./workspace-registry.js";
+import { createTestWorkspaceRegistry } from "./test-utils/workspace-registry.js";
+import { createPersistedWorkspaceRecord, FileBackedProjectRegistry } from "./workspace-registry.js";
 import { createWorkspaceProvisioningService } from "./session/workspace-provisioning/workspace-provisioning-service.js";
 import { WorkspaceReconciliationService } from "./workspace-reconciliation-service.js";
 
@@ -18,7 +15,7 @@ import { WorkspaceReconciliationService } from "./workspace-reconciliation-servi
 // base workspace over its root checkout, ensured by
 // WorkspaceReconciliationService reacting to projectRegistry mutations (live)
 // and sweeping projectRegistry.list() at start() (boot backfill). These tests
-// exercise the real FileBackedProjectRegistry/FileBackedWorkspaceRegistry and
+// exercise the real FileBackedProjectRegistry/SqliteWorkspaceRegistry and
 // the real workspace-provisioning-service find-or-create logic — only the
 // filesystem git port is stubbed.
 
@@ -32,10 +29,7 @@ afterEach(() => {
 
 async function createHarness() {
   tmpDir = mkdtempSync(path.join(os.tmpdir(), "base-workspace-ensure-"));
-  const workspaceRegistry = new FileBackedWorkspaceRegistry(
-    path.join(tmpDir, "registry", "workspaces.json"),
-    logger,
-  );
+  const workspaceRegistry = createTestWorkspaceRegistry({ paseoHome: tmpDir, logger });
   const projectRegistry = new FileBackedProjectRegistry(
     path.join(tmpDir, "registry", "projects.json"),
     logger,
@@ -46,6 +40,7 @@ async function createHarness() {
     workspaceRegistry,
     projectRegistry,
     workspaceGitService: createNoopWorkspaceGitService(),
+    isDirectory: async () => true,
     logger,
   });
   return { workspaceRegistry, projectRegistry, workspaceProvisioning };
