@@ -1319,6 +1319,20 @@ export const ptBR: TranslationResources = {
             "{{count}} agentes em execução serão interrompidos (Desfazer não retoma um turno interrompido)",
           uncommittedFileDeleted: "{{count}} arquivo sem commit será excluído permanentemente",
           uncommittedFilesDeleted: "{{count}} arquivos sem commit serão excluídos permanentemente",
+          uncommittedFileInRepositoryDeleted:
+            "{{count}} arquivo sem commit em {{repository}} será excluído permanentemente",
+          uncommittedFilesInRepositoryDeleted:
+            "{{count}} arquivos sem commit em {{repository}} serão excluídos permanentemente",
+          unpushedCommitInRepositoryDeleted:
+            "{{count}} commit de {{repository}} que não está em nenhum remoto será excluído permanentemente",
+          unpushedCommitsInRepositoryDeleted:
+            "{{count}} commits de {{repository}} que não estão em nenhum remoto serão excluídos permanentemente",
+          stashInRepositoryDeleted:
+            "{{count}} stash de {{repository}} será excluído permanentemente",
+          stashesInRepositoryDeleted:
+            "{{count}} stashes de {{repository}} serão excluídos permanentemente",
+          nestedWorktreeDeleted:
+            "O worktree do Git em {{repository}} será excluído permanentemente",
           reasonWithDiffStat: "{{reason}} ({{diffStat}})",
           folderItemDeleted: "{{count}} item da pasta será excluído permanentemente",
           folderItemsDeleted: "{{count}} itens da pasta serão excluídos permanentemente",

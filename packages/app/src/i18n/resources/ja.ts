@@ -1309,6 +1309,17 @@ export const ja: TranslationResources = {
             "実行中のエージェント{{count}}件が停止されます（取り消しても停止したターンは再開されません）",
           uncommittedFileDeleted: "未コミットのファイル{{count}}件が完全に削除されます",
           uncommittedFilesDeleted: "未コミットのファイル{{count}}件が完全に削除されます",
+          uncommittedFileInRepositoryDeleted:
+            "{{repository}}の未コミットのファイル{{count}}件が完全に削除されます",
+          uncommittedFilesInRepositoryDeleted:
+            "{{repository}}の未コミットのファイル{{count}}件が完全に削除されます",
+          unpushedCommitInRepositoryDeleted:
+            "{{repository}}のどのリモートにもないコミット{{count}}件が完全に削除されます",
+          unpushedCommitsInRepositoryDeleted:
+            "{{repository}}のどのリモートにもないコミット{{count}}件が完全に削除されます",
+          stashInRepositoryDeleted: "{{repository}}のスタッシュ{{count}}件が完全に削除されます",
+          stashesInRepositoryDeleted: "{{repository}}のスタッシュ{{count}}件が完全に削除されます",
+          nestedWorktreeDeleted: "{{repository}}のGitワークツリーが完全に削除されます",
           reasonWithDiffStat: "{{reason}}（{{diffStat}}）",
           folderItemDeleted: "フォルダ内の{{count}}項目が完全に削除されます",
           folderItemsDeleted: "フォルダ内の{{count}}項目が完全に削除されます",

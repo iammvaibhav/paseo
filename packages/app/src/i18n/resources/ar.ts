@@ -1310,6 +1310,19 @@ export const ar: TranslationResources = {
             "سيتم إيقاف {{count}} وكلاء قيد التشغيل (لا يمكن للتراجع استئناف جولة متوقفة)",
           uncommittedFileDeleted: "سيتم حذف {{count}} ملف غير مُودَع نهائيًا",
           uncommittedFilesDeleted: "سيتم حذف {{count}} ملفات غير مُودَعة نهائيًا",
+          uncommittedFileInRepositoryDeleted:
+            "سيتم حذف {{count}} ملف غير مُودَع في {{repository}} نهائيًا",
+          uncommittedFilesInRepositoryDeleted:
+            "سيتم حذف {{count}} ملفات غير مُودَعة في {{repository}} نهائيًا",
+          unpushedCommitInRepositoryDeleted:
+            "سيتم حذف {{count}} إيداع في {{repository}} غير موجود على أي خادم بعيد نهائيًا",
+          unpushedCommitsInRepositoryDeleted:
+            "سيتم حذف {{count}} إيداعات في {{repository}} غير موجودة على أي خادم بعيد نهائيًا",
+          stashInRepositoryDeleted:
+            "سيتم حذف {{count}} تغيير مخبأ (stash) في {{repository}} نهائيًا",
+          stashesInRepositoryDeleted:
+            "سيتم حذف {{count}} تغييرات مخبأة (stash) في {{repository}} نهائيًا",
+          nestedWorktreeDeleted: "سيتم حذف شجرة عمل Git في {{repository}} نهائيًا",
           reasonWithDiffStat: "{{reason}} ({{diffStat}})",
           folderItemDeleted: "سيتم حذف {{count}} عنصر في المجلد نهائيًا",
           folderItemsDeleted: "سيتم حذف {{count}} عناصر في المجلد نهائيًا",

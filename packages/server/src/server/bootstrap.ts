@@ -2086,16 +2086,20 @@ async function assemblePaseoDaemon({
   };
   const createAgent = (input: Parameters<typeof createAgentCommand>[1]) =>
     createAgentCommand(createAgentCommandDependencies, input);
-  const archiveWorkspaceByIdExternal = async (
+  const requestWorkspaceArchive = (
     workspaceId: string,
     requestId: string,
     options?: { actorAgentId?: string },
-  ) => {
-    const result = await createDaemonWorkspaceArchive().archive({
+  ) =>
+    createDaemonWorkspaceArchive().archive({
       scope: { kind: "workspace", workspaceId },
       ...(options?.actorAgentId ? { actorAgentId: options.actorAgentId } : {}),
       requestId,
     });
+  const archiveWorkspaceByIdExternal = async (
+    ...input: Parameters<typeof requestWorkspaceArchive>
+  ) => {
+    const result = await requestWorkspaceArchive(...input);
     if (result.status === "blocked") {
       throw new Error(formatArchiveWarningsSummary(result.warnings));
     }
@@ -2211,7 +2215,8 @@ async function assemblePaseoDaemon({
     agentStorage,
     workspaceRegistry,
     projectRegistry,
-    archiveWorkspace: archiveWorkspaceByIdExternal,
+    archiveWorkspace: requestWorkspaceArchive,
+    inspectWorkspaceArchive: (workspaceIds) => createDaemonWorkspaceArchive().inspect(workspaceIds),
     // fleet_archive_agent: archiving a workspace's last active agent archives the workspace too.
     archiveAgent: async (agentId: string) => {
       const result = await archiveAgentCommand({ agentManager, agentStorage, logger }, agentId);

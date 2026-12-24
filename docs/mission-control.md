@@ -127,7 +127,7 @@ No wall-clock nudges. What remains is failure recovery, delivered directly as ma
 
 ## Fleet MCP (`/mcp/fleet`) and the Commander role
 
-Remote MCP clients (configured under `daemon.mcp.remoteClients`) get the fleet tools. Every call applies directly: spawns are top-level agents, meta actions (rename, move, archive, promote, create project) run on the target's host. The tool descriptions say to ask Vaibhav before archiving anything he did not name; the archive tools take `dryRun: true` to list the agents an archive would take with it, each with its `blockers` (running, open question, open ticket) from OPERATING.md's `archive_only_if`, without archiving. Uncommitted or unpushed work is not checked.
+Remote MCP clients (configured under `daemon.mcp.remoteClients`) get the fleet tools. Every call applies directly: spawns are top-level agents, meta actions (rename, move, archive, promote, create project) run on the target's host. The tool descriptions say to ask Vaibhav before archiving anything he did not name; the archive tools take `dryRun: true` to list the agents an archive would take with it, each with its `blockers` (running, open question, open ticket) from OPERATING.md's `archive_only_if`, without archiving. The dry run does not check for work that would be lost; the archive itself does, and refuses with every warning listed (see [agent-lifecycle.md](agent-lifecycle.md)). The fleet tools have no force option.
 
 What the endpoint lists:
 

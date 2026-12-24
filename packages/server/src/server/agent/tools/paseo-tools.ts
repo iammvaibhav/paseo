@@ -1447,7 +1447,7 @@ function createToolCatalog(
           `Nothing was archived. ${affected.length} agent(s) would be archived` +
           (running > 0 ? `, ${running} of them running now (their runs stop)` : "") +
           (blocked > 0 ? `; ${blocked} have blockers (open ticket, question or run)` : "") +
-          ". Check uncommitted or unpushed work in the workspace, then call again without dryRun to archive.",
+          ". Call again without dryRun to archive; that call refuses, and lists why, when work would be lost.",
       }),
     };
   };
@@ -6645,8 +6645,9 @@ function createToolCatalog(
       title: "Archive a workspace",
       description:
         "Archive a workspace across the fleet (its agents archive with it). workspaceId is a wks_ id " +
-        "from fleet_list_inventory — fleet-wide, no host needed. DESTRUCTIVE: ask Vaibhav " +
-        "before archiving anything he did not name.",
+        "from fleet_list_inventory — fleet-wide, no host needed. If archiving would lose uncommitted " +
+        "or unpushed work or stop a running agent, the call fails, lists it and changes nothing. " +
+        "DESTRUCTIVE: ask Vaibhav before archiving anything he did not name.",
       inputSchema: {
         workspaceId: WORKSPACE_ID_SCHEMA,
         host: HOST_HINT_SCHEMA,

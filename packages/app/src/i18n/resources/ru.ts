@@ -1321,6 +1321,19 @@ export const ru: TranslationResources = {
             "Будет остановлено работающих агентов: {{count}} (отмена не возобновит остановленный ход)",
           uncommittedFileDeleted: "Будет безвозвратно удалено незакоммиченных файлов: {{count}}",
           uncommittedFilesDeleted: "Будет безвозвратно удалено незакоммиченных файлов: {{count}}",
+          uncommittedFileInRepositoryDeleted:
+            "Будет безвозвратно удалено незакоммиченных файлов в {{repository}}: {{count}}",
+          uncommittedFilesInRepositoryDeleted:
+            "Будет безвозвратно удалено незакоммиченных файлов в {{repository}}: {{count}}",
+          unpushedCommitInRepositoryDeleted:
+            "Будет безвозвратно удалено коммитов в {{repository}}, которых нет ни в одном удалённом репозитории: {{count}}",
+          unpushedCommitsInRepositoryDeleted:
+            "Будет безвозвратно удалено коммитов в {{repository}}, которых нет ни в одном удалённом репозитории: {{count}}",
+          stashInRepositoryDeleted:
+            "Будет безвозвратно удалено записей stash в {{repository}}: {{count}}",
+          stashesInRepositoryDeleted:
+            "Будет безвозвратно удалено записей stash в {{repository}}: {{count}}",
+          nestedWorktreeDeleted: "Рабочее дерево Git в {{repository}} будет безвозвратно удалено",
           reasonWithDiffStat: "{{reason}} ({{diffStat}})",
           folderItemDeleted: "Будет безвозвратно удалено элементов в папке: {{count}}",
           folderItemsDeleted: "Будет безвозвратно удалено элементов в папке: {{count}}",

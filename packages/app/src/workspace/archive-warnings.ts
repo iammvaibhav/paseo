@@ -60,6 +60,12 @@ function readCount(warning: WorkspaceArchiveWarning, name: string): number | nul
   return typeof value === "number" ? value : null;
 }
 
+/** The nested repository a warning is about, or null for the worktree itself. */
+function readRepository(warning: WorkspaceArchiveWarning): string | null {
+  const value = warning.params?.repository;
+  return typeof value === "string" ? value : null;
+}
+
 function describeLineChanges(additions: number, deletions: number): string | null {
   const parts: string[] = [];
   if (additions > 0) {
@@ -94,12 +100,21 @@ function describeUncommittedChanges(warning: WorkspaceArchiveWarning): string | 
   if (files === null) {
     return null;
   }
-  const reason = i18n.t(
-    files === 1
-      ? "workspace.git.actions.archiveWarning.uncommittedFileDeleted"
-      : "workspace.git.actions.archiveWarning.uncommittedFilesDeleted",
-    { count: files },
-  );
+  const repository = readRepository(warning);
+  const reason =
+    repository === null
+      ? i18n.t(
+          files === 1
+            ? "workspace.git.actions.archiveWarning.uncommittedFileDeleted"
+            : "workspace.git.actions.archiveWarning.uncommittedFilesDeleted",
+          { count: files },
+        )
+      : i18n.t(
+          files === 1
+            ? "workspace.git.actions.archiveWarning.uncommittedFileInRepositoryDeleted"
+            : "workspace.git.actions.archiveWarning.uncommittedFilesInRepositoryDeleted",
+          { count: files, repository },
+        );
   const lineChanges = describeLineChanges(
     readCount(warning, "additions") ?? 0,
     readCount(warning, "deletions") ?? 0,
@@ -126,6 +141,33 @@ function describeBuiltInWarning(warning: WorkspaceArchiveWarning): string | null
     }
     case "worktree.uncommitted_changes":
       return describeUncommittedChanges(warning);
+    case "worktree.unpushed_commits": {
+      const count = readCount(warning, "commits");
+      const repository = readRepository(warning);
+      if (count === null || repository === null) return null;
+      return i18n.t(
+        count === 1
+          ? "workspace.git.actions.archiveWarning.unpushedCommitInRepositoryDeleted"
+          : "workspace.git.actions.archiveWarning.unpushedCommitsInRepositoryDeleted",
+        { count, repository },
+      );
+    }
+    case "worktree.stashes": {
+      const count = readCount(warning, "stashes");
+      const repository = readRepository(warning);
+      if (count === null || repository === null) return null;
+      return i18n.t(
+        count === 1
+          ? "workspace.git.actions.archiveWarning.stashInRepositoryDeleted"
+          : "workspace.git.actions.archiveWarning.stashesInRepositoryDeleted",
+        { count, repository },
+      );
+    }
+    case "worktree.nested_worktree": {
+      const repository = readRepository(warning);
+      if (repository === null) return null;
+      return i18n.t("workspace.git.actions.archiveWarning.nestedWorktreeDeleted", { repository });
+    }
     case "directory.not_empty": {
       const count = readCount(warning, "entries");
       if (count === null) return null;

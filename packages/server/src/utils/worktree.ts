@@ -71,6 +71,7 @@ import { hasWarmWorktreeMarker } from "./warm-worktree-marker.js";
 import { validateWorktreePath } from "./worktree-path.js";
 import type { PluginWorktreeManagerRuntime } from "../server/plugins/runtime.js";
 import type { DaemonCaller } from "../server/authorization/index.js";
+import { findWorktreeLosses } from "../server/workspace-repositories/losses.js";
 
 export { slugify, validateBranchSlug } from "@getpaseo/protocol/branch-slug";
 
@@ -1757,18 +1758,19 @@ async function deletePaseoWorktreeAtRepositoryRoot({
   await pruneWorktreesBestEffort(cwd);
 }
 
-async function assertCleanWorktree(worktreePath: string): Promise<void> {
-  if (!(await pathExists(join(worktreePath, ".git")))) {
-    throw new Error("Git could not check the worktree for uncommitted changes.");
-  }
-  const status = await runGitCommand(
-    ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"],
-    { cwd: worktreePath, envOverlay: READ_ONLY_GIT_ENV },
-  ).catch(() => {
-    throw new Error("Git could not check the worktree for uncommitted changes.");
-  });
-  if (status.stdout.length > 0) {
+async function assertNothingToLose(worktreePath: string): Promise<void> {
+  const losses = await findWorktreeLosses(worktreePath);
+  if (losses.some((loss) => loss.files > 0)) {
     throw new Error("The worktree has uncommitted changes.");
+  }
+  const nestedWorktree = losses.find((loss) => loss.isNestedWorktree);
+  if (nestedWorktree) {
+    throw new Error(
+      `Refusing to delete worktree ${worktreePath}: contains nested Git worktree ${nestedWorktree.absolutePath}`,
+    );
+  }
+  if (losses.length > 0) {
+    throw new Error("The worktree has commits or stashes that are on no remote.");
   }
 }
 
@@ -1779,12 +1781,7 @@ async function removeCleanWorktree(cwd: string | null, worktreePath: string): Pr
   try {
     await runGitCommand(["worktree", "remove", worktreePath], options);
   } catch (error) {
-    if (
-      !(error instanceof Error) ||
-      !error.message.endsWith(
-        "\nfatal: working trees containing submodules cannot be moved or removed",
-      )
-    ) {
+    if (!(error instanceof Error) || !isNestedRepositoryRefusal(error.message)) {
       // Git can unregister the checkout even when removal fails. Only finish
       // removing an empty directory so files left behind stay recoverable.
       const registeredPaths = await listExactGitWorktreePaths(cwd).catch(() => null);
@@ -1796,12 +1793,20 @@ async function removeCleanWorktree(cwd: string | null, worktreePath: string): Pr
       });
       return;
     }
-    // Git refuses even a clean initialized submodule. Recheck the contents
-    // before using Git's submodule removal path, without a recursive fallback.
+    // Git refuses even a clean initialized submodule or nested clone. Recheck the
+    // contents before forcing the removal, without a recursive fallback.
     await assertNoNestedLinkedWorktrees(worktreePath);
-    await assertCleanWorktree(worktreePath);
+    await assertNothingToLose(worktreePath);
     await runGitCommand(["worktree", "remove", "--force", worktreePath], options);
   }
+}
+
+function isNestedRepositoryRefusal(message: string): boolean {
+  return (
+    message.endsWith("\nfatal: working trees containing submodules cannot be moved or removed") ||
+    // A nested clone is untracked to Git, so this also covers files, which the recheck refuses.
+    message.endsWith("contains modified or untracked files, use --force to delete it")
+  );
 }
 
 async function assertNoNestedLinkedWorktrees(worktreePath: string): Promise<void> {
@@ -1884,7 +1889,7 @@ async function prepareAndTryPluginWorktreeRemove(options: {
       });
     }
   }
-  if (!force) await assertCleanWorktree(resolvedWorktree);
+  if (!force) await assertNothingToLose(resolvedWorktree);
 
   const effectiveManagerPluginId =
     worktreeManagerPluginId !== undefined

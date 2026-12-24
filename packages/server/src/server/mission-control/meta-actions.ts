@@ -19,6 +19,7 @@ import type {
 } from "../workspace-registry.js";
 import type { ArchiveResult } from "../workspace-archive-service.js";
 import { formatBaseWorkspaceArchiveRefusal } from "../workspace-archive-service.js";
+import type { WorkspaceArchiveInspectEntry } from "../workspace-archive/index.js";
 import { areEquivalentPaths } from "../../utils/path.js";
 import { toStoredAgentRecord } from "../agent/agent-projections.js";
 import { readOmpSessionForTransfer } from "../agent/providers/omp/session-transfer.js";
@@ -437,6 +438,10 @@ export interface MetaActionsDependencies
   >;
   /** Existing cascade: archive a workspace (agents + terminals + record). */
   archiveWorkspace: (workspaceId: string, requestId: string) => Promise<ArchiveResult>;
+  /** What archiving these workspaces together would lose. */
+  inspectWorkspaceArchive: (
+    workspaceIds: readonly string[],
+  ) => Promise<WorkspaceArchiveInspectEntry[]>;
   /** Existing cascade: archive a single agent (cancel run + record). */
   archiveAgent: (agentId: string) => Promise<ArchiveAgentResult>;
   /**
@@ -963,13 +968,37 @@ async function applyArchiveProject(
   const workspaces = (await deps.workspaceRegistry.listAll()).filter(
     (workspace) => workspace.projectId === projectId && !workspace.archivedAt,
   );
+  // Checked before anything changes: a warning found halfway would leave an archived project with
+  // open workspaces.
+  const blocked = (
+    await deps.inspectWorkspaceArchive(workspaces.map((workspace) => workspace.workspaceId))
+  ).filter((entry) => entry.warnings.length > 0);
+  if (blocked.length > 0) {
+    return {
+      ok: false,
+      error: `Archiving project ${projectId} was blocked and nothing was archived: ${blocked
+        .map(
+          (entry) =>
+            `${entry.workspaceId} (${entry.warnings.map((warning) => warning.message).join(" ")})`,
+        )
+        .join(", ")}`,
+    };
+  }
   // Archive the project record FIRST: the cascade below may include the
   // project's own base workspace (ADR 0001), which archiveWorkspace refuses
   // while its project is still active. Archiving the project up front makes
   // that refusal a no-op for this, the one caller allowed to take it down.
   await deps.projectRegistry.archive(projectId, new Date().toISOString());
   for (const workspace of workspaces) {
-    await deps.archiveWorkspace(workspace.workspaceId, requestId);
+    const result = await deps.archiveWorkspace(workspace.workspaceId, requestId);
+    if (result.status === "blocked") {
+      return {
+        ok: false,
+        error: `Archived project ${projectId}, but workspace ${workspace.workspaceId} was blocked: ${result.warnings
+          .map((warning) => warning.message)
+          .join(" ")}`,
+      };
+    }
   }
   logMetaEvent(deps, plan, "mission_control.meta.archive_project_applied", {
     projectId,
@@ -993,7 +1022,7 @@ async function applyArchiveWorkspace(
       ok: false,
       error: `Archiving workspace ${workspaceId} was blocked: ${result.warnings
         .map((warning) => warning.message)
-        .join("; ")}`,
+        .join(" ")}`,
     };
   }
   logMetaEvent(deps, plan, "mission_control.meta.archive_workspace_applied", {

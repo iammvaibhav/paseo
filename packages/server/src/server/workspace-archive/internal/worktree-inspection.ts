@@ -1,14 +1,14 @@
 import { access, readFile, stat } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 
 import type { WorkspaceArchiveWarning } from "@getpaseo/protocol/messages";
 
 import { runGitCommand } from "../../../utils/run-git-command.js";
-
-const READ_ONLY_GIT_ENV = {
-  GIT_OPTIONAL_LOCKS: "0",
-  LC_ALL: "C",
-};
+import {
+  findWorktreeLosses,
+  LOSS_CHECK_GIT_ENV,
+  type RepositoryLoss,
+} from "../../workspace-repositories/losses.js";
 
 const MAX_UNTRACKED_FILES_TO_COUNT = 500;
 const MAX_UNTRACKED_FILE_BYTES = 512 * 1024;
@@ -20,39 +20,6 @@ async function pathExists(targetPath: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-interface ParsedPorcelainStatus {
-  files: number;
-  untrackedFiles: string[];
-}
-
-function parsePorcelainZStatus(stdout: string): ParsedPorcelainStatus {
-  if (!stdout) {
-    return { files: 0, untrackedFiles: [] };
-  }
-  const tokens = stdout.split("\0");
-  let files = 0;
-  const untrackedFiles: string[] = [];
-
-  for (let i = 0; i < tokens.length; i += 1) {
-    const token = tokens[i];
-    if (!token || token.length < 3) {
-      continue;
-    }
-    const xy = token.slice(0, 2);
-    const filePath = token.slice(3);
-    files += 1;
-    if (xy === "??" && filePath) {
-      untrackedFiles.push(filePath);
-    }
-    if (xy[0] === "R" || xy[0] === "C" || xy[1] === "R" || xy[1] === "C") {
-      // Porcelain -z appends the original path as the next NUL-delimited token for renames/copies.
-      i += 1;
-    }
-  }
-
-  return { files, untrackedFiles };
 }
 
 function parseShortstat(text: string): { additions: number; deletions: number } {
@@ -101,21 +68,24 @@ async function computeTrackedShortstat(
   worktreePath: string,
 ): Promise<{ additions: number; deletions: number }> {
   try {
-    const { stdout } = await runGitCommand(["diff", "--shortstat", "HEAD"], {
-      cwd: worktreePath,
-      envOverlay: READ_ONLY_GIT_ENV,
-    });
+    const { stdout } = await runGitCommand(
+      ["diff", "--shortstat", "--ignore-submodules=all", "HEAD"],
+      {
+        cwd: worktreePath,
+        envOverlay: LOSS_CHECK_GIT_ENV,
+      },
+    );
     return parseShortstat(stdout);
   } catch {
     // Unborn HEAD or missing revision: sum staged and unstaged diffs best-effort.
     const [staged, unstaged] = await Promise.all([
-      runGitCommand(["diff", "--cached", "--shortstat"], {
+      runGitCommand(["diff", "--cached", "--shortstat", "--ignore-submodules=all"], {
         cwd: worktreePath,
-        envOverlay: READ_ONLY_GIT_ENV,
+        envOverlay: LOSS_CHECK_GIT_ENV,
       }).catch(() => ({ stdout: "" })),
-      runGitCommand(["diff", "--shortstat"], {
+      runGitCommand(["diff", "--shortstat", "--ignore-submodules=all"], {
         cwd: worktreePath,
-        envOverlay: READ_ONLY_GIT_ENV,
+        envOverlay: LOSS_CHECK_GIT_ENV,
       }).catch(() => ({ stdout: "" })),
     ]);
     const a = parseShortstat(staged.stdout);
@@ -127,7 +97,67 @@ async function computeTrackedShortstat(
   }
 }
 
-export async function inspectWorktreeUncommittedChanges(
+async function describeUncommittedFiles(loss: RepositoryLoss): Promise<WorkspaceArchiveWarning> {
+  const [tracked, untrackedAdditions] = await Promise.all([
+    computeTrackedShortstat(loss.absolutePath),
+    countUntrackedLines(loss.absolutePath, loss.untrackedFiles),
+  ]);
+  const { files, path } = loss;
+  const rootMessage =
+    files === 1
+      ? "1 file has uncommitted changes that will be deleted."
+      : `${files} files have uncommitted changes that will be deleted.`;
+  return {
+    code: "worktree.uncommitted_changes",
+    params: {
+      files,
+      additions: tracked.additions + untrackedAdditions,
+      deletions: tracked.deletions,
+      ...(path ? { repository: path } : {}),
+    },
+    message: path
+      ? `${files} uncommitted ${files === 1 ? "file" : "files"} in ${path} will be deleted.`
+      : rootMessage,
+  };
+}
+
+async function describeLoss(loss: RepositoryLoss): Promise<WorkspaceArchiveWarning[]> {
+  const { path, commits, stashes } = loss;
+  const repository = path || "the worktree";
+  const params: Record<string, string> = path ? { repository: path } : {};
+  const warnings: WorkspaceArchiveWarning[] = [];
+  if (loss.isNestedWorktree) {
+    warnings.push({
+      code: "worktree.nested_worktree",
+      params,
+      message: `The Git worktree at ${repository} will be deleted.`,
+    });
+  }
+  if (loss.files > 0) {
+    warnings.push(await describeUncommittedFiles(loss));
+  }
+  if (commits > 0) {
+    warnings.push({
+      code: "worktree.unpushed_commits",
+      params: { commits, ...params },
+      message:
+        commits === 1
+          ? `1 commit in ${repository} is on no remote and will be deleted.`
+          : `${commits} commits in ${repository} are on no remote and will be deleted.`,
+    });
+  }
+  if (stashes > 0) {
+    warnings.push({
+      code: "worktree.stashes",
+      params: { stashes, ...params },
+      message: `${stashes} ${stashes === 1 ? "stash" : "stashes"} in ${repository} will be deleted.`,
+    });
+  }
+  return warnings;
+}
+
+/** What deleting the worktree would lose, one warning per repository and kind of work. */
+export async function inspectWorktreeLosses(
   worktreePath: string,
   options?: { signal?: AbortSignal },
 ): Promise<WorkspaceArchiveWarning[]> {
@@ -137,44 +167,9 @@ export async function inspectWorktreeUncommittedChanges(
   if (!(await pathExists(worktreePath))) {
     return [];
   }
-  if (!(await pathExists(join(worktreePath, ".git")))) {
-    throw new Error("Git could not check the worktree for uncommitted changes.");
-  }
-
-  const status = await runGitCommand(
-    ["status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=none"],
-    { cwd: worktreePath, envOverlay: READ_ONLY_GIT_ENV },
-  ).catch(() => {
-    throw new Error("Git could not check the worktree for uncommitted changes.");
-  });
-
+  const losses = await findWorktreeLosses(worktreePath);
   if (options?.signal?.aborted) {
     return [];
   }
-
-  const parsed = parsePorcelainZStatus(status.stdout);
-  if (parsed.files === 0) {
-    return [];
-  }
-
-  const [tracked, untrackedAdditions] = await Promise.all([
-    computeTrackedShortstat(worktreePath),
-    countUntrackedLines(worktreePath, parsed.untrackedFiles),
-  ]);
-
-  const files = parsed.files;
-  const additions = tracked.additions + untrackedAdditions;
-  const deletions = tracked.deletions;
-  const message =
-    files === 1
-      ? "1 file has uncommitted changes that will be deleted."
-      : `${files} files have uncommitted changes that will be deleted.`;
-
-  return [
-    {
-      code: "worktree.uncommitted_changes",
-      params: { files, additions, deletions },
-      message,
-    },
-  ];
+  return (await Promise.all(losses.map(describeLoss))).flat();
 }

@@ -386,6 +386,24 @@ hides the row by the latest local intent, so a late remove or upsert from a supe
 does not flip it back. Tabs and layout are purged only once the undo window closes with the
 archive committed.
 
+A non-forced archive that would delete a Paseo worktree is blocked when that would lose work. The
+app dialog, `paseo workspace archive` and the fleet and MCP archive tools all get their answer from
+`packages/server/src/server/workspace-repositories/losses.ts`, which checks the worktree and every
+repository nested in it:
+
+- Git keeps a submodule's repository in `<main>/.git/worktrees/<name>/modules`, and a plain clone
+  keeps its own inside the worktree. Both are deleted with the worktree, including their branches and
+  stashes. The worktree's own branch and stashes live in the main checkout and survive; its HEAD is
+  kept under `refs/paseo/kept-commits`.
+- A submodule that sits on another commit than its parent pins is not a change. Worktree setup often
+  moves submodules on purpose.
+- A commit counts as lost when neither a remote-tracking ref, nor the last fetch, nor the main
+  checkout's copy of the same repository has it. The main checkout has to be asked because a submodule
+  cloned from it starts with remote refs older than the commits it sits on. The check never contacts a
+  remote, so a commit that was pushed from elsewhere since the last fetch still warns.
+- Ignored files are left out. A nested clone in an ignored directory is still checked when it is
+  within three directories of the repository above it.
+
 A workspace with no project owns its folder, `$PASEO_HOME/workspaces/<workspaceId>`, and archiving
 it deletes that folder. An empty folder goes silently and Restore or Undo recreates it, always
 before the record is unarchived: the reconciler archives an active managed workspace whose folder
