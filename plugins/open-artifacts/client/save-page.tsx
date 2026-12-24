@@ -1,5 +1,4 @@
 import {
-  type PluginPage,
   type PluginPageItemProps,
   useAgent,
   useWorkspaceLayout,
@@ -7,17 +6,7 @@ import {
 import { useToast } from "@getpaseo/plugin/client/ui";
 import { useSavedPages, useSavePage } from "./artifacts.js";
 import { IconButton } from "./icon-button.js";
-
-interface SavedVersion {
-  version: string;
-  shownAt: string;
-}
-
-/** An older version in the chat opens the artifact; only a newer one can replace it. */
-export function pageAction(page: PluginPage, saved: SavedVersion | undefined) {
-  if (!saved) return "save";
-  return saved.version !== page.version && page.shownAt > saved.shownAt ? "update" : "open";
-}
+import { pageAction } from "./page-action.js";
 
 const BUTTONS = {
   save: { icon: "BookmarkPlus", label: "Save as artifact" },

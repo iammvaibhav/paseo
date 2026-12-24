@@ -1,12 +1,9 @@
 import { expect, test } from "vitest";
-import { pageAction } from "./save-page.js";
+import { pageAction } from "./page-action.js";
 
 const page = (version: string, minute: number) => ({
-  name: "plan.html",
-  title: "Plan",
   version,
   shownAt: `2026-12-25T10:0${minute}:00.000Z`,
-  document: () => "",
 });
 const saved = { version: "b", shownAt: "2026-12-25T10:05:00.000Z" };
 
