@@ -255,7 +255,7 @@ Each step receives `ctx`:
 
 - `ctx.stack` — Parsed `stack.json` object.
 - `ctx.host(name?)` — Host info `{ httpUrl, wsUrl, home, logFile, client }` where `client` is a connected, authenticated `DaemonClient` (`appVersion: "0.1.70"`). Defaults to `"commander"` / `stack.hosts[0]`. In multi-host checks (`hosts: 2`), access the peer with `ctx.host("peer-b")`.
-- `ctx.page` — Playwright `Page` instance (available in `ui` tier or when video recording is enabled; `null` otherwise).
+- `ctx.page` — Playwright `Page` instance (available in `ui` tier or when video recording is enabled; `null` otherwise). The harness answers "Don't allow" for the bundled Artifacts plugin, whose dialog would cover the app. Call `declineArtifactsPlugin` (`scripts/verify/lib/artifacts-plugin.mjs`) for a browser context you open yourself; set `meta.artifactsPlugin: true` in a check that needs the plugin.
 - `ctx.shot(label)` — Captures a PNG screenshot to `<proofDir>/shots/` (or `<artifactsDir>/shots/`) and returns its absolute path. Labels `"before"` and `"after"` populate `result.shots.before` and `result.shots.after` in `result.json`. Step failures automatically capture a `"failure"` shot when `page` is available.
 - `ctx.expect(condition, message)` — Throws an error if `condition` is falsy, failing the step.
 - `ctx.log(msg)` — Prints formatted log output unless `--json` is set.

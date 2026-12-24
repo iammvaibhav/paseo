@@ -1,6 +1,7 @@
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { declineArtifactsPlugin } from "../lib/artifacts-plugin.mjs";
 // Plain Chromium keeps an iframe's scroll under display: none, Electron's does not, so this
 // only fails where the bug lives: run it against Electron with ELECTRON_CDP set (see
 // scripts/verify/electron-cdp-launch.cjs and docs/visual-replies.md).
@@ -92,6 +93,7 @@ export const steps = [
             updatedAt: now,
           },
         ];
+        await declineArtifactsPlugin(page, [h.serverId]);
         await page.addInitScript((hosts) => {
           localStorage.setItem("@paseo:e2e", "1");
           localStorage.setItem("@paseo:daemon-registry", JSON.stringify(hosts));

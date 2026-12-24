@@ -535,7 +535,9 @@ export const steps = [
           await loadApp(ctx, { theme, trailing, width: 320, touch: true });
           for (const [name, row] of Object.entries(ROWS)) {
             // Centred: the phone sidebar floats its controls over the list's end.
-            await rowLocator(page, name).evaluate((row) => row.scrollIntoView({ block: "center" }));
+            await rowLocator(page, name).evaluate((element) =>
+              element.scrollIntoView({ block: "center" }),
+            );
             await page.waitForTimeout(60);
             const measured = await measure(page, name);
             problems.push(...findProblems({ where, row: name, state: "rest", measured }));

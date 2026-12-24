@@ -5,6 +5,7 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { declineArtifactsPlugin } from "../lib/artifacts-plugin.mjs";
 import { getWorktreeRoot } from "../lib/paths.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -317,9 +318,14 @@ export const steps = [
     narrate: "A second browser sees who viewed the secret, then dismisses it for everyone.",
     async run(ctx) {
       const { page } = ctx;
-      const registry = JSON.stringify(await hostsForAnotherBrowser(ctx));
+      const knownHosts = await hostsForAnotherBrowser(ctx);
+      const registry = JSON.stringify(knownHosts);
       const other = await page.context().browser().newContext({ viewport: PHONE });
       try {
+        await declineArtifactsPlugin(
+          other,
+          knownHosts.map((host) => host.serverId),
+        );
         await other.addInitScript((hosts) => {
           localStorage.setItem("@paseo:e2e", "1");
           localStorage.setItem("@paseo:daemon-registry", hosts);
@@ -420,6 +426,7 @@ export const steps = [
       );
       const other = await page.context().browser().newContext({ viewport: DESKTOP });
       try {
+        await declineArtifactsPlugin(other, [origin.serverId, peer.serverId]);
         await other.addInitScript((hosts) => {
           localStorage.setItem("@paseo:e2e", "1");
           if (!localStorage.getItem("@paseo:daemon-registry"))

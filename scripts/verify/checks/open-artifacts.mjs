@@ -11,6 +11,7 @@ export const meta = {
   tier: "ui",
   hosts: 1,
   video: true,
+  artifactsPlugin: true,
   description:
     "An artifact an agent made shows live in its chat, in the Explorer's Artifacts tab (pin, copy link) and in a workspace tab; a comment written on it reaches the agent and the answer lands in the thread. Needs a built open-artifacts checkout in OPEN_ARTIFACTS_SOURCE.",
 };

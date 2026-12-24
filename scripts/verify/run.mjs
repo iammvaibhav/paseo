@@ -11,6 +11,7 @@ import process from "node:process";
 import { promisify } from "node:util";
 
 import { DaemonClient } from "../../packages/client/dist/daemon-client.js";
+import { declineArtifactsPlugin } from "./lib/artifacts-plugin.mjs";
 import { buildConnectSnippet } from "./lib/connect-snippet.mjs";
 import { discoverCodeServer } from "./lib/paths.mjs";
 import { resolveSupervisorScript } from "./lib/daemon.mjs";
@@ -419,7 +420,7 @@ async function setupPlaywright(
   stack,
   shouldRecordVideo,
   checkName = "check",
-  { browserArgs = [], showScrollbars = false } = {},
+  { browserArgs = [], showScrollbars = false, artifactsPlugin = false } = {},
 ) {
   const { chromium } = await import("playwright");
 
@@ -466,6 +467,12 @@ async function setupPlaywright(
   }
 
   const context = await browser.newContext(contextOptions);
+  if (!artifactsPlugin) {
+    await declineArtifactsPlugin(
+      context,
+      stack.hosts.map((host) => host.serverId),
+    );
+  }
   const page = await context.newPage();
 
   // Headless Chromium has no pointing device and reports a coarse pointer, so the app would hide
@@ -596,6 +603,7 @@ function extractCheckMeta(checkModule, resolvedPath, opts) {
     description: checkModule.meta?.description || "",
     browserArgs: checkModule.meta?.browserArgs,
     showScrollbars: checkModule.meta?.showScrollbars,
+    artifactsPlugin: checkModule.meta?.artifactsPlugin,
   };
 }
 
