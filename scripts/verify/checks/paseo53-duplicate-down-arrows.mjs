@@ -68,6 +68,13 @@ export const steps = [
         `Expected 0 scroll-to-bottom buttons at bottom, found ${initialCount}`,
       );
 
+      // The finished turn folds its earlier messages; open it so the chat outgrows the pane.
+      await page.getByText("View turn details").first().click();
+      await page.getByText("Synthetic pre-echo message 1", { exact: true }).waitFor({
+        state: "attached",
+        timeout: 10_000,
+      });
+
       // Scroll up away from bottom
       const box = await chatScroll.boundingBox();
       if (box) {

@@ -12,7 +12,7 @@ export const meta = {
 
 const RECONNECTING_TOAST = '[data-testid="agent-reconnecting-toast"]';
 const FORK_TRIGGER = '[data-testid="assistant-fork-menu-trigger"]';
-const COMPOSER_INPUT = "textarea[data-composer-input]";
+const COMPOSER_INPUT = "[data-prompt-editor]";
 
 // A second endpoint for the same daemon: a TCP forwarder on its own port. The app keys
 // connections by endpoint, so two names for one loopback port collapse into one connection.

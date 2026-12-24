@@ -501,28 +501,22 @@ export const AgentGridTile = memo(function AgentGridTile({
     [item.key, onActivate],
   );
 
-  // STE: Composer reveal focuses the textarea with cursor at end of text.
+  // STE: Composer reveal focuses its editor, which keeps its own caret at the end of the draft.
   useEffect(() => {
     if (shouldShowComposer && isWeb) {
-      const cancel = focusWithRetries({
-        focus: () => {
-          const root = tileRef.current as unknown as HTMLElement | null;
-          const textarea = root?.querySelector?.("textarea[data-composer-input], textarea");
-          if (textarea instanceof HTMLTextAreaElement) {
-            // STE: Never let auto-focus yank the transcript scroll position.
-            textarea.focus({ preventScroll: true });
-            const end = textarea.value.length;
-            textarea.setSelectionRange(end, end);
-          }
-        },
+      const findEditor = () => {
+        const root = tileRef.current as unknown as HTMLElement | null;
+        return root?.querySelector<HTMLElement>("[data-prompt-editor]") ?? null;
+      };
+      return focusWithRetries({
+        // STE: Never let auto-focus yank the transcript scroll position.
+        focus: () => findEditor()?.focus({ preventScroll: true }),
         isFocused: () => {
-          const root = tileRef.current as unknown as HTMLElement | null;
-          const textarea = root?.querySelector?.("textarea[data-composer-input], textarea");
-          return textarea != null && document.activeElement === textarea;
+          const editor = findEditor();
+          return editor !== null && document.activeElement === editor;
         },
         timeoutMs: 800,
       });
-      return cancel;
     }
   }, [shouldShowComposer]);
 

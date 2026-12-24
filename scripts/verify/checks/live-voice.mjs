@@ -830,7 +830,7 @@ export const steps = [
       const question =
         "Without using any tools: when is the demo, and in what language do I want the release notes? Answer in one short sentence.";
       await page.keyboard.type(question);
-      const typed = await input.inputValue();
+      const typed = await input.innerText();
       ctx.expect(typed === question, `Space types in the composer (got ${JSON.stringify(typed)})`);
       await page.keyboard.press("Enter");
       await new Promise((resolve) => setTimeout(resolve, 2000));

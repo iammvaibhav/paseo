@@ -73,7 +73,7 @@ export function tileComposerAutoSelector() {
 }
 
 export function tileComposerInputSelector(agentId) {
-  return `${tileSelector(agentId)} textarea[data-composer-input], ${tileSelector(agentId)} textarea`;
+  return `${tileSelector(agentId)} [data-prompt-editor]`;
 }
 
 export function tileMenuSelector(agentId, action) {
@@ -458,7 +458,7 @@ export const steps = [
           const pills = tile.querySelector(
             `[data-testid="mission-control-agent-grid-subagents-${agentId}"]`,
           );
-          const composer = tile.querySelector("textarea");
+          const composer = tile.querySelector("[data-prompt-editor]");
           return {
             pillsFound: Boolean(pills),
             pillsVisible: pills ? getComputedStyle(pills).display !== "none" : false,
@@ -476,7 +476,9 @@ export const steps = [
           const pills = tile.querySelector(
             `[data-testid="mission-control-agent-grid-subagents-${agentId}"]`,
           );
-          const composer = tile.querySelector("textarea")?.closest('div[style*="flex"], div');
+          const composer = tile
+            .querySelector("[data-prompt-editor]")
+            ?.parentElement?.closest('div[style*="flex"], div');
           if (!pills || !composer) {
             return { hasPills: Boolean(pills), hasComposer: Boolean(composer), overlap: false };
           }
@@ -652,11 +654,8 @@ export const steps = [
         .then(() => true)
         .catch(() => false);
 
-      const textareaCount = await readyTile.locator("textarea").count();
-      ctx.expect(
-        hasAutoComposer || textareaCount > 0,
-        "Hovering tile reveals auto-focused composer",
-      );
+      const editorCount = await readyTile.locator("[data-prompt-editor]").count();
+      ctx.expect(hasAutoComposer || editorCount > 0, "Hovering tile reveals auto-focused composer");
       const hoverShot = await ctx.shot("hover");
       ctx.expect(Boolean(hoverShot), "Hover shot captured");
 
@@ -677,7 +676,7 @@ export const steps = [
         .then(() => true)
         .catch(() => true);
 
-      return `hover-compose verified: autoComposerRevealed=${hasAutoComposer || textareaCount > 0}, dismissedOnScroll=${dismissed}`;
+      return `hover-compose verified: autoComposerRevealed=${hasAutoComposer || editorCount > 0}, dismissedOnScroll=${dismissed}`;
     },
   },
   {
@@ -941,11 +940,7 @@ export const steps = [
       }
 
       // 2. Type message in draft composer and submit
-      const composerInput = page
-        .locator(
-          `${draftComposerSelector()} textarea[data-composer-input], ${draftComposerSelector()} textarea`,
-        )
-        .first();
+      const composerInput = page.locator(`${draftComposerSelector()} [data-prompt-editor]`).first();
       await composerInput.waitFor({ state: "visible", timeout: 10_000 });
       await composerInput.fill("Pinned new agent lifecycle verification stream");
       await composerInput.press("Enter");

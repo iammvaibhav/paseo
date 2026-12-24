@@ -114,7 +114,7 @@ function tileMenuSelector(agentId, action) {
 }
 
 function tileComposerInputSelector(agentId) {
-  return `${tileSelector(agentId)} textarea[data-composer-input], ${tileSelector(agentId)} textarea`;
+  return `${tileSelector(agentId)} [data-prompt-editor]`;
 }
 
 async function pollFor(
@@ -360,7 +360,7 @@ export const steps = [
       await activateBtn.waitFor({ state: "visible", timeout: 10_000 });
       await activateBtn.click();
 
-      // Wait for composer textarea and type smoke text
+      // Wait for the composer and type smoke text
       const composerInput = page.locator(tileComposerInputSelector(RUN_1_ID));
       await composerInput.waitFor({ state: "visible", timeout: 10_000 });
       await composerInput.fill(`agent-grid-stable typing smoke text ${RUN_ID_SUFFIX}`);
@@ -581,7 +581,7 @@ export const steps = [
       await draftTile.waitFor({ state: "visible", timeout: 5_000 });
 
       // 5. Fill prompt and press Enter to run
-      const draftInput = draftComposer.locator("textarea");
+      const draftInput = draftComposer.locator("[data-prompt-editor]");
       await draftInput.waitFor({ state: "visible", timeout: 5_000 });
       const prompt = `New draft agent test prompt ${RUN_ID_SUFFIX}`;
       await draftInput.fill(prompt);
@@ -734,11 +734,11 @@ export const steps = [
       await page.waitForURL(/\/workspace\/|\/agent\//, { timeout: 15_000 });
 
       // 3. Verify workspace composer reflects the draft text
-      const wsInput = page.locator("textarea[data-composer-input], textarea").first();
+      const wsInput = page.locator("[data-prompt-editor]").first();
       await wsInput.waitFor({ state: "visible", timeout: 10_000 });
       const wsText = await pollFor(
         async () => {
-          const val = await wsInput.inputValue();
+          const val = await wsInput.innerText();
           return { ok: val === draftMsg, value: val };
         },
         {
@@ -788,7 +788,7 @@ export const steps = [
       // 7. Verify grid tile composer reflects the updated draft text
       const gridUpdatedText = await pollFor(
         async () => {
-          const val = await page.locator(tileComposerInputSelector(RUN_2_ID)).inputValue();
+          const val = await page.locator(tileComposerInputSelector(RUN_2_ID)).innerText();
           return { ok: val === updatedMsg, value: val };
         },
         {

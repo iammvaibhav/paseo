@@ -176,6 +176,19 @@ async function scrollChatToShowPage(page, title) {
   const scroller = page.locator('[data-testid="agent-chat-scroll"]:visible').first();
   await scroller.waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
   const card = page.locator('[data-testid="show-page-card"]').filter({ hasText: title }).first();
+  // A chat opens on its latest turns. Older ones load when the reader scrolls up to the start,
+  // so this uses the wheel: setting scrollTop from a script does not count as the reader. The
+  // pointer stays in the right margin, clear of the chat outline and of the pages' own frames.
+  const box = await scroller.boundingBox();
+  await page.mouse.move(box.x + box.width - 24, box.y + box.height / 2);
+  let position = "";
+  for (let attempt = 0; attempt < 40 && (await card.count()) === 0; attempt += 1) {
+    await page.mouse.wheel(0, -4000);
+    await page.waitForTimeout(500);
+    const next = await scroller.evaluate((el) => `${el.scrollTop}/${el.scrollHeight}`);
+    if (next === position) break;
+    position = next;
+  }
   const totalHeight = await scroller.evaluate((el) => el.scrollHeight);
   for (let frac = 0; frac <= 1.0; frac += 0.06) {
     if ((await card.count()) > 0) break;
@@ -307,8 +320,9 @@ export const steps = [
         { waitUntil: "domcontentloaded", timeout: UI_TIMEOUT_MS },
       );
 
+      // 1) Scroll the virtualized show_page (in historyVirtualized)
+      await scrollChatToShowPage(page, VIRTUALIZED_PAGE_TITLE);
       const scroller = page.locator('[data-testid="agent-chat-scroll"]:visible').first();
-      await scroller.waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
       const scrollerInfo = await scroller.evaluate((el) => ({
         id: el.id,
         scrollHeight: el.scrollHeight,
@@ -316,8 +330,6 @@ export const steps = [
       }));
       ctx.log(`scrollerInfo=${JSON.stringify(scrollerInfo)}`);
 
-      // 1) Scroll the virtualized show_page (in historyVirtualized)
-      await scrollChatToShowPage(page, VIRTUALIZED_PAGE_TITLE);
       const virtFrame = page.frameLocator(inlineFrameSelector(VIRTUALIZED_PAGE_TITLE));
       await virtFrame.locator("#f-sec-1").waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
       await virtFrame.locator("#extra-notes summary").click();

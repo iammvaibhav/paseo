@@ -9218,7 +9218,11 @@ export class Session {
             if (!matchesSearch({ agent: named, project: resolved.project, workspace })) return null;
           }
           const agent = await candidate.load();
-          return agent && { agent, project: resolved.project };
+          if (!agent) return null;
+          // Stored rows are projected without their Mission Control bucket, and the app's agent
+          // views list no agent that lacks one.
+          if (!agent.bucket) await this.attachLifecycleBucket(agent);
+          return { agent, project: resolved.project };
         }),
       );
       for (const entry of batchEntries) {

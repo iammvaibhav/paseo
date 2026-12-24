@@ -76,7 +76,7 @@ async function tileStreamHit(page, agentId) {
   }, `[data-testid="mission-control-agent-grid-activate-${agentId}"]`);
 }
 function tileComposerInputSelector(agentId) {
-  return `${tileSelector(agentId)} textarea[data-composer-input], ${tileSelector(agentId)} textarea`;
+  return `${tileSelector(agentId)} [data-prompt-editor]`;
 }
 function tileComposerSubmitSelector(agentId) {
   return `[data-testid="mission-control-agent-grid-composer-submit-${agentId}"]`;

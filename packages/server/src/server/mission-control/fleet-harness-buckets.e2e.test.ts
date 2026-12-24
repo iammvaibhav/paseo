@@ -24,6 +24,42 @@ async function harnessFor(
 
 describe("01 bucket truth over the fleet", () => {
   test(
+    "a closed agent keeps its bucket in the sorted directory the app loads",
+    { timeout: 180_000 },
+    async () => {
+      const harness = await harnessFor();
+      try {
+        const { client, daemon } = harness.daemons.B;
+        const { agentId } = await spawnWorker({
+          from: harness.clients.A,
+          host: "B",
+          provider: "claude/test-model",
+          initialPrompt: "Fix the auth bug",
+          title: "Closed worker",
+          cwd: harness.daemons.B.paseoHomeRoot,
+        });
+        await waitForAgentRow(client, agentId, (r) => r.bucket === "ready", {
+          label: "bucket ready before the close",
+        });
+
+        // A daemon restart leaves every agent closed, and the app's agent views list no agent
+        // without a bucket.
+        await daemon.agentManager.closeAgent(agentId);
+        const directory = await client.fetchAgents({
+          scope: "active",
+          sort: [{ key: "updated_at", direction: "desc" }],
+        });
+
+        expect(directory.entries.find((entry) => entry.agent.id === agentId)?.agent).toMatchObject({
+          status: "closed",
+          bucket: "ready",
+        });
+      } finally {
+        await harness.close();
+      }
+    },
+  );
+  test(
     "finish → ready; verdict → done; error → needs_you; permission → needs_you",
     { timeout: 180_000 },
     async () => {
