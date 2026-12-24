@@ -1,11 +1,12 @@
 import { create } from "zustand";
 import type { AgentReminder } from "@getpaseo/protocol/agent-reminders";
+import { i18n } from "@/i18n/i18next";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 
 function requireClient(serverId: string) {
   const client = getHostRuntimeStore().getClient(serverId);
   if (!client) {
-    throw new Error("Host is not connected");
+    throw new Error(i18n.t("workspace.terminal.hostDisconnected"));
   }
   return client;
 }
