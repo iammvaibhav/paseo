@@ -419,7 +419,7 @@ async function setupPlaywright(
   stack,
   shouldRecordVideo,
   checkName = "check",
-  extraBrowserArgs = [],
+  { browserArgs = [], showScrollbars = false } = {},
 ) {
   const { chromium } = await import("playwright");
 
@@ -443,7 +443,10 @@ async function setupPlaywright(
     executablePath,
     headless: true,
     // A check may add flags through `meta.browserArgs`, e.g. an autoplay policy for audio.
-    args: ["--no-sandbox", "--disable-dev-shm-usage", ...extraBrowserArgs],
+    args: ["--no-sandbox", "--disable-dev-shm-usage", ...browserArgs],
+    // Playwright hides scrollbars in headless mode. `meta.showScrollbars` draws them, as a
+    // desktop with a mouse does.
+    ...(showScrollbars ? { ignoreDefaultArgs: ["--hide-scrollbars"] } : {}),
   });
 
   const videoDir = path.join(stack.runDir, `video-${checkName}-${Date.now()}`);
@@ -591,6 +594,8 @@ function extractCheckMeta(checkModule, resolvedPath, opts) {
     hosts: checkModule.meta?.hosts || 1,
     video: Boolean(checkModule.meta?.video || opts.video || opts.proof),
     description: checkModule.meta?.description || "",
+    browserArgs: checkModule.meta?.browserArgs,
+    showScrollbars: checkModule.meta?.showScrollbars,
   };
 }
 
@@ -1078,8 +1083,7 @@ async function runSingleCheck(checkPath, opts, externalStack = null) {
   const hostClients = await connectHostClients(stack, meta);
   let pw = null;
   if (meta.tier === "ui" || meta.video) {
-    // An absent meta.browserArgs falls to setupPlaywright's default.
-    pw = await setupPlaywright(stack, meta.video, meta.name, meta.browserArgs);
+    pw = await setupPlaywright(stack, meta.video, meta.name, meta);
   }
 
   const runStartedAt = new Date().toISOString();

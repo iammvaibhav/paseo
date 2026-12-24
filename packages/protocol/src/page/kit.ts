@@ -32,9 +32,15 @@ export type PageState = Record<string, unknown>;
 
 export type PageFrameMessage =
   | { source: typeof PAGE_FRAME_SOURCE; type: "ready" }
-  | { source: typeof PAGE_FRAME_SOURCE; type: "height"; height: number }
+  /**
+   * The height the page needs. `limited` marks a page whose height followed its own frame
+   * without end: the kit stopped it at this height, and the page scrolls inside.
+   */
+  | { source: typeof PAGE_FRAME_SOURCE; type: "height"; height: number; limited: boolean }
   | { source: typeof PAGE_FRAME_SOURCE; type: "open"; url: string }
   | { source: typeof PAGE_FRAME_SOURCE; type: "state"; state: PageState }
+  /** The reader scrolls up over a page that has nothing to scroll. Iframes only. */
+  | { source: typeof PAGE_FRAME_SOURCE; type: "scroll-up" }
   /** Escape pressed in the page and not handled by it. */
   | { source: typeof PAGE_FRAME_SOURCE; type: "escape" };
 
@@ -70,8 +76,14 @@ export function parsePageFrameMessage(value: unknown): PageFrameMessage | null {
   if (record.source !== PAGE_FRAME_SOURCE) return null;
   if (record.type === "ready") return { source: PAGE_FRAME_SOURCE, type: "ready" };
   if (record.type === "escape") return { source: PAGE_FRAME_SOURCE, type: "escape" };
+  if (record.type === "scroll-up") return { source: PAGE_FRAME_SOURCE, type: "scroll-up" };
   if (record.type === "height" && typeof record.height === "number" && record.height >= 0) {
-    return { source: PAGE_FRAME_SOURCE, type: "height", height: record.height };
+    return {
+      source: PAGE_FRAME_SOURCE,
+      type: "height",
+      height: record.height,
+      limited: record.limited === true,
+    };
   }
   if (
     record.type === "state" &&
@@ -131,6 +143,45 @@ input,select,textarea{background:var(--paseo-surface-1);border:1px solid var(--p
 `;
 
 /**
+ * What viewport heights resolve against in an inline page. Its frame is as tall as its
+ * content, so with the real height a `100vh` section and its frame would grow each other.
+ */
+const INLINE_VIEWPORT_HEIGHT = 640;
+
+// An inline page is as tall as its content, so the chat is the only vertical scroll; only a
+// page wider than the chat scrolls, sideways. flow-root keeps the margins of the first and
+// last child inside <body>: they would collapse out of a plain body, be missing from its
+// height, and leave the frame that much too short. The html height makes percent heights on
+// <body> resolve to its content; `fill` serves a page that has no content height at all, such
+// as a map at 100%. `limited` is the fallback for a page that grows with its frame.
+const KIT_INLINE_CSS = `
+html{height:auto!important;overflow-x:auto!important;overflow-y:hidden!important}
+body{display:flow-root;overflow:visible!important}
+html[data-paseo-fill]{height:${INLINE_VIEWPORT_HEIGHT}px!important}
+html[data-paseo-limited]{overflow-y:auto!important}
+`;
+
+/** Backstop for a page whose growth the kit cannot tie to its frame. */
+const INLINE_MAX_HEIGHT = 200_000;
+
+/**
+ * An expression for the height a page's content needs. The body's box and margins, plus what
+ * hangs out of it: children of a fixed-height body, absolute elements. None of it depends on
+ * the window height, unlike the document's scrollHeight, which never reports less.
+ */
+export const PAGE_CONTENT_HEIGHT_JS = `(function(){
+    var body = document.body;
+    if (!body) return 0;
+    var rect = body.getBoundingClientRect();
+    var style = window.getComputedStyle(body);
+    var height = rect.height + parseFloat(style.marginTop || "0") + parseFloat(style.marginBottom || "0");
+    if (document.compatMode === "CSS1Compat") height = Math.max(height, rect.top + window.scrollY + body.scrollHeight);
+    var children = body.children;
+    for (var i = 0; i < children.length; i++) height = Math.max(height, children[i].getBoundingClientRect().bottom + window.scrollY);
+    return Math.ceil(height);
+  })()`;
+
+/**
  * Runs before the page's own scripts. Reports the content height, routes link clicks to
  * the host (pages cannot open windows), applies theme updates, and exposes `paseo.chart`.
  * Media starts paused: the kit drops `autoplay` and refuses `play()` until the reader has
@@ -141,6 +192,8 @@ input,select,textarea{background:var(--paseo-surface-1);border:1px solid var(--p
 const KIT_SCRIPT = `
 (function(){
   var BRIDGE = __BRIDGE__;
+  // False in the full-size viewer, where the page scrolls in a window of a fixed size.
+  var INLINE = __INLINE__;
   var theme = __THEME__;
   var charts = [];
   var libs = null;
@@ -193,29 +246,115 @@ const KIT_SCRIPT = `
     root.setAttribute("data-theme", next.colorScheme);
     for (var i = 0; i < charts.length; i++) charts[i].redraw();
   }
+  // An inline page has no viewport of its own height, so vh units become pixels. A 100vh
+  // minimum only asks to fill the window, which the frame does by fitting the page.
+  function fixViewportUnits(style){
+    if (!style || style.cssText.indexOf("vh") < 0) return;
+    for (var i = style.length - 1; i >= 0; i--) {
+      var name = style[i], value = style.getPropertyValue(name);
+      if (!/\\d[sdl]?vh\\b/i.test(value)) continue;
+      var fixed = name === "min-height" && /\\b100[sdl]?vh\\b/i.test(value)
+        ? "0px"
+        : value.replace(/(\\d*\\.?\\d+)[sdl]?vh\\b/gi, function(match, amount){ return amount * ${INLINE_VIEWPORT_HEIGHT / 100} + "px"; });
+      style.setProperty(name, fixed, style.getPropertyPriority(name));
+    }
+  }
+  function fixRules(rules){
+    for (var i = 0; i < rules.length; i++) {
+      fixViewportUnits(rules[i].style);
+      if (rules[i].cssRules) fixRules(rules[i].cssRules);
+    }
+  }
+  function fixSheets(){
+    var sheets = Array.prototype.slice.call(document.styleSheets).concat(document.adoptedStyleSheets || []);
+    for (var i = 0; i < sheets.length; i++) {
+      // Reading the rules of a cross-origin sheet throws; the growth limit covers those.
+      try { fixRules(sheets[i].cssRules); } catch (error) {}
+    }
+  }
+  function fixInlineStyles(root){
+    fixViewportUnits(root.style);
+    var styled = root.querySelectorAll('[style*="vh"]');
+    for (var i = 0; i < styled.length; i++) fixViewportUnits(styled[i].style);
+  }
+  // Styles a page adds after load: Tailwind's browser build, a script that sizes an element.
+  function fixAddedStyles(records){
+    var sheetsChanged = false;
+    for (var i = 0; i < records.length; i++) {
+      var record = records[i], target = record.target;
+      if (record.type === "attributes") {
+        if (record.attributeName === "style") fixViewportUnits(target.style);
+        continue;
+      }
+      if (target.tagName === "STYLE" || (target.parentNode && target.parentNode.tagName === "STYLE")) sheetsChanged = true;
+      for (var j = 0; j < record.addedNodes.length; j++) {
+        var node = record.addedNodes[j];
+        if (node.nodeType !== 1) continue;
+        if (node.tagName === "STYLE" || node.querySelector("style")) sheetsChanged = true;
+        fixInlineStyles(node);
+      }
+    }
+    if (sheetsChanged) fixSheets();
+  }
   var lastHeight = -1;
   // False while an ancestor of this frame is display:none: nothing has a box then.
   function shown(){ return document.documentElement.getClientRects().length > 0 && window.innerHeight > 0; }
-  function measure(){
-    var body = document.body;
-    if (!body || !shown()) return;
-    var rect = body.getBoundingClientRect();
-    var style = window.getComputedStyle(body);
-    var height = Math.ceil(rect.height + parseFloat(style.marginTop || "0") + parseFloat(style.marginBottom || "0"));
-    var children = body.children;
-    for (var i = 0; i < children.length; i++) {
-      var bottom = children[i].getBoundingClientRect().bottom + window.scrollY;
-      if (bottom > height) height = Math.ceil(bottom);
-    }
-    if (Math.abs(height - lastHeight) < 1) return;
-    lastHeight = height;
-    post({ type: "height", height: height });
+  // A page that sizes itself from window.innerHeight changes each time its frame does, without
+  // end. Animations and content that builds itself in steps look the same at first, so after a
+  // long run of such steps the kit withholds one: a page that changes anyway is building
+  // itself; one that waits for its frame, twice, has no height of its own.
+  var ECHO_MS = 500, RUN_MS = 1000, RUN_GROWTH = 20000, HOLD_MS = 1000;
+  var frameWidth = window.innerWidth, frameChangedAt = 0;
+  var run = null, holding = false, limited = false;
+  window.addEventListener("resize", function(){
+    frameChangedAt = window.innerWidth === frameWidth ? Date.now() : 0;
+    frameWidth = window.innerWidth;
+  });
+  function contentHeight(){
+    var height = ${PAGE_CONTENT_HEIGHT_JS};
+    // A classic horizontal scrollbar takes its height from the frame.
+    return BRIDGE === "iframe" ? height + window.innerHeight - document.documentElement.clientHeight : height;
   }
-  var scheduled = false;
+  function sendHeight(height){
+    lastHeight = height;
+    post({ type: "height", height: height, limited: limited });
+  }
+  function limitHeight(height){
+    limited = true;
+    document.documentElement.setAttribute("data-paseo-limited", "");
+    sendHeight(height);
+  }
+  function holdGrowth(held){
+    holding = true;
+    setTimeout(function(){
+      holding = false;
+      if (!shown() || contentHeight() !== held) { run = null; measure(); return; }
+      if (++run.holds > 2) { limitHeight(${INLINE_VIEWPORT_HEIGHT}); return; }
+      sendHeight(held);
+    }, HOLD_MS);
+  }
+  function measure(){
+    if (!INLINE || limited || holding || !document.body || !shown()) return;
+    var height = contentHeight(), now = Date.now();
+    if (height === lastHeight) return;
+    if (!run || now - frameChangedAt > ECHO_MS) run = { from: height, start: now, holds: 0 };
+    else if (run.holds > 0 || now - run.start > RUN_MS || height - run.from > RUN_GROWTH) { holdGrowth(height); return; }
+    if (height > ${INLINE_MAX_HEIGHT}) limitHeight(${INLINE_MAX_HEIGHT});
+    else sendHeight(height);
+  }
+  // A frame scrolled out of the window gets no animation frames. The timer measures it too, so
+  // a page grows while it is off screen and not under the reader who scrolls back to it.
+  var measureTimer = 0;
   function scheduleMeasure(){
-    if (scheduled) return;
-    scheduled = true;
-    requestAnimationFrame(function(){ scheduled = false; measure(); });
+    if (measureTimer) return;
+    function run(){
+      if (!measureTimer) return;
+      clearTimeout(measureTimer);
+      measureTimer = 0;
+      measure();
+    }
+    measureTimer = setTimeout(run, 200);
+    requestAnimationFrame(run);
   }
   function recolor(value){
     if (typeof value === "string") {
@@ -488,10 +627,43 @@ const KIT_SCRIPT = `
     if (/^https?:\\/\\//i.test(href)) {
       event.preventDefault();
       post({ type: "open", url: href });
-    } else if (href.charAt(0) !== "#") {
-      event.preventDefault();
+      return;
     }
+    event.preventDefault();
+    // A fragment resolves against the host's URL in a srcdoc document, so following it would
+    // load the app into the frame. scrollIntoView also scrolls the chat around the frame.
+    var target = href.charAt(0) === "#" ? document.getElementById(href.slice(1)) : null;
+    if (!target) return;
+    if (target.getBoundingClientRect().top < node.getBoundingClientRect().top) reportScrollUp();
+    target.scrollIntoView();
   }, true);
+  // Scrolling over the page moves the chat, but the chat never sees the input. It has to see
+  // an upward scroll to stop following the newest message, or its next layout pulls the reader
+  // back down. The host replays this report as a wheel event on the frame.
+  function reportScrollUp(){ if (BRIDGE === "iframe" && INLINE) post({ type: "scroll-up" }); }
+  function scrollsUp(node){
+    while (node && node.nodeType !== 1) node = node.parentNode;
+    for (; node; node = node.parentElement) {
+      if (node.scrollTop > 0 && /auto|scroll/.test(window.getComputedStyle(node).overflowY)) return true;
+    }
+    return false;
+  }
+  window.addEventListener("wheel", function(event){
+    if (event.deltaY < 0 && !event.ctrlKey && !event.defaultPrevented && !scrollsUp(event.target)) reportScrollUp();
+  }, { passive: true });
+  var touchY = null;
+  window.addEventListener("touchstart", function(event){ touchY = event.touches[0] ? event.touches[0].clientY : null; }, { passive: true });
+  window.addEventListener("touchmove", function(event){
+    var y = event.touches[0] ? event.touches[0].clientY : null;
+    if (y !== null && touchY !== null && y > touchY + 1 && !event.defaultPrevented && !scrollsUp(event.target)) reportScrollUp();
+    touchY = y;
+  }, { passive: true });
+  window.addEventListener("keydown", function(event){
+    var up = event.key === "ArrowUp" || event.key === "PageUp" || event.key === "Home" || (event.key === " " && event.shiftKey);
+    var target = event.target;
+    if (!up || event.defaultPrevented || !target || target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
+    if (!scrollsUp(target)) reportScrollUp();
+  });
   // Focus inside the page keeps keys away from the host, so the full-size viewer could not
   // see Escape. Report it once dispatch is over, unless a page handler consumed it
   // (preventDefault); the inline frame ignores the report.
@@ -502,6 +674,15 @@ const KIT_SCRIPT = `
   window.open = function(url){ if (url) post({ type: "open", url: String(url) }); return null; };
   applyTheme(theme);
   document.addEventListener("DOMContentLoaded", function(){
+    if (INLINE) {
+      fixSheets();
+      fixInlineStyles(document.documentElement);
+      if (window.MutationObserver) new MutationObserver(fixAddedStyles).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["style"], characterData: true });
+      document.addEventListener("load", function(event){
+        if (event.target.tagName === "LINK") fixSheets();
+        scheduleMeasure();
+      }, true);
+    }
     measure();
     if (window.ResizeObserver) {
       var observer = new ResizeObserver(scheduleMeasure);
@@ -512,7 +693,12 @@ const KIT_SCRIPT = `
     post({ type: "ready" });
     startRestore();
   });
-  window.addEventListener("load", measure);
+  window.addEventListener("load", function(){
+    measure();
+    if (INLINE) setTimeout(function(){
+      if (shown() && ${PAGE_CONTENT_HEIGHT_JS} === 0) { document.documentElement.setAttribute("data-paseo-fill", ""); measure(); }
+    }, 1000);
+  });
 })();
 `;
 
@@ -530,13 +716,20 @@ function scriptJson(value: unknown): string {
     .replace(/\u2029/g, "\\u2029");
 }
 
-function buildKitHead(theme: PageKitTheme, bridge: PageBridge, state: PageState | null): string {
+function buildKitHead(input: {
+  theme: PageKitTheme;
+  bridge: PageBridge;
+  inline: boolean;
+  state: PageState | null;
+}): string {
+  const { theme, bridge, inline, state } = input;
   // A `<` in a value could close the style element; no valid color or font stack needs one.
   const rootVars = Object.entries(theme.vars)
     .map(([key, value]) => `${key}:${value.replace(/[<>]/g, "")}`)
     .join(";");
   // Replacer functions: a `$` in the JSON must not read as a replacement pattern.
   const script = KIT_SCRIPT.replace("__BRIDGE__", () => scriptJson(bridge))
+    .replace("__INLINE__", () => scriptJson(inline))
     .replace("__THEME__", () => scriptJson(theme))
     .replace("__STATE__", () => scriptJson(state))
     .replace("__RECOLOR__", () => scriptJson(RECOLOR_INDEX));
@@ -544,7 +737,7 @@ function buildKitHead(theme: PageKitTheme, bridge: PageBridge, state: PageState 
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     `<meta name="color-scheme" content="${theme.colorScheme}">`,
-    `<style id="paseo-kit">:root{${rootVars};color-scheme:${theme.colorScheme}}${KIT_CSS}</style>`,
+    `<style id="paseo-kit">:root{${rootVars};color-scheme:${theme.colorScheme}}${KIT_CSS}${inline ? KIT_INLINE_CSS : ""}</style>`,
     `<script id="paseo-kit-script">${script}</script>`,
   ].join("");
 }
@@ -555,17 +748,25 @@ const DOCTYPE_RE = /^\s*<!doctype[^>]*>/i;
 
 /**
  * Wraps an agent's HTML in a document that carries the kit. A full document keeps its own
- * head and body; the kit goes first in the head, so the page's own styles win.
+ * head and body; the kit goes first in the head, so the page's own styles win. A document
+ * without a doctype gets one: in quirks mode its body would never be shorter than its frame.
  */
 export function buildPageDocument(input: {
   html: string;
   theme: PageKitTheme;
   bridge: PageBridge;
+  /** The page scrolls in a fixed window (the full-size viewer) instead of fitting its frame. */
+  scrolls?: boolean;
   /** What the page last reported through a `state` message; the kit restores it on load. */
   state?: PageState | null;
 }): string {
-  const head = buildKitHead(input.theme, input.bridge, input.state ?? null);
-  const { html } = input;
+  const head = buildKitHead({
+    theme: input.theme,
+    bridge: input.bridge,
+    inline: input.scrolls !== true,
+    state: input.state ?? null,
+  });
+  const html = DOCTYPE_RE.test(input.html) ? input.html : `<!doctype html>${input.html}`;
   const headMatch = HEAD_OPEN_RE.exec(html);
   if (headMatch) {
     const at = headMatch.index + headMatch[0].length;
@@ -576,8 +777,8 @@ export function buildPageDocument(input: {
     const at = htmlMatch.index + htmlMatch[0].length;
     return `${html.slice(0, at)}<head>${head}</head>${html.slice(at)}`;
   }
-  const doctype = DOCTYPE_RE.exec(html)?.[0] ?? "<!doctype html>";
-  const body = html.replace(DOCTYPE_RE, "");
+  const doctype = DOCTYPE_RE.exec(html)?.[0] ?? "";
+  const body = html.slice(doctype.length);
   return `${doctype}<html><head>${head}</head><body>${body}</body></html>`;
 }
 

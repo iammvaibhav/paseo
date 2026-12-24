@@ -10,15 +10,15 @@ export const meta = {
   hosts: 1,
   video: false,
   description:
-    "A show_page scrolled inside the chat keeps its scroll, in the same iframe, after the reader opens a new tab and comes back (the chat is hidden with display: none). ELECTRON_CDP attaches to Electron instead of the harness Chromium.",
+    "A reader inside a tall show_page finds the same place, and the page's own sideways scroll, in the same iframe, after opening a new tab and coming back (the chat is hidden with display: none). ELECTRON_CDP attaches to Electron instead of the harness Chromium.",
 };
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
-const PAGE = `<div style="height:3000px;background:linear-gradient(red,blue)"><h1>tall</h1></div><script>document.title='x'</script>`;
+const PAGE = `<div style="width:3000px;height:3000px;background:linear-gradient(red,blue)"><h1>tall</h1></div><script>document.title='x'</script>`;
 export const steps = [
   {
     id: "hide-and-return",
     label: "Scroll the page, open a new agent tab, return",
-    narrate: "The page keeps its scroll after another tab is opened and closed over it.",
+    narrate: "The reader keeps the place in the page after another tab is opened over it.",
     async run(ctx) {
       const dist = path.join(repoRoot, "packages/server/dist/server/server/page-tools");
       const { registerPageTools } = await import(path.join(dist, "tools.js"));
@@ -35,7 +35,7 @@ export const steps = [
       });
       const r = await handlers.get("show_page")({ title: "Probe page", path: "p.html" });
       const call = {
-        input: { title: "Probe page", path: "p.html", height: 400 },
+        input: { title: "Probe page", path: "p.html" },
         output: { content: r.content },
       };
       const client = ctx.host().client;
@@ -113,14 +113,20 @@ export const steps = [
       await fl.locator("h1").waitFor({ timeout: 30000 });
       await page.waitForTimeout(1500);
       const read = () =>
-        fl.locator("body").evaluate(() => ({ t: performance.timeOrigin, y: Math.round(scrollY) }));
+        fl.locator("body").evaluate(() => ({ t: performance.timeOrigin, x: Math.round(scrollX) }));
+      // Where the page sits in the window: the reader's place in it is the chat's scroll.
+      const readTop = async () => Math.round((await page.locator(frameSel).boundingBox()).y);
       const iframeEl = await page.locator(frameSel).elementHandle();
       await iframeEl.evaluate((e) => {
         window.__marker = e;
       });
-      await fl.locator("body").evaluate(() => scrollTo(0, 800));
-      await page.waitForTimeout(500);
-      const before = await read();
+      await fl.locator("body").evaluate(() => scrollTo(700, 0));
+      // Scroll as a reader: the wheel over the page moves the chat up from its newest message.
+      const box = await page.getByTestId("agent-chat-scroll").boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.wheel(0, -900);
+      await page.waitForTimeout(800);
+      const before = { ...(await read()), top: await readTop() };
       await page.getByTestId("workspace-pane-main").getByTestId("workspace-new-tab-button").click();
       await page.waitForTimeout(800);
       const items = await page
@@ -147,23 +153,23 @@ export const steps = [
           return { hiddenAncestors: out, rects: el.getClientRects().length };
         })
         .catch((e) => String(e));
-      const hiddenY = await fl
+      const hiddenX = await fl
         .locator("body")
-        .evaluate(() => Math.round(scrollY))
+        .evaluate(() => Math.round(scrollX))
         .catch((e) => String(e).slice(0, 60));
-      ctx.log("hidden " + JSON.stringify({ chain, hiddenY }));
+      ctx.log("hidden " + JSON.stringify({ chain, hiddenX }));
       const sameNode = await page.evaluate(() => !!window.__marker && window.__marker.isConnected);
       await page.screenshot({ path: path.join(dir, "newtab.png") });
       await page.getByText("Probe agent", { exact: true }).first().click({ force: true });
       await page.waitForTimeout(2500);
-      const after = await read().catch((e) => String(e));
+      const after = { ...(await read()), top: await readTop() };
       const nodes = await page.locator(frameSel).count();
       await page.waitForTimeout(1500);
       const ua = await page.evaluate(() => navigator.userAgent);
       if (browser) await browser.close();
       ctx.expect(
-        after.y === before.y && sameNode,
-        `scroll ${before.y} -> ${after.y}, iframe kept: ${sameNode}`,
+        before.x === 700 && after.x === before.x && after.top === before.top && sameNode,
+        `sideways ${before.x} -> ${after.x}, page top ${before.top} -> ${after.top}, iframe kept: ${sameNode}`,
       );
       return JSON.stringify({
         ua: ua.match(/(Electron|Chrome)\/[\d.]+/g),

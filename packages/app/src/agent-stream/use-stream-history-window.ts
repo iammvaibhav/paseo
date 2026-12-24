@@ -27,6 +27,15 @@ function findEarlierHistoryWindowStart(input: {
   });
 }
 
+/** The recent window, reaching further back when it has to show the row a reader left at. */
+function findOpeningWindowStart(items: StreamItem[], openAtRowId: string | null): number {
+  const minMountedCount = getMountedRecentStreamItems();
+  const recentStart = findMountedWindowStart({ items, minMountedCount });
+  const rowIndex = openAtRowId ? items.findIndex((item) => item.id === openAtRowId) : -1;
+  if (rowIndex < 0 || rowIndex >= recentStart) return recentStart;
+  return findMountedWindowStart({ items: items.slice(0, rowIndex + 1), minMountedCount });
+}
+
 interface HistoryWindowBoundary {
   boundaryItemId: string | null;
   initialized: boolean;
@@ -51,17 +60,22 @@ function reconcileHistoryWindow(input: {
 export function useStreamHistoryWindow(input: {
   items: StreamItem[];
   loadRemoteOlder: () => boolean | Promise<boolean>;
+  /** The row a returning reader left at. Read once, when the window opens. */
+  openAtRowId?: string | null;
 }) {
-  const { items, loadRemoteOlder } = input;
+  const { items, loadRemoteOlder, openAtRowId = null } = input;
   const initialStart = useMemo(
     () => findMountedWindowStart({ items, minMountedCount: getMountedRecentStreamItems() }),
     [items],
   );
   const initialBoundaryItemId = initialStart === 0 ? null : (items[initialStart]?.id ?? null);
-  const [window, setWindow] = useState(() => ({
-    boundaryItemId: initialBoundaryItemId,
-    initialized: items.length > 0,
-  }));
+  const [window, setWindow] = useState(() => {
+    const openingStart = findOpeningWindowStart(items, openAtRowId);
+    return {
+      boundaryItemId: openingStart === 0 ? null : (items[openingStart]?.id ?? null),
+      initialized: items.length > 0,
+    };
+  });
   const boundaryItemId = window.boundaryItemId;
   const boundaryIndex = useMemo(
     () => (boundaryItemId === null ? -1 : items.findIndex((item) => item.id === boundaryItemId)),
