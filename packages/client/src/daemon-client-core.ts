@@ -98,12 +98,12 @@ import type {
   CheckoutStatusResponse,
   CheckoutCommit,
   CheckoutWorktree,
+  WorkspaceRepository,
   ParsedDiffFile,
   CheckoutCommitResponse,
   CheckoutMergeResponse,
   CheckoutMergeFromBaseResponse,
   CheckoutPullResponse,
-  CheckoutSubmodulesResponse,
   CheckoutPushResponse,
   CheckoutRefreshResponse,
   CheckoutPrCreateResponse,
@@ -1033,7 +1033,6 @@ type CheckoutCommitPayload = CheckoutCommitResponse["payload"];
 type CheckoutMergePayload = CheckoutMergeResponse["payload"];
 type CheckoutMergeFromBasePayload = CheckoutMergeFromBaseResponse["payload"];
 type CheckoutPullPayload = CheckoutPullResponse["payload"];
-type CheckoutSubmodulesPayload = CheckoutSubmodulesResponse["payload"];
 type CheckoutPushPayload = CheckoutPushResponse["payload"];
 type CheckoutRefreshPayload = CheckoutRefreshResponse["payload"];
 type CheckoutPrCreatePayload = CheckoutPrCreateResponse["payload"];
@@ -6711,17 +6710,6 @@ export class DaemonClientCore {
     });
   }
 
-  async checkoutSubmodules(cwd: string, requestId?: string): Promise<CheckoutSubmodulesPayload> {
-    return this.sendCorrelatedSessionRequest({
-      requestId,
-      message: {
-        type: "checkout_submodules_request",
-        cwd,
-      },
-      responseType: "checkout_submodules_response",
-    });
-  }
-
   async checkoutPush(cwd: string, requestId?: string): Promise<CheckoutPushPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -6778,6 +6766,28 @@ export class DaemonClientCore {
       throw new Error(payload.error.message);
     }
     return payload.worktrees;
+  }
+
+  /** The repository `cwd` is in and every repository nested below it. */
+  async listCheckoutRepositories(
+    cwd: string,
+    options: { includeChanges: boolean },
+    requestId?: string,
+  ): Promise<WorkspaceRepository[]> {
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"checkout.repositories.list.response">({
+        requestId,
+        message: {
+          type: "checkout.repositories.list.request",
+          cwd,
+          includeChanges: options.includeChanges,
+        },
+        timeout: 60000,
+      });
+    if (payload.error) {
+      throw new Error(payload.error.message);
+    }
+    return payload.repositories;
   }
 
   async getCommitFileDiff(

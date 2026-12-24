@@ -1152,6 +1152,18 @@ export const es: TranslationResources = {
       hideFolderTree: "Ocultar árbol de carpetas",
     },
     git: {
+      repositories: {
+        root: "raíz",
+        title: "Repositorio",
+        trigger: "Repositorio: {{name}}",
+        searchPlaceholder: "Buscar repositorios",
+        empty: "Ningún repositorio coincide",
+        othersChanged_one: "{{count}} repositorio más tiene cambios",
+        othersChanged_other: "{{count}} repositorios más tienen cambios",
+        commitsAhead_one: "{{count}} commit por delante",
+        commitsAhead_other: "{{count}} commits por delante",
+        uncommitted: "Cambios sin confirmar",
+      },
       actions: {
         moreOptions: "Más opciones",
         moreActions: "Más acciones",

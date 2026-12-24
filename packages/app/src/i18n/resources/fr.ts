@@ -1154,6 +1154,18 @@ export const fr: TranslationResources = {
       hideFolderTree: "Masquer l’arborescence des dossiers",
     },
     git: {
+      repositories: {
+        root: "racine",
+        title: "Dépôt",
+        trigger: "Dépôt : {{name}}",
+        searchPlaceholder: "Rechercher des dépôts",
+        empty: "Aucun dépôt ne correspond",
+        othersChanged_one: "{{count}} autre dépôt a des modifications",
+        othersChanged_other: "{{count}} autres dépôts ont des modifications",
+        commitsAhead_one: "{{count}} commit d’avance",
+        commitsAhead_other: "{{count}} commits d’avance",
+        uncommitted: "Modifications non commitées",
+      },
       actions: {
         moreOptions: "Plus d’options",
         moreActions: "Plus d’actions",

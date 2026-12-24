@@ -57,6 +57,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { isAbsolutePath } from "@/utils/path";
 import { resolveWorktreeDiffFilePaths, resolveWorktreeScope } from "@/workspace/file-open";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { GitActionsSplitButton } from "@/git/actions-split-button";
@@ -196,12 +197,10 @@ interface ChangesSurfaceProps {
   focusPath?: string;
   focusRequestId?: number;
   onOpenFile?: (path: string) => void;
-  /**
-   * Optional submodule switcher rendered beside the branch switcher in the
-   * pane header. The explorer sidebar renders its own picker in the sidebar
-   * header, so only pane-hosted diff surfaces pass one.
-   */
-  submodulePicker?: ReactNode;
+  /** Set while `cwd` is a repository nested in the workspace: its path below the workspace. */
+  repositoryPath?: string | null;
+  /** Switches between the workspace's repositories. Absent when it has only one. */
+  repositoryPicker?: ReactNode;
   /** Opens Paseo's Diff tab at the file; absent where the surface is that tab. */
   onOpenDiff?: (path: string) => void;
   /** Opens the file in VS Code Web's diff editor; absent without VS Code Web. */
@@ -504,7 +503,7 @@ interface ChangesRepositoryToolbarModel {
   pullRequest: ChangesPullRequestLinkModel | null;
   serverId: string;
   workspaceId?: string | null;
-  submodulePicker?: ReactNode;
+  repositoryPicker?: ReactNode;
 }
 
 interface ChangesComparisonToolbarModel {
@@ -546,7 +545,7 @@ interface BuildChangesHeaderModelInput {
   selectedDiffStat: { additions: number; deletions: number } | null;
   serverId: string;
   workspaceId?: string | null;
-  submodulePicker?: ReactNode;
+  repositoryPicker?: ReactNode;
 }
 
 function buildChangesHeaderModel(input: BuildChangesHeaderModelInput): {
@@ -566,7 +565,7 @@ function buildChangesHeaderModel(input: BuildChangesHeaderModelInput): {
         : null,
       serverId: input.serverId,
       workspaceId: input.workspaceId,
-      submodulePicker: input.submodulePicker,
+      repositoryPicker: input.repositoryPicker,
     },
     comparison: {
       baseBranch: input.baseBranch,
@@ -589,6 +588,7 @@ function ChangesHeader({ compact, repository, comparison, sidebarSurface }: Chan
       <ChangesDiffOnlyToolbar
         compact={compact}
         mode={comparison.mode}
+        repositoryPicker={repository.repositoryPicker}
         sidebarSurface={sidebarSurface}
       />
     );
@@ -612,10 +612,12 @@ function ChangesHeader({ compact, repository, comparison, sidebarSurface }: Chan
 function ChangesDiffOnlyToolbar({
   compact,
   mode,
+  repositoryPicker,
   sidebarSurface,
 }: {
   compact: boolean;
   mode: Extract<ChangesToolbarMode, { kind: "diff" }>;
+  repositoryPicker?: ReactNode;
   sidebarSurface: boolean;
 }) {
   return (
@@ -625,7 +627,7 @@ function ChangesDiffOnlyToolbar({
       testID="changes-header"
       trailing="glyph"
     >
-      <ChangesToolbarLeading />
+      <ChangesToolbarLeading>{repositoryPicker}</ChangesToolbarLeading>
       <ChangesToolbarTrailing>
         <ChangesToolbarActions mode={mode} compact={compact} />
       </ChangesToolbarTrailing>
@@ -691,6 +693,7 @@ function ChangesRepositoryToolbar({
       trailing={model.gitActions ? "framed" : "glyph"}
     >
       <ChangesToolbarLeading>
+        {model.repositoryPicker}
         <BranchSwitcher
           currentBranchName={model.branchName}
           serverId={model.serverId}
@@ -711,7 +714,6 @@ function ChangesRepositoryToolbar({
             />
           </>
         ) : null}
-        {model.submodulePicker}
       </ChangesToolbarLeading>
       <ChangesToolbarTrailing>
         {model.pullRequest ? (
@@ -1477,12 +1479,14 @@ function useDiffTabNavigation({
   serverId,
   workspaceId,
   cwd,
+  repositoryPath,
   isMobile,
   pullRequestOpenLocation,
 }: {
   serverId: string;
   workspaceId?: string | null;
   cwd: string;
+  repositoryPath: string | null;
   isMobile: boolean;
   pullRequestOpenLocation: PullRequestOpenLocation;
 }) {
@@ -1505,10 +1509,14 @@ function useDiffTabNavigation({
   const openCommit = useCallback(
     (sha: string) => {
       if (persistenceKey) {
-        openWorkspaceTab(persistenceKey, { kind: "commit_diff", sha }, FOCUSED_PANE_PLACEMENT);
+        openWorkspaceTab(
+          persistenceKey,
+          { kind: "commit_diff", sha, ...(repositoryPath ? { repositoryPath } : {}) },
+          FOCUSED_PANE_PLACEMENT,
+        );
       }
     },
-    [openWorkspaceTab, persistenceKey],
+    [openWorkspaceTab, persistenceKey, repositoryPath],
   );
   const openPullRequest = useCallback(() => {
     if (!persistenceKey) return;
@@ -1579,6 +1587,7 @@ function useDiffDocumentFocusState(input: {
 function useChangesWorkingMode({
   workspace,
   cwd,
+  repositoryPath,
   status,
   diffMode,
   reviewActions,
@@ -1594,6 +1603,7 @@ function useChangesWorkingMode({
 }: {
   workspace: WorkspaceRef;
   cwd: string;
+  repositoryPath: string | null;
   status: CheckoutStatusPayload | null;
   diffMode: "uncommitted" | "base" | "all";
   reviewActions: ReturnType<typeof useWorkingDiff>["reviewActions"];
@@ -1625,9 +1635,16 @@ function useChangesWorkingMode({
     workspaceRoot: worktreeScope.fileRoot,
   });
   const resolveFileTargetPath = useCallback(
-    (path: string) =>
-      resolveWorktreeDiffFilePaths({ diffPath: path, ...worktreeScope }).workspaceTarget,
-    [worktreeScope],
+    (path: string) => {
+      const target = resolveWorktreeDiffFilePaths({
+        diffPath: path,
+        ...worktreeScope,
+      }).workspaceTarget;
+      // The scope resolves against the nested repository; tabs and chat count from the workspace.
+      const isRepositoryRelative = repositoryPath !== null && !isAbsolutePath(target);
+      return isRepositoryRelative ? `${repositoryPath}/${target}` : target;
+    },
+    [repositoryPath, worktreeScope],
   );
   const handleOpenFile = useCallback(
     (path: string) => onOpenFile?.(resolveFileTargetPath(path)),
@@ -1733,7 +1750,8 @@ export function ChangesSurface({
   onOpenToSide,
   onSelectDiffFile,
   onAddToChat,
-  submodulePicker,
+  repositoryPath = null,
+  repositoryPicker,
   state: changesState,
   onStateChange,
 }: ChangesSurfaceProps) {
@@ -1790,6 +1808,7 @@ export function ChangesSurface({
     serverId,
     workspaceId,
     cwd,
+    repositoryPath,
     isMobile,
     pullRequestOpenLocation: appSettings.pullRequestOpenLocation,
   });
@@ -1838,6 +1857,7 @@ export function ChangesSurface({
     presentation,
     workspace,
     cwd,
+    repositoryPath,
     ignoreWhitespace: preferences.hideWhitespace,
     enabled: isActive,
   });
@@ -1943,6 +1963,7 @@ export function ChangesSurface({
   const workingMode = useChangesWorkingMode({
     workspace,
     cwd,
+    repositoryPath,
     status,
     diffMode,
     reviewActions,
@@ -1986,6 +2007,7 @@ export function ChangesSurface({
     serverId,
     workspaceId,
     cwd,
+    isNestedRepository: repositoryPath !== null,
     icons: GIT_ACTION_ICONS,
   });
   const committedDiffDescription = useMemo(
@@ -2138,7 +2160,8 @@ export function ChangesSurface({
         baseBranch: baseBranchPicker,
         baseRef: defaultBaseRef ?? null,
         hasRemote: status?.isGit === true && status.hasRemote,
-        isWorktree: isManagedWorktree(status),
+        // A nested repository sits inside the worktree but has no base of its own to set.
+        isWorktree: repositoryPath === null && isManagedWorktree(status),
         branchName: currentBranchName,
         committedDescription: committedDiffDescription,
         compact: isMobile,
@@ -2154,7 +2177,7 @@ export function ChangesSurface({
         selectedDiffStat,
         serverId,
         workspaceId,
-        submodulePicker,
+        repositoryPicker,
       }),
     [
       baseBranchPicker,
@@ -2173,8 +2196,9 @@ export function ChangesSurface({
       forge,
       pullRequestStatus,
       selectedDiffStat,
+      repositoryPath,
+      repositoryPicker,
       serverId,
-      submodulePicker,
       toolbarMode,
       workspaceId,
     ],

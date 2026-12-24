@@ -37,6 +37,8 @@ export interface BuildReviewDraftKeyInput {
   serverId: string;
   workspaceId?: string | null;
   cwd: string;
+  /** Set for a repository nested in the workspace: its files can share paths with another's. */
+  repositoryPath?: string | null;
   mode: ReviewDraftMode;
   baseRef?: string | null;
   ignoreWhitespace: boolean;
@@ -89,9 +91,12 @@ function normalizeBaseRef(baseRef: string | null | undefined): string {
 function buildReviewDraftScopeParts(input: BuildReviewDraftScopeKeyInput): string[] {
   const workspaceId = input.workspaceId?.trim();
   // workspaceId is opaque; do not parse this key back into a path.
-  const workspacePart = workspaceId
+  const checkoutPart = workspaceId
     ? `workspace=${encodeKeyPart(workspaceId)}`
     : `cwd=${encodeKeyPart(normalizeCwd(input.cwd))}`;
+  const workspacePart = input.repositoryPath
+    ? `${checkoutPart}:repository=${encodeKeyPart(input.repositoryPath)}`
+    : checkoutPart;
 
   return [
     "review",

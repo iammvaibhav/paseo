@@ -1147,6 +1147,18 @@ export const ja: TranslationResources = {
       hideFolderTree: "フォルダツリーを非表示",
     },
     git: {
+      repositories: {
+        root: "ルート",
+        title: "リポジトリ",
+        trigger: "リポジトリ: {{name}}",
+        searchPlaceholder: "リポジトリを検索",
+        empty: "一致するリポジトリがありません",
+        othersChanged_one: "他の{{count}}件のリポジトリに変更があります",
+        othersChanged_other: "他の{{count}}件のリポジトリに変更があります",
+        commitsAhead_one: "{{count}}件のコミットが先行",
+        commitsAhead_other: "{{count}}件のコミットが先行",
+        uncommitted: "未コミットの変更",
+      },
       actions: {
         moreOptions: "その他のオプション",
         moreActions: "その他のアクション",

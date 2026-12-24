@@ -45,7 +45,7 @@ function getOpenIntentTarget(openIntent: WorkspaceOpenIntent): WorkspaceTabTarge
     return { kind: "browser", browserId: openIntent.browserId };
   }
   if (openIntent.kind === "commit_diff") {
-    return { kind: "commit_diff", sha: openIntent.sha };
+    return openIntent;
   }
   if (openIntent.kind === "working_diff") {
     return openIntent.path

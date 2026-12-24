@@ -371,6 +371,27 @@ async function selectComparison(page, mode) {
   await page.waitForTimeout(1000);
 }
 
+/** Picks a repository in one pane's picker; "/" is the workspace's own. */
+async function selectRepository(pane, id) {
+  await pane.getByTestId("repository-picker-trigger").first().click();
+  await pane.page().getByTestId(`repository-option-${id}`).click();
+}
+
+const diffTab = (page) => page.locator('[data-testid="working-diff-panel"]:visible');
+
+/** Waits for the Diff tab to scroll to a file under `src`; returns how far below the top it is. */
+async function expectPaseoDiff(page, file, { within = 90 } = {}) {
+  const panel = diffTab(page);
+  await panel.waitFor({ state: "visible", timeout: 20_000 });
+  const top = (await panel.boundingBox()).y;
+  const box = await poll(
+    () => panel.locator(`[aria-label^="src/${file},"]`).first().boundingBox({ timeout: 1_000 }),
+    (value) => value && typeof value === "object" && value.y - top < within,
+    `${file} should be in view in the Diff tab`,
+  );
+  return Math.round(box.y - top);
+}
+
 async function expectToast(page, message) {
   await poll(
     () => page.locator('[data-testid="app-toast"]').allInnerTexts(),
@@ -394,6 +415,8 @@ export const steps = [
       buildRepo(root);
       const nestedSource = path.join(os.homedir(), `nested-${ctx.stack.runId}`);
       buildRepo(nestedSource);
+      write(nestedSource, "src/nested-only.ts", text("nested-only feature"));
+      commitAll(nestedSource, "a file the root does not have");
       // The clone's default branch, which is the nested repository's base.
       git(nestedSource, "checkout", "-q", "main");
       git(root, "submodule", "add", "-q", "-b", "main", nestedSource, "libs/nested");
@@ -590,23 +613,10 @@ export const steps = [
     label: "Open diff: Paseo's Diff tab at the file, reused",
     async run(ctx) {
       const { page } = ctx;
-      const headerTop = (name) =>
-        page
-          .locator('[data-testid="working-diff-panel"]')
-          .locator(`[aria-label^="src/${name},"], [aria-label^="libs/${name},"]`)
-          .first()
-          .boundingBox();
       const panel = page.locator('[data-testid="working-diff-panel"]');
       for (const name of ["new-name.ts", "both.ts", "new-name.ts"]) {
         await choose(page, name, "open-diff");
-        await panel.waitFor({ state: "visible", timeout: 20_000 });
-        const top = (await panel.boundingBox()).y;
-        const box = await poll(
-          () => headerTop(name),
-          (value) => value && typeof value === "object" && value.y - top < 90,
-          `${name} should be at the top of the Diff tab`,
-        );
-        ctx.log(`${name} header at +${Math.round(box.y - top)}px`);
+        ctx.log(`${name} header at +${await expectPaseoDiff(page, name)}px`);
         await page.waitForTimeout(500);
         await ctx.shot(`paseo-diff-${name}`);
       }
@@ -634,13 +644,13 @@ export const steps = [
   },
   {
     id: "nested-repository",
-    label: "A nested repository: both diffs, against its own base",
+    label: "The menu follows the picked repository, whichever pane it was picked in",
     async run(ctx) {
       const { page } = ctx;
       const sidebar = page.locator('[data-testid="workspace-explorer-sidebar"]:visible');
-      await sidebar.getByText("root", { exact: true }).first().click();
-      await page.getByText("nested", { exact: true }).last().click();
-      await page.waitForTimeout(1500);
+      const picked = () => diffTab(page).getByTestId("repository-picker-trigger").innerText();
+      await selectRepository(sidebar, "libs/nested");
+      await row(page, "nested-only.ts").first().waitFor({ timeout: 20_000 });
       await selectComparison(page, "all");
       await choose(page, "committed.ts", "open-diff-in-vscode");
       await expectVsCodeDiff(
@@ -652,10 +662,20 @@ export const steps = [
           changes > 0,
       );
       await ctx.shot("nested-vscode");
-      await choose(page, "deleted.ts", "open-diff");
-      await page.locator('[data-testid="working-diff-panel"]').waitFor({ state: "visible" });
-      await page.waitForTimeout(1000);
+      await choose(page, "nested-only.ts", "open-diff");
+      await expectPaseoDiff(page, "nested-only.ts", { within: 600 });
+      const nested = await picked();
+      ctx.expect(nested.startsWith("libs/nested"), `the Diff tab shows libs/nested: ${nested}`);
+      await page.waitForTimeout(500);
       await ctx.shot("nested-paseo-diff");
+      await selectRepository(diffTab(page), "/");
+      await choose(page, "uncommitted.ts", "open-diff");
+      await expectPaseoDiff(page, "uncommitted.ts", { within: 600 });
+      const root = await picked();
+      ctx.expect(root.startsWith("root"), `the Diff tab shows the root: ${root}`);
+      await page.waitForTimeout(500);
+      await ctx.shot("root-paseo-diff");
+      return "picked in the sidebar, then in the Diff tab";
     },
   },
   {

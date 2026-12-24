@@ -69,7 +69,12 @@ export type WorkspaceTabTarget =
   | WorkspaceWorkingDiffTabTarget
   | PluginWorkspaceTabTarget
   | { kind: "setup"; workspaceId: string }
-  | { kind: "commit_diff"; sha: string };
+  | {
+      kind: "commit_diff";
+      sha: string;
+      /** The nested repository the commit is in; absent for the workspace's own. */
+      repositoryPath?: string;
+    };
 
 export interface WorkspaceTab {
   tabId: string;

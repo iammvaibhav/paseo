@@ -69,6 +69,7 @@ export function createNoopWorkspaceGitService(
     listStashes: async () => [],
     listWorktrees: async () => [],
     invalidateWorktrees: () => {},
+    listRepositories: async () => [],
     getProjectSlug: async (cwd: string) => {
       const snapshot = createNoGitWorkspaceRuntimeSnapshot(cwd);
       return deriveProjectSlug(cwd, snapshot.git.isGit ? snapshot.git.remoteUrl : null);

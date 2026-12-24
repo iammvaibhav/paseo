@@ -10,6 +10,8 @@ import {
   type WorkingDiffComparisonState,
 } from "./state";
 
+export type { WorkingDiffComparison } from "./state";
+
 interface WorkingDiffComparisonStore extends WorkingDiffComparisonState {
   select: (
     input: WorkingDiffCheckoutIdentity & {
@@ -32,22 +34,24 @@ export function useWorkingDiffComparison(input: WorkingDiffCheckoutIdentity): {
   baseRef: string | null;
   selectBaseRef: (baseRef: string | null) => void;
 } {
-  const { serverId, workspaceId, cwd } = input;
+  const { serverId, workspaceId, cwd, repositoryPath } = input;
   const comparison = useWorkingDiffComparisonStore((state) =>
-    resolveWorkingDiffComparisonFromState(state, { serverId, workspaceId, cwd }),
+    resolveWorkingDiffComparisonFromState(state, { serverId, workspaceId, cwd, repositoryPath }),
   );
   const baseRef = useWorkingDiffComparisonStore((state) =>
-    resolveWorkingDiffBaseRefFromState(state, { serverId, workspaceId, cwd }),
+    resolveWorkingDiffBaseRefFromState(state, { serverId, workspaceId, cwd, repositoryPath }),
   );
   const select = useWorkingDiffComparisonStore((state) => state.select);
   const selectStoreBaseRef = useWorkingDiffComparisonStore((state) => state.selectBaseRef);
   const selectComparison = useCallback(
-    (next: WorkingDiffComparison) => select({ serverId, workspaceId, cwd, comparison: next }),
-    [cwd, select, serverId, workspaceId],
+    (next: WorkingDiffComparison) =>
+      select({ serverId, workspaceId, cwd, repositoryPath, comparison: next }),
+    [cwd, repositoryPath, select, serverId, workspaceId],
   );
   const selectBaseRef = useCallback(
-    (next: string | null) => selectStoreBaseRef({ serverId, workspaceId, cwd, baseRef: next }),
-    [cwd, selectStoreBaseRef, serverId, workspaceId],
+    (next: string | null) =>
+      selectStoreBaseRef({ serverId, workspaceId, cwd, repositoryPath, baseRef: next }),
+    [cwd, repositoryPath, selectStoreBaseRef, serverId, workspaceId],
   );
   return { comparison, selectComparison, baseRef, selectBaseRef };
 }
@@ -58,6 +62,13 @@ export function selectWorkingDiffComparison(
   },
 ): void {
   useWorkingDiffComparisonStore.getState().select(input);
+}
+
+/** Null returns to the checkout's default base. */
+export function selectWorkingDiffBaseRef(
+  input: WorkingDiffCheckoutIdentity & { baseRef: string | null },
+): void {
+  useWorkingDiffComparisonStore.getState().selectBaseRef(input);
 }
 
 export function resolveWorkingDiffComparison(

@@ -105,6 +105,7 @@ export function WorkspaceCenter({
     () => (
       <WorkspaceHeader
         fields={headerFields}
+        isFocused={isFocused}
         checkoutStatus={screen.checkoutStatus}
         activeTab={activeTabDescriptor}
         liveTerminalIds={liveTerminalIds}
@@ -115,6 +116,7 @@ export function WorkspaceCenter({
     ),
     [
       headerFields,
+      isFocused,
       screen.checkoutStatus,
       activeTabDescriptor,
       liveTerminalIds,

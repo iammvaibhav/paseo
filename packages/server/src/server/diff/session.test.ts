@@ -46,8 +46,15 @@ test("a failed physical send releases that subscriber while its sibling complete
   );
   delivery.attach(first, true);
   delivery.attach(second, true);
+  const observedCheckouts: string[] = [];
   const session = new DiffSession(subscriptions, pino({ level: "silent" }), {
     retainWorkspaceDemand: () => () => {},
+    observeCheckout: (observedCwd) => {
+      observedCheckouts.push(observedCwd);
+      return {
+        unsubscribe: () => observedCheckouts.splice(observedCheckouts.indexOf(observedCwd), 1),
+      };
+    },
   });
   try {
     git("init", "-b", "main");
@@ -83,6 +90,10 @@ test("a failed physical send releases that subscriber while its sibling complete
     expect(secondFrames.at(-1)).toMatchObject({ opcode: DiffOpcode.End, error: null });
     expect(delivery.subscriptionIds(first, "diffs")).toEqual([]);
     expect(delivery.subscriptionIds(second, "diffs")).toHaveLength(1);
+    // The checkout's status stays observed for the subscriber that is left, and no longer.
+    expect(observedCheckouts).toEqual([cwd]);
+    await delivery.close();
+    expect(observedCheckouts).toEqual([]);
   } finally {
     await delivery.close();
     await subscriptions.close();

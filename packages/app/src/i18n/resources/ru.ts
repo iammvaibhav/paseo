@@ -1155,6 +1155,22 @@ export const ru: TranslationResources = {
       hideFolderTree: "Скрыть дерево папок",
     },
     git: {
+      repositories: {
+        root: "корень",
+        title: "Репозиторий",
+        trigger: "Репозиторий: {{name}}",
+        searchPlaceholder: "Поиск репозиториев",
+        empty: "Подходящих репозиториев нет",
+        othersChanged_one: "Изменения ещё в {{count}} репозитории",
+        othersChanged_other: "Изменения ещё в репозиториях: {{count}}",
+        othersChanged_few: "Изменения ещё в {{count}} репозиториях",
+        othersChanged_many: "Изменения ещё в {{count}} репозиториях",
+        commitsAhead_one: "Впереди на {{count}} коммит",
+        commitsAhead_other: "Впереди на коммитов: {{count}}",
+        commitsAhead_few: "Впереди на {{count}} коммита",
+        commitsAhead_many: "Впереди на {{count}} коммитов",
+        uncommitted: "Незакоммиченные изменения",
+      },
       actions: {
         moreOptions: "Дополнительные параметры",
         moreActions: "Дополнительные действия",

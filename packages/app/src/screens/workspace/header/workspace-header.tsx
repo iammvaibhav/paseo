@@ -31,6 +31,7 @@ const HEADER_LEADING = (
 
 export interface WorkspaceHeaderProps {
   fields: WorkspaceHeaderFields;
+  isFocused: boolean;
   /** Live checkout status; the archive confirmation reads the worktree's dirty/unpushed state. */
   checkoutStatus: CheckoutStatusPayload | null;
   /** The focused pane's tab. Open in editor opens its file. */
@@ -44,6 +45,7 @@ export interface WorkspaceHeaderProps {
 /** The full header of the enclosing workspace. Focus mode hides it, except on compact. */
 export const WorkspaceHeader = memo(function WorkspaceHeader({
   fields,
+  isFocused,
   checkoutStatus,
   activeTab,
   liveTerminalIds,
@@ -116,6 +118,7 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({
               serverId={serverId}
               workspaceId={workspaceId}
               cwd={workspaceDirectory}
+              enabled={isFocused && fields.isGitCheckout}
             />
             {actionsInBar ? null : explorerAction}
           </>
@@ -133,6 +136,8 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({
       activeFile,
       openBrowserEditorTab,
       explorerAction,
+      isFocused,
+      fields.isGitCheckout,
     ],
   );
 

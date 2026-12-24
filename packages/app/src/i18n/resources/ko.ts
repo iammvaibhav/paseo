@@ -1143,6 +1143,18 @@ export const ko: TranslationResources = {
       hideFolderTree: "폴더 트리 숨기기",
     },
     git: {
+      repositories: {
+        root: "루트",
+        title: "저장소",
+        trigger: "저장소: {{name}}",
+        searchPlaceholder: "저장소 검색",
+        empty: "일치하는 저장소가 없습니다",
+        othersChanged_one: "다른 저장소 {{count}}개에 변경 사항이 있습니다",
+        othersChanged_other: "다른 저장소 {{count}}개에 변경 사항이 있습니다",
+        commitsAhead_one: "커밋 {{count}}개 앞섬",
+        commitsAhead_other: "커밋 {{count}}개 앞섬",
+        uncommitted: "커밋되지 않은 변경 사항",
+      },
       actions: {
         moreOptions: "옵션 더 보기",
         moreActions: "작업 더 보기",

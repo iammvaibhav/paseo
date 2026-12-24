@@ -1140,6 +1140,18 @@ export const en = {
       hideFolderTree: "Hide folder tree",
     },
     git: {
+      repositories: {
+        root: "root",
+        title: "Repository",
+        trigger: "Repository: {{name}}",
+        searchPlaceholder: "Search repositories",
+        empty: "No repositories match",
+        othersChanged_one: "{{count}} other repository has changes",
+        othersChanged_other: "{{count}} other repositories have changes",
+        commitsAhead_one: "{{count}} commit ahead",
+        commitsAhead_other: "{{count}} commits ahead",
+        uncommitted: "Uncommitted changes",
+      },
       actions: {
         moreOptions: "More options",
         moreActions: "More actions",
@@ -5333,6 +5345,7 @@ type ProjectConfirmationPluralKey =
 type DeviceCountPluralKey = `deviceCount_${PluralCategory}`;
 type LabelDeletePluralKey = `deleteMessage_${PluralCategory}`;
 type ProjectSuggestionsPluralKey = `addSelected_${PluralCategory}`;
+type RepositoriesPluralKey = `${"othersChanged" | "commitsAhead"}_${PluralCategory}`;
 
 // i18next plural categories differ by locale, so locale catalogs may add the
 // explicit v4 suffixes they need while retaining the canonical fallback keys.
@@ -5358,6 +5371,12 @@ export type TranslationResources = TranslationResourcesBase & {
   devices: TranslationResourcesBase["devices"] & {
     access: TranslationResourcesBase["devices"]["access"] &
       Partial<Record<DeviceCountPluralKey, string>>;
+  };
+  workspace: TranslationResourcesBase["workspace"] & {
+    git: TranslationResourcesBase["workspace"]["git"] & {
+      repositories: TranslationResourcesBase["workspace"]["git"]["repositories"] &
+        Partial<Record<RepositoriesPluralKey, string>>;
+    };
   };
   workspaceLabels: TranslationResourcesBase["workspaceLabels"] & {
     manage: TranslationResourcesBase["workspaceLabels"]["manage"] &

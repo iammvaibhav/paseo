@@ -6,6 +6,7 @@ import { resolveBrowserChromeMode, useBrowserStore } from "@/desktop/browser/sto
 import type { CheckoutPrStatusPayload } from "@/git/pr-status";
 import { formatPrTabLabel } from "@/git/pull-request-panel/tab-label";
 import { checkoutPrStatusQueryKey } from "@/git/query-keys";
+import { repositoryCwd } from "@/git/repository-context";
 import { i18n } from "@/i18n/i18next";
 import {
   browserTabLabel,
@@ -20,6 +21,8 @@ import { pluginRegistry } from "@/plugins/registry";
 import { resolvePluginPanelPresentation } from "@/plugins/workspace-panels/resolution";
 import { buildTerminalsQueryKey } from "@/screens/workspace/terminals/state";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
+import { resolveSelectedSubmoduleForCheckout } from "@/stores/explorer-submodule-memory";
+import { usePanelStore } from "@/stores/panel-store";
 import { useSessionStore } from "@/stores/session-store";
 import { selectWorkspaceDirectory } from "@/stores/session-store-hooks/selectors";
 import { providerSubagentKey, useProviderSubagentStore } from "@/subagents/provider-store";
@@ -90,6 +93,7 @@ export function subscribeTabTitles(listener: () => void): () => void {
     useCreateFlowStore.subscribe(listener),
     useProviderSubagentStore.subscribe(listener),
     useBrowserStore.subscribe(listener),
+    usePanelStore.subscribe(listener),
     queryClient.getQueryCache().subscribe(listener),
     pluginRegistry.subscribe(listener),
     pluginExecutionApprovals.subscribe(listener),
@@ -130,10 +134,18 @@ function readTerminalTitle(serverId: string, workspaceId: string, terminalId: st
 
 function readPullRequestTitle(serverId: string, workspaceId: string): string {
   const directory = selectWorkspaceDirectory(useSessionStore.getState(), serverId, workspaceId);
-  const payload = queryClient.getQueryData<CheckoutPrStatusPayload>(
-    checkoutPrStatusQueryKey(serverId, directory ?? ""),
-  );
-  const prNumber = payload?.status?.number ?? null;
+  const repositoryPath = resolveSelectedSubmoduleForCheckout({
+    serverId,
+    cwd: directory ?? "",
+    selectedSubmoduleByCheckout: usePanelStore.getState().selectedSubmoduleByCheckout,
+  });
+  const readNumber = (cwd: string) =>
+    queryClient.getQueryData<CheckoutPrStatusPayload>(checkoutPrStatusQueryKey(serverId, cwd))
+      ?.status?.number;
+  const prNumber =
+    readNumber(repositoryCwd(directory ?? "", repositoryPath)) ??
+    readNumber(directory ?? "") ??
+    null;
   return prNumber === null ? i18n.t("panels.pullRequest.label") : formatPrTabLabel(prNumber);
 }
 

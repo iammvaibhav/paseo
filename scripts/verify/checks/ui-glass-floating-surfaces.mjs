@@ -730,21 +730,13 @@ export const steps = [
       await page.getByTestId("workspace-tab-changes_tree").first().click();
       const changes = page.getByTestId("changes-tree-panel").first();
       await changes.waitFor({ state: "visible", timeout: TIMEOUT_MS });
-      await changes.getByText("root", { exact: true }).click();
-      const submoduleRow = page.getByText("library", { exact: true }).last();
-      await submoduleRow.waitFor({ state: "visible", timeout: TIMEOUT_MS });
+      await changes.getByTestId("repository-picker-trigger").click();
+      const repositoryRow = page.getByTestId("repository-option-vendor/library").first();
+      await repositoryRow.waitFor({ state: "visible", timeout: TIMEOUT_MS });
       await page.waitForTimeout(400);
-      await ctx.shot("mac-glass-submodule-picker");
-      const picker = await submoduleRow.evaluate((element) => {
-        for (let node = element; node; node = node.parentElement) {
-          const style = getComputedStyle(node);
-          if (style.position === "absolute" && style.boxShadow !== "none") {
-            return { fill: style.backgroundColor, filter: style.backdropFilter };
-          }
-        }
-        return { fill: "missing", filter: "missing" };
-      });
-      observeGlass(ctx, "submodule picker", picker, menu);
+      await ctx.shot("mac-glass-repository-picker");
+      const picker = await readSurface(page.getByTestId("combobox-desktop-container").first());
+      observeGlass(ctx, "repository picker", picker, menu);
       await page.keyboard.press("Escape");
 
       await page

@@ -13,7 +13,14 @@ interface UseCheckoutStatusQueryOptions {
   cwd: string;
 }
 
-export function useCheckoutStatusQuery({ serverId, cwd }: UseCheckoutStatusQueryOptions) {
+export function useCheckoutStatusQuery({
+  serverId,
+  cwd,
+  pollMs,
+}: UseCheckoutStatusQueryOptions & {
+  /** For a checkout the host may not be observing, so no push reports its changes. */
+  pollMs?: number;
+}) {
   const { t } = useTranslation();
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
@@ -27,6 +34,7 @@ export function useCheckoutStatusQuery({ serverId, cwd }: UseCheckoutStatusQuery
       return await fetchCheckoutStatus({ client, serverId, cwd });
     },
     enabled: !!client && isConnected && !!cwd,
+    refetchInterval: pollMs ?? false,
     staleTime: Infinity,
     // Freshness is push-driven (checkout_status_update applied globally); with
     // staleTime: Infinity, refetchOnMount only fires after an explicit invalidation

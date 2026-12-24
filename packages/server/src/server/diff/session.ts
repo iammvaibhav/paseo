@@ -11,12 +11,15 @@ import type { DiffSubscriptions, DiffSubscription } from "./index.js";
 
 export interface DiffSessionOptions {
   retainWorkspaceDemand: (key: string, cwd: string) => () => void;
+  /** Keeps the client's checkout status current for as long as it watches the diff. */
+  observeCheckout: (cwd: string) => { unsubscribe(): void };
   isPathAllowed?: (cwd: string) => boolean;
 }
 
 export class DiffSession {
   private slots = new Set<number>();
-  private readonly retainWorkspaceDemand: (key: string, cwd: string) => () => void;
+  private readonly retainWorkspaceDemand: DiffSessionOptions["retainWorkspaceDemand"];
+  private readonly observeCheckout: DiffSessionOptions["observeCheckout"];
   private readonly isPathAllowed?: (cwd: string) => boolean;
 
   constructor(
@@ -25,6 +28,7 @@ export class DiffSession {
     options: DiffSessionOptions,
   ) {
     this.retainWorkspaceDemand = options.retainWorkspaceDemand;
+    this.observeCheckout = options.observeCheckout;
     this.isPathAllowed = options.isPathAllowed;
   }
   async subscribe(
@@ -45,11 +49,13 @@ export class DiffSession {
     this.slots.add(slot);
     let subscription: DiffSubscription | null = null;
     let releaseDemand: (() => void) | undefined;
+    let checkout: { unsubscribe(): void } | null = null;
     const owner = ownership.begin(
       "diffs",
       undefined,
       async () => {
         releaseDemand?.();
+        checkout?.unsubscribe();
         this.slots.delete(slot);
         await subscription?.release();
       },
@@ -73,6 +79,7 @@ export class DiffSession {
         await subscription.release();
         return;
       }
+      checkout = this.observeCheckout(msg.cwd);
       emit({
         type: "diff.subscribe.response",
         payload: { requestId: msg.requestId, subscriptionId: owner.responseId, slot, error: null },

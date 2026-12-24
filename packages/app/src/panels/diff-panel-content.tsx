@@ -11,8 +11,8 @@ import { isWeb } from "@/constants/platform";
 import { opensSupportingViewsInWorkspace } from "@/constants/presentation";
 import { DiffDocument, useDiffScrollStateRef } from "@/git/diff-document";
 import { ChangesSurface, DiffLayoutToggle, resolveDiffLayout } from "@/git/diff-pane";
-import { useSubmoduleContext } from "@/git/submodule-context";
-import { SubmodulePicker } from "@/git/submodule-picker";
+import { repositoryCwd, useRepositoryContext } from "@/git/repository-context";
+import { RepositoryPicker } from "@/git/repository-picker";
 import { useCommitDiffFiles } from "@/git/use-diff-files";
 import { useChangesPreferences } from "@/hooks/use-changes-preferences";
 import { useAppSettings } from "@/hooks/use-settings";
@@ -99,17 +99,14 @@ export function ChangesPanel() {
   const isTree = target.kind === "changes_tree";
   const isCompact = useIsCompactFormFactor();
 
-  // The workspace Changes pane is a git surface, so the submodule context is
-  // always available. The picker lives in the diff header; switching the
-  // submodule re-roots the diff and the paths it hands back.
-  const { effectiveCwd, submodules, hasSubmodules, selectedSubmodule, setSelectedSubmodule } =
-    useSubmoduleContext({
-      serverId,
-      workspaceRoot: workspaceRoot ?? "",
-      isGit: true,
-      enabled: isActive && Boolean(workspaceRoot),
-    });
-  const submodulePrefix = selectedSubmodule ? `${selectedSubmodule}/` : "";
+  // Both the Changes tree and the Diff tab show the repository selected in the workspace, so
+  // switching it in either one re-roots the other.
+  const repository = useRepositoryContext({
+    serverId,
+    workspaceRoot: workspaceRoot ?? "",
+    includeChanges: true,
+    enabled: isActive && Boolean(workspaceRoot),
+  });
 
   // With VS Code Web as the default file opener a plain open goes there; otherwise
   // it is a Paseo file tab placed by the diffs side-pane preference.
@@ -117,18 +114,13 @@ export function ChangesPanel() {
     settings.fileOpener === "vscode-web" && openDiffInBrowserEditor !== undefined;
   const handleOpenFile = useCallback(
     (path: string) => {
-      const filePath = path.startsWith("/") ? path : `${submodulePrefix}${path}`;
       if (opensInVsCode) {
-        openFileInWorkspace({ location: { path: filePath }, disposition: "preferred" });
+        openFileInWorkspace({ location: { path }, disposition: "preferred" });
         return;
       }
-      openPreferredTarget({ kind: "file", path: filePath }, isTree ? "diffs" : "diffFiles");
+      openPreferredTarget({ kind: "file", path }, isTree ? "diffs" : "diffFiles");
     },
-    [isTree, openFileInWorkspace, openPreferredTarget, opensInVsCode, submodulePrefix],
-  );
-  const handleAddToChat = useCallback(
-    (path: string) => addFile(path.startsWith("/") ? path : `${submodulePrefix}${path}`),
-    [addFile, submodulePrefix],
+    [isTree, openFileInWorkspace, openPreferredTarget, opensInVsCode],
   );
   // The Diff tab follows this pane's repository and comparison, so the path is enough. A new
   // request id scrolls an open tab to the file again.
@@ -146,16 +138,10 @@ export function ChangesPanel() {
     [openTargetToSide],
   );
 
-  const submodulePicker = useMemo(
+  const repositoryPicker = useMemo(
     () =>
-      hasSubmodules ? (
-        <SubmodulePicker
-          submodules={submodules}
-          selectedPath={selectedSubmodule}
-          onSelect={setSelectedSubmodule}
-        />
-      ) : undefined,
-    [hasSubmodules, selectedSubmodule, setSelectedSubmodule, submodules],
+      repository.hasNestedRepositories ? <RepositoryPicker context={repository} /> : undefined,
+    [repository],
   );
 
   if (!workspaceRoot) {
@@ -176,10 +162,11 @@ export function ChangesPanel() {
       <RenderProfile id={profileId}>
         <ChangesSurface
           workspace={workspace}
-          cwd={effectiveCwd}
+          cwd={repository.cwd}
           enabled={isActive}
           presentation={presentation}
-          submodulePicker={submodulePicker}
+          repositoryPath={repository.repositoryPath}
+          repositoryPicker={repositoryPicker}
           focusPath={target.kind === "working_diff" ? target.focusPath : undefined}
           focusRequestId={target.kind === "working_diff" ? target.focusRequestId : undefined}
           onSelectDiffFile={isTree ? handleSelectDiffFile : undefined}
@@ -189,7 +176,7 @@ export function ChangesPanel() {
           pressOpensVsCodeDiff={opensInVsCode}
           onOpenFile={handleOpenFile}
           onOpenToSide={isTree && openTargetToSide ? handleOpenDiffToSide : undefined}
-          onAddToChat={canAddToChat ? handleAddToChat : undefined}
+          onAddToChat={canAddToChat ? addFile : undefined}
           state={changesState}
           onStateChange={setChangesState}
         />
@@ -204,9 +191,10 @@ export function CommitDiffPanel() {
   const target = usePaneTarget();
   const { serverId, workspaceId } = workspace;
   const isActive = useRetainedPanelActive();
-  const cwd = useWorkspaceDirectory(serverId, workspaceId);
+  const workspaceRoot = useWorkspaceDirectory(serverId, workspaceId);
   const panelPreferences = useDiffPanelPreferences();
   invariant(target.kind === "commit_diff", "CommitDiffPanel requires commit_diff target");
+  const cwd = workspaceRoot && repositoryCwd(workspaceRoot, target.repositoryPath ?? null);
   const diffScrollStateRef = useDiffScrollStateRef(`${serverId}:${cwd ?? ""}:${target.sha}`);
   const { files, isLoading, error, capabilityMissing } = useCommitDiffFiles({
     serverId,
