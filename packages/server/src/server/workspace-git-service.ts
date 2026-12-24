@@ -1634,6 +1634,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       await this.getGitSnapshot(normalizedCwd, {
         force: true,
         reason: "checkout-classification-changed",
+        // A read already under way may have begun before the transition.
+        afterInFlight: true,
       });
     }
     if (!identity.isGit) {

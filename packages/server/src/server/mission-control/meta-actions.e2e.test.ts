@@ -61,6 +61,7 @@ async function seedStoredAgent(agentId: string): Promise<StoredAgentRecord> {
   const now = new Date().toISOString();
   const record: StoredAgentRecord = {
     id: agentId,
+    provider: "codex",
     cwd: EXP_WS_CWD,
     workspaceId: EXP_WS_ID,
     createdAt: now,
@@ -69,6 +70,7 @@ async function seedStoredAgent(agentId: string): Promise<StoredAgentRecord> {
     name: agentId === AGENT_IDS[0] ? "glowing-otter" : "curious-crab",
     shortDescription: "throwaway e2e agent",
     labels: {},
+    metadata: {},
     lastStatus: "closed",
   };
   await daemon.agentStorage.upsert(record);

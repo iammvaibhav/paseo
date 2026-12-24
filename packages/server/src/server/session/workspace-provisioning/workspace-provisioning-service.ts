@@ -858,6 +858,8 @@ export function createWorkspaceProvisioningService(deps: {
       force: true,
       includeForge: true,
       reason: "workspace-restore-auto-archive-latch",
+      // A read that began before the archive deleted the directory fails or reports what is gone.
+      afterInFlight: true,
     });
     return snapshot.forge.pullRequest?.isMerged
       ? snapshot.forge.pullRequest.url

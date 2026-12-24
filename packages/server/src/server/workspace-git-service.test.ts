@@ -272,6 +272,7 @@ interface CreateServiceTestOptions {
   logger?: ReturnType<typeof createLogger>;
   subscribe?: ReturnType<typeof vi.fn>;
   getCheckoutStatus?: ReturnType<typeof vi.fn>;
+  getCheckoutIdentity?: (cwd: string) => Promise<CheckoutIdentity>;
   getCheckoutSnapshotFacts?: (cwd: string) => Promise<CheckoutSnapshotFacts>;
   getCheckoutShortstat?: ReturnType<typeof vi.fn>;
   getCheckoutWorktreeState?: ReturnType<typeof vi.fn>;
@@ -1173,6 +1174,37 @@ describe("WorkspaceGitServiceImpl", () => {
     gate.resolve(createCheckoutStatus(REPO_CWD, { currentBranch: "old-base" }));
     await first;
     expect((await after).git.currentBranch).toBe("new-base");
+    service.dispose();
+  });
+
+  test("a checkout that stopped being a repository does not wait on a read from before", async () => {
+    const gate = createDeferred<CheckoutStatusGit>();
+    let reads = 0;
+    let isRepository = true;
+    const service = createService({
+      getCheckoutStatus: async (cwd: string) => {
+        reads += 1;
+        if (reads === 2) return gate.promise;
+        return isRepository ? createCheckoutStatus(cwd) : { isGit: false as const };
+      },
+      getCheckoutIdentity: async () => ({ isGit: false as const }),
+    });
+    await service.getSnapshot(REPO_CWD, { includeForge: false });
+    const before = service.getSnapshot(REPO_CWD, {
+      force: true,
+      includeForge: false,
+      reason: "before-deletion",
+    });
+    before.catch(() => undefined);
+    await vi.waitFor(() => expect(reads).toBe(2));
+
+    isRepository = false;
+    const checkout = service.getCheckout(REPO_CWD);
+    await vi.waitFor(() => expect(service.getMetrics().workspaceRefreshQueuedCount).toBe(1));
+    gate.reject(new Error("fatal: not a git repository"));
+
+    expect((await checkout).isGit).toBe(false);
+    expect(service.peekSnapshot(REPO_CWD)?.git.isGit).toBe(false);
     service.dispose();
   });
 
