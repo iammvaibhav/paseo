@@ -23,6 +23,8 @@ Options:
 
 Deploy detaches into its own process session by default so cancelling an agent tool or closing your terminal cannot kill a run mid-flight.
 
+An agent on the deploy host starts it over ssh: `ssh dev 'cd /data/paseo && ./scripts/deploy.sh'`. An agent's shell puts a syscall filter on every process it starts, detached ones too. When the deploy restarts this host's daemon, that agent dies, and the deploy dies with it at the next file it opens (`ENOSYS`, with no result line in `deploy.log`). An ssh session has no such filter.
+
 - **Follow progress:** `tail -f ~/.paseo/deploy-logs/latest.log`
 - **Run directories:** `~/.paseo/deploy-logs/run-<timestamp>/` contains `deploy.log` and per-host logs (`job-<host>.log`).
 - **Concurrency:** `~/.paseo/deploy.lock` holds the active PID. A second run refuses to start while another deploy is active.
