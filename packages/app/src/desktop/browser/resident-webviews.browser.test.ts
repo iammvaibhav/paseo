@@ -21,6 +21,7 @@ import {
   takeResidentBrowserWebview,
   waitForGuestViewport,
 } from "./resident-webviews";
+import { useBrowserStore } from "./store";
 import {
   setCommandCenterFocusRestoreElement,
   takeCommandCenterFocusRestoreElement,
@@ -728,6 +729,23 @@ describe("resident browser webviews", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("ends a tab's loading state when the page stops loading behind another tab", () => {
+    const browserId = useBrowserStore.getState().createBrowser({
+      initialUrl: "https://example.com",
+    });
+    const webview = ensureTestBrowser({
+      browserId,
+      workspaceId: "workspace-load",
+      url: "https://example.com",
+    });
+    // The pane marked the tab as loading and stopped listening when another tab was selected.
+    useBrowserStore.getState().updateBrowser(browserId, { isLoading: true });
+
+    webview?.dispatchEvent(new Event("did-stop-loading"));
+
+    expect(useBrowserStore.getState().browsersById[browserId]?.isLoading).toBe(false);
   });
 
   it("keeps browsers presented during a drag from taking the pointer", () => {

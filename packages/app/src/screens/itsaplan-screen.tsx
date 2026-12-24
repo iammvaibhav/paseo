@@ -27,10 +27,19 @@ import {
 import { ItsaplanEmbed } from "@/itsaplan/itsaplan-webview";
 import { useHosts } from "@/runtime/host-runtime";
 
-type LoadStatus = "loading" | "ready" | "error";
+/**
+ * How the load of one target (an origin and a retry of it) ended. It names its target, so a new
+ * target reads as loading without anything resetting the old outcome. A reset from an effect ran
+ * after the embed's own effect had reported a warm page, and also on every host list change; both
+ * times no load event was left to clear the spinner again.
+ */
+interface LoadOutcome {
+  target: string;
+  status: "ready" | "error";
+}
 
-/** How long the pre-flight reachability probe waits before declaring the origin dead. */
-const REACHABILITY_TIMEOUT_MS = 8_000;
+/** How long a load may take before the screen offers a retry. A later load still clears it. */
+const LOAD_TIMEOUT_MS = 10_000;
 
 /**
  * Full-screen embed of itsaplan. The tool runs next to the Paseo daemon, so the
@@ -59,7 +68,7 @@ export function ItsaplanScreen(): ReactElement {
   }, [routeProject]);
 
   const [attempt, setAttempt] = useState(0);
-  const [status, setStatus] = useState<LoadStatus>("loading");
+  const [outcome, setOutcome] = useState<LoadOutcome | null>(null);
 
   // Inside the Electron shell, subframes cannot trust itsaplan's self-signed
   // TLS certificate — the frame silently stays white. The desktop embed loads
@@ -93,46 +102,20 @@ export function ItsaplanScreen(): ReactElement {
         : null,
     [targetHost, isLocalDaemon, settings.itsaplanOrigin, useDesktopEmbed],
   );
-  const markLoaded = useCallback(() => setStatus("ready"), []);
-  const markFailed = useCallback(() => setStatus("error"), []);
-  const retry = useCallback(() => {
-    setStatus("loading");
-    setAttempt((value) => value + 1);
-  }, []);
+  const origin = resolved?.origin ?? null;
+  const target = `${attempt}:${origin}`;
+  const status = outcome?.target === target ? outcome.status : "loading";
+  const markLoaded = useCallback(() => setOutcome({ target, status: "ready" }), [target]);
+  const markFailed = useCallback(() => setOutcome({ target, status: "error" }), [target]);
+  const retry = useCallback(() => setAttempt((value) => value + 1), []);
 
-  // Pre-flight reachability probe. The web iframe fires onLoad even for
-  // certificate failures and error pages, so without this a dead origin would
-  // flip straight to "ready" over an empty white frame. An opaque no-cors
-  // request resolves on any HTTP response and rejects only when the connection
-  // itself fails (refused, DNS, TLS) — or when redirects loop. The origin root
-  // is itsaplan's sign-in bounce (/ → sign-in → /), and this cookie-less probe
-  // never keeps the session cookie, so probing the root looped until the fetch
-  // failed and showed "Cannot reach itsaplan" over a working board. A no-cors
-  // fetch must follow redirects, so probe a static path that has none.
   useEffect(() => {
-    const origin = resolved?.origin;
-    if (!origin) {
+    if (!origin || status !== "loading") {
       return undefined;
     }
-    let cancelled = false;
-    setStatus("loading");
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), REACHABILITY_TIMEOUT_MS);
-    fetch(new URL("/favicon.ico", origin), {
-      mode: "no-cors",
-      cache: "no-store",
-      signal: controller.signal,
-    }).catch(() => {
-      if (!cancelled) {
-        setStatus("error");
-      }
-    });
-    return () => {
-      cancelled = true;
-      clearTimeout(timeout);
-      controller.abort();
-    };
-  }, [resolved, attempt]);
+    const timer = setTimeout(markFailed, LOAD_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [origin, status, markFailed]);
 
   return (
     <View style={styles.container}>

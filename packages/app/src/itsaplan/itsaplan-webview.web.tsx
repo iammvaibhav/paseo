@@ -17,11 +17,9 @@ export interface ItsaplanEmbedProps {
 // sandbox that would break sign-in. `allow-top-navigation` is deliberately not
 // granted: the frame may navigate itself within our shell but never take over
 // the Paseo window. Unlike the native side there is no reliable error signal
-// for an unreachable origin (load fires either way), so a load that never
-// arrives within the watchdog window is reported as failed, and the screen's
-// pre-flight fetch probe catches origins that refuse connections outright.
-const LOAD_WATCHDOG_MS = 20_000;
-
+// for an unreachable origin (load fires either way): the probe below catches
+// origins that refuse connections, and the screen's load timeout the ones that
+// never answer.
 const IFRAME_STYLE = {
   flex: 1,
   minHeight: 0,
@@ -29,14 +27,12 @@ const IFRAME_STYLE = {
   backgroundColor: "white",
 } as const;
 
-export function ItsaplanEmbed({
-  origin,
-  project,
-  attempt,
-  onLoaded,
-  onFailed,
-  testID,
-}: ItsaplanEmbedProps) {
+/** Each origin and each retry gets a fresh iframe: `src` is fixed when the frame mounts. */
+export function ItsaplanEmbed(props: ItsaplanEmbedProps) {
+  return <ItsaplanFrame key={`${props.attempt}:${props.origin}`} {...props} />;
+}
+
+function ItsaplanFrame({ origin, project, onLoaded, onFailed, testID }: ItsaplanEmbedProps) {
   const { t } = useTranslation();
   const [loaded, setLoaded] = useState(false);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -47,13 +43,41 @@ export function ItsaplanEmbed({
       ? `${origin.replace(/\/+$/, "")}/project/${encodeURIComponent(trimmed)}`
       : origin;
   }
-  // Both: local state cancels the watchdog below, and the parent needs telling
-  // so it can drop its loading overlay. Setting only the local flag left the
-  // screen spinning forever on a perfectly good load.
+  const unreachableRef = useRef(false);
   const handleLoad = useCallback(() => {
+    if (unreachableRef.current) {
+      return;
+    }
     setLoaded(true);
     onLoaded();
   }, [onLoaded]);
+
+  // Reachability probe. An opaque no-cors request resolves on any HTTP response
+  // and rejects only when the connection itself fails (refused, DNS, TLS) — or
+  // when redirects loop. The origin root is itsaplan's sign-in bounce (/ →
+  // sign-in → /), and this cookie-less probe never keeps the session cookie, so
+  // probing the root looped until the fetch failed and showed "Cannot reach
+  // itsaplan" over a working board. A no-cors fetch must follow redirects, so
+  // probe a static path that has none.
+  useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+    fetch(new URL("/favicon.ico", origin), {
+      mode: "no-cors",
+      cache: "no-store",
+      signal: controller.signal,
+    }).catch(() => {
+      if (cancelled) {
+        return;
+      }
+      unreachableRef.current = true;
+      onFailed();
+    });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [origin, onFailed]);
 
   useEffect(() => {
     if (!loaded || project == null || !iframeRef.current?.contentWindow) {
@@ -65,23 +89,9 @@ export function ItsaplanEmbed({
     );
   }, [project, loaded]);
 
-  useEffect(() => {
-    // key={attempt} remounts this component per retry, so each attempt starts
-    // un-loaded with a fresh watchdog. A cross-origin iframe gives no error
-    // event: blocked TLS, refused connections, and error pages all surface as
-    // silence or a spurious load. If no load lands in time, report failure so
-    // the screen shows its unreachable state instead of an empty white frame.
-    if (loaded) {
-      return undefined;
-    }
-    const timer = setTimeout(onFailed, LOAD_WATCHDOG_MS);
-    return () => clearTimeout(timer);
-  }, [loaded, onFailed]);
-
   return (
     <iframe
       ref={iframeRef}
-      key={attempt}
       data-testid={testID}
       title={t("sidebar.sections.itsaplan")}
       src={srcRef.current ?? origin}
