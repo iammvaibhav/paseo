@@ -260,9 +260,12 @@ async function settleDesktopStartup(page, { approveSeededPlugin = false } = {}) 
   ).toBeVisible({ timeout: desktopStartupTimeoutMs });
   if (approveSeededPlugin) {
     const approvalPrompt = page.getByTestId("plugin-execution-approval");
-    await expect(approvalPrompt).toBeVisible({ timeout: desktopStartupTimeoutMs });
-    await expect(page.getByTestId("plugin-execution-approval-plugin")).toContainText("link-check");
+    const promptedPlugin = page.getByTestId("plugin-execution-approval-plugin");
+    await expect(promptedPlugin).toContainText("link-check", { timeout: desktopStartupTimeoutMs });
     await approvalPrompt.getByRole("button", { name: "Allow", exact: true }).click();
+    // The bundled Artifacts plugin asks next. Allowed, it would list the live artifacts site.
+    await expect(promptedPlugin).toContainText("open-artifacts");
+    await approvalPrompt.getByRole("button", { name: "Don't allow", exact: true }).click();
     await expect(approvalPrompt).toBeHidden();
   }
   await expect(page.getByRole("button", { name: "Plugin links QA", exact: true })).toBeVisible({
