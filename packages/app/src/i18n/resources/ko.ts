@@ -1302,6 +1302,17 @@ export const ko: TranslationResources = {
             "실행 중인 에이전트 {{count}}개가 중단됩니다(실행 취소로 중단된 턴을 재개할 수 없습니다)",
           uncommittedFileDeleted: "커밋되지 않은 파일 {{count}}개가 영구적으로 삭제됩니다",
           uncommittedFilesDeleted: "커밋되지 않은 파일 {{count}}개가 영구적으로 삭제됩니다",
+          uncommittedFileInRepositoryDeleted:
+            "{{repository}}의 커밋되지 않은 파일 {{count}}개가 영구적으로 삭제됩니다",
+          uncommittedFilesInRepositoryDeleted:
+            "{{repository}}의 커밋되지 않은 파일 {{count}}개가 영구적으로 삭제됩니다",
+          unpushedCommitInRepositoryDeleted:
+            "{{repository}}에서 어떤 원격에도 없는 커밋 {{count}}개가 영구적으로 삭제됩니다",
+          unpushedCommitsInRepositoryDeleted:
+            "{{repository}}에서 어떤 원격에도 없는 커밋 {{count}}개가 영구적으로 삭제됩니다",
+          stashInRepositoryDeleted: "{{repository}}의 스태시 {{count}}개가 영구적으로 삭제됩니다",
+          stashesInRepositoryDeleted: "{{repository}}의 스태시 {{count}}개가 영구적으로 삭제됩니다",
+          nestedWorktreeDeleted: "{{repository}}의 Git 워크트리가 영구적으로 삭제됩니다",
           reasonWithDiffStat: "{{reason}} ({{diffStat}})",
           folderItemDeleted: "폴더의 항목 {{count}}개가 영구적으로 삭제됩니다",
           folderItemsDeleted: "폴더의 항목 {{count}}개가 영구적으로 삭제됩니다",

@@ -1306,6 +1306,18 @@ export const en = {
             "{{count}} running agents will be stopped (Undo cannot resume a stopped turn)",
           uncommittedFileDeleted: "{{count}} uncommitted file will be permanently deleted",
           uncommittedFilesDeleted: "{{count}} uncommitted files will be permanently deleted",
+          uncommittedFileInRepositoryDeleted:
+            "{{count}} uncommitted file in {{repository}} will be permanently deleted",
+          uncommittedFilesInRepositoryDeleted:
+            "{{count}} uncommitted files in {{repository}} will be permanently deleted",
+          unpushedCommitInRepositoryDeleted:
+            "{{count}} commit in {{repository}} is on no remote and will be permanently deleted",
+          unpushedCommitsInRepositoryDeleted:
+            "{{count}} commits in {{repository}} are on no remote and will be permanently deleted",
+          stashInRepositoryDeleted: "{{count}} stash in {{repository}} will be permanently deleted",
+          stashesInRepositoryDeleted:
+            "{{count}} stashes in {{repository}} will be permanently deleted",
+          nestedWorktreeDeleted: "The Git worktree at {{repository}} will be permanently deleted",
           reasonWithDiffStat: "{{reason}} ({{diffStat}})",
           folderItemDeleted: "{{count}} item in the folder will be permanently deleted",
           folderItemsDeleted: "{{count}} items in the folder will be permanently deleted",

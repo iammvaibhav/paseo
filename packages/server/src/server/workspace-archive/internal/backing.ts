@@ -31,7 +31,7 @@ import {
   WorkspaceAutomationBlockedError,
   type UntrustedWorkspaceSource,
 } from "../../workspace-automation-gate.js";
-import { inspectWorktreeUncommittedChanges } from "./worktree-inspection.js";
+import { inspectWorktreeLosses } from "./worktree-inspection.js";
 
 export type WorkspaceBackingDisposeResult =
   | { status: "disposed" }
@@ -253,7 +253,7 @@ class PaseoWorktreeBacking implements WorkspaceBacking {
   }
 
   async inspectDisposal(options: { signal: AbortSignal }): Promise<WorkspaceArchiveWarning[]> {
-    return inspectWorktreeUncommittedChanges(this.path, { signal: options.signal });
+    return inspectWorktreeLosses(this.path, { signal: options.signal });
   }
 
   async prepareDisposal(

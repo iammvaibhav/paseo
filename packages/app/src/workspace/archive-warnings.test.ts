@@ -35,6 +35,34 @@ describe("describing a host's archive warning", () => {
     ).toBe("1 uncommitted file will be permanently deleted");
   });
 
+  it.each([
+    [
+      "worktree.uncommitted_changes",
+      { files: 3, additions: 2, deletions: 0 },
+      "3 uncommitted files in portal will be permanently deleted (2 added lines)",
+    ],
+    [
+      "worktree.unpushed_commits",
+      { commits: 1 },
+      "1 commit in portal is on no remote and will be permanently deleted",
+    ],
+    [
+      "worktree.unpushed_commits",
+      { commits: 2 },
+      "2 commits in portal are on no remote and will be permanently deleted",
+    ],
+    ["worktree.stashes", { stashes: 2 }, "2 stashes in portal will be permanently deleted"],
+    ["worktree.nested_worktree", {}, "The Git worktree at portal will be permanently deleted"],
+  ])("names the nested repository in %s", (code, params, expected) => {
+    expect(
+      describeWorkspaceArchiveWarning({
+        code,
+        params: { ...params, repository: "portal" },
+        message: "host message",
+      }),
+    ).toBe(expected);
+  });
+
   it("localizes a non-empty folder", () => {
     expect(
       describeWorkspaceArchiveWarning({

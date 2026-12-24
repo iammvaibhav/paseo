@@ -1283,6 +1283,17 @@ export const zhCN: TranslationResources = {
           runningAgents: "将停止 {{count}} 个正在运行的智能体（撤销无法恢复已停止的轮次）",
           uncommittedFileDeleted: "{{count}} 个未提交的文件将被永久删除",
           uncommittedFilesDeleted: "{{count}} 个未提交的文件将被永久删除",
+          uncommittedFileInRepositoryDeleted:
+            "{{repository}} 中 {{count}} 个未提交的文件将被永久删除",
+          uncommittedFilesInRepositoryDeleted:
+            "{{repository}} 中 {{count}} 个未提交的文件将被永久删除",
+          unpushedCommitInRepositoryDeleted:
+            "{{repository}} 中 {{count}} 个不在任何远程仓库的提交将被永久删除",
+          unpushedCommitsInRepositoryDeleted:
+            "{{repository}} 中 {{count}} 个不在任何远程仓库的提交将被永久删除",
+          stashInRepositoryDeleted: "{{repository}} 中 {{count}} 个贮藏将被永久删除",
+          stashesInRepositoryDeleted: "{{repository}} 中 {{count}} 个贮藏将被永久删除",
+          nestedWorktreeDeleted: "{{repository}} 处的 Git 工作树将被永久删除",
           reasonWithDiffStat: "{{reason}}（{{diffStat}}）",
           folderItemDeleted: "文件夹中的 {{count}} 个项目将被永久删除",
           folderItemsDeleted: "文件夹中的 {{count}} 个项目将被永久删除",

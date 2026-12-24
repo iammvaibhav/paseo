@@ -1324,6 +1324,19 @@ export const fr: TranslationResources = {
           uncommittedFileDeleted: "{{count}} fichier non commité sera définitivement supprimé",
           uncommittedFilesDeleted:
             "{{count}} fichiers non commités seront définitivement supprimés",
+          uncommittedFileInRepositoryDeleted:
+            "{{count}} fichier non commité dans {{repository}} sera définitivement supprimé",
+          uncommittedFilesInRepositoryDeleted:
+            "{{count}} fichiers non commités dans {{repository}} seront définitivement supprimés",
+          unpushedCommitInRepositoryDeleted:
+            "{{count}} commit de {{repository}} absent de tout dépôt distant sera définitivement supprimé",
+          unpushedCommitsInRepositoryDeleted:
+            "{{count}} commits de {{repository}} absents de tout dépôt distant seront définitivement supprimés",
+          stashInRepositoryDeleted:
+            "{{count}} stash de {{repository}} sera définitivement supprimé",
+          stashesInRepositoryDeleted:
+            "{{count}} stashs de {{repository}} seront définitivement supprimés",
+          nestedWorktreeDeleted: "Le worktree Git dans {{repository}} sera définitivement supprimé",
           reasonWithDiffStat: "{{reason}} ({{diffStat}})",
           folderItemDeleted: "{{count}} élément du dossier sera définitivement supprimé",
           folderItemsDeleted: "{{count}} éléments du dossier seront définitivement supprimés",

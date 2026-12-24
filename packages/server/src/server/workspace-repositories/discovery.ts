@@ -173,7 +173,7 @@ async function readLocation(
   };
 }
 
-async function readGitDir(repositoryRoot: string): Promise<string | null> {
+export async function readGitDir(repositoryRoot: string): Promise<string | null> {
   const dotGit = join(repositoryRoot, ".git");
   const stats = await lstat(dotGit).catch(() => null);
   if (!stats) return null;

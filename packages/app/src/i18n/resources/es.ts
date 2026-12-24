@@ -1330,6 +1330,20 @@ export const es: TranslationResources = {
             "Se detendrán {{count}} agentes en ejecución (Deshacer no puede reanudar un turno detenido)",
           uncommittedFileDeleted: "Se eliminará permanentemente {{count}} archivo sin confirmar",
           uncommittedFilesDeleted: "Se eliminarán permanentemente {{count}} archivos sin confirmar",
+          uncommittedFileInRepositoryDeleted:
+            "Se eliminará permanentemente {{count}} archivo sin confirmar en {{repository}}",
+          uncommittedFilesInRepositoryDeleted:
+            "Se eliminarán permanentemente {{count}} archivos sin confirmar en {{repository}}",
+          unpushedCommitInRepositoryDeleted:
+            "Se eliminará permanentemente {{count}} commit de {{repository}} que no está en ningún remoto",
+          unpushedCommitsInRepositoryDeleted:
+            "Se eliminarán permanentemente {{count}} commits de {{repository}} que no están en ningún remoto",
+          stashInRepositoryDeleted:
+            "Se eliminará permanentemente {{count}} stash de {{repository}}",
+          stashesInRepositoryDeleted:
+            "Se eliminarán permanentemente {{count}} stashes de {{repository}}",
+          nestedWorktreeDeleted:
+            "Se eliminará permanentemente el worktree de Git en {{repository}}",
           reasonWithDiffStat: "{{reason}} ({{diffStat}})",
           folderItemDeleted: "Se eliminará permanentemente {{count}} elemento de la carpeta",
           folderItemsDeleted: "Se eliminarán permanentemente {{count}} elementos de la carpeta",
