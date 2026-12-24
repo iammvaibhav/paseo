@@ -28,6 +28,7 @@ const OTHER_PROVIDER = "PELICAN-99";
 const ASK =
   "Which codewords did I give you in this conversation? Reply with only the codewords. Use no tools.";
 const remember = (word) => `Remember this codeword: ${word}. Reply with only OK. Use no tools.`;
+const WORK = "Run `sleep 25` with your shell tool, then reply with only FINISHED.";
 
 const state = { dir: null, workspaceId: null, model: null, sourceId: null };
 
@@ -36,23 +37,32 @@ async function readTimeline(client, agentId) {
   return entries.map((entry) => entry.item);
 }
 
-/** Waits for the agent's turn to end and returns its answer. */
-async function finishTurn(ctx, agentId) {
+/**
+ * Waits for the agent's answer to `prompt`. Being idle is not enough: before its first turn a fork
+ * is idle too, and its last answer is one it copied.
+ */
+async function finishTurn(ctx, agentId, prompt) {
   const { client } = ctx.host();
-  const finished = await client.waitForFinish(agentId, AGENT_TIMEOUT_MS);
-  ctx.expect(finished.status === "idle", `the turn ended ${finished.status}`);
-  const items = await readTimeline(client, agentId);
-  return items.findLast((item) => item.type === "assistant_message")?.text ?? "";
+  for (const deadline = Date.now() + AGENT_TIMEOUT_MS; ; ) {
+    const finished = await client.waitForFinish(agentId, AGENT_TIMEOUT_MS);
+    ctx.expect(finished.status === "idle", `the turn ended ${finished.status}`);
+    const items = await readTimeline(client, agentId);
+    const asked = items.findLastIndex((item) => item.type === "user_message");
+    const answer = items.slice(asked + 1).findLast((item) => item.type === "assistant_message");
+    if (answer && items[asked]?.text.includes(prompt)) return answer.text;
+    ctx.expect(Date.now() < deadline, `no answer to "${prompt}"`);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
 }
 
 async function tell(ctx, agentId, text) {
   await ctx.host().client.sendAgentMessage(agentId, text);
-  return finishTurn(ctx, agentId);
+  return finishTurn(ctx, agentId, text);
 }
 
 /** The answer to `ASK`, checked against the codewords the agent should and should not hold. */
 async function expectCodewords(ctx, agentId, { has, lacks = [] }) {
-  const answer = await finishTurn(ctx, agentId);
+  const answer = await finishTurn(ctx, agentId, ASK);
   for (const word of has) ctx.expect(answer.includes(word), `${word} missing from "${answer}"`);
   for (const word of [...lacks, FORK_ONLY]) {
     ctx.expect(!answer.includes(word), `${word} leaked into "${answer}"`);
@@ -119,10 +129,7 @@ export const steps = [
     label: "Forking a working agent leaves its turn alone",
     async run(ctx) {
       const { client } = ctx.host();
-      await client.sendAgentMessage(
-        state.sourceId,
-        "Run `sleep 25` with your shell tool, then reply with only FINISHED.",
-      );
+      await client.sendAgentMessage(state.sourceId, WORK);
       await client.waitForAgentUpsert(
         state.sourceId,
         (agent) => agent.status === "running",
@@ -131,7 +138,7 @@ export const steps = [
       const { answer } = await forkAndAsk(ctx, state.sourceId, { has: [FIRST, SECOND] });
       const { entries } = await client.fetchAgents();
       const during = entries.find((entry) => entry.agent.id === state.sourceId)?.agent.status;
-      const last = await finishTurn(ctx, state.sourceId);
+      const last = await finishTurn(ctx, state.sourceId, WORK);
       ctx.expect(last.includes("FINISHED"), `the source ended with "${last}"`);
       return `${answer}; the source was ${during} meanwhile`;
     },
