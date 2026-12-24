@@ -113,6 +113,7 @@ function makePlugin(
     attachmentSources: [],
     themes: [],
     chatFooterItems: [],
+    pageItems: [],
     timelineTransformers: [],
     timelineRenderers: [],
     notificationOpenHandlers: [],

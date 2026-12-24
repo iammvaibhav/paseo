@@ -1135,6 +1135,8 @@ export interface PluginTimelineStreamItem {
   itemKind: string;
   version: number;
   data: JsonValue;
+  /** Stays in the chat when its finished turn folds. */
+  partOfReply?: boolean;
 }
 
 /**

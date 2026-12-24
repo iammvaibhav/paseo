@@ -157,6 +157,11 @@ export interface PluginTimelineItem {
   kind: string;
   version: number;
   data: PluginTimelineData;
+  /**
+   * The item is part of the agent's reply, not the work before it: it stays in the chat when Paseo
+   * folds the finished turn. Without it, an item folds with the row it replaces.
+   */
+  partOfReply?: boolean;
 }
 
 export interface PluginTimelineTransformResult {

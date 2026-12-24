@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildPageDocument, buildPageKitTheme, parsePageFrameMessage } from "./kit.js";
+import { buildStandalonePage } from "./standalone.js";
 import { PAGE_PREVIEW_THEMES, recolorChartSpec } from "./theme.js";
 
 const theme = buildPageKitTheme(PAGE_PREVIEW_THEMES.dark);
@@ -28,6 +29,22 @@ describe("buildPageDocument", () => {
     const doc = buildPageDocument({ html: "<p>x</p>", theme: hostile, bridge: "iframe" });
     expect(doc.match(/<\/style>/g)).toHaveLength(1);
     expect(doc.match(/<\/script>/g)).toHaveLength(1);
+  });
+});
+
+describe("buildStandalonePage", () => {
+  it("sets the theme before the page's own scripts run, in a document or a fragment", () => {
+    const script = "<script>draw(paseo.theme)</script>";
+    for (const html of [
+      script,
+      `<!doctype html><html><head>${script}</head><body></body></html>`,
+    ]) {
+      const doc = buildStandalonePage(html);
+      const follow = doc.indexOf("follow();");
+      expect(follow).toBeGreaterThan(doc.indexOf('id="paseo-kit-script"'));
+      expect(follow).toBeLessThan(doc.indexOf(script));
+      expect(doc.split(script)).toHaveLength(2);
+    }
   });
 });
 

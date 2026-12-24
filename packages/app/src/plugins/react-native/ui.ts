@@ -18,6 +18,7 @@ export { WorkspaceRowBadge } from "@/plugins/workspace-row-badge-items/kit";
 export { DocumentFrame } from "@/file-panels/document-frame";
 
 export { HtmlFrame } from "@/html-frame";
+export { UrlFrame } from "@/url-frame";
 
 export { FilePanelLoading as Loading } from "@/file-panels/loading";
 

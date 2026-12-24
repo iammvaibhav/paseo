@@ -1,0 +1,1 @@
+{ "id": "open-artifacts", "name": "Artifacts", "requirements": { "paseo": ">=0.19.2" } }

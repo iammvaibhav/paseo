@@ -1140,6 +1140,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                 detail={data.detail}
                 status={data.status}
                 serverId={resolvedServerId}
+                agentId={agentId}
+                shownAt={item.timestamp}
                 stateKey={`${resolvedServerId}:${agentId}:${item.id}`}
               />
             );

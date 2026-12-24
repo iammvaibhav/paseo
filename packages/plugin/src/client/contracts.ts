@@ -400,6 +400,7 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   addTheme(contribution: PluginThemeContribution<PluginText>): PluginCleanup;
   addFilePanel(contribution: PluginFilePanelContribution<PluginText>): PluginCleanup;
   addChatFooterItem(contribution: PluginChatFooterItemContribution): PluginCleanup;
+  addPageItem(contribution: PluginPageItemContribution): PluginCleanup;
   addTimelineTransformer<ItemType extends AgentTimelineItem["type"]>(
     contribution: PluginTimelineTransformerContribution<ItemType>,
   ): PluginCleanup;
@@ -541,6 +542,32 @@ export interface PluginChatFooterItemProps extends PluginHostProps {
 export interface PluginChatFooterItemContribution {
   id: string;
   Component: ComponentType<PluginChatFooterItemProps>;
+}
+
+/** A page an agent showed with `show_page`. Pages shown by URL are not offered to plugins. */
+export interface PluginPage {
+  /** The same for every version of one page: the file it came from, else its title. */
+  readonly name: string;
+  /** Changes when the agent shows the page again with other content. */
+  readonly version: string;
+  readonly title: string;
+  /** When the agent showed this version, as an ISO timestamp. */
+  readonly shownAt: string;
+  /** The page as an HTML document that runs outside Paseo, with the page kit in it. */
+  document(): string;
+}
+
+export interface PluginPageItemProps extends PluginHostProps {
+  agentId: string;
+  page: PluginPage;
+  /** Closes the full-size view when the item is in it. Call it before you open something else. */
+  dismiss(): void;
+}
+
+/** An icon button in the title row of an agent's page, inline in the chat and in full size. */
+export interface PluginPageItemContribution {
+  id: string;
+  Component: ComponentType<PluginPageItemProps>;
 }
 
 export type PluginTimelineTransformerContribution<

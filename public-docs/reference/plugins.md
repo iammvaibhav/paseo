@@ -3189,6 +3189,27 @@ export default function contribute(client: PluginClientContext) {
 }
 ```
 
+## Page items {#page-items}
+
+`client.addPageItem({ id, Component })` puts a component in the title row of every page an agent showed with `show_page`, inline in the chat and in its full-size view, and returns a cleanup function. Render one icon button, or return `null` when there is nothing to offer. Pages shown by URL get no page items.
+
+`Component` receives `PluginPageItemProps`:
+
+| Field                     | Meaning                                                                                   |
+| ------------------------- | ----------------------------------------------------------------------------------------- |
+| `theme`, `host`, `layout` | As in `PluginScreenProps`.                                                                |
+| `agentId`                 | The agent that showed the page.                                                           |
+| `page.name`               | The same for every version of one page: the file it came from, else its title.            |
+| `page.version`            | Changes when the agent shows the page again with other content.                           |
+| `page.title`              | The title the agent gave it.                                                              |
+| `page.shownAt`            | When the agent showed this version, as an ISO timestamp.                                  |
+| `page.document()`         | The page as an HTML document that runs outside Paseo, with the page kit in it.            |
+| `dismiss()`               | Closes the full-size view when the item is in it. Call it before you open something else. |
+
+```tsx
+client.addPageItem({ id: "save", Component: SavePageButton });
+```
+
 ## Timeline items
 
 A plugin can replace an agent timeline entry with its own data and React Native renderer. Both
@@ -3242,6 +3263,9 @@ Assistant and reasoning callbacks receive the full accumulated text on each upda
 paragraph separators. Paseo invokes transformers before splitting native Markdown or grouping
 tools in Overview. A claimed assistant message remains one source item throughout streaming;
 return `undefined` until recognizable if the first text is insufficient to identify it.
+Set `partOfReply: true` on a replacement that belongs to the agent's reply, such as a document it
+made. It stays in the chat when Paseo folds the finished turn, as a `show_page` page does. Other
+replacements of a tool call fold with it.
 Each replacement may set an optional plugin-local `id`; otherwise Paseo uses its index within that
 source item's output.
 
@@ -4171,6 +4195,31 @@ origin in `connectDomains`, so list only origins the user approved.
 **Version requirement:** Apps older than the release that introduces `HtmlFrame` do not export it
 (`HtmlFrame` is `undefined`). Check `if (HtmlFrame)` to fall back on older apps, or set
 `requirements.app` (or `requirements.paseo`) in `paseo-plugin.json` once that release is published.
+
+## UrlFrame {#urlframe}
+
+Import `UrlFrame` from `@getpaseo/plugin/client/ui` to show a web app inside a panel, screen, or
+timeline item on every platform. It fills its parent, so give the parent a height.
+
+```tsx
+import { UrlFrame } from "@getpaseo/plugin/client/ui";
+
+<UrlFrame url="https://boards.example.com/b/42" title="Launch board" />;
+```
+
+| Prop     | Meaning                                                    |
+| -------- | ---------------------------------------------------------- |
+| `url`    | An absolute HTTP(S) address on another origin than Paseo's |
+| `title`  | What the page is, for screen readers                       |
+| `testID` | Test identifier                                            |
+
+The page keeps its own storage, sign-in, and network, and cannot reach Paseo. On web and desktop it
+is an iframe, so the site must list Paseo's origin (`paseo://app` on desktop) in its
+`frame-ancestors`. On iOS and Android it is a WebView. Links to other sites open in the browser. For
+HTML you hold as a string, use [HtmlFrame](#htmlframe).
+
+**Version requirement:** Apps older than the release that introduces `UrlFrame` do not export it.
+Check `if (UrlFrame)` before you render it.
 
 ## Command Center items
 

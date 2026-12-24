@@ -212,6 +212,7 @@ export function runPluginClientBundle(
     attachmentSources: [],
     themes: [],
     chatFooterItems: [],
+    pageItems: [],
     timelineTransformers: [],
     timelineRenderers: [],
     notificationOpenHandlers: [],
@@ -237,6 +238,7 @@ export function runPluginClientBundle(
   const attachmentSourceIds = new Set<string>();
   const themeIds = new Set<string>();
   const chatFooterItemIds = new Set<string>();
+  const pageItemIds = new Set<string>();
   const timelineTransformerIds = new Set<string>();
   const timelineRendererIds = new Set<string>();
   const removals = new Set<PluginCleanup>();
@@ -908,6 +910,18 @@ export function runPluginClientBundle(
         () => chatFooterItemIds.delete(normalizedId),
       );
     },
+    addPageItem(contribution) {
+      const normalizedId = requireId(contribution.id, "page item id");
+      if (pageItemIds.has(normalizedId)) throw new Error(`Duplicate page item: ${normalizedId}`);
+      if (!isComponentType(contribution.Component))
+        throw new Error(`Page item ${normalizedId} is not a component`);
+      pageItemIds.add(normalizedId);
+      return register(
+        collector.pageItems,
+        { id: normalizedId, Component: contribution.Component },
+        () => pageItemIds.delete(normalizedId),
+      );
+    },
     addTimelineTransformer(contribution: PluginTimelineTransformerContribution) {
       const normalizedId = requireId(contribution.id, "timeline transformer id");
       if (timelineTransformerIds.has(normalizedId)) {
@@ -1063,6 +1077,7 @@ export function runPluginClientBundle(
     attachmentSources: collector.attachmentSources,
     themes: collector.themes,
     chatFooterItems: collector.chatFooterItems,
+    pageItems: collector.pageItems,
     timelineTransformers: collector.timelineTransformers,
     timelineRenderers: collector.timelineRenderers,
     notificationOpenHandlers: collector.notificationOpenHandlers,
