@@ -85,18 +85,24 @@ export class WorkspaceArchiveOperations {
     }
   }
 
+  /** An archive with another force setting runs, so `archive` would refuse this one. */
+  hasConflictingArchive(workspaceId: string, force: boolean): boolean {
+    const current = this.lanes.get(workspaceId);
+    return current?.kind === "archiving" && current.force !== force;
+  }
+
   archive(
     workspaceId: string,
     run: (signal: AbortSignal) => Promise<ArchiveResult>,
     force = false,
   ): Promise<WorkspaceArchiveOutcome> {
-    const current = this.lanes.get(workspaceId);
-    if (current?.kind === "archiving") {
-      if (current.force === force) return current.done;
+    if (this.hasConflictingArchive(workspaceId, force)) {
       return Promise.reject(
         new Error("An archive with different force settings is already running."),
       );
     }
+    const current = this.lanes.get(workspaceId);
+    if (current?.kind === "archiving") return current.done;
     const controller = new AbortController();
     const done = (async (): Promise<WorkspaceArchiveOutcome> => {
       await settled(current?.done);

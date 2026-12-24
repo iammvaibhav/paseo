@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -13,7 +13,9 @@ export const meta = {
   description:
     "Archiving a worktree shaped like stackmod: submodules that only sit on another commit raise " +
     "no warning, and the app dialog, the CLI and fleet_archive_workspace all name the nested " +
-    "repository that holds uncommitted files, unpushed commits or stashes.",
+    "repository that holds uncommitted files, unpushed commits or stashes. Deleting the project " +
+    "refuses with the same list in all three and removes nothing; with force its worktrees go and " +
+    "the main checkout stays.",
 };
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -53,6 +55,47 @@ function git(cwd, ...args) {
   }).trim();
 }
 
+function runCli(ctx, ...args) {
+  const { host } = new URL(ctx.host().httpUrl);
+  const { status, stdout, stderr } = spawnSync(
+    process.execPath,
+    [path.join(REPO_ROOT, "packages/cli/bin/paseo"), "--host", host, ...args],
+    { encoding: "utf8", env: { ...process.env, PASEO_PASSWORD: ctx.password ?? "" } },
+  );
+  return { status, output: `${stdout}${stderr}` };
+}
+
+/** Calls a fleet tool the way a bot does, with the client the "fleet" step registers. */
+async function callFleetTool(ctx, name, args) {
+  const { Client } = await importFromServer("@modelcontextprotocol/sdk/client/index.js");
+  const { StreamableHTTPClientTransport } = await importFromServer(
+    "@modelcontextprotocol/sdk/client/streamableHttp.js",
+  );
+  const mcp = new Client({ name: CLIENT_NAME, version: "1.0.0" });
+  await mcp.connect(
+    new StreamableHTTPClientTransport(new URL(`${ctx.host().httpUrl}/mcp/fleet`), {
+      requestInit: { headers: { Authorization: `Bearer ${TOKEN}` } },
+    }),
+  );
+  const result = await mcp.callTool({ name, arguments: args });
+  await mcp.close();
+  return JSON.stringify(result);
+}
+
+/** Clicks what asks for a confirmation, answers no, and returns what it said. */
+async function dismissConfirmation(page, target) {
+  const opened = page.waitForEvent("dialog", { timeout: 20_000 }).then(async (dialog) => {
+    await dialog.dismiss();
+    return dialog.message();
+  });
+  await target.click();
+  return opened;
+}
+
+function expectLines(ctx, text, lines, where) {
+  for (const line of lines) ctx.expect(text.includes(line), `"${line}" in ${where}: ${text}`);
+}
+
 function commitFile(cwd, file) {
   fs.writeFileSync(path.join(cwd, file), `${file}\n`);
   git(cwd, "add", file);
@@ -86,6 +129,7 @@ export const steps = [
       commitFile(portal, "newer.txt");
 
       ctx.core = core;
+      ctx.main = main;
       ctx.createWorktree = async (slug) => {
         const created = await ctx.host().client.createWorkspace({
           source: { kind: "worktree", cwd: main, worktreeSlug: slug, baseBranch: "main" },
@@ -158,29 +202,8 @@ export const steps = [
     label: "paseo workspace archive lists the same losses",
     narrate: "The command stops with the same list.",
     async run(ctx) {
-      let output = "";
-      try {
-        const url = new URL(ctx.host().httpUrl);
-        execFileSync(
-          process.execPath,
-          [
-            path.join(REPO_ROOT, "packages/cli/bin/paseo"),
-            "--host",
-            url.host,
-            "workspace",
-            "archive",
-            ctx.dirty.id,
-          ],
-          {
-            encoding: "utf8",
-            stdio: ["ignore", "pipe", "pipe"],
-            env: { ...process.env, PASEO_PASSWORD: ctx.password ?? "" },
-          },
-        );
-      } catch (error) {
-        output = `${error.stdout}${error.stderr}`;
-      }
-      for (const line of EXPECTED) ctx.expect(output.includes(line), `"${line}" in: ${output}`);
+      const { output } = runCli(ctx, "workspace", "archive", ctx.dirty.id);
+      expectLines(ctx, output, EXPECTED, "the command's answer");
       return output.trim();
     },
   },
@@ -196,23 +219,10 @@ export const steps = [
       config.daemon.mcp ??= {};
       config.daemon.mcp.remoteClients = [{ name: CLIENT_NAME, tokenHash: hashSync(TOKEN, 4) }];
       fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
-      const { Client } = await importFromServer("@modelcontextprotocol/sdk/client/index.js");
-      const { StreamableHTTPClientTransport } = await importFromServer(
-        "@modelcontextprotocol/sdk/client/streamableHttp.js",
-      );
-      const mcp = new Client({ name: CLIENT_NAME, version: "1.0.0" });
-      await mcp.connect(
-        new StreamableHTTPClientTransport(new URL(`${ctx.host().httpUrl}/mcp/fleet`), {
-          requestInit: { headers: { Authorization: `Bearer ${TOKEN}` } },
-        }),
-      );
-      const result = await mcp.callTool({
-        name: "fleet_archive_workspace",
-        arguments: { workspaceId: ctx.dirty.id },
+      const answer = await callFleetTool(ctx, "fleet_archive_workspace", {
+        workspaceId: ctx.dirty.id,
       });
-      await mcp.close();
-      const answer = JSON.stringify(result);
-      for (const line of EXPECTED) ctx.expect(answer.includes(line), `"${line}" in: ${answer}`);
+      expectLines(ctx, answer, EXPECTED, "the tool's answer");
       ctx.expect(fs.existsSync(ctx.dirty.workspaceDirectory), "the worktree is still there");
       return answer;
     },
@@ -232,17 +242,74 @@ export const steps = [
       await page.goto(`${ctx.host().httpUrl}/h/${serverId}/workspace/${ctx.dirty.id}`);
       const row = `${serverId}:${ctx.dirty.id}`;
       await page.getByTestId(`sidebar-workspace-row-${row}`).hover({ timeout: 20_000 });
-      const opened = page.waitForEvent("dialog", { timeout: 20_000 }).then(async (dialog) => {
-        await dialog.dismiss();
-        return dialog.message();
-      });
-      await page.getByTestId(`sidebar-workspace-archive-button-${row}`).click();
-      const message = await opened;
-      for (const line of EXPECTED_DIALOG) {
-        ctx.expect(message.includes(line), `"${line}" in the dialog: ${message}`);
-      }
+      const message = await dismissConfirmation(
+        page,
+        page.getByTestId(`sidebar-workspace-archive-button-${row}`),
+      );
+      expectLines(ctx, message, EXPECTED_DIALOG, "the dialog");
       ctx.expect(fs.existsSync(ctx.dirty.workspaceDirectory), "cancelling kept the worktree");
       return message;
+    },
+  },
+  {
+    id: "project-refused",
+    label: "Deleting the project refuses with the same list and removes nothing",
+    narrate: "The same list stops the whole project from being deleted.",
+    async run(ctx) {
+      const { page } = ctx;
+      const { projectId } = ctx.dirty;
+      ctx.clean = await ctx.createWorktree("archive-clean-and-deleted-first");
+      const expectNothingRemoved = async (where) => {
+        for (const { workspaceDirectory } of [ctx.clean, ctx.dirty]) {
+          ctx.expect(fs.existsSync(workspaceDirectory), `${where} kept ${workspaceDirectory}`);
+        }
+        const { projects } = await ctx.host().client.listProjects();
+        ctx.expect(
+          projects.some((project) => project.projectId === projectId),
+          `${where} kept the project`,
+        );
+      };
+
+      const cli = runCli(ctx, "project", "delete", projectId);
+      expectLines(ctx, cli.output, [...EXPECTED, "Nothing was changed."], "the command's answer");
+      await expectNothingRemoved("the command");
+
+      const fleet = await callFleetTool(ctx, "fleet_archive_project", { projectId });
+      expectLines(ctx, fleet, [...EXPECTED, "nothing was archived"], "the tool's answer");
+      await expectNothingRemoved("the fleet tool");
+
+      await page
+        .locator('[data-testid^="sidebar-project-row-"]')
+        .filter({ hasText: "stackmod" })
+        .click({ button: "right" });
+      const remove = page.locator('[data-testid^="sidebar-project-menu-remove-"]');
+      await remove.waitFor({ state: "visible", timeout: 20_000 });
+      const dialog = await dismissConfirmation(page, remove);
+      expectLines(ctx, dialog, EXPECTED_DIALOG, "the dialog");
+      await expectNothingRemoved("cancelling");
+      return dialog;
+    },
+  },
+  {
+    id: "project-deleted",
+    label: "With force its worktrees go and the main checkout stays",
+    narrate: "Once confirmed, the worktrees are deleted. The main checkout is not touched.",
+    async run(ctx) {
+      const { projectId } = ctx.dirty;
+      const draft = path.join(ctx.main, "draft.txt");
+      fs.writeFileSync(draft, "main checkout\n");
+      const { status, output } = runCli(ctx, "project", "delete", projectId, "--force");
+      ctx.expect(status === 0, `the command failed: ${output}`);
+      for (const { workspaceDirectory } of [ctx.clean, ctx.dirty]) {
+        ctx.expect(!fs.existsSync(workspaceDirectory), `${workspaceDirectory} is deleted`);
+      }
+      ctx.expect(fs.existsSync(draft), "the main checkout kept its uncommitted file");
+      const { projects } = await ctx.host().client.listProjects();
+      ctx.expect(
+        !projects.some((project) => project.projectId === projectId),
+        "the project is gone",
+      );
+      return "worktrees deleted, main checkout untouched";
     },
   },
 ];

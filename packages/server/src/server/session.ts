@@ -370,6 +370,7 @@ import {
 import {
   createWorkspaceArchive,
   formatArchiveWarningsSummary,
+  formatProjectKeptMessage,
   type WorkspaceArchive,
   type WorkspaceArchiveFactory,
 } from "./workspace-archive/index.js";
@@ -6788,6 +6789,7 @@ export class Session {
       }
 
       const archiveResult = await this.createWorkspaceArchive().archiveSet({
+        projectId: resolvedProjectId,
         workspaces: activeWorkspaces,
         force,
         requestId,
@@ -6813,7 +6815,7 @@ export class Session {
 
       if (archiveResult.status === "directory_left_behind") {
         const { path: leftBehindPath, reason } = archiveResult.leftBehind;
-        const message = `Couldn't delete ${leftBehindPath}: ${reason}. The project was kept.`;
+        const message = formatProjectKeptMessage(archiveResult);
         this.sessionLogger.warn(
           {
             projectId,

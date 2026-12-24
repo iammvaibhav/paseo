@@ -6618,9 +6618,11 @@ function createToolCatalog(
     {
       title: "Archive a project",
       description:
-        "Archive a project across the fleet (its workspaces and their agents archive with it). " +
-        "projectId is a prj_ id from fleet_list_inventory — fleet-wide, no host needed. " +
-        "DESTRUCTIVE: ask Vaibhav before archiving anything he did not name.",
+        "Archive a project across the fleet (its workspaces and their agents archive with it, and " +
+        "Paseo's worktrees of it are deleted; the project's own folder stays). projectId is a prj_ " +
+        "id from fleet_list_inventory — fleet-wide, no host needed. If archiving would lose " +
+        "uncommitted or unpushed work or stop a running agent, the call fails, lists it and changes " +
+        "nothing. DESTRUCTIVE: ask Vaibhav before archiving anything he did not name.",
       inputSchema: {
         projectId: PROJECT_ID_SCHEMA,
         host: HOST_HINT_SCHEMA,

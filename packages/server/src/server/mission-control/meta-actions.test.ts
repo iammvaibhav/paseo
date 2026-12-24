@@ -235,8 +235,15 @@ function build(
       }
       return { archivedAgentIds: [], archivedWorkspaceIds: [workspaceId], removedDirectory: false };
     },
-    inspectWorkspaceArchive: async (workspaceIds) =>
-      workspaceIds.map((workspaceId) => ({ workspaceId, warnings: [], error: null })),
+    archiveProjectWorkspaces: async ({ workspaces }) => {
+      for (const { workspaceId } of workspaces) {
+        await harness.deps.archiveWorkspace(workspaceId, "archive-project");
+      }
+      return {
+        status: "archived",
+        archivedWorkspaceIds: workspaces.map(({ workspaceId }) => workspaceId),
+      };
+    },
     archiveAgent: async (agentId: string) => {
       harness.archivedAgentIds.push(agentId);
       const record = harness.storedAgents.get(agentId) ?? storedAgent({ id: agentId });
@@ -899,14 +906,16 @@ describe("applyMetaPlan happy paths", () => {
       projects: [project()],
       workspaces: [workspace({ workspaceId: "ws-a" }), workspace({ workspaceId: "ws-b" })],
     });
-    h.deps.inspectWorkspaceArchive = async () => [
-      { workspaceId: "ws-a", warnings: [], error: null },
-      {
-        workspaceId: "ws-b",
-        warnings: [{ message: "3 uncommitted files in portal will be deleted." }],
-        error: null,
-      },
-    ];
+    h.deps.archiveProjectWorkspaces = async () => ({
+      status: "blocked",
+      archivedWorkspaceIds: [],
+      blocked: [
+        {
+          workspaceId: "ws-b",
+          warnings: [{ message: "3 uncommitted files in portal will be deleted." }],
+        },
+      ],
+    });
     await expect(
       applyMetaPlan(h.deps, { action: "archive_project", targetId: "prj-experiments" }),
     ).resolves.toEqual({
@@ -918,33 +927,25 @@ describe("applyMetaPlan happy paths", () => {
     expect(h.projects.get("prj-experiments")?.archivedAt ?? null).toBeNull();
   });
 
-  test("archive_project archives the project record before cascading, so its own base workspace is not self-refused", async () => {
+  test("archive_project keeps the project when one of its folders could not be deleted", async () => {
     const h = build({
       projects: [project({ baseWorkspaceId: "ws-a" })],
       workspaces: [workspace({ workspaceId: "ws-a" }), workspace({ workspaceId: "ws-b" })],
     });
-    const projectArchivedAtWhenEachWorkspaceArchived: Array<string | null> = [];
-    const originalArchiveWorkspace = h.deps.archiveWorkspace;
-    h.deps.archiveWorkspace = async (workspaceId, requestId) => {
-      projectArchivedAtWhenEachWorkspaceArchived.push(
-        h.projects.get("prj-experiments")?.archivedAt ?? null,
-      );
-      return originalArchiveWorkspace(workspaceId, requestId);
-    };
-
-    const result = await applyMetaPlan(h.deps, {
-      action: "archive_project",
-      targetId: "prj-experiments",
+    h.deps.archiveProjectWorkspaces = async () => ({
+      status: "directory_left_behind",
+      archivedWorkspaceIds: ["ws-c", "ws-b"],
+      leftBehind: { workspaceId: "ws-b", path: "/worktrees/b", reason: "teardown failed" },
     });
 
-    expect(result).toMatchObject({ ok: true });
-    expect(h.archivedWorkspaceIds.sort()).toEqual(["ws-a", "ws-b"]);
-    // The project record must already be archived by the time EVERY cascaded
-    // workspace (including its own base workspace, ws-a) is archived.
-    expect(projectArchivedAtWhenEachWorkspaceArchived).toHaveLength(2);
-    for (const archivedAt of projectArchivedAtWhenEachWorkspaceArchived) {
-      expect(archivedAt).toBeTruthy();
-    }
+    await expect(
+      applyMetaPlan(h.deps, { action: "archive_project", targetId: "prj-experiments" }),
+    ).resolves.toEqual({
+      ok: false,
+      error:
+        "Couldn't delete /worktrees/b: teardown failed. The project was kept. 1 other workspace was already archived.",
+    });
+    expect(h.projects.get("prj-experiments")?.archivedAt ?? null).toBeNull();
   });
 });
 

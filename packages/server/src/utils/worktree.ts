@@ -40,7 +40,11 @@ import { runWithRepositoryRoot } from "./git-repository-discovery.js";
 import { runGitCommand, type RunGitCommand } from "./run-git-command.js";
 import { resolveManagedWorkspaceScopeAsync } from "./managed-workspace.js";
 import { getCurrentBranch, isValidGitBranchName } from "./checkout-git.js";
-import { isSyntheticPrRemote, sortGitRemoteNames } from "../git-metadata/index.js";
+import {
+  isSyntheticPrRemote,
+  resolveGitDirsFromWorktreeRoot,
+  sortGitRemoteNames,
+} from "../git-metadata/index.js";
 import {
   resolveBaseRefBranch,
   resolveBaseRefInput,
@@ -1659,24 +1663,56 @@ export function deletePaseoWorktree(options: DeletePaseoWorktreeOptions): Promis
   return options.cwd ? runWithRepositoryRoot(options.cwd, operation) : operation();
 }
 
-async function deletePaseoWorktreeAtRepositoryRoot({
+/**
+ * Why `deletePaseoWorktree` would refuse this worktree, or null. Changes nothing, so a caller that
+ * deletes several worktrees can ask about each of them before it deletes the first.
+ */
+export function findWorktreeDeletionRefusal(
+  options: DeletePaseoWorktreeOptions,
+): Promise<string | null> {
+  const find = async () => {
+    try {
+      const worktree = await resolveWorktreeToDelete(options);
+      if (!(await pathExists(worktree))) return null;
+      if (await resolveWorktreeManagerPluginId(worktree, options.worktreeManagerPluginId)) {
+        await assertNoNestedLinkedWorktrees(worktree);
+      }
+      if (options.force === false) await assertWorktreeNotLocked(worktree);
+      return null;
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  };
+  return options.cwd ? runWithRepositoryRoot(options.cwd, find) : find();
+}
+
+// Git refuses to remove a locked worktree unless it is forced.
+async function assertWorktreeNotLocked(worktreePath: string): Promise<void> {
+  const gitDir = (await resolveGitDirsFromWorktreeRoot(worktreePath))?.gitDir;
+  if (gitDir && (await pathExists(join(gitDir, "locked")))) {
+    throw new Error("The worktree is locked; run `git worktree unlock` on it first");
+  }
+}
+
+async function resolveWorktreeManagerPluginId(
+  worktreePath: string,
+  recorded: string | null | undefined,
+): Promise<string | null> {
+  if (recorded !== undefined) return recorded;
+  const metadata = await readPaseoWorktreeMetadata(worktreePath).catch(() => null);
+  return metadata?.worktreeManagerPluginId ?? null;
+}
+
+/** The path a delete is about. Throws when it is not Paseo's to delete. */
+async function resolveWorktreeToDelete({
   cwd,
   worktreePath,
-  teardownCwds,
   worktreeSlug,
   worktreesRoot,
   paseoHome,
   worktreesBaseRoot,
   registryProven,
-  worktreeManagers,
-  worktreeManagerPluginId,
-  removeReason = "archive",
-  force = true,
-  untrusted = false,
-  signal,
-  caller,
-  projectConfigStore,
-}: DeletePaseoWorktreeOptions): Promise<void> {
+}: DeletePaseoWorktreeOptions): Promise<string> {
   if (!worktreePath && !worktreeSlug) {
     throw new Error("worktreePath or worktreeSlug is required");
   }
@@ -1714,6 +1750,25 @@ async function deletePaseoWorktreeAtRepositoryRoot({
   if (cwd) {
     await assertWorktreeBelongsToRepo(cwd, resolvedWorktree);
   }
+  return resolvedWorktree;
+}
+
+async function deletePaseoWorktreeAtRepositoryRoot(
+  options: DeletePaseoWorktreeOptions,
+): Promise<void> {
+  const {
+    cwd,
+    teardownCwds,
+    worktreeManagers,
+    worktreeManagerPluginId,
+    removeReason = "archive",
+    force = true,
+    untrusted = false,
+    signal,
+    caller,
+    projectConfigStore,
+  } = options;
+  const resolvedWorktree = await resolveWorktreeToDelete(options);
 
   if (await pathExists(resolvedWorktree)) {
     const removedByPlugin = await prepareAndTryPluginWorktreeRemove({
@@ -1891,11 +1946,10 @@ async function prepareAndTryPluginWorktreeRemove(options: {
   }
   if (!force) await assertNothingToLose(resolvedWorktree);
 
-  const effectiveManagerPluginId =
-    worktreeManagerPluginId !== undefined
-      ? worktreeManagerPluginId
-      : ((await readPaseoWorktreeMetadata(resolvedWorktree).catch(() => null))
-          ?.worktreeManagerPluginId ?? null);
+  const effectiveManagerPluginId = await resolveWorktreeManagerPluginId(
+    resolvedWorktree,
+    worktreeManagerPluginId,
+  );
   if (effectiveManagerPluginId) {
     await assertNoNestedLinkedWorktrees(resolvedWorktree);
   }

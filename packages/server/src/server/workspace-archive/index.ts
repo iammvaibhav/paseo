@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 
 import type { WorkspaceArchiveWarning } from "@getpaseo/protocol/messages";
 
-import { createRealpathAwarePathMatcher } from "../../utils/path.js";
+import { createRealpathAwarePathMatcher, isRealpathInsideRoot } from "../../utils/path.js";
 import { runWithGitCommandPriority } from "../../utils/run-git-command.js";
 import {
   archiveWorkspaceContents,
@@ -83,6 +83,8 @@ export interface WorkspaceArchiveRequest {
   // COMPAT(workspaceArchiveWarnings): added in v0.22.0, remove after 2027-06-15 once client floor >= v0.22.0.
   // Clients without workspace_archive_warnings skip built-in checks and rely on non-forced backing.dispose.
   skipBuiltInChecks?: boolean;
+  /** The project this workspace is deleted with. Only then may its base workspace be archived. */
+  deletedProjectId?: string;
 }
 
 export interface WorkspaceArchiveOptions {
@@ -91,6 +93,8 @@ export interface WorkspaceArchiveOptions {
 }
 
 export interface WorkspaceArchiveSetRequest {
+  /** The project that is deleted, and the active workspaces it has. */
+  projectId: string;
   workspaces: ReadonlyArray<{ workspaceId: string; cwd: string }>;
   force?: boolean;
   requestId: string;
@@ -129,6 +133,10 @@ export interface WorkspaceArchive {
     options?: { actorAgentId?: string; signal?: AbortSignal },
   ): Promise<WorkspaceArchiveInspectEntry[]>;
   archive(request: WorkspaceArchiveRequest): Promise<WorkspaceArchiveRunResult>;
+  /**
+   * Archives a project's workspaces before the project is deleted. Everything that can refuse is
+   * asked first, so a refusal leaves all of them as they were.
+   */
   archiveSet(request: WorkspaceArchiveSetRequest): Promise<WorkspaceArchiveSetResult>;
 }
 
@@ -136,6 +144,8 @@ export type WorkspaceArchiveFactory = (dependencies: ArchiveDependencies) => Wor
 
 interface ResolvedArchiveTarget {
   backing: WorkspaceBacking | null;
+  /** The backing is the deleted project's own folder, or contains it, so it stays on disk. */
+  holdsProjectRoot: boolean;
   teardownTargets: Array<{ workspaceId: string; cwd: string }>;
   checkoutWorkspaceIds: string[];
   setupWorkspaceIds: string[];
@@ -184,6 +194,19 @@ export function orderWorkspacesDeepestPathFirst<T extends { cwd: string }>(
   });
 }
 
+/** The message for a project that is kept because one of its folders could not be deleted. */
+export function formatProjectKeptMessage(
+  result: Extract<WorkspaceArchiveSetResult, { status: "directory_left_behind" }>,
+): string {
+  const { workspaceId, path, reason } = result.leftBehind;
+  const others = result.archivedWorkspaceIds.filter((id) => id !== workspaceId).length;
+  const alreadyArchived =
+    others > 0
+      ? ` ${others} other ${others === 1 ? "workspace was" : "workspaces were"} already archived.`
+      : "";
+  return `Couldn't delete ${path}: ${reason}. The project was kept.${alreadyArchived}`;
+}
+
 export function createWorkspaceArchive(
   dependencies: ArchiveDependencies,
   options: WorkspaceArchiveOptions = {},
@@ -192,7 +215,7 @@ export function createWorkspaceArchive(
 
   async function inspect(
     workspaceIds: readonly string[],
-    inspectOptions?: { actorAgentId?: string; signal?: AbortSignal },
+    inspectOptions?: { actorAgentId?: string; signal?: AbortSignal; deletedProjectId?: string },
   ): Promise<WorkspaceArchiveInspectEntry[]> {
     const signal = inspectOptions?.signal ?? new AbortController().signal;
     const queuedRecoveryIds = new Set<string>();
@@ -216,6 +239,15 @@ export function createWorkspaceArchive(
     const activeWorkspaces = await dependencies.listActiveWorkspaces();
     const activeById = new Map(activeWorkspaces.map((w) => [w.workspaceId, w]));
     const inspectedSet = new Set(workspaceIds);
+    // A deleted project's folder stays, and its base workspace is only ever archived with it.
+    const keptRoots = ((await dependencies.projectRegistry?.list()) ?? [])
+      .filter(
+        (project) =>
+          !project.archivedAt &&
+          (project.projectId === inspectOptions?.deletedProjectId ||
+            (project.baseWorkspaceId !== null && inspectedSet.has(project.baseWorkspaceId))),
+      )
+      .map((project) => project.rootPath);
     const disposalCache = new Map<string, Promise<WorkspaceArchiveWarning[]>>();
     const checks: WorkspaceArchiveCheck[] = [
       createRunningAgentsCheck(dependencies.agentManager),
@@ -246,6 +278,7 @@ export function createWorkspaceArchive(
         const { backing } = createBackingFromDescriptor(descriptor, dependencies);
         const willDispose =
           backing.ownedByPaseo &&
+          !keptRoots.some((root) => isRealpathInsideRoot(backing.path, root)) &&
           (await isBackingUnreferenced(activeWorkspaces, backing.path, inspectedSet, dependencies));
         const warnings = await runArchiveChecks(
           checks,
@@ -281,7 +314,11 @@ export function createWorkspaceArchive(
 
     const runArchive = async (): Promise<WorkspaceArchiveRunResult> => {
       checkpoint();
-      const target = await resolveArchiveTarget(dependencies, request.scope);
+      const target = await resolveArchiveTarget(
+        dependencies,
+        request.scope,
+        request.deletedProjectId,
+      );
       const targetWorkspaceIds = target.workspaceIds;
 
       // Run the safety check phase inside the lane and backing gate before any mutation.
@@ -289,6 +326,7 @@ export function createWorkspaceArchive(
         const willDispose =
           target.backing !== null &&
           target.backing.ownedByPaseo &&
+          !target.holdsProjectRoot &&
           (await isBackingUnreferenced(
             target.activeWorkspaces,
             target.backing.path,
@@ -355,7 +393,7 @@ export function createWorkspaceArchive(
         );
         checkpoint();
 
-        if (target.backing !== null) {
+        if (target.backing !== null && !target.holdsProjectRoot) {
           const removal = await disposeBackingAfterRecordArchive({
             backing: target.backing,
             dependencies,
@@ -400,10 +438,43 @@ export function createWorkspaceArchive(
     return runArchive();
   }
 
+  /** Why this workspace could not be archived, or its folder deleted, even with force. */
+  async function findArchiveRefusal(
+    workspaceId: string,
+    {
+      force,
+      projectId,
+      archivedTogether,
+    }: { force: boolean; projectId: string; archivedTogether: ReadonlySet<string> },
+  ): Promise<string | null> {
+    if (dependencies.workspaceArchiveOperations?.hasConflictingArchive?.(workspaceId, force)) {
+      return `Workspace ${workspaceId} is being archived already. Try again when that is done.`;
+    }
+    const target = await resolveArchiveTarget(
+      dependencies,
+      { kind: "workspace", workspaceId },
+      projectId,
+    );
+    const { backing } = target;
+    if (backing === null || target.holdsProjectRoot) return null;
+    const staysInUse =
+      backing.ownedByPaseo &&
+      !(await isBackingUnreferenced(
+        target.activeWorkspaces,
+        backing.path,
+        archivedTogether,
+        dependencies,
+      ));
+    const reason = staysInUse ? null : await backing.findDisposalRefusal({ force });
+    if (reason === null) return null;
+    return `Couldn't delete ${backing.path}: ${reason}. To keep that folder, archive its workspace first.`;
+  }
+
   async function archiveOneInSet(
     workspaceId: string,
     force: boolean,
     requestId: string,
+    projectId: string,
   ): Promise<
     | { kind: "archived"; result: ArchivedWorkspaceResult }
     | { kind: "blocked"; warnings: WorkspaceArchiveWarning[] }
@@ -415,6 +486,7 @@ export function createWorkspaceArchive(
         force,
         requestId: `${requestId}:${workspaceId}`,
         signal,
+        deletedProjectId: projectId,
       });
     const laneArchive = dependencies.workspaceArchiveOperations?.archive;
     if (laneArchive) {
@@ -436,14 +508,39 @@ export function createWorkspaceArchive(
     request: WorkspaceArchiveSetRequest,
   ): Promise<WorkspaceArchiveSetResult> {
     const force = request.force === true;
-    const ordered = orderWorkspacesDeepestPathFirst(request.workspaces);
+    const { projectId } = request;
+    const project = await findProject(dependencies, projectId);
+    const isBase = (workspace: { workspaceId: string }) =>
+      workspace.workspaceId === project?.baseWorkspaceId;
+    const deepestFirst = orderWorkspacesDeepestPathFirst(request.workspaces);
+    // Last, so a project that is kept after a failure still has its base workspace open.
+    const ordered = [
+      ...deepestFirst.filter((workspace) => !isBase(workspace)),
+      ...deepestFirst.filter(isBase),
+    ];
     const workspaceIds = ordered.map((workspace) => workspace.workspaceId);
     if (workspaceIds.length === 0) {
       return { status: "archived", archivedWorkspaceIds: [] };
     }
 
+    const archivedTogether = new Set(workspaceIds);
+    const refusals = await Promise.all(
+      workspaceIds.map((workspaceId) =>
+        findArchiveRefusal(workspaceId, { force, projectId, archivedTogether }),
+      ),
+    );
+    // Workspaces that share a folder give the same reason.
+    const reasons = [...new Set(refusals.filter((refusal) => refusal !== null))];
+    if (reasons.length > 0) {
+      return {
+        status: "failed",
+        archivedWorkspaceIds: [],
+        error: new Error([...reasons, "Nothing was deleted."].join(" ")),
+      };
+    }
+
     if (!force) {
-      const inspectEntries = await inspect(workspaceIds);
+      const inspectEntries = await inspect(workspaceIds, { deletedProjectId: projectId });
       // Per-workspace inspect `error` entries (already-archived / not-found races) carry no
       // warnings and are safely skipped by the archive loop below.
       const blocked = inspectEntries
@@ -459,7 +556,12 @@ export function createWorkspaceArchive(
     try {
       await dependencies.emitWorkspaceUpdatesForWorkspaceIds(workspaceIds);
       for (const workspace of ordered) {
-        const outcome = await archiveOneInSet(workspace.workspaceId, force, request.requestId);
+        const outcome = await archiveOneInSet(
+          workspace.workspaceId,
+          force,
+          request.requestId,
+          projectId,
+        );
         if (outcome.kind === "blocked") {
           return {
             status: "blocked",
@@ -614,14 +716,38 @@ function firstUntrustedSource(
   );
 }
 
-// ADR 0001: an active project's base workspace stays open while the project is active.
+async function findProject(dependencies: ArchiveDependencies, projectId: string) {
+  const projects = (await dependencies.projectRegistry?.list()) ?? [];
+  return projects.find((project) => project.projectId === projectId) ?? null;
+}
+
+/**
+ * A deleted project's folder stays, also when Paseo made it: a worktree opened as a project of its
+ * own is that project's main checkout.
+ */
+async function holdsDeletedProjectRoot(
+  dependencies: ArchiveDependencies,
+  deletedProjectId: string | undefined,
+  backingPath: string,
+): Promise<boolean> {
+  if (!deletedProjectId) return false;
+  const project = await findProject(dependencies, deletedProjectId);
+  return project !== null && isRealpathInsideRoot(backingPath, project.rootPath);
+}
+
+// ADR 0001: an active project's base workspace stays open while the project is active. Deleting
+// the project takes it along.
 async function refuseBaseWorkspaceArchive(
   dependencies: ArchiveDependencies,
   workspaceId: string,
+  deletedProjectId: string | undefined,
 ): Promise<void> {
   if (!dependencies.projectRegistry) return;
   const baseWorkspaceProject = (await dependencies.projectRegistry.list()).find(
-    (project) => !project.archivedAt && project.baseWorkspaceId === workspaceId,
+    (project) =>
+      !project.archivedAt &&
+      project.baseWorkspaceId === workspaceId &&
+      project.projectId !== deletedProjectId,
   );
   if (baseWorkspaceProject) {
     throw new Error(formatBaseWorkspaceArchiveRefusal(workspaceId, baseWorkspaceProject));
@@ -631,6 +757,7 @@ async function refuseBaseWorkspaceArchive(
 async function resolveArchiveTarget(
   dependencies: ArchiveDependencies,
   scope: ArchiveScope,
+  deletedProjectId?: string,
 ): Promise<ResolvedArchiveTarget> {
   const activeWorkspaces = await dependencies.listActiveWorkspaces();
 
@@ -646,6 +773,7 @@ async function resolveArchiveTarget(
       );
       return {
         backing: null,
+        holdsProjectRoot: false,
         teardownTargets: [],
         checkoutWorkspaceIds: [],
         setupWorkspaceIds: [],
@@ -654,7 +782,9 @@ async function resolveArchiveTarget(
       };
     }
     const isArchived = "archivedAt" in record && Boolean(record.archivedAt);
-    if (!isArchived) await refuseBaseWorkspaceArchive(dependencies, workspaceId);
+    if (!isArchived) {
+      await refuseBaseWorkspaceArchive(dependencies, workspaceId, deletedProjectId);
+    }
     const descriptor = await resolveWorkspaceBackingDescriptor(record, dependencies);
     const activeOnCheckout = await listActiveWorkspacesOnBacking(
       activeWorkspaces,
@@ -679,6 +809,7 @@ async function resolveArchiveTarget(
     );
     return {
       backing,
+      holdsProjectRoot: await holdsDeletedProjectRoot(dependencies, deletedProjectId, backing.path),
       teardownTargets: isArchived ? [] : [{ workspaceId, cwd: record.cwd }],
       checkoutWorkspaceIds,
       setupWorkspaceIds: [workspaceId],
@@ -714,6 +845,7 @@ async function resolveArchiveTarget(
   );
   return {
     backing,
+    holdsProjectRoot: false,
     teardownTargets: targetWorkspaces.map((workspace) => ({
       workspaceId: workspace.workspaceId,
       cwd: workspace.cwd,

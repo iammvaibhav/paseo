@@ -16,6 +16,7 @@ import {
 } from "../../../utils/path.js";
 import {
   deletePaseoWorktree,
+  findWorktreeDeletionRefusal,
   isPaseoOwnedWorktreeCwd,
   runWorktreeTeardownCommands,
   WorktreeTeardownError,
@@ -64,6 +65,11 @@ export interface WorkspaceBacking {
   readonly ownedByPaseo: boolean;
   /** What dispose would destroy right now. Empty means safe. Side-effect free. */
   inspectDisposal(options: { signal: AbortSignal }): Promise<WorkspaceArchiveWarning[]>;
+  /**
+   * Why disposal would leave the directory behind whatever inspectDisposal reports, or null.
+   * Side-effect free. A teardown command that fails or a disk error only shows when it happens.
+   */
+  findDisposalRefusal(options: { force: boolean }): Promise<string | null>;
   /**
    * Prepares the backing for disposal (for example checkout teardown commands and ownership/trust
    * checks). Runs after records are archived and before deciding whether the backing is unreferenced.
@@ -119,6 +125,10 @@ class ExternalDirectoryBacking implements WorkspaceBacking {
 
   async inspectDisposal(): Promise<WorkspaceArchiveWarning[]> {
     return [];
+  }
+
+  async findDisposalRefusal(): Promise<string | null> {
+    return this.descriptor.expectsPaseoOwnership ? UNPROVEN_OWNERSHIP_REASON : null;
   }
 
   async prepareDisposal(
@@ -178,6 +188,10 @@ class ManagedDirectoryBacking implements WorkspaceBacking {
             : `This workspace's folder contains ${entries} items that will be permanently deleted.`,
       },
     ];
+  }
+
+  async findDisposalRefusal(): Promise<string | null> {
+    return null;
   }
 
   async prepareDisposal(): Promise<WorkspaceBackingPrepareDisposalResult> {
@@ -256,6 +270,25 @@ class PaseoWorktreeBacking implements WorkspaceBacking {
     return inspectWorktreeLosses(this.path, { signal: options.signal });
   }
 
+  async findDisposalRefusal(options: { force: boolean }): Promise<string | null> {
+    return findWorktreeDeletionRefusal({ ...this.deletionTarget(), force: options.force });
+  }
+
+  private deletionTarget() {
+    return {
+      cwd: this.descriptor.mainRepoRoot,
+      worktreePath: this.path,
+      teardownCwds: [],
+      worktreesRoot: this.descriptor.paseoWorktreesRoot ?? undefined,
+      paseoHome: this.dependencies.paseoHome,
+      worktreesBaseRoot: this.dependencies.paseoWorktreesBaseRoot,
+      registryProven: this.descriptor.registryProven,
+      worktreeManagers: this.dependencies.worktreeManagers,
+      worktreeManagerPluginId: this.descriptor.worktreeManagerPluginId,
+      projectConfigStore: this.dependencies.projectConfigStore,
+    };
+  }
+
   async prepareDisposal(
     options: WorkspaceBackingPrepareDisposalOptions,
   ): Promise<WorkspaceBackingPrepareDisposalResult> {
@@ -307,20 +340,11 @@ class PaseoWorktreeBacking implements WorkspaceBacking {
       // signal into deletion so an Undo cannot release the backing gate while a plugin worktree
       // manager is still removing files on disk.
       await deletePaseoWorktree({
-        cwd: this.descriptor.mainRepoRoot,
-        worktreePath: this.path,
-        teardownCwds: [],
-        worktreesRoot: this.descriptor.paseoWorktreesRoot ?? undefined,
-        paseoHome: this.dependencies.paseoHome,
-        worktreesBaseRoot: this.dependencies.paseoWorktreesBaseRoot,
-        registryProven: this.descriptor.registryProven,
-        worktreeManagers: this.dependencies.worktreeManagers,
-        worktreeManagerPluginId: this.descriptor.worktreeManagerPluginId,
+        ...this.deletionTarget(),
         removeReason: "archive",
         force: options.force,
         untrusted: this.untrustedBacking,
         caller: options.caller,
-        projectConfigStore: this.dependencies.projectConfigStore,
       });
       this.dependencies.workspaceGitService.invalidateWorktrees();
       if (this.descriptor.mainRepoRoot) {

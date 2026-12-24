@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { ProjectRemoveBlockedError } from "@getpaseo/client/internal/daemon-client";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
@@ -217,7 +217,11 @@ test("workspace.archive.inspect evaluates shared worktree disposal against the i
     const wsA = created.workspace!.id;
     const worktreePath = created.workspace!.workspaceDirectory;
     const second = await capable.createWorkspace({
-      source: { kind: "directory", path: worktreePath },
+      source: {
+        kind: "directory",
+        path: worktreePath,
+        projectId: created.workspace!.projectId!,
+      },
     });
     const wsB = second.workspace!.id;
     writeFileSync(path.join(worktreePath, "draft.txt"), "hello\n");
@@ -614,6 +618,105 @@ test("project.remove.request inspects two workspaces sharing one dirty worktree 
   }
 }, 30_000);
 
+test("a refused project deletion removes nothing", async () => {
+  const repoDir = createGitRepo();
+  writeFileSync(path.join(repoDir, "main.txt"), "main checkout\n");
+  const capable = await connectCapableClient();
+  try {
+    const createWorktree = async (worktreeSlug: string) =>
+      (
+        await capable.createPaseoWorktree({
+          cwd: repoDir,
+          worktreeSlug,
+          action: "branch-off",
+          refName: "main",
+        })
+      ).workspace!;
+    // The longer path is deleted first, so a refusal found late would already have cost this one.
+    const clean = await createWorktree("deleted-first-and-clean");
+    const busy = await createWorktree("busy");
+    const projectId = clean.projectId!;
+    const openWorkspaces = async () =>
+      (await capable.fetchWorkspaces()).entries.filter((entry) => entry.projectId === projectId);
+    await vi.waitFor(async () => expect(await openWorkspaces()).toHaveLength(3));
+    const base = (await openWorkspaces()).find((entry) => ![clean.id, busy.id].includes(entry.id))!;
+    const expectNothingRemoved = async () => {
+      expect(existsSync(clean.workspaceDirectory)).toBe(true);
+      expect(existsSync(busy.workspaceDirectory)).toBe(true);
+      expect(await openWorkspaces()).toHaveLength(3);
+      expect((await capable.listProjects()).projects.map((project) => project.projectId)).toContain(
+        projectId,
+      );
+    };
+
+    const alone = await capable.archiveWorkspace(base.id, undefined, { force: true });
+    expect(alone.error).toContain("stays open while the project is active");
+    await expectNothingRemoved();
+
+    const portal = path.join(busy.workspaceDirectory, "portal");
+    execFileSync("git", ["clone", repoDir, portal], { stdio: "pipe" });
+    writeFileSync(path.join(portal, "draft.txt"), "keep me\n");
+    await expect(capable.removeProject(projectId)).rejects.toMatchObject({
+      blocked: [
+        {
+          workspaceId: busy.id,
+          warnings: [{ message: "1 uncommitted file in portal will be deleted." }],
+        },
+      ],
+      removedWorkspaceIds: [],
+    });
+    await expectNothingRemoved();
+
+    // Nothing would be lost now, but Git refuses to remove a locked worktree.
+    rmSync(portal, { recursive: true });
+    execFileSync("git", ["worktree", "lock", busy.workspaceDirectory], { cwd: repoDir });
+    await expect(capable.removeProject(projectId)).rejects.toThrow(
+      /worktree is locked.*Nothing was deleted\./,
+    );
+    await expectNothingRemoved();
+
+    execFileSync("git", ["worktree", "unlock", busy.workspaceDirectory], { cwd: repoDir });
+    const removed = await capable.removeProject(projectId);
+    expect(removed.removedWorkspaceIds.sort()).toEqual([clean.id, busy.id, base.id].sort());
+    expect(existsSync(clean.workspaceDirectory)).toBe(false);
+    expect(existsSync(busy.workspaceDirectory)).toBe(false);
+    expect(readFileSync(path.join(repoDir, "main.txt"), "utf8")).toBe("main checkout\n");
+  } finally {
+    await capable.close();
+  }
+}, 60_000);
+
+test("deleting a project keeps its own folder, also when that is a Paseo worktree", async () => {
+  const repoDir = createGitRepo();
+  const capable = await connectCapableClient();
+  try {
+    const created = await capable.createPaseoWorktree({
+      cwd: repoDir,
+      worktreeSlug: "opened-as-project",
+      action: "branch-off",
+      refName: "main",
+    });
+    const worktreePath = created.workspace!.workspaceDirectory;
+    const opened = await capable.createWorkspace({
+      source: { kind: "directory", path: worktreePath },
+    });
+    const projectId = opened.workspace!.projectId!;
+    expect(projectId).not.toBe(created.workspace!.projectId);
+    await capable.archiveWorkspace(created.workspace!.id, undefined, { force: true });
+    const draft = path.join(worktreePath, "draft.txt");
+    writeFileSync(draft, "keep me\n");
+
+    // Without force: the folder stays, so there is nothing to warn about.
+    await capable.removeProject(projectId);
+    expect((await capable.listProjects()).projects.some((p) => p.projectId === projectId)).toBe(
+      false,
+    );
+    expect(readFileSync(draft, "utf8")).toBe("keep me\n");
+  } finally {
+    await capable.close();
+  }
+}, 30_000);
+
 test("project.remove.request from a legacy client without workspace_archive_warnings keeps legacy behavior", async () => {
   const repoDir = createGitRepo();
   const created = await ctx.client.createPaseoWorktree({
@@ -762,7 +865,8 @@ test("project.remove.request neither warns nor disposes a worktree shared with a
     writeFileSync(dirtyFile, "still referenced outside project\n");
 
     const removed = await capable.removeProject(projectId);
-    expect(removed.removedWorkspaceIds).toEqual([wsInside]);
+    expect(removed.removedWorkspaceIds).toContain(wsInside);
+    expect(removed.removedWorkspaceIds).not.toContain(wsOutside);
     expect((await capable.listProjects()).projects.some((p) => p.projectId === projectId)).toBe(
       false,
     );

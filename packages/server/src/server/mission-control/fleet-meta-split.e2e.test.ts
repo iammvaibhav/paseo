@@ -149,7 +149,10 @@ beforeAll(async () => {
       archivedWorkspaceIds: [workspaceId],
       removedDirectory: false,
     }),
-    inspectWorkspaceArchive: async () => [],
+    archiveProjectWorkspaces: async ({ workspaces }) => ({
+      status: "archived",
+      archivedWorkspaceIds: workspaces.map((workspace) => workspace.workspaceId),
+    }),
     archiveAgent: async (agentId) => {
       archiveAgentSpy(agentId);
       const record = await daemon.agentStorage.get(agentId);

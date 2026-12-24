@@ -2216,7 +2216,7 @@ async function assemblePaseoDaemon({
     workspaceRegistry,
     projectRegistry,
     archiveWorkspace: requestWorkspaceArchive,
-    inspectWorkspaceArchive: (workspaceIds) => createDaemonWorkspaceArchive().inspect(workspaceIds),
+    archiveProjectWorkspaces: (request) => createDaemonWorkspaceArchive().archiveSet(request),
     // fleet_archive_agent: archiving a workspace's last active agent archives the workspace too.
     archiveAgent: async (agentId: string) => {
       const result = await archiveAgentCommand({ agentManager, agentStorage, logger }, agentId);

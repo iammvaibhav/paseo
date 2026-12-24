@@ -1155,6 +1155,47 @@ describe("WorkspaceArchive safety engine", () => {
     expect(existsSync(managedDir)).toBe(false);
   });
 
+  test("a project deletion archives nothing while another archive of one of its workspaces runs", async () => {
+    const { paseoHome, tempDir } = createGitRepo();
+    const workspaces = ["first-and-longer", "second"].map((name): ActiveWorkspaceRef => {
+      const cwd = path.join(tempDir, name);
+      mkdirSync(cwd);
+      return {
+        workspaceId: `wks_${name}`,
+        cwd,
+        kind: "directory",
+        worktreeRoot: null,
+        isPaseoOwnedWorktree: false,
+        mainRepoRoot: null,
+      };
+    });
+    const operations = new WorkspaceArchiveOperations();
+    const { deps, spies } = createDeps({
+      paseoHome,
+      activeWorkspaces: workspaces,
+      workspaceArchiveOperations: operations,
+    });
+    let finish!: () => void;
+    const running = operations.archive("wks_second", async () => {
+      await new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      return { status: "blocked", warnings: [] };
+    });
+
+    const result = await createWorkspaceArchive(deps).archiveSet({
+      projectId: "prj_deleted",
+      workspaces,
+      force: true,
+      requestId: "req-delete-project",
+    });
+    finish();
+    await running;
+
+    expect(result).toMatchObject({ status: "failed", archivedWorkspaceIds: [] });
+    expect(spies.archiveWorkspaceRecord).not.toHaveBeenCalled();
+  });
+
   test("PaseoWorktreeBacking invalidates worktrees and schedules main-repo refresh only after disposal removes the directory", async () => {
     const { repoDir, paseoHome } = createGitRepo();
     const worktree = await createWorktree({
