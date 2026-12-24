@@ -728,7 +728,12 @@ export const steps = [
       await page.goto(
         `${state.workspaceUrl}?open=${encodeURIComponent(`agent:${state.pricingAgent}`)}`,
       );
-      await page.getByText("pricing.py:6").first().waitFor({ timeout: UI_TIMEOUT_MS });
+      // A turn in which the agent also read a file is folded into one line, which opens to the row.
+      const row = page.getByText("pricing.py:6").first();
+      const folded = page.getByText("answered in thread").first();
+      await row.or(folded).first().waitFor({ timeout: UI_TIMEOUT_MS });
+      if (!(await row.isVisible())) await folded.click();
+      await row.waitFor({ timeout: UI_TIMEOUT_MS });
       ctx.expect(
         (await page.getByText("reads the answer there, not in this chat").count()) === 0,
         "The prompt's instructions stay out of the chat",

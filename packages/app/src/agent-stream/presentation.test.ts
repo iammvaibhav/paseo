@@ -1267,10 +1267,20 @@ describe("thread rows", () => {
     };
     const news = said("news");
     const long = { ...news, text: "The background job finished. ".repeat(20) } as StreamItem;
+    const thought = { ...said("thinking"), kind: "thought", status: "ready" } as StreamItem;
     expect(
       ids(
         [
           inTurn("1", said("before")),
+          // The follow-up reaches the agent after its closing line, before the turn ends.
+          inTurn("1b", row("asked", ["d"])),
+          inTurn("1b", reply),
+          inTurn("1b", said("no work left")),
+          inTurn("1b", row("asked again", ["d"])),
+          inTurn("1b", thought),
+          inTurn("1b", said("one more look")),
+          inTurn("1b", reply),
+          inTurn("1b", said("still none left")),
           inTurn("2", row("question", ["a"])),
           inTurn("2", said("let me look")),
           inTurn("2", reply),
@@ -1288,6 +1298,7 @@ describe("thread rows", () => {
       ),
     ).toEqual([
       "before",
+      "asked",
       "question",
       "something else",
       "background",

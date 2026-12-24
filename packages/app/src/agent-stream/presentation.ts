@@ -131,9 +131,10 @@ interface ThreadFold {
   previous: StreamItem | null;
   /**
    * In a turn that a thread's question started: `answering` until the agent has replied in the
-   * thread, `answered` until it ends or says or does anything more. Null outside such a turn.
+   * thread, `answered` until its closing line, then `closed`. Null outside such a turn, and once
+   * the agent does or says anything else in it.
    */
-  phase: "answering" | "answered" | null;
+  phase: "answering" | "answered" | "closed" | null;
 }
 
 const newThreadFold = (): ThreadFold => ({
@@ -154,7 +155,8 @@ function foldThreads(rows: StreamItem[], fold: ThreadFold): StreamItem[] {
     const startsTurn = fold.previous === null || isTurnBoundary(fold.previous, row);
     fold.previous = row;
     if (isThreadQuestion(row)) {
-      if (startsTurn) fold.phase = "answering";
+      // The next question can reach the agent before that turn ends, even after its closing line.
+      if (startsTurn || fold.phase) fold.phase = "answering";
       const threadId = threadOfRow(row);
       if (threadId === null) return true;
       if (fold.shown.has(threadId)) return false;
@@ -173,12 +175,15 @@ function foldThreads(rows: StreamItem[], fold: ThreadFold): StreamItem[] {
 
 function isAnswerTalk(row: StreamItem, fold: ThreadFold): boolean {
   if (fold.phase === null) return false;
-  if (row.kind === "thought" || (row.kind === "notification" && row.level === "info")) return true;
+  if (row.kind === "thought" || (row.kind === "notification" && row.level === "info")) {
+    return fold.phase !== "closed";
+  }
   if (row.kind === "assistant_message") {
     if (fold.phase === "answering") return true;
     // One short line closes the turn. More than that is about something else.
-    fold.phase = null;
-    return row.text.length <= CLOSING_LINE_CHARS;
+    const closes = fold.phase === "answered" && row.text.length <= CLOSING_LINE_CHARS;
+    fold.phase = closes ? "closed" : null;
+    return closes;
   }
   if (row.kind === "tool_call") fold.phase = null;
   return false;
