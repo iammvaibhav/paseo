@@ -4068,6 +4068,7 @@ export class VoiceAssistantWebSocketServer {
         docThreads: this.docThreadsService !== null,
         docThreadsEventSubscription: this.docThreadsService !== null,
         docThreadsWorkspace: this.docThreadsService !== null,
+        chatThreads: this.docThreadsService !== null,
         // COMPAT(projectSuggestions): added in v0.14.1, remove gate after 2027-05-01.
         projectSuggestions: true,
         // COMPAT(worktreeRestore): keep through 2027-01-11 for clients older than v0.1.105.

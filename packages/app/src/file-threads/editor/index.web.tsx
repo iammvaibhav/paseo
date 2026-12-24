@@ -2,7 +2,7 @@ import { useEffect, useMemo, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { EditorView } from "@codemirror/view";
 import { rangeOf } from "../lines";
-import { ThreadView } from "@/threads/thread-view";
+import { ThreadView } from "../thread-view";
 import { NewFileThread } from "../new-thread";
 import type { FileComments } from "../use-file-comments";
 import type { EditorBlock, EditorCommentsModel } from "./model.web";

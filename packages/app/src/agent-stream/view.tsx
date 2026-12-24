@@ -12,6 +12,7 @@ import React, {
   useRef,
   useState,
   type ComponentProps,
+  type ContextType,
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
@@ -45,7 +46,7 @@ import {
   type InlinePathTarget,
 } from "@/components/message";
 import { PlanCard } from "@/components/plan-card";
-import { getStreamItemMessageId, type StreamItem } from "@/types/stream";
+import { getStreamItemMessageId, isAgentToolCallItem, type StreamItem } from "@/types/stream";
 import type { PendingMessageSubmission } from "@/composer/submission/model";
 import type { TurnPresentation } from "@/timeline/turn-liveness";
 import type { PendingPermission } from "@/types/shared";
@@ -155,7 +156,9 @@ import { glassOverlayStyle, type Theme } from "@/styles/theme";
 import { recordRenderProfileReasons } from "@/utils/render-profiler";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import type { WorkspaceDraftForkSource } from "@/workspace-tabs/model";
-import type { SelectionAskConfig } from "@/selection-ask/use-selection-ask";
+import { ThreadLayer } from "@/threads/thread-layer";
+import { ThreadMarks } from "@/threads/thread-marks";
+import { isThreadRow, ThreadStreamRow } from "@/threads/thread-stream-row";
 import type { ReadingRowReplacements } from "./reading-anchor";
 import { readingPlaceStore } from "./reading-place-store";
 import { useStreamHistoryWindow } from "./use-stream-history-window";
@@ -343,7 +346,6 @@ export interface AgentStreamViewProps {
    * Enables the selection Ask popover (web): selecting stream text offers
    * Add to composer / Ask. Null or absent keeps the stream copy-only.
    */
-  selectionAsk?: SelectionAskConfig | null;
 }
 
 const AGENT_CAPABILITY_FLAG_KEYS: (keyof AgentCapabilityFlags)[] = [
@@ -520,6 +522,25 @@ function resolveStreamWorkspaceRoot(context: AgentStreamViewProps["context"]): s
   return context.cwd?.trim() || "";
 }
 
+/** What the reader opened in this chat, for its rows. */
+function ExpansionProviders({
+  toolCalls,
+  userMessages,
+  children,
+}: {
+  toolCalls: ContextType<typeof ToolCallExpansionContext>;
+  userMessages: ContextType<typeof UserMessageExpansionContext>;
+  children: ReactNode;
+}) {
+  return (
+    <ToolCallExpansionContext.Provider value={toolCalls}>
+      <UserMessageExpansionContext.Provider value={userMessages}>
+        {children}
+      </UserMessageExpansionContext.Provider>
+    </ToolCallExpansionContext.Provider>
+  );
+}
+
 const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamViewProps>(
   function AgentStreamView(
     {
@@ -546,7 +567,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       readOnly = false,
       chrome = "full",
       historyPagination,
-      selectionAsk = null,
     },
     ref,
   ) {
@@ -1036,27 +1056,30 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           layoutItem.belowItem?.kind === "user_message" ? layoutItem.belowItem : null,
         );
         return (
-          <UserMessage
-            itemId={item.id}
-            serverId={resolvedServerId}
-            agentId={agentId}
-            messageId={item.messageId}
-            message={item.text}
-            sender={item.sender}
-            author={attribution.author}
-            images={item.images}
-            attachments={item.attachments}
-            timestamp={item.timestamp.getTime()}
-            capabilities={canRewindPrompt && !isVoice ? context.capabilities : undefined}
-            isVoice={isVoice}
-            client={client}
-            isFirstInGroup={layoutItem.isFirstInUserGroup || attribution.startsRun}
-            isLastInGroup={layoutItem.isLastInUserGroup || attribution.endsRun}
-            isPending={
-              item.clientMessageId !== undefined &&
-              pendingClientMessageIds.has(item.clientMessageId)
-            }
-          />
+          <>
+            <ThreadMarks messageId={getStreamItemMessageId(item)} />
+            <UserMessage
+              itemId={item.id}
+              serverId={resolvedServerId}
+              agentId={agentId}
+              messageId={item.messageId}
+              message={item.text}
+              sender={item.sender}
+              author={attribution.author}
+              images={item.images}
+              attachments={item.attachments}
+              timestamp={item.timestamp.getTime()}
+              capabilities={canRewindPrompt && !isVoice ? context.capabilities : undefined}
+              isVoice={isVoice}
+              client={client}
+              isFirstInGroup={layoutItem.isFirstInUserGroup || attribution.startsRun}
+              isLastInGroup={layoutItem.isLastInUserGroup || attribution.endsRun}
+              isPending={
+                item.clientMessageId !== undefined &&
+                pendingClientMessageIds.has(item.clientMessageId)
+              }
+            />
+          </>
         );
       },
       [
@@ -1082,6 +1105,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             onOpenWorkspaceFile={handleInlinePathPress}
             toast={toast}
           >
+            <ThreadMarks messageId={getStreamItemMessageId(item)} />
             <ChatFindExpansion messageId={getStreamItemMessageId(item)}>
               {(renderFullContent) => (
                 <AssistantMessage
@@ -1130,6 +1154,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             return <StatusReportCard detail={data.detail} />;
           }
 
+          if (isAgentToolCallItem(item) && isThreadRow(item)) {
+            return <ThreadStreamRow item={item} isLastInSequence={isLastInSequence} />;
+          }
+
           if (isSecretCardToolCall(item)) {
             return <SecretCard detail={data.detail} serverId={resolvedServerId} />;
           }
@@ -1140,6 +1168,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                 detail={data.detail}
                 status={data.status}
                 serverId={resolvedServerId}
+                itemId={item.id}
                 agentId={agentId}
                 shownAt={item.timestamp}
                 stateKey={`${resolvedServerId}:${agentId}:${item.id}`}
@@ -1203,6 +1232,14 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         item: Extract<StreamItem, { kind: "tool_call" | "thought" }>,
       ) => {
         const group = getToolCallGroup(item.id);
+        // Alone, a thread's row opens the thread; there is nothing to summarize or unfold.
+        if (
+          isAgentToolCallItem(item) &&
+          isThreadRow(item) &&
+          (group?.run.calls.length ?? 1) === 1
+        ) {
+          return renderSingleToolCallItem(item, layoutItem.isLastInToolSequence);
+        }
         // Standalone non-groupable tool calls (`plan`, `speak`) keep their dedicated renderers in `renderSingleToolCallItem`.
         if (
           !group &&
@@ -1619,6 +1656,53 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       () => [...effectiveStreamItems, ...(effectiveStreamHead ?? [])],
       [effectiveStreamItems, effectiveStreamHead],
     );
+    const streamRows = (
+      <ExpansionProviders toolCalls={toolCallExpansion} userMessages={userMessageExpansion}>
+        {streamRenderStrategy.render({
+          readingRowReplacements: presentation.readingRowReplacements,
+          agentId,
+          segments: renderModel.segments,
+          historyRowRevision,
+          liveHeadRowRevision: expandedToolCallGroups,
+          boundary,
+          renderers,
+          listEmptyComponent,
+          pluginFooters,
+          viewportRef,
+          routeBottomAnchorRequest,
+          isAuthoritativeHistoryReady,
+          isInitialHistoryLoading,
+          revealInitialHistory,
+          suppressInitialHide,
+          onInitialHistoryVisibilityChange,
+          onNearBottomChange: nearBottom.set,
+          onReadingPositionChange: handleReadingPositionChange,
+          onNearHistoryStart: loadOlder,
+          isLoadingOlderHistory: isLoadingOlder,
+          hasOlderHistory: hasOlder,
+          olderHistoryProgressKey: progressKey,
+          scrollEnabled: streamScrollEnabled,
+          listStyle: stylesheet.list,
+          baseListContentContainerStyle: isMobile
+            ? stylesheet.listContentContainerCompact
+            : stylesheet.listContentContainerWide,
+          forwardListContentContainerStyle: stylesheet.forwardListContentContainer,
+          keyExtractor: streamItemKeyExtractor,
+          estimateItemSize: estimateStreamRowHeight,
+          contentMaxWidth,
+          outlineInset,
+          bottomOverlayInset,
+        })}
+      </ExpansionProviders>
+    );
+    const outline =
+      outlineInset > 0 && chatOutline.prompts.length >= 2 ? (
+        <ChatOutlineRail
+          prompts={chatOutline.prompts}
+          activePrompt={chatOutline.activePrompt}
+          onJumpToPrompt={chatOutline.jumpToPrompt}
+        />
+      ) : null;
     return (
       <ChatFind
         agentId={agentId}
@@ -1630,66 +1714,30 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         revealLoadedMessage={revealLoadedMessage}
         visibleMessageIds={mountedMessageIds}
       >
-        <ToolCallImageSourceProvider value={toolCallImageSource}>
-          <ToolCallSheetProvider>
-            <AssistantSelectionCopySurface style={stylesheet.container} selectionAsk={selectionAsk}>
-              <MessageOuterSpacingProvider disableOuterSpacing>
-                <ToolCallExpansionContext.Provider value={toolCallExpansion}>
-                  <UserMessageExpansionContext.Provider value={userMessageExpansion}>
-                    {streamRenderStrategy.render({
-                      readingRowReplacements: presentation.readingRowReplacements,
-                      agentId,
-                      segments: renderModel.segments,
-                      historyRowRevision,
-                      liveHeadRowRevision: expandedToolCallGroups,
-                      boundary,
-                      renderers,
-                      listEmptyComponent,
-                      pluginFooters,
-                      viewportRef,
-                      routeBottomAnchorRequest,
-                      isAuthoritativeHistoryReady,
-                      isInitialHistoryLoading,
-                      revealInitialHistory,
-                      suppressInitialHide,
-                      onInitialHistoryVisibilityChange,
-                      onNearBottomChange: nearBottom.set,
-                      onReadingPositionChange: handleReadingPositionChange,
-                      onNearHistoryStart: loadOlder,
-                      isLoadingOlderHistory: isLoadingOlder,
-                      hasOlderHistory: hasOlder,
-                      olderHistoryProgressKey: progressKey,
-                      scrollEnabled: streamScrollEnabled,
-                      listStyle: stylesheet.list,
-                      baseListContentContainerStyle: isMobile
-                        ? stylesheet.listContentContainerCompact
-                        : stylesheet.listContentContainerWide,
-                      forwardListContentContainerStyle: stylesheet.forwardListContentContainer,
-                      keyExtractor: streamItemKeyExtractor,
-                      estimateItemSize: estimateStreamRowHeight,
-                      contentMaxWidth,
-                      outlineInset,
-                      bottomOverlayInset,
-                    })}
-                  </UserMessageExpansionContext.Provider>
-                </ToolCallExpansionContext.Provider>
-              </MessageOuterSpacingProvider>
-              {outlineInset > 0 && chatOutline.prompts.length >= 2 ? (
-                <ChatOutlineRail
-                  prompts={chatOutline.prompts}
-                  activePrompt={chatOutline.activePrompt}
-                  onJumpToPrompt={chatOutline.jumpToPrompt}
+        <ThreadLayer
+          epoch={timelineEpoch}
+          items={findItems}
+          viewportRef={viewportRef}
+          revealLoadedMessage={revealLoadedMessage}
+          visibleMessageIds={mountedMessageIds}
+        >
+          <ToolCallImageSourceProvider value={toolCallImageSource}>
+            <ToolCallSheetProvider>
+              <AssistantSelectionCopySurface style={stylesheet.container}>
+                <MessageOuterSpacingProvider disableOuterSpacing>
+                  {streamRows}
+                </MessageOuterSpacingProvider>
+                {outline}
+                <ScrollToBottomButton
+                  nearBottom={nearBottom}
+                  isTimelineDetached={isTimelineDetached}
+                  bottomOffset={scrollToBottomOffset}
+                  onPress={scrollToBottom}
                 />
-              ) : null}
-              <ScrollToBottomButton
-                nearBottom={nearBottom}
-                isTimelineDetached={isTimelineDetached}
-                bottomOffset={scrollToBottomOffset}
-                onPress={scrollToBottom}
-              />
-            </AssistantSelectionCopySurface>
-          </ToolCallSheetProvider>
-        </ToolCallImageSourceProvider>
+              </AssistantSelectionCopySurface>
+            </ToolCallSheetProvider>
+          </ToolCallImageSourceProvider>
+        </ThreadLayer>
       </ChatFind>
     );
   },
@@ -1824,7 +1872,6 @@ function agentStreamViewPropsEqual(
   if (!historyPaginationPropsEqual(left.historyPagination, right.historyPagination)) {
     reasons.push("historyPagination");
   }
-  if (left.selectionAsk !== right.selectionAsk) reasons.push("selectionAsk");
   recordRenderProfileReasons(`AgentStreamView:${right.agentId}`, reasons);
   return reasons.length === 0;
 }

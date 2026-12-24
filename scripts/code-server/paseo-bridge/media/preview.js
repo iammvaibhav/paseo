@@ -1,5 +1,5 @@
 // Runs in VS Code's Markdown preview. Before the context menu opens, it says which source lines
-// the selection covers, or the block under the pointer without one (docs/file-threads.md).
+// the selection covers, or the block under the pointer without one (docs/threads.md).
 (() => {
   const LINES = "[data-paseo-lines]";
   const MAX_TEXT = 2000;

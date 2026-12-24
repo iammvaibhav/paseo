@@ -25,6 +25,7 @@ import { useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { SPACING, type Theme } from "@/styles/theme";
 import { WindowChromeRootRegion, WindowChromeSafeArea } from "@/utils/desktop-window";
 import { openExternalUrl } from "@/utils/open-external-url";
+import { PageThreads } from "@/threads/page-threads";
 
 /** A page published from a file: the markup lives on the agent's host under this id. */
 interface StoredPageSource {
@@ -231,6 +232,8 @@ interface ShowPageCardProps {
   detail: ToolCallDetail;
   status: string;
   serverId: string;
+  /** The call's item in the chat, which threads on the page belong to. */
+  itemId: string;
   agentId: string;
   shownAt: Date;
   /** Identifies this card's page across remounts; see `PageFrameProps.stateKey`. */
@@ -267,6 +270,7 @@ function ShowPageCardImpl({
   detail,
   status,
   serverId,
+  itemId,
   agentId,
   shownAt,
   stateKey,
@@ -301,15 +305,20 @@ function ShowPageCardImpl({
   const note = pageNote({ complete, shown, resolved, t });
   const body =
     note === null && resolved.state === "ready" ? (
-      <PageFrame
-        stateKey={stateKey}
-        source={resolved.source}
-        title={title}
-        tokens={tokens}
-        urlHeight={input?.height ?? undefined}
-        onOpenUrl={handleOpenUrl}
-        testID="show-page-frame"
-      />
+      <PageThreads itemId={itemId} title={title}>
+        {(threads) => (
+          <PageFrame
+            stateKey={stateKey}
+            source={resolved.source}
+            title={title}
+            tokens={tokens}
+            urlHeight={input?.height ?? undefined}
+            onOpenUrl={handleOpenUrl}
+            threads={threads}
+            testID="show-page-frame"
+          />
+        )}
+      </PageThreads>
     ) : null;
 
   return (

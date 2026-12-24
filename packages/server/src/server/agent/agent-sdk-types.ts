@@ -1043,6 +1043,8 @@ export interface ProviderUsageEnvironment {
   launch?: Pick<import("@getpaseo/plugin/server/provider").ProviderLaunch, "command" | "args">;
 }
 
+export type ToolInputListener = (call: { toolName: string; json: string }) => void;
+
 export interface AgentSession {
   /** Persist the session's current handle immediately after an interactive resume. */
   readonly persistenceUpdatedOnResume?: boolean;
@@ -1071,6 +1073,8 @@ export interface AgentSession {
    * into (an OMP session on a Cursor model).
    */
   canSteerNow?(): boolean;
+  /** Follows the arguments of tool calls while the model writes them, as the JSON so far. */
+  observeToolInput?(listener: ToolInputListener): () => void;
   subscribe(
     callback: (event: AgentStreamEvent, delivery?: TimelineDelivery) => void,
     /** Only the timeline owner can decide and acknowledge delivery. */

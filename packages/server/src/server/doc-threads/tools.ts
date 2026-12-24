@@ -46,8 +46,9 @@ export function registerDocThreadTools(options: RegisterDocThreadToolsOptions): 
   options.registerTool(
     "reply_to_thread",
     {
-      title: "Reply to a file thread",
-      description: "Reply to a threaded comment on a file you are working with.",
+      title: "Reply in a thread",
+      description:
+        "Answer the user in a side thread, on a chat message, a page or a line of a file. They read it there.",
       inputSchema: { threadId: z.string().min(1), body: z.string().trim().min(1) },
       outputSchema: { ok: z.boolean() },
     },
@@ -69,17 +70,20 @@ export function registerDocThreadTools(options: RegisterDocThreadToolsOptions): 
   options.registerTool(
     "list_threads",
     {
-      title: "List file comment threads",
-      description: "List open and resolved file comment threads for your agent.",
+      title: "List threads",
+      description: "List your threads with the user, open and resolved.",
       inputSchema: { path: z.string().optional() },
       outputSchema: { ok: z.boolean() },
     },
     async (raw, context) => {
       const args = z.object({ path: z.string().optional() }).parse(raw);
       const agentId = requireCaller(options.callerAgentId, context);
-      const threads = await options
-        .resolveService()
-        .listThreads({ agentId, cwd: "", ...(args.path ? { path: args.path } : {}) });
+      const threads = await options.resolveService().listThreads({
+        agentId,
+        cwd: "",
+        subjects: true,
+        ...(args.path ? { path: args.path } : {}),
+      });
       return result({ ok: true, threads });
     },
   );

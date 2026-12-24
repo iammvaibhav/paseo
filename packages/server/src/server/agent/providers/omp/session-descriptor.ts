@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream, type Dirent } from "node:fs";
 import {
+  appendFile,
   copyFile,
   open,
   readdir,
@@ -21,6 +22,7 @@ import type {
   ListImportableSessionsOptions,
 } from "../../agent-sdk-types.js";
 import { resolveOmpProfile } from "./provider-config.js";
+import { OmpAgentMessageSchema } from "./rpc-types.js";
 import type { ProviderRuntimeSettings } from "../../provider-launch-config.js";
 import { createRealpathAwarePathMatcher } from "../../../../utils/path.js";
 
@@ -753,6 +755,12 @@ export interface CloneOmpSessionFileOptions {
    * When omitted or when the session has fewer user turns, the full session is cloned.
    */
   targetUserTurnCount?: number;
+  /**
+   * For a source in the middle of a turn: gives every call that has no result yet this one in
+   * the clone. omp drops calls without a result on resume, so the clone would not know that the
+   * work it is asked about is under way.
+   */
+  openCallResult?: string;
 }
 
 export interface ClonedOmpSession {
@@ -777,6 +785,17 @@ export async function cloneOmpSessionFile(
   sessionFile: string,
   options?: CloneOmpSessionFileOptions,
 ): Promise<ClonedOmpSession> {
+  const clone = await copyOmpSession(sessionFile, options?.targetUserTurnCount);
+  if (options?.openCallResult !== undefined) {
+    await settleOpenOmpCalls(clone.sessionFile, options.openCallResult);
+  }
+  return clone;
+}
+
+async function copyOmpSession(
+  sessionFile: string,
+  targetUserTurnCount: number | undefined,
+): Promise<ClonedOmpSession> {
   const timestamp = new Date().toISOString();
   const sessionId = randomUUID();
   const fileName = `${timestamp.replace(/[:.]/g, "-")}_${sessionId}.jsonl`;
@@ -790,7 +809,6 @@ export async function cloneOmpSessionFile(
   }
 
   const forkHeader = JSON.stringify(createForkHeader(header.record, { sessionId, timestamp }));
-  const targetUserTurnCount = options?.targetUserTurnCount;
   const slice =
     targetUserTurnCount === undefined
       ? null
@@ -810,6 +828,47 @@ export async function cloneOmpSessionFile(
     createWriteStream(clone.sessionFile, { flags: "a" }),
   );
   return clone;
+}
+
+async function settleOpenOmpCalls(sessionFile: string, resultText: string): Promise<void> {
+  const chain = await readActiveOmpEntryChain(sessionFile);
+  const openCalls = new Map<string, string>();
+  for (const entry of chain) {
+    const message = OmpAgentMessageSchema.safeParse(entry.message).data;
+    if (message?.role === "assistant" && Array.isArray(message.content)) {
+      for (const block of message.content) {
+        if (block.type === "toolCall") openCalls.set(block.id, block.name);
+      }
+    } else if (message?.role === "toolResult") {
+      openCalls.delete(message.toolCallId);
+    }
+  }
+  let parentId = chain.at(-1)?.id;
+  if (!parentId || openCalls.size === 0) return;
+  const now = new Date();
+  const lines: string[] = [];
+  for (const [toolCallId, toolName] of openCalls) {
+    const id = randomUUID().slice(0, 8);
+    lines.push(
+      JSON.stringify({
+        type: "message",
+        id,
+        parentId,
+        timestamp: now.toISOString(),
+        message: {
+          role: "toolResult",
+          toolCallId,
+          toolName,
+          content: [{ type: "text", text: resultText }],
+          isError: false,
+          timestamp: now.getTime(),
+        },
+      }),
+    );
+    parentId = id;
+  }
+  // The source may have been copied in the middle of a write; a new line ends that record.
+  await appendFile(sessionFile, `\n${lines.join("\n")}\n`, "utf8");
 }
 
 /**

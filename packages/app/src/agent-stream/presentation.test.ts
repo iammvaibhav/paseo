@@ -1214,3 +1214,92 @@ it("folds a completed turn whose plugin replaces every tool and reasoning row", 
     "assistant_message",
   ]);
 });
+
+describe("thread rows", () => {
+  const row = (id: string, threadIds: string[]): ToolCallItem => ({
+    kind: "tool_call",
+    id,
+    timestamp: new Date(0),
+    payload: {
+      source: "agent",
+      data: {
+        provider: "omp",
+        callId: id,
+        name: "answered_in_thread",
+        status: "completed",
+        error: null,
+        detail: { type: "plain_text", label: id },
+        metadata: { threadIds },
+      },
+    },
+  });
+  const ids = (tail: StreamItem[], head: StreamItem[]) => {
+    const result = createStreamPresentation()({
+      ...presentationOptions,
+      display: "full",
+      tail,
+      head,
+      transform: undefined,
+    });
+    return [...result.tail, ...result.head].map((item) => item.id);
+  };
+
+  it("keeps one row per thread, in the history and while streaming", () => {
+    expect(
+      ids([row("first", ["a"]), row("other", ["b"]), row("again", ["a"])], [row("live", ["b"])]),
+    ).toEqual(["first", "other"]);
+  });
+
+  it("keeps the agent's own words out of a turn that only answers a thread", () => {
+    const inTurn = (turnId: string, item: StreamItem): StreamItem => ({ ...item, turnId });
+    const said = (id: string): StreamItem => ({
+      kind: "assistant_message",
+      id,
+      text: id,
+      timestamp: new Date(0),
+    });
+    const work = { ...row("edit", []), id: "edit" };
+    work.payload = { source: "agent", data: { ...work.payload.data, name: "edit" } as never };
+    const reply = { ...row("reply", []), id: "reply" };
+    reply.payload = {
+      source: "agent",
+      data: { ...reply.payload.data, name: "reply_to_thread" } as never,
+    };
+    const news = said("news");
+    const long = { ...news, text: "The background job finished. ".repeat(20) } as StreamItem;
+    expect(
+      ids(
+        [
+          inTurn("1", said("before")),
+          inTurn("2", row("question", ["a"])),
+          inTurn("2", said("let me look")),
+          inTurn("2", reply),
+          inTurn("2", said("nothing left to do")),
+          inTurn("2", said("something else")),
+          inTurn("2b", row("background", ["c"])),
+          inTurn("2b", reply),
+          inTurn("2b", long),
+          inTurn("3", row("task", ["b"])),
+          inTurn("3", work),
+          inTurn("3", said("changed it")),
+          inTurn("4", row("follow-up", ["a"])),
+        ],
+        [inTurn("4", said("done")), inTurn("5", said("after"))],
+      ),
+    ).toEqual([
+      "before",
+      "question",
+      "something else",
+      "background",
+      "news",
+      "task",
+      "edit",
+      "changed it",
+      "after",
+    ]);
+  });
+
+  it("keeps a row about several threads", () => {
+    expect(ids([row("first", ["a"]), row("all", ["a", "b"])], [])).toEqual(["first", "all"]);
+  });
+});

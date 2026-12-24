@@ -1,8 +1,8 @@
 import { z } from "zod";
 
-// Threaded file comments (doc threads). Threads live on the agent's host —
-// the host that owns the agent. The daemon owns the data and the agent's
-// answers; the Paseo app and the VS Code extension only show them.
+// Threads on a line of a file, on a chat message, or on a page in the chat. They live on
+// the agent's host: the daemon owns the data and the agent's answers; the Paseo app and the
+// VS Code extension only show them. The code calls all of them doc threads.
 
 /** Who wrote a thread message. */
 export const DocThreadAuthorSchema = z.enum(["user", "agent"]);
@@ -34,8 +34,30 @@ export const DocThreadMessageSchema = z.object({
   author: DocThreadAuthorSchema,
   body: z.string().min(1).max(50000),
   ts: z.string(),
+  /** `summary`: what a fork's thread sent to the agent. Unknown kinds show as a message. */
+  kind: z.string().optional(),
 });
 export type DocThreadMessage = z.infer<typeof DocThreadMessageSchema>;
+
+/**
+ * What a thread is about when it is not a file. `itemId` is the call that showed the page.
+ * The quote and its surroundings are in the anchor; its lines mean nothing here.
+ */
+export const DocThreadSubjectSchema = z.object({
+  /** `message` or `page`. Open, so that a client can list threads on kinds it does not know. */
+  kind: z.string(),
+  /** The chat message, or the `show_page` call, the selection was made in. */
+  itemId: z.string(),
+  /** The page's title. */
+  title: z.string().optional(),
+  /** Where the item was in the agent's timeline, to load it from there. */
+  cursor: z.object({ epoch: z.string(), seq: z.number().int() }).optional(),
+});
+export type DocThreadSubject = z.infer<typeof DocThreadSubjectSchema>;
+
+/** `fork`: a read-only copy of the agent that only this thread talks to. */
+export const DocThreadAnswererSchema = z.enum(["agent", "fork"]);
+export type DocThreadAnswerer = z.infer<typeof DocThreadAnswererSchema>;
 
 /**
  * Where the anchor is in the text the thread was listed against: the file on
@@ -68,8 +90,17 @@ export type DocThreadRecipient = z.infer<typeof DocThreadRecipientSchema>;
 export const DocThreadSchema = z.object({
   id: z.string(),
   agentId: z.string(),
-  /** Relative to the agent's directory; absolute for a file outside it. */
+  /** Relative to the agent's directory; absolute for a file outside it. Empty with a `subject`. */
   path: z.string(),
+  // COMPAT(chatThreads): `subject`, `answeredBy`, `unread` and `answering` are set by daemons
+  // with features.chatThreads, added 2026-12-24.
+  /** Missing for a thread on a file. */
+  subject: DocThreadSubjectSchema.optional(),
+  answeredBy: DocThreadAnswererSchema.optional(),
+  /** The agent wrote something the user has not opened yet. */
+  unread: z.boolean().optional(),
+  /** The answer so far, while the agent writes it. */
+  answering: z.string().optional(),
   // COMPAT(docThreadsWorkspace): the optional fields below are set by daemons
   // with features.docThreadsWorkspace, added 2026-12-24.
   /** Absolute path of the file on the host. */

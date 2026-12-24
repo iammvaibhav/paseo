@@ -58,6 +58,18 @@ describe("parsePageFrameMessage", () => {
     ).toBeNull();
     expect(parsePageFrameMessage({ source: "other", type: "ready" })).toBeNull();
   });
+
+  it("drops what is not text or a place from a page's selection", () => {
+    const rect = { left: 1, top: 2, right: 3, bottom: 4 };
+    const read = (selection: unknown) =>
+      parsePageFrameMessage({ source: "paseo-page", type: "selection", selection });
+    const parsed = read({ quote: "a", before: 1, rects: [rect, { left: "x" }], pointer: {} });
+    expect(parsed).toMatchObject({
+      selection: { quote: "a", before: "", after: "", rects: [rect], pointer: null },
+    });
+    expect(read({ quote: "  ", rects: [rect] })).toMatchObject({ selection: null });
+    expect(read({ quote: "a".repeat(20_001), rects: [rect] })).toMatchObject({ selection: null });
+  });
 });
 
 describe("recolorChartSpec", () => {

@@ -2,7 +2,6 @@ import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { memo, useCallback, type ReactElement } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { useShallow } from "zustand/react/shallow";
 import { WorkspaceDiffStatPill } from "@/composer/diff-stat-pill";
 import { PILL_HEIGHT } from "@/components/ui/pill";
 import { resolveComposerTrackTailClearance } from "@/composer/pill-styles";
@@ -10,7 +9,6 @@ import {
   useVisibleWorkspaceDiffStat,
   useWorkspaceHasDiffStat,
 } from "@/composer/workspace-diff-stat";
-import { SelectionAsksList, selectSelectionAsks } from "@/selection-ask";
 import { useArchiveSubagent, useDetachSubagent, useSubagentsForParent } from "@/subagents";
 import { SubagentsTrack } from "@/subagents/track";
 import { openAgentFromHistory } from "@/workspace/open-agent-from-history";
@@ -45,19 +43,18 @@ export function resolveTilePillsTailClearance(hasPills: boolean, isCompact = tru
 export interface HasTilePillsOptions {
   subagentCount?: number;
   subagentRows?: readonly unknown[];
-  hasSelectionAsks?: boolean;
   hasDiffStat?: boolean;
 }
 
 /**
- * Gate check: returns true if any ambient tile pills (subagents, asks, diffs) exist.
+ * Gate check: returns true if any ambient tile pills (subagents, diffs) exist.
  */
 export function hasTilePills(options: HasTilePillsOptions): boolean {
   const subagents =
     options.subagentCount !== undefined
       ? options.subagentCount > 0
       : Boolean(options.subagentRows?.length);
-  return Boolean(subagents || options.hasSelectionAsks || options.hasDiffStat);
+  return Boolean(subagents || options.hasDiffStat);
 }
 
 export interface UseHasTilePillsParams {
@@ -80,9 +77,6 @@ export function useHasTilePills({
 }: UseHasTilePillsParams): boolean {
   const subagentRows = useSubagentsForParent({ serverId, parentAgentId: agentId });
   const hasDiffStat = useWorkspaceHasDiffStat(serverId, workspaceId ?? "");
-  const selectionAsks = useSessionStore(
-    useShallow((state) => selectSelectionAsks(state, serverId, agentId)),
-  );
 
   if (!showComposer) {
     return false;
@@ -90,7 +84,6 @@ export function useHasTilePills({
 
   return hasTilePills({
     subagentCount: subagentRows.length,
-    hasSelectionAsks: selectionAsks.length > 0,
     hasDiffStat: Boolean(workspaceId && hasDiffStat),
   });
 }
@@ -113,7 +106,7 @@ function notifyNavigatedFromGrid(payload: { serverId: string; agentId: string })
 }
 
 /**
- * Ambient tracks strip for an AgentGridTile: subagent pills, diff stat, and asks.
+ * Ambient tracks strip for an AgentGridTile: subagent pills and diff stat.
  * Rendered as in-flow content immediately above the composer in the composer column.
  * Rendered ONLY when showComposer is true AND pills are non-empty; null otherwise.
  * Clicking a sub-agent opens that sub-agent in a new workspace tab.
@@ -129,15 +122,10 @@ export const TilePills = memo(function TilePills({
   const subagentRows = useSubagentsForParent({ serverId, parentAgentId: agentId });
   const diffStat = useVisibleWorkspaceDiffStat(serverId, workspaceId ?? "");
   const hasDiffStat = Boolean(diffStat && workspaceId);
-  const selectionAsks = useSessionStore(
-    useShallow((state) => selectSelectionAsks(state, serverId, agentId)),
-  );
-  const hasSelectionAsks = selectionAsks.length > 0;
   const hasSubagents = subagentRows.length > 0;
 
   const hasPills = hasTilePills({
     subagentCount: subagentRows.length,
-    hasSelectionAsks,
     hasDiffStat,
   });
 
@@ -199,7 +187,6 @@ export const TilePills = memo(function TilePills({
           onPress={handleOpenDiffs}
         />
       ) : null}
-      <SelectionAsksList serverId={serverId} agentId={agentId} />
       {hasSubagents ? (
         <SubagentsTrack
           serverId={serverId}

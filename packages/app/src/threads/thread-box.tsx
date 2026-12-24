@@ -1,0 +1,285 @@
+import { useCallback, useEffect, useRef, type ReactNode } from "react";
+import {
+  ScrollView,
+  Text,
+  View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+} from "react-native";
+import Check from "lucide-react-native/icons/check";
+import GitFork from "lucide-react-native/icons/git-fork";
+import RotateCcw from "lucide-react-native/icons/rotate-ccw";
+import X from "lucide-react-native/icons/x";
+import { useTranslation } from "react-i18next";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { MarkdownRenderer } from "@/components/markdown/renderer";
+import { SyncedLoader } from "@/components/synced-loader";
+import { Button } from "@/components/ui/button";
+import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
+import { isWeb } from "@/constants/platform";
+import type { Theme } from "@/styles/theme";
+import type { ThreadProgress } from "./state";
+import { ThreadComposer } from "./thread-composer";
+
+const ThemedCheck = withUnistyles(Check);
+const ThemedFork = withUnistyles(GitFork);
+const ThemedReopen = withUnistyles(RotateCcw);
+const ThemedX = withUnistyles(X);
+const ThemedLoader = withUnistyles(SyncedLoader);
+const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+
+export interface ThreadBoxMessage {
+  author: "user" | "agent";
+  body: string;
+  ts: string;
+}
+
+export interface ThreadBoxProps {
+  /** The selected text; null when the box already stands at it. */
+  quote: string | null;
+  /** Stands in place of the quote, such as the lines of a file. */
+  title?: string;
+  messages: readonly ThreadBoxMessage[];
+  progress: ThreadProgress | null;
+  answeredByFork: boolean;
+  closed: boolean;
+  /** Left of the send button: the answerer toggle of a new thread, the summary action of a fork. */
+  composerLeading?: ReactNode;
+  /** Replaces the composer, such as the summary the user checks before it goes. */
+  footer?: ReactNode;
+  autoFocus: boolean;
+  draft?: string;
+  onDraftChange?(text: string): void;
+  onSend(text: string): Promise<boolean>;
+  onSendAgain(): void;
+  /** Null for a thread that has not been started. */
+  onSetClosed: ((closed: boolean) => void) | null;
+  /** Puts away a box that has no frame to do it. */
+  onDismiss?(): void;
+}
+
+/**
+ * A thread: the quoted selection, the messages, and the field to write the next one. The same box
+ * stands at a chat message, a page and a line of a file, so it knows nothing about its anchor.
+ */
+export function ThreadBox({
+  quote,
+  title,
+  messages,
+  progress,
+  answeredByFork,
+  closed,
+  composerLeading,
+  footer,
+  autoFocus,
+  draft,
+  onDraftChange,
+  onSend,
+  onSendAgain,
+  onSetClosed,
+  onDismiss,
+}: ThreadBoxProps) {
+  const { t } = useTranslation();
+  const isNew = messages.length === 0;
+  const toggleClosed = useCallback(() => onSetClosed?.(!closed), [closed, onSetClosed]);
+  return (
+    <View style={styles.box} testID="thread-box">
+      <View style={styles.header}>
+        {quote ? (
+          <View style={styles.quote} testID="thread-quote">
+            <View style={styles.quoteBar} />
+            <Text style={styles.quoteText} numberOfLines={isNew ? 3 : 1}>
+              {quote}
+            </Text>
+          </View>
+        ) : (
+          <View style={styles.quote}>
+            <Text style={styles.muted} numberOfLines={1}>
+              {title}
+            </Text>
+          </View>
+        )}
+        {answeredByFork && !isNew ? (
+          <View style={styles.forkMark} testID="thread-fork-mark">
+            <ThemedFork size={12} uniProps={mutedIcon} />
+            <Text style={styles.muted}>{t("threads.fork")}</Text>
+          </View>
+        ) : null}
+        {onSetClosed ? (
+          <ToolbarButton
+            label={closed ? t("threads.reopen") : t("threads.close")}
+            onPress={toggleClosed}
+            tooltipSide="top"
+            testID="thread-close"
+          >
+            {closed ? (
+              <ThemedReopen size={14} uniProps={mutedIcon} />
+            ) : (
+              <ThemedCheck size={14} uniProps={mutedIcon} />
+            )}
+          </ToolbarButton>
+        ) : null}
+        {onDismiss ? (
+          <ToolbarButton
+            label={t("common.actions.close")}
+            onPress={onDismiss}
+            tooltipSide="top"
+            testID="thread-dismiss"
+          >
+            <ThemedX size={14} uniProps={mutedIcon} />
+          </ToolbarButton>
+        ) : null}
+      </View>
+      {isNew ? null : (
+        <ThreadMessages messages={messages} progress={progress} onSendAgain={onSendAgain} />
+      )}
+      {footer ?? (
+        <ThreadComposer
+          placeholder={isNew ? t("threads.newPlaceholder") : t("threads.replyPlaceholder")}
+          autoFocus={autoFocus}
+          initialText={draft}
+          leading={composerLeading}
+          onChangeText={onDraftChange}
+          onSend={onSend}
+          onEscape={onDismiss}
+        />
+      )}
+    </View>
+  );
+}
+
+/** Follows the newest text until the reader scrolls up. */
+function ThreadMessages({
+  messages,
+  progress,
+  onSendAgain,
+}: {
+  messages: readonly ThreadBoxMessage[];
+  progress: ThreadProgress | null;
+  onSendAgain(): void;
+}) {
+  const scrollRef = useRef<ScrollView>(null);
+  const followsRef = useRef(true);
+  const follow = useCallback(() => {
+    if (followsRef.current) scrollRef.current?.scrollToEnd({ animated: false });
+  }, []);
+  const handleScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+    followsRef.current = contentSize.height - contentOffset.y - layoutMeasurement.height < 24;
+  }, []);
+  useEffect(() => {
+    // The user's own message always shows.
+    if (messages.at(-1)?.author !== "user") return;
+    followsRef.current = true;
+    follow();
+  }, [follow, messages]);
+  return (
+    <ScrollView
+      ref={scrollRef}
+      style={styles.scroller}
+      contentContainerStyle={styles.messages}
+      keyboardShouldPersistTaps="handled"
+      onContentSizeChange={follow}
+      onScroll={handleScroll}
+      scrollEventThrottle={32}
+      testID="thread-messages"
+    >
+      {messages.map((message) => (
+        <ThreadMessage key={`${message.author}:${message.ts}`} message={message} />
+      ))}
+      {progress ? <ThreadProgressRow progress={progress} onSendAgain={onSendAgain} /> : null}
+    </ScrollView>
+  );
+}
+
+function ThreadMessage({ message }: { message: ThreadBoxMessage }) {
+  if (message.author === "user") {
+    return (
+      <View style={styles.bubble} testID="thread-message-user">
+        <Text selectable style={styles.bubbleText}>
+          {message.body}
+        </Text>
+      </View>
+    );
+  }
+  return (
+    <View testID="thread-message-agent">
+      <MarkdownRenderer text={message.body} compact />
+    </View>
+  );
+}
+
+function ThreadProgressRow({
+  progress,
+  onSendAgain,
+}: {
+  progress: ThreadProgress;
+  onSendAgain(): void;
+}) {
+  const { t } = useTranslation();
+  if (progress.state === "failed") {
+    return (
+      <View style={styles.progress} testID="thread-failed">
+        <Text style={styles.failure}>{progress.error}</Text>
+        <Button size="sm" variant="ghost" onPress={onSendAgain} testID="thread-send-again">
+          {t("threads.sendAgain")}
+        </Button>
+      </View>
+    );
+  }
+  if (progress.state === "answering" && progress.text) {
+    return (
+      <View testID="thread-answering">
+        <MarkdownRenderer text={progress.text} compact streaming />
+      </View>
+    );
+  }
+  return (
+    <View style={styles.progress} testID="thread-waiting">
+      <ThemedLoader size={12} uniProps={mutedIcon} />
+      <Text style={styles.muted}>
+        {progress.state === "waiting" ? t("threads.waiting") : t("threads.answering")}
+      </Text>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  box: { flexShrink: 1, minHeight: 0, padding: theme.spacing[3], gap: theme.spacing[3] },
+  header: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
+  quote: { flex: 1, minWidth: 0, flexDirection: "row", gap: theme.spacing[2] },
+  quoteBar: {
+    width: 2,
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.accentBright,
+  },
+  quoteText: {
+    flex: 1,
+    minWidth: 0,
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    lineHeight: Math.round(theme.fontSize.sm * 1.5),
+    ...(isWeb ? { overflowWrap: "anywhere" as const } : {}),
+  },
+  forkMark: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1], height: 20 },
+  muted: { flexShrink: 1, color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
+  scroller: { flexGrow: 0, flexShrink: 1 },
+  messages: { gap: theme.spacing[3], minWidth: 0 },
+  bubble: {
+    alignSelf: "flex-end",
+    maxWidth: "85%",
+    minWidth: 0,
+    backgroundColor: theme.colors.surfaceUserMessage,
+    borderRadius: theme.borderRadius.xl,
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: theme.spacing[1.5],
+  },
+  bubbleText: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+    lineHeight: Math.round(theme.fontSize.base * 1.4),
+    ...(isWeb ? { overflowWrap: "anywhere" as const } : {}),
+  },
+  progress: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2], minHeight: 20 },
+  failure: { flex: 1, color: theme.colors.destructive, fontSize: theme.fontSize.sm },
+}));

@@ -130,6 +130,7 @@ export function ChatColumnRailSurface({ serverId, children }: ChatColumnRailSurf
       <div
         ref={surfaceRef}
         style={surfaceStyle}
+        data-chat-rail-surface=""
         data-chat-rail-active={inset > 0 ? "true" : undefined}
       >
         {children}

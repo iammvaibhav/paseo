@@ -4,10 +4,18 @@ import {
   buildPageKitTheme,
   PAGE_HOST_SOURCE,
   parsePageFrameMessage,
+  type PageFrameMessage,
   type PageHostThemeMessage,
+  type PageHostThreadsMessage,
   type PageHostVisibilityMessage,
 } from "@getpaseo/protocol/page/kit";
-import { framedPageSource, resolvePageFrameHeight, type PageFrameProps } from "./types";
+import { START_THREAD_EVENT } from "@/threads/start-event";
+import {
+  framedPageSource,
+  resolvePageFrameHeight,
+  type PageFrameProps,
+  type PageFrameThreads,
+} from "./types";
 import { pageStateStore } from "./page-state-store";
 
 // A page is its own opaque origin: it runs scripts and loads the network, but it cannot
@@ -54,6 +62,22 @@ function useRendered(ref: React.RefObject<HTMLElement | null>): boolean {
 }
 
 /** An agent page inline in the chat: a sandboxed iframe on the chat's own background. */
+type ThreadMessage = Extract<
+  PageFrameMessage,
+  { type: "selection" | "thread-places" | "start-thread" }
+>;
+
+function receiveThreadMessage(
+  message: ThreadMessage,
+  frame: HTMLIFrameElement,
+  threads: PageFrameThreads | undefined,
+): void {
+  if (message.type === "selection") threads?.onSelection(message.selection);
+  else if (message.type === "thread-places") threads?.onPlaces(message.places);
+  // Only from the page the reader is in; a page cannot take the focus by itself.
+  else if (document.activeElement === frame) window.dispatchEvent(new Event(START_THREAD_EVENT));
+}
+
 export function PageFrame({
   source: requestedSource,
   title,
@@ -64,6 +88,7 @@ export function PageFrame({
   onEscape,
   testID,
   stateKey,
+  threads,
 }: PageFrameProps) {
   const source = useMemo(() => framedPageSource(requestedSource), [requestedSource]);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -97,6 +122,22 @@ export function PageFrame({
   const onEscapeRef = useRef(onEscape);
   onEscapeRef.current = onEscape;
   const rendered = useRendered(iframeRef);
+  const threadsRef = useRef(threads);
+  threadsRef.current = threads;
+  const passages = threads?.passages;
+  const threadColors = threads?.colors;
+  const threadsMessage = useMemo(
+    (): PageHostThreadsMessage | null =>
+      passages && threadColors
+        ? { source: PAGE_HOST_SOURCE, type: "threads", threads: passages, colors: threadColors }
+        : null,
+    [passages, threadColors],
+  );
+  const threadsMessageRef = useRef(threadsMessage);
+  threadsMessageRef.current = threadsMessage;
+  useEffect(() => {
+    if (threadsMessage) iframeRef.current?.contentWindow?.postMessage(threadsMessage, "*");
+  }, [threadsMessage]);
 
   useEffect(() => {
     function postTheme(): void {
@@ -124,7 +165,11 @@ export function PageFrame({
         // The browser scrolls the chat for a wheel over this frame, but the wheel event stays
         // in the page. The chat stops following the newest message when it sees one.
         iframeRef.current?.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -1 }));
-      } else postTheme();
+      } else if (message.type === "ready") {
+        postTheme();
+        const { current } = threadsMessageRef;
+        if (current) iframeRef.current?.contentWindow?.postMessage(current, "*");
+      } else receiveThreadMessage(message, iframeRef.current, threadsRef.current);
     }
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);

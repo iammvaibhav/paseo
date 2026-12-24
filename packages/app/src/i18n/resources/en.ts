@@ -3485,28 +3485,45 @@ export const en = {
     archiveFinishedAction: "Archive finished subagents",
     archiveFinishedRetry: "Retry ({{failed}}/{{total}})",
   },
-  selectionAsks: {
-    title: "Asks",
-    pillLabelOne: "1 ask",
-    pillLabelMany: "{{count}} asks",
-    openAction: "Open ask {{label}}",
-    archiveAction: "Archive {{label}}",
-    archiveTooltip: "Archive ask",
-    clearAll: "Clear all asks",
+  threads: {
+    title: "Threads",
+    one: "Thread",
+    open: "Open thread",
+    start: "Start thread",
+    startHint: "Ask about this text",
+    newPlaceholder: "Ask about this",
+    replyPlaceholder: "Reply",
+    send: "Send",
+    close: "Close thread",
+    reopen: "Reopen thread",
+    fork: "Fork",
+    forkAnswers: "A fork answers",
+    forkToggle: "Let a fork answer",
+    forkOffHint: "This agent answers, then goes on with its work. Turn on to ask a fork instead.",
+    forkOnHint:
+      "A copy of this agent answers. The agent itself is not interrupted and does not see this.",
+    waiting: "Waiting for the agent's next step",
+    answering: "Answering",
+    sendAgain: "Send again",
+    notAnswered: "Not answered yet",
+    summarize: "Send summary to agent",
+    summarizing: "Writing the summary",
+    summaryTitle: "Summary for the agent",
+    summaryHint: "Edit it as you like",
+    summaryRenew: "Write a new one",
+    sendSummary: "Send to agent",
+    closed: "Closed",
+    answeredRow: "Answered in thread",
+    answeringRow: "Answering in thread",
+    summaryRow: "Summary from thread",
+    pill_one: "{{count}} thread",
+    pill_other: "{{count}} threads",
   },
   fileThreads: {
     open: "Open comment",
-    agent: "Agent",
-    you: "You",
-    reply: "Reply",
-    resolve: "Resolve",
-    reopen: "Reopen",
     resolved: "Resolved",
     outdated: "Outdated",
     outdatedHint: "These lines have changed since. The comment was about:",
-    working: "{{agent}} is working on it",
-    notAnswered: "Not answered yet",
-    sendAgain: "Send again",
     noAgent: "No agent in this workspace can answer. Start one, then comment.",
     to: "To {{agent}}",
     chooseAgent: "Choose the agent that answers",
@@ -5377,6 +5394,7 @@ type ProjectConfirmationPluralKey =
   `${"workspaceCount" | "agentCount" | "runningAgentCount"}_${PluralCategory}`;
 type DeviceCountPluralKey = `deviceCount_${PluralCategory}`;
 type LabelDeletePluralKey = `deleteMessage_${PluralCategory}`;
+type ThreadCountPluralKey = `pill_${PluralCategory}`;
 type ProjectSuggestionsPluralKey = `addSelected_${PluralCategory}`;
 type FileThreadCountPluralKey = `count_${PluralCategory}`;
 type RepositoriesPluralKey = `${"othersChanged" | "commitsAhead"}_${PluralCategory}`;
@@ -5384,6 +5402,7 @@ type RepositoriesPluralKey = `${"othersChanged" | "commitsAhead"}_${PluralCatego
 // i18next plural categories differ by locale, so locale catalogs may add the
 // explicit v4 suffixes they need while retaining the canonical fallback keys.
 export type TranslationResources = TranslationResourcesBase & {
+  threads: TranslationResourcesBase["threads"] & Partial<Record<ThreadCountPluralKey, string>>;
   fileThreads: TranslationResourcesBase["fileThreads"] &
     Partial<Record<FileThreadCountPluralKey, string>>;
   composer: TranslationResourcesBase["composer"] & {

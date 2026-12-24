@@ -59,6 +59,7 @@ import {
   type ConversationRewindCut,
   RewindNotAppliedError,
   type McpToolIdentity,
+  type ToolInputListener,
 } from "../../agent-sdk-types.js";
 import type { AgentBackgroundWorkInput } from "../../background-work/index.js";
 import type { PaseoToolCatalog } from "../../tools/types.js";
@@ -126,7 +127,11 @@ import {
 import type { OmpRuntime, OmpRuntimeSession, OmpStartSessionInput } from "./runtime.js";
 import { moveOmpSession, OmpWarmPool, type OmpWarmClaim } from "./warm-pool.js";
 import { OmpMcpBridge } from "./mcp-bridge.js";
-import { OmpThinkingLevelSchema } from "./rpc-types.js";
+import {
+  OmpThinkingLevelSchema,
+  OmpToolCallBlockSchema,
+  type OmpAssistantMessageEvent,
+} from "./rpc-types.js";
 import type {
   OmpAgentSessionEvent,
   OmpAgentMessage,
@@ -932,6 +937,8 @@ export class OmpAgentSession implements AgentSession {
   private awaitingToolResults = false;
   private readonly extensionUiWaiters = new Set<() => void>();
   private readonly emittedUserMessageIds = new Set<string>();
+  private readonly toolInputListeners = new Set<ToolInputListener>();
+  private streamingToolInput: { toolName: string; json: string } | null = null;
 
   private backgroundWorkItems: AgentBackgroundWorkInput[] | null = null;
   private readonly backgroundWorkWaiters = new Set<() => void>();
@@ -1217,6 +1224,23 @@ export class OmpAgentSession implements AgentSession {
 
     return { turnId };
   }
+  observeToolInput(listener: ToolInputListener): () => void {
+    this.toolInputListeners.add(listener);
+    return () => {
+      this.toolInputListeners.delete(listener);
+    };
+  }
+
+  private trackToolInput(event: OmpAssistantMessageEvent): void {
+    if (event.type === "toolcall_start") {
+      const block = OmpToolCallBlockSchema.safeParse(event.block).data;
+      this.streamingToolInput = block ? { toolName: block.name, json: "" } : null;
+    } else if (event.type === "toolcall_delta" && this.streamingToolInput) {
+      this.streamingToolInput.json += event.delta ?? "";
+      for (const listener of this.toolInputListeners) listener(this.streamingToolInput);
+    }
+  }
+
   canSteerNow(): boolean {
     // Cursor Agent Run owns the whole turn in one stream: nothing to inject a steer into.
     return !isCursorOmpModel(this.state.model);
@@ -2681,6 +2705,7 @@ export class OmpAgentSession implements AgentSession {
       return;
     }
     const message = event.message?.role === "assistant" ? event.message : undefined;
+    this.trackToolInput(event.assistantMessageEvent);
     this.emitMessageContentChunks(
       this.activeAssistantContent.update(event.assistantMessageEvent),
       turnId,

@@ -13,20 +13,10 @@ import {
 } from "./content.web";
 import { getDefaultMarkdownClipboardEnvironment } from "@/utils/rich-clipboard-default-environment";
 import { type MarkdownClipboardContent, writeClipboardContent } from "@/utils/rich-clipboard";
-import {
-  SelectionAskPopoverHost,
-  type SelectionAskPopoverHostProps,
-} from "@/selection-ask/selection-popover";
 
 interface AssistantSelectionCopySurfaceProps {
   children: ReactNode;
   style?: StyleProp<ViewStyle>;
-  /**
-   * When set (web only), the surface also hosts the selection Ask popover:
-   * selecting text in the stream offers Add to composer / Ask. Native builds
-   * keep the surface copy-only.
-   */
-  selectionAsk?: SelectionAskPopoverHostProps["config"];
 }
 
 const DISPLAY_CONTENTS: CSSProperties = { display: "contents" };
@@ -34,7 +24,6 @@ const DISPLAY_CONTENTS: CSSProperties = { display: "contents" };
 export function AssistantSelectionCopySurface({
   children,
   style,
-  selectionAsk = null,
 }: AssistantSelectionCopySurfaceProps) {
   // Chromium never delivers a copy event for Cmd/Ctrl+Shift+C — the accelerator
   // is consumed before the page — so the Markdown copy runs on keydown itself,
@@ -109,10 +98,8 @@ export function AssistantSelectionCopySurface({
   }, []);
 
   return (
-    <SelectionAskPopoverHost config={selectionAsk}>
-      <div onCopy={handleCopy} style={DISPLAY_CONTENTS}>
-        <View style={style}>{children}</View>
-      </div>
-    </SelectionAskPopoverHost>
+    <div onCopy={handleCopy} style={DISPLAY_CONTENTS}>
+      <View style={style}>{children}</View>
+    </div>
   );
 }

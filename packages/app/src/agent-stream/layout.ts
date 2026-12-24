@@ -4,6 +4,7 @@ import { getAssistantReply, type StreamItem } from "@/types/stream";
 import { getAssistantMessageSpacing, getGapBetweenStreamItems } from "./spacing";
 import type { StreamFrameChildOrder, StreamStrategy } from "./strategy";
 import {
+  isThreadQuestion,
   continuesResponse,
   continuesTurn,
   isResponseBoundary,
@@ -122,7 +123,8 @@ function findTurnFooterSource(input: {
       if (getAssistantReply(item)) {
         return { item, items, index };
       }
-      if (!fallback && !isTurnTrigger(item)) fallback = { item, items, index };
+      if (!fallback && !isTurnTrigger(item) && !isThreadQuestion(item))
+        fallback = { item, items, index };
       laterItem = item;
     }
 

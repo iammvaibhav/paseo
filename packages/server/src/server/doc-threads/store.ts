@@ -6,9 +6,13 @@ import {
   DocThreadAnchorSchema,
   DocThreadMessageSchema,
   DocThreadStatusSchema,
+  DocThreadAnswererSchema,
+  DocThreadSubjectSchema,
   type DocThread,
   type DocThreadAnchor,
+  type DocThreadAnswerer,
   type DocThreadMessage,
+  type DocThreadSubject,
 } from "@getpaseo/protocol/doc-threads/types";
 import { tryLoadNodeSqlite, type SqliteDatabase } from "../search/sqlite.js";
 
@@ -48,6 +52,39 @@ CREATE TABLE IF NOT EXISTS doc_thread_messages (
 CREATE INDEX IF NOT EXISTS doc_thread_messages_thread ON doc_thread_messages (thread_id, rowid);
 `;
 
+/** Columns added after the first release; SQLite has no `ADD COLUMN IF NOT EXISTS`. */
+const ADDED_COLUMNS = {
+  doc_threads: {
+    subject: "TEXT",
+    answered_by: "TEXT NOT NULL DEFAULT 'agent'",
+    fork_session: "TEXT",
+    seen_messages: "INTEGER NOT NULL DEFAULT 0",
+  },
+  doc_thread_messages: { kind: "TEXT" },
+};
+
+function addMissingColumns(db: SqliteDatabase): void {
+  for (const [table, columns] of Object.entries(ADDED_COLUMNS)) {
+    const present = new Set(
+      db
+        .prepare(`PRAGMA table_info(${table})`)
+        .all()
+        .map((row) => row.name),
+    );
+    for (const [column, definition] of Object.entries(columns)) {
+      if (present.has(column)) continue;
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+      // Threads from before reading was tracked count as read.
+      if (column === "seen_messages") {
+        db.exec(
+          `UPDATE doc_threads SET seen_messages =
+             (SELECT COUNT(*) FROM doc_thread_messages WHERE thread_id = doc_threads.id)`,
+        );
+      }
+    }
+  }
+}
+
 export type DocThreadRow = Record<string, unknown>;
 
 function text(row: DocThreadRow, column: string): string {
@@ -56,6 +93,10 @@ function text(row: DocThreadRow, column: string): string {
     throw new Error(`Unexpected value in doc_threads store column ${column}: ${String(value)}`);
   }
   return value;
+}
+
+function optionalText(row: DocThreadRow, column: string): string | null {
+  return row[column] === null || row[column] === undefined ? null : text(row, column);
 }
 
 function num(row: DocThreadRow, column: string): number {
@@ -76,15 +117,22 @@ export function toDocThreadAnchor(row: DocThreadRow): DocThreadAnchor {
 }
 
 export function toDocThreadMessage(row: DocThreadRow): DocThreadMessage {
+  const kind = optionalText(row, "kind");
   return DocThreadMessageSchema.parse({
     author: text(row, "author"),
     body: text(row, "body"),
     ts: text(row, "ts"),
+    ...(kind ? { kind } : {}),
   });
 }
 export type DocThreadRecord = DocThread & {
   workspaceId: string;
   cwd: string;
+  answeredBy: DocThreadAnswerer;
+  /** The provider session file of the thread's fork, once it has one. */
+  forkSession: string | null;
+  /** How many of the messages the user has had in front of them. */
+  seenMessages: number;
 };
 
 export interface OpenDocThreadStoreOptions {
@@ -117,6 +165,7 @@ export class DocThreadStore {
       const db = new sqlite.DatabaseSync(dbPath);
       db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
       db.exec(SCHEMA_DDL);
+      addMissingColumns(db);
       db.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '1')").run();
       return new DocThreadStore(db);
     } catch (error) {
@@ -155,6 +204,8 @@ export class DocThreadStore {
     workspaceId: string;
     cwd: string;
     path: string;
+    subject?: DocThreadSubject;
+    answeredBy: DocThreadAnswerer;
     anchor: DocThreadAnchor;
     status: "open" | "resolved";
     createdAt: string;
@@ -165,8 +216,9 @@ export class DocThreadStore {
       db.prepare(
         `INSERT INTO doc_threads
            (id, agent_id, workspace_id, cwd, path, quote, start_line, end_line,
-            before_text, after_text, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            before_text, after_text, status, created_at, updated_at,
+            subject, answered_by, seen_messages)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         input.id,
         input.agentId,
@@ -181,6 +233,9 @@ export class DocThreadStore {
         input.status,
         input.createdAt,
         input.updatedAt,
+        input.subject ? JSON.stringify(input.subject) : null,
+        input.answeredBy,
+        input.firstMessage.author === "user" ? 1 : 0,
       );
       db.prepare(
         `INSERT INTO doc_thread_messages (thread_id, author, body, ts) VALUES (?, ?, ?, ?)`,
@@ -188,15 +243,22 @@ export class DocThreadStore {
     });
   }
 
-  /** A user message reopens a resolved thread. */
+  /** A user message reopens a resolved thread, and whoever writes has read what is above. */
   appendMessage(input: { threadId: string; message: DocThreadMessage; updatedAt: string }): void {
     this.withTransaction((db) => {
+      db.prepare(
+        `INSERT INTO doc_thread_messages (thread_id, author, body, ts, kind) VALUES (?, ?, ?, ?, ?)`,
+      ).run(
+        input.threadId,
+        input.message.author,
+        input.message.body,
+        input.message.ts,
+        input.message.kind ?? null,
+      );
       if (input.message.author === "user") {
         db.prepare(`UPDATE doc_threads SET status = 'open' WHERE id = ?`).run(input.threadId);
+        markSeen(db, input.threadId);
       }
-      db.prepare(
-        `INSERT INTO doc_thread_messages (thread_id, author, body, ts) VALUES (?, ?, ?, ?)`,
-      ).run(input.threadId, input.message.author, input.message.body, input.message.ts);
       db.prepare(`UPDATE doc_threads SET updated_at = ? WHERE id = ?`).run(
         input.updatedAt,
         input.threadId,
@@ -210,11 +272,15 @@ export class DocThreadStore {
       .run(status, updatedAt, threadId);
   }
 
-  getThread(threadId: string): DocThread | null {
-    const record = this.getThreadRecord(threadId);
-    if (!record) return null;
-    const { workspaceId: _workspaceId, cwd: _cwd, ...wire } = record;
-    return wire;
+  /** False when there was nothing new in the thread. */
+  markSeen(threadId: string): boolean {
+    return markSeen(this.db, threadId);
+  }
+
+  setForkSession(threadId: string, sessionFile: string | null): void {
+    this.db
+      .prepare(`UPDATE doc_threads SET fork_session = ? WHERE id = ?`)
+      .run(sessionFile, threadId);
   }
 
   getThreadRecord(threadId: string): DocThreadRecord | null {
@@ -230,26 +296,22 @@ export class DocThreadStore {
       .map((row) => this.hydrate(row));
   }
 
-  listThreadRecords(filter: {
-    agentId: string;
-    workspaceId: string;
-    path?: string;
-  }): DocThreadRecord[] {
+  listThreadRecords(filter: { agentId: string; path?: string }): DocThreadRecord[] {
     const rows = filter.path
       ? this.db
           .prepare(
             `SELECT * FROM doc_threads
-             WHERE agent_id = ? AND workspace_id = ? AND path = ?
+             WHERE agent_id = ? AND path = ?
              ORDER BY updated_at ASC, id ASC`,
           )
-          .all(filter.agentId, filter.workspaceId, filter.path)
+          .all(filter.agentId, filter.path)
       : this.db
           .prepare(
             `SELECT * FROM doc_threads
-             WHERE agent_id = ? AND workspace_id = ?
+             WHERE agent_id = ?
              ORDER BY updated_at ASC, id ASC`,
           )
-          .all(filter.agentId, filter.workspaceId);
+          .all(filter.agentId);
     return rows.map((row) => this.hydrate(row));
   }
 
@@ -257,11 +319,16 @@ export class DocThreadStore {
     const threadId = text(row, "id");
     const messageRows = this.db
       .prepare(
-        `SELECT author, body, ts FROM doc_thread_messages WHERE thread_id = ? ORDER BY rowid ASC`,
+        `SELECT author, body, ts, kind FROM doc_thread_messages WHERE thread_id = ? ORDER BY rowid ASC`,
       )
       .all(threadId);
+    const subject = optionalText(row, "subject");
     return {
       id: threadId,
+      ...(subject ? { subject: DocThreadSubjectSchema.parse(JSON.parse(subject)) } : {}),
+      answeredBy: DocThreadAnswererSchema.parse(text(row, "answered_by")),
+      forkSession: optionalText(row, "fork_session"),
+      seenMessages: num(row, "seen_messages"),
       agentId: text(row, "agent_id"),
       workspaceId: text(row, "workspace_id"),
       cwd: text(row, "cwd"),
@@ -273,4 +340,15 @@ export class DocThreadStore {
       updatedAt: text(row, "updated_at"),
     };
   }
+}
+
+function markSeen(db: SqliteDatabase, threadId: string): boolean {
+  const { changes } = db
+    .prepare(
+      `UPDATE doc_threads SET seen_messages = counted.total
+       FROM (SELECT COUNT(*) AS total FROM doc_thread_messages WHERE thread_id = ?) AS counted
+       WHERE id = ? AND seen_messages <> counted.total`,
+    )
+    .run(threadId, threadId);
+  return Number(changes) > 0;
 }

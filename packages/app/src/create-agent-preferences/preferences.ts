@@ -115,10 +115,8 @@ const selectionScopeSchema: z.ZodType<FormSelectionScope> = z.strictObject({
   // `isolation` remains the cross-project fallback for older data / no scope.
   isolation: z.enum(["local", "worktree"]).optional(),
   baseBranch: z.string().optional(),
-  // Model preference for the selection Ask popover. Lives under every
-  // applicable scope (workspace, project, global) and resolves workspace >
-  // project > global, matching composer persistence. The source agent's model
-  // seeds the popover only when no scope has a remembered choice.
+  // COMPAT(selectionAsk): the model of the selection box that threads replaced on 2026-12-24, in
+  // stored preferences. The schema is strict, so it must parse. Remove after 2027-06-24.
   selectionAsk: selectionAskSchema.optional(),
 });
 
@@ -381,65 +379,6 @@ export function mergeIsolationPreference(args: {
     };
   }
   return next;
-}
-
-function normalizeSelectionAskValue(value: string | null | undefined): string | undefined {
-  const trimmed = value?.trim();
-  return trimmed ? trimmed : undefined;
-}
-
-function applySelectionAskField(
-  next: SelectionAskModelPreference,
-  key: keyof SelectionAskModelPreference,
-  value: string | null | undefined,
-): void {
-  if (value === undefined) {
-    // Key absent from the update — preserve the stored value.
-    return;
-  }
-  const normalized = normalizeSelectionAskValue(value);
-  if (normalized !== undefined) {
-    next[key] = normalized;
-  } else {
-    // Key present but empty — clear the stored value.
-    delete next[key];
-  }
-}
-
-/**
- * Remember the selection Ask model choice globally (per host). Absent fields
- * are preserved from the existing choice; a field passed as an empty string
- * clears that stored field.
- */
-export function mergeSelectionAskPreference(args: {
-  preferences: FormPreferences;
-  selectionAsk: SelectionAskModelPreference;
-  scope?: FormPreferenceScope | null;
-}): FormPreferences {
-  const { preferences, selectionAsk } = args;
-
-  const globalNext: SelectionAskModelPreference = { ...preferences.selectionAsk };
-  applySelectionAskField(globalNext, "provider", selectionAsk.provider);
-  applySelectionAskField(globalNext, "model", selectionAsk.model);
-  applySelectionAskField(globalNext, "thinkingOptionId", selectionAsk.thinkingOptionId);
-
-  const next: FormPreferences = {
-    ...preferences,
-    selectionAsk: globalNext,
-  };
-
-  return pruneScopedModelSelections(next);
-}
-
-/**
- * Resolve the remembered selection Ask model: global-only. A user who never
- * touched the popover falls back to an empty choice.
- */
-export function resolveEffectiveSelectionAskPreference(
-  preferences: FormPreferences,
-  _scope?: FormPreferenceScope | null,
-): SelectionAskModelPreference {
-  return preferences.selectionAsk ?? {};
 }
 
 /**

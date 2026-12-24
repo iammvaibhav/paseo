@@ -4752,6 +4752,8 @@ export const SessionEventSubscriptionSchema = z.enum([
   // Doc threads push. Subscribe only on a host that advertises
   // features.docThreadsEventSubscription: an older daemon rejects an unknown event name.
   "doc_threads.changed",
+  // features.chatThreads
+  "doc_threads.answering",
   // Fleet browser windows push. Subscribe only on a host that advertises
   // features.fleetBrowser: an older daemon rejects an unknown event name.
   "fleet_browser.changed",
@@ -5449,6 +5451,10 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(docThreadsWorkspace): added 2026-12-24, remove gate after 2027-06-24.
         // Threads can be listed per directory and sent when posted.
         docThreadsWorkspace: z.boolean().optional(),
+        // COMPAT(chatThreads): added 2026-12-24, remove gate after 2027-06-24.
+        // Threads on chat messages and pages, answered by the agent or by a fork of it, with
+        // their answers streamed as doc_threads.answering events.
+        chatThreads: z.boolean().optional(),
         // COMPAT(fleetBrowser): added 2026-11-15, remove gate after 2027-05-15.
         // Daemon serves fleet_browser.* RPCs and session.events accepts "fleet_browser.changed".
         fleetBrowser: z.boolean().optional(),

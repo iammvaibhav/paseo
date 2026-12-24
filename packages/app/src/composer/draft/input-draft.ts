@@ -29,7 +29,6 @@ import { useDraftStore, type DraftInput } from "@/stores/draft-store";
 import { useShallow } from "zustand/shallow";
 import type { ComposerTextSource } from "@/composer/text-source";
 import { isWeb } from "@/constants/platform";
-import { subscribeComposerPrefill } from "./composer-prefill";
 
 const NO_METADATA: Record<string, JsonValue> = {};
 
@@ -315,16 +314,6 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
       }
     });
   }, [draftKey, publishTextReplacement, replaceText]);
-
-  // External actions (such as selection-ask) can prefill the composer while this draft is mounted.
-  useEffect(() => {
-    return subscribeComposerPrefill((payload) => {
-      if (payload.draftKey !== draftKey) {
-        return;
-      }
-      replaceText(payload.text);
-    });
-  }, [draftKey, replaceText]);
 
   const providerSelection = useMemo<ProviderSelectionState>(
     () => ({

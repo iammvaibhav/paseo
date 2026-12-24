@@ -1,4 +1,9 @@
-import { buildVideoPageHtml } from "@getpaseo/protocol/page/kit";
+import {
+  buildVideoPageHtml,
+  type PageHostThreadsMessage,
+  type PageRect,
+  type PageSelection,
+} from "@getpaseo/protocol/page/kit";
 import type { PageThemeTokens } from "@getpaseo/protocol/page/theme";
 
 /** An agent page: its own HTML, or a URL the reader's device can load. */
@@ -12,6 +17,14 @@ export function framedPageSource(source: PageSource): PageSource {
   if (source.kind !== "url") return source;
   const html = buildVideoPageHtml(source.url);
   return html === null ? source : { kind: "html", html };
+}
+
+/** Threads on the page's text. Only an HTML page in an iframe reports its text. */
+export interface PageFrameThreads {
+  passages: PageHostThreadsMessage["threads"];
+  colors: PageHostThreadsMessage["colors"];
+  onSelection(selection: PageSelection | null): void;
+  onPlaces(places: Record<string, PageRect>): void;
 }
 
 export interface PageFrameProps {
@@ -31,6 +44,7 @@ export interface PageFrameProps {
    * chat's virtual list, loads the page where the reader left it. No key, no restore.
    */
   stateKey?: string;
+  threads?: PageFrameThreads;
   testID?: string;
 }
 

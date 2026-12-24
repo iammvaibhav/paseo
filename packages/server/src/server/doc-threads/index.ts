@@ -1,9 +1,11 @@
 import path from "node:path";
 import type { Logger } from "pino";
+import { canForkForThread } from "@getpaseo/protocol/doc-threads/forks";
 import { isDelegatedAgent, isSelectionAskAgent } from "@getpaseo/protocol/agent-labels";
 import type { AgentManager } from "../agent/agent-manager.js";
 import type { AgentStorage } from "../agent/agent-storage.js";
 import { createAgentRunner } from "./delivery.js";
+import { ThreadForks } from "./forks.js";
 import { DocThreadsService } from "./service.js";
 import { DocThreadStore } from "./store.js";
 
@@ -24,6 +26,7 @@ export async function openDocThreads(options: {
     store,
     logger,
     runner: createAgentRunner({ agentManager, agentStorage, logger }),
+    createForks: (sessions) => new ThreadForks({ agentManager, agentStorage, logger, ...sessions }),
     agents: {
       async getAgentWorkspace(agentId) {
         const agent = agentManager.getAgent(agentId) ?? (await agentStorage.get(agentId));
@@ -31,6 +34,10 @@ export async function openDocThreads(options: {
       },
       async getAgentTitle(agentId) {
         return (await agentStorage.get(agentId))?.title ?? null;
+      },
+      async canFork(agentId) {
+        const agent = agentManager.getAgent(agentId) ?? (await agentStorage.get(agentId));
+        return agent !== null && canForkForThread(agent.provider);
       },
       async listAgents() {
         const records = await agentStorage.listActive();

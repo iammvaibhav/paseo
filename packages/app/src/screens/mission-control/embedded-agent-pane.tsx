@@ -21,6 +21,7 @@ import type { PendingPermission } from "@/types/shared";
 import type { StreamItem } from "@/types/stream";
 import { filterMissionControlInspectorStream } from "./inspector-stream-filter";
 import { useMissionControlVerbose } from "@/mission-control/use-mission-control-verbose";
+import { ChatThreadsProvider } from "@/threads/context";
 
 const EMPTY_STREAM_ITEMS: StreamItem[] = [];
 const EMPTY_PERMISSION_LIST: PendingPermission[] = [];
@@ -281,24 +282,26 @@ export function EmbeddedAgentPane({
 
   return (
     <PaneFocusProvider value={paneFocus}>
-      <View style={styles.streamArea}>
-        <AgentStreamView
-          agentId={agentId}
-          serverId={serverId}
-          context={streamContext}
-          streamItems={visibleStreamItems}
-          streamHead={visibleStreamHead}
-          pendingPermissions={pendingPermissions}
-          pendingMessageSubmissions={pendingMessageSubmissions}
-          turnPresentation={turnPresentation}
-          isAuthoritativeHistoryReady={isAuthoritativeHistoryReady}
-          toast={toast}
-          onOpenWorkspaceFile={handleOpenWorkspaceFile}
-          historyPagination={historyPagination}
-          chrome={chrome}
-        />
-      </View>
-      {composerBlock}
+      <ChatThreadsProvider serverId={serverId} agentId={agentId} provider={agent?.provider ?? null}>
+        <View style={styles.streamArea}>
+          <AgentStreamView
+            agentId={agentId}
+            serverId={serverId}
+            context={streamContext}
+            streamItems={visibleStreamItems}
+            streamHead={visibleStreamHead}
+            pendingPermissions={pendingPermissions}
+            pendingMessageSubmissions={pendingMessageSubmissions}
+            turnPresentation={turnPresentation}
+            isAuthoritativeHistoryReady={isAuthoritativeHistoryReady}
+            toast={toast}
+            onOpenWorkspaceFile={handleOpenWorkspaceFile}
+            historyPagination={historyPagination}
+            chrome={chrome}
+          />
+        </View>
+        {composerBlock}
+      </ChatThreadsProvider>
     </PaneFocusProvider>
   );
 }

@@ -11,7 +11,7 @@ import { usePaneContext } from "@/panels/pane-context";
 import { useSettings } from "@/hooks/use-settings";
 import { PluginComposerPillItems, PluginComposerPills } from "@/plugins";
 import { selectAgentTurnPresentation, useSessionStore } from "@/stores/session-store";
-import { SelectionAsksList } from "@/selection-ask";
+import { ChatThreadList } from "@/threads/chat-thread-list";
 import {
   useArchiveFinishedSubagents,
   useArchiveProviderSubagent,
@@ -156,7 +156,7 @@ export const AgentTracks = memo(function AgentTracks({
           archiveFinishedStatus={archiveFinishedSubagents.status}
           onDetachSubagent={canDetachSubagents ? detachSubagent : undefined}
         />
-        <SelectionAsksList serverId={serverId} agentId={agentId} />
+        <ChatThreadList />
         <PluginComposerPillItems
           serverId={serverId}
           workspaceId={workspaceId}

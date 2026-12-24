@@ -341,6 +341,9 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
 
     accent: tint.accent,
     accentBright: tint.accentBright,
+    // Under a selection that has a thread, and under the one whose box is open.
+    threadHighlight: `${tint.accentBright}2e`,
+    threadHighlightOpen: `${tint.accentBright}4d`,
     accentForeground: tint.accentForeground ?? tint.surface0,
 
     destructive: tint.destructive,
@@ -495,6 +498,8 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
 
     accent: tint.accent,
     accentBright: tint.accentBright,
+    threadHighlight: `${tint.accentBright}33`,
+    threadHighlightOpen: `${tint.accentBright}59`,
     accentForeground: tint.accentForeground ?? "#ffffff",
 
     destructive: tint.destructive,

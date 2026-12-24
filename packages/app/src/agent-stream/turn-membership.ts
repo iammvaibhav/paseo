@@ -1,5 +1,10 @@
 import { continuesTimelineTurn, isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
-import { getIncomingAgentMessage, isAgentToolCallItem, type StreamItem } from "@/types/stream";
+import {
+  getIncomingAgentMessage,
+  isAgentToolCallItem,
+  type AgentToolCallItem,
+  type StreamItem,
+} from "@/types/stream";
 
 /**
  * Runtime turn membership shared with daemon pagination and turnMetrics stamping.
@@ -67,6 +72,11 @@ export function isVoiceRow(item: StreamItem): boolean {
     (item.kind === "user_message" || item.kind === "assistant_message") &&
     item.voiceMirrorKind !== undefined
   );
+}
+
+/** The row of a thread on the chat, standing where its question reached the agent. */
+export function isThreadQuestion(item: StreamItem): item is AgentToolCallItem {
+  return isAgentToolCallItem(item) && item.payload.data.name === "answered_in_thread";
 }
 
 export function turnSource(item: StreamItem): StreamItem {

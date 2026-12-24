@@ -91,6 +91,10 @@ Electron allows autoplay without a gesture, so the app's browser tests launch Ch
 
 Match `color-scheme` on the iframe element and in the document. If they differ, Chromium paints an opaque canvas behind the frame.
 
+### Threads
+
+The reader can ask about text on a page: the kit reports the selection and finds the passages, the app draws the rest. See [threads.md](threads.md#on-pages).
+
 ### Localhost URLs
 
 `http://localhost:5173` in `show_page` names the agent's machine. When the reader is on that machine (a local socket or a loopback endpoint), the client loads the URL as is. Otherwise the client sends `page.proxy.open.request`, gated on `server_info.features.pagePortProxy`, and loads `http://<daemon host>:<proxy port>/…`.

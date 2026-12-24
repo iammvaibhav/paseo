@@ -121,6 +121,7 @@ import { useAppSettings } from "@/hooks/use-settings";
 import { useToast } from "@/contexts/toast-context";
 import { toErrorMessage } from "@/utils/error-messages";
 import { AgentTracks } from "@/panels/agent-tracks";
+import { ChatThreadsProvider } from "@/threads/context";
 import { OverlayDismissalScope } from "@/components/ui/overlay-dismissal";
 import { ParentAgentCallout, useParentAgentId } from "@/subagents/parent";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
@@ -1230,6 +1231,31 @@ function ChatAgentContent({
   );
 }
 
+/** A draft has no agent to answer in a thread. */
+function AgentThreads({
+  serverId,
+  agentId,
+  isDraft,
+  agent,
+  children,
+}: {
+  serverId: string;
+  agentId: string;
+  isDraft: boolean;
+  agent: AgentScreenAgent | null;
+  children: ReactNode;
+}) {
+  return (
+    <ChatThreadsProvider
+      serverId={serverId}
+      agentId={isDraft ? null : agentId}
+      provider={agent?.provider ?? null}
+    >
+      {children}
+    </ChatThreadsProvider>
+  );
+}
+
 const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   conversationKey,
   serverId,
@@ -1483,7 +1509,14 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   // composer visible and interactive.
   const dockContent = (
     <View style={styles.contentContainer} pointerEvents="box-none">
-      {streamContent}
+      <AgentThreads
+        serverId={serverId}
+        agentId={agentId}
+        isDraft={draft !== null}
+        agent={effectiveAgent}
+      >
+        {streamContent}
+      </AgentThreads>
 
       {agentState.providerUnavailable ? <ProviderUnavailableCallout /> : null}
       <ChatHistoryStatus
@@ -1964,24 +1997,6 @@ const AgentStreamSection = memo(function AgentStreamSection({
   // timeline then replaces this input in the same mounted view.
   const draftTimeline = useDraftTimeline({ serverId, draft });
 
-  const selectionAskConfig = useMemo(
-    () =>
-      agentId && agent
-        ? {
-            serverId,
-            sourceAgentId: agent.id,
-            cwd: agent.cwd,
-            workspaceId: agent.workspaceId ?? null,
-            projectKey: agent.projectPlacement?.projectKey ?? null,
-            defaultProvider: agent.provider ?? null,
-            defaultModel: agent.model ?? null,
-            defaultThinkingOptionId:
-              agent.effectiveThinkingOptionId ?? agent.thinkingOptionId ?? null,
-          }
-        : null,
-    [agent, agentId, serverId],
-  );
-
   if (draftTimeline) {
     return (
       <AgentStreamView
@@ -2026,7 +2041,6 @@ const AgentStreamSection = memo(function AgentStreamSection({
       pendingMessageSubmissions={pendingMessageSubmissions}
       turnPresentation={turnPresentation}
       onOpenWorkspaceFile={onOpenWorkspaceFile}
-      selectionAsk={selectionAskConfig}
       onOpenWorkspaceDirectory={onOpenWorkspaceDirectory}
     />
   );

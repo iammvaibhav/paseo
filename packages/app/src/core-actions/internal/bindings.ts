@@ -107,6 +107,18 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
     when: { mac: false, commandCenter: false, terminal: false },
   },
   {
+    id: "thread-start-cmd-shift-m-mac",
+    actionId: "paseo/thread.start",
+    combo: "Cmd+Shift+M",
+    when: { mac: true, commandCenter: false, terminal: false },
+  },
+  {
+    id: "thread-start-ctrl-shift-m-non-mac",
+    actionId: "paseo/thread.start",
+    combo: "Ctrl+Shift+M",
+    when: { mac: false, commandCenter: false, terminal: false },
+  },
+  {
     id: "workspace-tab-target-agent-cmd-shift-a-mac",
     actionId: "paseo/workspace.tab.target.agent",
     combo: "Cmd+Shift+A",
