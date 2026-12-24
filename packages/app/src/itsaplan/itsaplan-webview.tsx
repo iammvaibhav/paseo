@@ -20,7 +20,12 @@ export interface ItsaplanEmbedProps {
 // stay off so the page cannot escape the pane.
 const ORIGIN_WHITELIST = ["*"];
 
-export function ItsaplanEmbed({ origin, attempt, onLoaded, onFailed, testID }: ItsaplanEmbedProps) {
+/** Each origin and each retry gets a fresh WebView, with no error remembered from the last one. */
+export function ItsaplanEmbed(props: ItsaplanEmbedProps) {
+  return <ItsaplanWebView key={`${props.attempt}:${props.origin}`} {...props} />;
+}
+
+function ItsaplanWebView({ origin, onLoaded, onFailed, testID }: ItsaplanEmbedProps) {
   const erroredRef = useRef(false);
 
   const handleFailed = useCallback(() => {
@@ -54,7 +59,6 @@ export function ItsaplanEmbed({ origin, attempt, onLoaded, onFailed, testID }: I
 
   return (
     <WebView
-      key={attempt}
       testID={testID}
       style={styles.webview}
       source={source}

@@ -1,16 +1,16 @@
 import { useEffect, useRef } from "react";
+import { useIsFocused } from "expo-router/react-navigation";
 import { withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
 import {
   ensurePersistentBrowserWebview,
   getResidentBrowserWebview,
   hidePersistentBrowserWebview,
-  isBrowserWebviewDomReady,
   navigatePersistentBrowserWebview,
   showPersistentBrowserWebview,
 } from "@/desktop/browser/resident-webviews";
 import { buildItsaplanAppearance, buildItsaplanAppearanceScript } from "./itsaplan-appearance";
-import { planItsaplanEmbedVisit } from "./itsaplan-embed-visit";
+import { trackItsaplanGuestLoad, type ItsaplanGuestLoadTracker } from "./itsaplan-guest-load";
 import type { ItsaplanEmbedProps } from "./itsaplan-webview.web";
 
 export type { ItsaplanEmbedProps };
@@ -57,21 +57,30 @@ export type { ItsaplanEmbedProps };
 /** One hot guest for itsaplan, independent of workspace. */
 const ITSAPLAN_BROWSER_ID = "itsaplan-embed";
 
-/**
- * Which `attempt:origin` the hot guest currently shows, or null when it has
- * never been pointed anywhere.
- *
- * Module scope, deliberately. This used to be a per-mount ref, which was wrong
- * because the pane unmounts every time the user navigates away: on the next
- * visit the ref was null again, so an already-loaded guest looked like a first
- * load, `onLoaded` never fired, and the screen sat on its spinner forever over
- * a perfectly live pane. The guest outlives the component, so the record of
- * what it is showing has to outlive the component too.
- */
-let loadedTarget: string | null = null;
+interface ItsaplanGuest {
+  webview: HTMLElement;
+  /** Origin the guest was last pointed at. */
+  origin: string;
+  load: ItsaplanGuestLoadTracker;
+}
 
-function embedTarget(attempt: number, origin: string): string {
-  return `${attempt}:${origin}`;
+/**
+ * The hot guest, or null before it is first created. Module scope, because the
+ * guest outlives every pane, and the record of what it shows has to survive
+ * them.
+ */
+let guest: ItsaplanGuest | null = null;
+
+/** The guest, created on `url` when there is none yet. Null without a desktop bridge. */
+function ensureGuest(origin: string, url: string): ItsaplanGuest | null {
+  const webview = ensurePersistentBrowserWebview({ browserId: ITSAPLAN_BROWSER_ID, url });
+  if (!webview) {
+    return null;
+  }
+  if (guest?.webview !== webview) {
+    guest = { webview, origin, load: trackItsaplanGuestLoad(webview) };
+  }
+  return guest;
 }
 
 type WebviewWithScript = HTMLElement & {
@@ -304,15 +313,10 @@ function warmGuestCaches(): void {
  * that is already loading or loaded does nothing.
  */
 export function warmItsaplanEmbed(origin: string): void {
-  const target = embedTarget(0, origin);
-  if (loadedTarget !== null) {
-    return;
-  }
-  if (!ensurePersistentBrowserWebview({ browserId: ITSAPLAN_BROWSER_ID, url: origin })) {
+  if (guest !== null || !ensureGuest(origin, origin)) {
     return;
   }
   lastEmbedOrigin = origin;
-  loadedTarget = target;
 }
 
 const CONTAINER_STYLE = {
@@ -337,10 +341,15 @@ export function ItsaplanEmbed({
 
   const desiredProjectRef = useRef<string | undefined>(project);
   desiredProjectRef.current = project;
+  const lastAttemptRef = useRef(attempt);
+  // The stack keeps a covered screen mounted and mounts another one for a second
+  // visit, so several panes can share the one guest. Only the one on screen
+  // drives it.
+  const isFocused = useIsFocused();
 
   useEffect(() => {
     const container = containerRef.current;
-    if (!container) {
+    if (!container || !isFocused) {
       return undefined;
     }
     lastEmbedOrigin = origin;
@@ -348,69 +357,61 @@ export function ItsaplanEmbed({
     const initialUrl = activeProject
       ? `${origin.replace(/\/+$/, "")}/project/${encodeURIComponent(activeProject)}`
       : origin;
-    const webview = ensurePersistentBrowserWebview({
-      browserId: ITSAPLAN_BROWSER_ID,
-      url: initialUrl,
-    });
-    if (!webview) {
+    const current = ensureGuest(origin, initialUrl);
+    if (!current) {
       // No desktop bridge, or no document to attach to: the pane's unreachable
       // state is the honest outcome rather than an empty container.
       handlersRef.current.onFailed();
       return undefined;
     }
 
-    const handleLoad = () => {
-      handlersRef.current.onLoaded();
-      warmGuestCaches();
-      if (desiredProjectRef.current) {
-        navigateItsaplanEmbedProject(desiredProjectRef.current);
-      }
-    };
-    const handleFail = (event: Event) => {
-      // Sub-resource failures surface here too; only a failed main document
-      // means the embed itself is unreachable. -3 is ABORTED, which an ordinary
-      // in-app navigation also produces.
-      const detail = event as Event & { isMainFrame?: boolean; errorCode?: number };
-      if (detail.isMainFrame === false || detail.errorCode === -3) {
-        return;
-      }
-      handlersRef.current.onFailed();
-    };
-    const handleGone = () => handlersRef.current.onFailed();
-
-    webview.addEventListener("did-finish-load", handleLoad);
-    webview.addEventListener("did-fail-load", handleFail);
-    webview.addEventListener("crashed", handleGone);
-    webview.addEventListener("render-process-gone", handleGone);
-
-    const visit = planItsaplanEmbedVisit({
-      current: loadedTarget,
-      wanted: embedTarget(attempt, origin),
-      domReady: isBrowserWebviewDomReady(webview),
-    });
-    if (visit.navigate) {
+    const retried = lastAttemptRef.current !== attempt;
+    lastAttemptRef.current = attempt;
+    // A guest that already shows this origin is left alone: navigating it would
+    // throw away a loaded page.
+    if (current.origin !== origin || retried || current.load.get() === "failed") {
+      current.origin = origin;
+      current.load.restart();
       navigatePersistentBrowserWebview(ITSAPLAN_BROWSER_ID, initialUrl);
     }
-    loadedTarget = visit.nextTarget;
-    if (visit.reportLoaded) {
-      handlersRef.current.onLoaded();
+
+    const syncGuest = () => {
+      if (current.load.get() !== "ready") {
+        return;
+      }
       warmGuestCaches();
       if (desiredProjectRef.current) {
         navigateItsaplanEmbedProject(desiredProjectRef.current);
       }
-    }
+    };
+    // The guest paints above the screen, so it is shown only with a page in it:
+    // over the screen's error state it would cover the Retry button.
+    const present = () => {
+      const load = current.load.get();
+      if (load === "ready") {
+        showPersistentBrowserWebview(ITSAPLAN_BROWSER_ID, container);
+        handlersRef.current.onLoaded();
+        return;
+      }
+      hidePersistentBrowserWebview(ITSAPLAN_BROWSER_ID);
+      if (load === "failed") {
+        handlersRef.current.onFailed();
+      }
+    };
 
-    showPersistentBrowserWebview(ITSAPLAN_BROWSER_ID, container);
+    const unsubscribe = current.load.subscribe(present);
+    current.webview.addEventListener("did-finish-load", syncGuest);
+    present();
+    syncGuest();
 
     return () => {
-      webview.removeEventListener("did-finish-load", handleLoad);
-      webview.removeEventListener("did-fail-load", handleFail);
-      webview.removeEventListener("crashed", handleGone);
-      webview.removeEventListener("render-process-gone", handleGone);
-      // Park, never destroy: this is what keeps the next visit instant.
-      hidePersistentBrowserWebview(ITSAPLAN_BROWSER_ID);
+      unsubscribe();
+      current.webview.removeEventListener("did-finish-load", syncGuest);
+      // Park, never destroy: this is what keeps the next visit instant. Not when
+      // the next pane already shows it.
+      hidePersistentBrowserWebview(ITSAPLAN_BROWSER_ID, container);
     };
-  }, [origin, attempt]);
+  }, [origin, attempt, isFocused]);
 
   useEffect(() => {
     if (project != null) {

@@ -1173,7 +1173,6 @@ export function BrowserPane({
       domReadyRef.current = false;
     };
     const handleStopLoading = () => {
-      updateBrowser(browserId, { isLoading: false });
       syncNavigationState();
     };
     const handleNavigate = (event: Event) => {

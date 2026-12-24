@@ -29,6 +29,7 @@ import {
 } from "./browser-focus.electron.mjs";
 import { runBrowserPermissionsRegression } from "./browser-permissions.electron.mjs";
 import { runBrowserTabDragRegression } from "./browser-tab-drag.electron.mjs";
+import { runItsaplanEmbedRegression } from "./itsaplan-embed.electron.mjs";
 import { runSettingsMemoryRegression } from "./settings-memory.electron.mjs";
 
 import {
@@ -1744,6 +1745,7 @@ async function main() {
     workspaceSwitcher: process.env.PASEO_DESKTOP_WORKSPACE_SWITCHER_ONLY === "1",
     pluginLinks: process.env.PASEO_DESKTOP_PLUGIN_LINKS_ONLY === "1",
     settingsMemory: process.env.PASEO_DESKTOP_SETTINGS_MEMORY_ONLY === "1",
+    itsaplanEmbed: process.env.PASEO_DESKTOP_ITSAPLAN_ONLY === "1",
   };
   const runCloseTabShortcut = process.platform === "linux" && !Object.values(only).some(Boolean);
   if (runCloseTabShortcut) requireXdotool();
@@ -1986,6 +1988,18 @@ async function main() {
         await dragClient.close();
       }
     };
+    const checkItsaplanEmbed = () =>
+      runItsaplanEmbedRegression({
+        page,
+        evaluateMain: (expression) => evaluateDesktopWindow(inspectorPort, expression),
+        artifactDir,
+      });
+    if (only.itsaplanEmbed) {
+      const itsaplanEmbed = await checkItsaplanEmbed();
+      writeJson(path.join(artifactDir, "result.json"), { itsaplanEmbed });
+      console.log("itsaplan pane regression passed.");
+      return;
+    }
     if (only.browserTabDrag) {
       const tabDrag = await checkTabDrag();
       writeJson(path.join(artifactDir, "result.json"), { tabDrag });
@@ -2112,6 +2126,7 @@ async function main() {
     } finally {
       await resizeDesktopWindow(inspectorPort, originalWindowSize);
     }
+    const itsaplanEmbed = await checkItsaplanEmbed();
     // Last: the profile journey relaunches Electron.
     const profiles = await checkProfiles();
     writeJson(path.join(artifactDir, "result.json"), {
@@ -2125,6 +2140,7 @@ async function main() {
       adaptiveTheme,
       browserHostRouting: "passed",
       tabDrag,
+      itsaplanEmbed,
       profiles,
       authentication,
     });

@@ -152,7 +152,9 @@ Run it locally with the same command owned by the Ubuntu `desktop-tests` require
 pnpm --filter @getpaseo/desktop run test:e2e:browser-tabs
 ```
 
-Its last step is the per-tab browser profile journey. It creates colored profiles inline, verifies isolation across an Electron relaunch and `target="_blank"` profile inheritance, then tests clearing, renaming, and removing profiles through Settings. Run only that journey with `PASEO_DESKTOP_BROWSER_PROFILES_ONLY=1`. Set `PASEO_DESKTOP_BROWSER_E2E_ARTIFACT_DIR` to keep its screenshots and `profiles.json`.
+Its last step is the per-tab browser profile journey. It creates colored profiles inline, verifies isolation across an Electron relaunch and `target="_blank"` profile inheritance, then tests clearing, renaming, and removing profiles through Settings. Run only that journey with `PASEO_DESKTOP_BROWSER_PROFILES_ONLY=1`. Set `PASEO_DESKTOP_BROWSER_E2E_ARTIFACT_DIR` to keep its screenshots and `profiles.json`. `PASEO_DESKTOP_ITSAPLAN_ONLY=1` runs only the itsaplan pane journey (warm open, return, failed loads and Retry against a stand-in server), with one screenshot per case.
+
+To skip Metro, export the desktop renderer once (`PASEO_WEB_PLATFORM=electron pnpm exec expo export --platform web --output-dir <dir>` in `packages/app`) and pass it as `E2E_WEB_DIST_DIR`. `ELECTRON_OVERRIDE_DIST_PATH` points the run at an unpacked Electron when the package has no binary.
 
 ## Test organization
 

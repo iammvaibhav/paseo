@@ -202,6 +202,16 @@ function registerBrowserReadiness(webview: HTMLElement): void {
   });
 }
 
+/**
+ * Clears the tab's loading state for the webview's whole life. A pane listens only while it shows
+ * the page, so a load that ended behind another tab left the tab's spinner running.
+ */
+function registerBrowserLoadEnd(webview: HTMLElement, browserId: string): void {
+  webview.addEventListener("did-stop-loading", () => {
+    useBrowserStore.getState().updateBrowser(browserId, { isLoading: false });
+  });
+}
+
 function trimNonEmpty(value: string | null | undefined): string | null {
   if (typeof value !== "string") {
     return null;
@@ -522,6 +532,7 @@ export function prepareBrowserWebview(
   if (!webview.hasAttribute(DOM_READY_LISTENER_ATTRIBUTE)) {
     webview.setAttribute(DOM_READY_LISTENER_ATTRIBUTE, "true");
     registerBrowserReadiness(webview);
+    registerBrowserLoadEnd(webview, input.browserId);
   }
 }
 
