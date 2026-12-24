@@ -4,6 +4,7 @@ import type pino from "pino";
 import { buildRelayWebSocketUrl } from "@getpaseo/protocol/daemon-endpoints";
 import { webSocketProxyAgent } from "./network/index.js";
 import type { ExternalSocketMetadata } from "./websocket-server.js";
+import { isSettlingAfterResume, noteTimerFired } from "../utils/process-suspension.js";
 
 export interface RelayTransportOptions {
   logger: pino.Logger;
@@ -208,7 +209,11 @@ export function startRelayTransport({
           // ignore
         }
       }, CONTROL_READY_TIMEOUT_MS);
+      let keepaliveDueAt = Date.now() + CONTROL_PING_INTERVAL_MS;
       controlKeepaliveInterval = setInterval(() => {
+        // A keepalive due while the host slept marks the wake for the rest of the daemon.
+        noteTimerFired(keepaliveDueAt);
+        keepaliveDueAt = Date.now() + CONTROL_PING_INTERVAL_MS;
         if (stopped) return;
         if (controlWs !== socket) return;
         if (socket.readyState !== WebSocket.OPEN) return;
@@ -220,7 +225,8 @@ export function startRelayTransport({
         // Cloudflare's runtime auto-responds to protocol pings at the edge without waking the
         // hibernated relay Durable Object, so this keepalive does not incur DO CPU billing.
         if (staleForMs > CONTROL_STALE_TIMEOUT_MS) {
-          relayLogger.warn(
+          // A socket that went quiet because the host slept is expected; reconnecting is routine.
+          relayLogger[isSettlingAfterResume() ? "info" : "warn"](
             { staleForMs, connectionId, staleTimeoutMs: CONTROL_STALE_TIMEOUT_MS },
             "relay_control_stale_terminating",
           );
@@ -258,7 +264,7 @@ export function startRelayTransport({
 
     socket.on("close", (code, reason) => {
       if (controlWs !== socket) return;
-      relayLogger.warn(
+      relayLogger[isSettlingAfterResume() ? "info" : "warn"](
         { code, reason: reason?.toString?.(), connectionId },
         "relay_control_disconnected",
       );

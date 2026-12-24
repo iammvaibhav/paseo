@@ -75,6 +75,11 @@ import {
   runGitCommand,
   type RunGitCommand,
 } from "../utils/run-git-command.js";
+import {
+  isSettlingAfterResume,
+  noteTimerFired,
+  resumeSettleRemainingMs,
+} from "../utils/process-suspension.js";
 import { withManagedGitDiscoveryCeiling } from "../utils/managed-workspace.js";
 import type { GitProcessPriority } from "../utils/git-process-scheduler.js";
 import { GitObservationPaths } from "./git-observation-paths.js";
@@ -4745,7 +4750,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           );
         },
         onError: (error) => {
-          this.logger.warn(
+          // A poll frozen by a system sleep fails on wake; it is not a forge failure.
+          this.logger[isSettlingAfterResume() ? "debug" : "warn"](
             {
               err: error,
               cwd: target.cwd,
@@ -4862,7 +4868,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         }
       } catch (error) {
         consecutiveErrors += 1;
-        this.logger.warn(
+        this.logger[isSettlingAfterResume() ? "debug" : "warn"](
           {
             err: error,
             cwd: target.cwd,
@@ -6070,7 +6076,16 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (target.fetchState.kind === "scheduled") {
       clearTimeout(target.fetchState.timer);
     }
+    const dueAt = Date.now() + delayMs;
     const timer = this.deps.scheduleRepoFetch(() => {
+      // A timer that came due while the Mac slept fires in the next dark wake, which ends
+      // before a fetch can; wait for a wake that lasts instead of spawning git into it.
+      noteTimerFired(dueAt);
+      const settleMs = resumeSettleRemainingMs();
+      if (settleMs > 0) {
+        this.armRepoFetchTimer(target, remoteUrl, consecutiveErrors, settleMs);
+        return;
+      }
       void this.runRepoFetch(target);
     }, delayMs);
     target.fetchState = { kind: "scheduled", remoteUrl, timer, consecutiveErrors };
@@ -6093,6 +6108,16 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         { err: fetchError, repoGitRoot: target.repoGitRoot, cwd: target.cwd },
         "Background git fetch paused due to authentication failure",
       );
+      return;
+    }
+
+    if (fetchError !== null && isSettlingAfterResume()) {
+      // The fetch was frozen by a sleep and timed out on wake; that says nothing about the remote.
+      this.logger.debug(
+        { err: fetchError, repoGitRoot: target.repoGitRoot, cwd: target.cwd },
+        "Background git fetch interrupted by system sleep",
+      );
+      this.armRepoFetchTimer(target, remoteUrl, previousErrors, BACKGROUND_GIT_FETCH_INTERVAL_MS);
       return;
     }
 

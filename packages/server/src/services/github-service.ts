@@ -17,6 +17,7 @@ import {
 import { isExecutableLaunchFailure } from "../executable-resolution/executable-resolution.js";
 import { createGitMetadataReader, type GitMetadataReader } from "../git-metadata/index.js";
 import { createRunGitCommand, type RunGitCommand } from "../utils/run-git-command.js";
+import { noteTimerFired, resumeSettleRemainingMs } from "../utils/process-suspension.js";
 import {
   describeHeadRepository,
   buildForkLocalBranchName,
@@ -1852,13 +1853,13 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     if (earliest === null) {
       return;
     }
-    githubPollTimer = setTimeout(
-      () => {
-        githubPollTimer = null;
-        void flushDueGitHubPolls();
-      },
-      Math.max(0, earliest - deps.now()),
-    );
+    const delayMs = Math.max(0, earliest - deps.now());
+    const dueAt = Date.now() + delayMs;
+    githubPollTimer = setTimeout(() => {
+      githubPollTimer = null;
+      noteTimerFired(dueAt);
+      void flushDueGitHubPolls();
+    }, delayMs);
   }
 
   function dequeueDuePollTargets(now: number): {
@@ -1905,8 +1906,32 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     });
   }
 
+  /**
+   * A poll wave that comes due during a dark wake spawns `gh` into a sleep that freezes it, and it
+   * fails on the next wake. Push every due poll past the wake instead.
+   */
+  function deferGitHubPollsUntil(until: number): void {
+    const resumeAt = alignGitHubPollTime(until);
+    for (const target of pollTargets.values()) {
+      if (target.nextDueAt !== null && target.nextDueAt < resumeAt) {
+        target.nextDueAt = resumeAt;
+      }
+    }
+    for (const watch of watchedRequests.values()) {
+      if (watch.nextDueAt < resumeAt) {
+        watch.nextDueAt = resumeAt;
+      }
+    }
+    armGitHubPollTimer();
+  }
+
   async function flushDueGitHubPolls(): Promise<void> {
     const now = deps.now();
+    const settleMs = resumeSettleRemainingMs();
+    if (settleMs > 0) {
+      deferGitHubPollsUntil(now + settleMs);
+      return;
+    }
     const { due, exactGroups } = dequeueDuePollTargets(now);
     armGitHubPollTimer();
 

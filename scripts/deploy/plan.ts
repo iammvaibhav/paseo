@@ -40,12 +40,32 @@ const APP_BUNDLE_PATHS = [
   "pnpm-lock.yaml",
 ];
 
+/**
+ * Native-only parts of packages/app: the web export (Paseo.app's UI and Vercel) never bundles
+ * them, so a change there must not rebuild the desktop app on the MacBook.
+ */
+const NATIVE_ONLY_APP_PATHS = [
+  ":(exclude)packages/app/gpui",
+  ":(exclude)packages/app/fastlane",
+  ":(exclude)packages/app/maestro",
+  ":(exclude)packages/app/perf",
+  ":(exclude,glob)packages/app/modules/*/ios/**",
+  ":(exclude,glob)packages/app/modules/*/android/**",
+  ":(exclude,glob)packages/app/modules/*/cpp/**",
+];
+
 /** Git pathspecs per component. */
 export const COMPONENT_PATHS = {
   daemon: [...DAEMON_PATHS, ...NOT_TESTS],
   // The desktop app bundles the daemon, so daemon changes rebuild it too.
-  app: [...DAEMON_PATHS, ...APP_UI_PATHS, "packages/desktop", ...NOT_TESTS],
-  vercel: [...APP_BUNDLE_PATHS, ...NOT_TESTS],
+  app: [
+    ...DAEMON_PATHS,
+    ...APP_UI_PATHS,
+    "packages/desktop",
+    ...NOT_TESTS,
+    ...NATIVE_ONLY_APP_PATHS,
+  ],
+  vercel: [...APP_BUNDLE_PATHS, ...NOT_TESTS, ...NATIVE_ONLY_APP_PATHS],
   // iOS app built on the MacBook and published to ios.thevm.space.
   ios: [...APP_BUNDLE_PATHS, "patches", ...NOT_TESTS],
   "code-server": ["scripts/code-server"],

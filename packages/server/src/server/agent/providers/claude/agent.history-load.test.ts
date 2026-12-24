@@ -718,22 +718,26 @@ describe("ClaudeAgentSession persisted history load", () => {
     },
   );
 
-  test("logs the resolved transcript path and returns empty history when the transcript does not exist", async () => {
-    const session = await resume();
-    try {
-      expect(await Array.fromAsync(session.streamHistory())).toEqual([]);
-    } finally {
-      await session.close();
+  test("warns once per missing transcript and returns empty history on every resume", async () => {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const session = await resume();
+      try {
+        expect(await Array.fromAsync(session.streamHistory())).toEqual([]);
+      } finally {
+        await session.close();
+      }
     }
 
-    expect(records).toContainEqual(
+    const missing = records.filter(
+      (record) => record.msg === "No Claude transcript to load history from",
+    );
+    expect(missing).toEqual([
       expect.objectContaining({
-        level: pino.levels.values.info,
-        msg: "No Claude transcript to load history from",
+        level: pino.levels.values.warn,
         sessionId: SESSION_ID,
         historyPath: transcriptPath(),
       }),
-    );
+    ]);
   });
 
   test("skips a corrupt or truncated JSON line without failing transcript replay", async () => {

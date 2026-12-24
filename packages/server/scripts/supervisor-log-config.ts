@@ -1,8 +1,6 @@
 import { resolveDaemonLogPath } from "../src/server/daemon-config-layout.js";
+import { DEFAULT_LOG_ROTATE_MAX_FILES, DEFAULT_LOG_ROTATE_SIZE } from "../src/server/logger.js";
 import type { loadPersistedConfig } from "../src/server/persisted-config.js";
-
-const DEFAULT_LOG_ROTATE_SIZE = "10m";
-const DEFAULT_LOG_ROTATE_MAX_FILES = 3;
 
 export function resolveSupervisorLogFile(
   paseoHome: string,

@@ -6,10 +6,16 @@ import {
   ITSAPLAN_READY_FOR_REVIEW_COLUMN_NAME,
   ItsaplanApiError,
   ItsaplanClient,
+  ItsaplanUnreachableError,
   type ItsaplanColumn,
 } from "./client.js";
 import type { ItsaplanCentralConfig, ItsaplanProjectStore } from "./projects.js";
 import { getItsaplanIssueIdFromLabels } from "./bridge.js";
+import {
+  isSettlingAfterResume,
+  noteTimerFired,
+  resumeSettleRemainingMs,
+} from "../../utils/process-suspension.js";
 
 type ReconcileAgentRecord = Pick<StoredAgentRecord, "id" | "labels" | "updatedAt" | "archivedAt">;
 
@@ -189,9 +195,17 @@ export class ItsaplanReconcileService {
     }
   }
 
-  private scheduleSweep(): void {
+  private scheduleSweep(delayMs = this.intervalMs): void {
+    const dueAt = Date.now() + delayMs;
     this.timer = setTimeout(() => {
       this.timer = null;
+      // A sweep due during a laptop's sleep fires in a dark wake that ends before itsaplan answers.
+      noteTimerFired(dueAt);
+      const settleMs = resumeSettleRemainingMs();
+      if (settleMs > 0) {
+        this.scheduleSweep(settleMs);
+        return;
+      }
       this.sweepInFlight = true;
       void this.runSweep()
         .catch((error: unknown) => {
@@ -203,7 +217,7 @@ export class ItsaplanReconcileService {
             this.scheduleSweep();
           }
         });
-    }, this.intervalMs);
+    }, delayMs);
     this.timer.unref?.();
   }
 
@@ -227,6 +241,10 @@ export class ItsaplanReconcileService {
         this.backOff({ phase: "orphaned_boards" });
         return;
       }
+      if (error instanceof ItsaplanUnreachableError) {
+        this.backOffUnreachable(error, { phase: "orphaned_boards" });
+        return;
+      }
       this.logger.error({ err: error }, "itsaplan.reconcile.orphaned_boards_failed");
     }
     // Listing every owned board costs two requests per board, so Todo tickets
@@ -237,6 +255,10 @@ export class ItsaplanReconcileService {
       } catch (error) {
         if (error instanceof ItsaplanApiError && error.status === 429) {
           this.backOff({ phase: "owned_boards" });
+          return;
+        }
+        if (error instanceof ItsaplanUnreachableError) {
+          this.backOffUnreachable(error, { phase: "owned_boards" });
           return;
         }
         this.logger.error({ err: error }, "itsaplan.reconcile.owned_boards_failed");
@@ -253,7 +275,22 @@ export class ItsaplanReconcileService {
     );
   }
 
-  /** False when itsaplan rate-limited the sweep (it ends early and backs off). */
+  /**
+   * itsaplan is down or this host is offline: every further request in the sweep would wait out
+   * the same timeout, so end the sweep and back off. Warn once per outage, not once per ticket.
+   */
+  private backOffUnreachable(error: ItsaplanUnreachableError, context: Record<string, unknown>) {
+    const firstFailure = this.intervalMs === this.baseIntervalMs;
+    this.intervalMs = Math.min(this.intervalMs * 2, MAX_SWEEP_INTERVAL_MS);
+    const fields = { ...context, err: error, nextSweepDelayMs: this.intervalMs };
+    if (firstFailure && !isSettlingAfterResume()) {
+      this.logger.warn(fields, "itsaplan.reconcile.unreachable");
+    } else {
+      this.logger.debug(fields, "itsaplan.reconcile.unreachable");
+    }
+  }
+
+  /** False when itsaplan rate-limited the sweep or did not answer (it ends early and backs off). */
   private async reconcileLabeledIssues(config: ItsaplanCentralConfig): Promise<boolean> {
     const groups = new Map<string, ReconcileAgentRecord[]>();
     for (const record of await this.agentStorage.listAll()) {
@@ -284,6 +321,10 @@ export class ItsaplanReconcileService {
           this.backOff({ issueId });
           return false;
         }
+        if (error instanceof ItsaplanUnreachableError) {
+          this.backOffUnreachable(error, { issueId });
+          return false;
+        }
         if (error instanceof ItsaplanApiError && error.status === 404) {
           this.deletedIssueIds.add(issueId);
           this.logger.warn(
@@ -292,7 +333,7 @@ export class ItsaplanReconcileService {
           );
           continue;
         }
-        // itsaplan unreachable lands here too: the next sweep retries.
+        // Any other failure is this ticket's own; the next sweep retries it.
         this.logger.error({ err: error, issueId }, "itsaplan.reconcile.issue_failed");
       }
     }

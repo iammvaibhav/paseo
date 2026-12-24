@@ -8,39 +8,30 @@ import {
 import { resolveGrokUpdatesPath } from "../agent/providers/grok-history.js";
 import type { ExtractableTimelineEntry } from "./extract.js";
 
-export interface TranscriptSource {
+/**
+ * Where one stored agent's indexable transcript lives and the clock the index keys it on. A
+ * missing file keys on the record's own clock, so a transcript that is gone stays a cached miss
+ * until the record changes or the file appears.
+ */
+export interface TranscriptStamp {
   path: string | null;
   mtimeMs: number;
-  entries: ExtractableTimelineEntry[];
 }
 
-export interface TranscriptSourceDeps {
-  logger: Logger;
+/** A `stat`, never a read: the sweep compares this against the index before reading anything. */
+export async function stampTranscriptSource(record: StoredAgentRecord): Promise<TranscriptStamp> {
+  const path = nativeHandlePath(record) ?? grokPath(record);
+  return { path, mtimeMs: await statMtime(path, record) };
 }
 
 /**
- * Load the indexable transcript for one stored agent. Native harness files
+ * Read the indexable transcript for one stored agent. Native harness files
  * (omp/claude/grok) are the source of truth. Agents whose provider keeps no
  * readable local file are not indexable: Paseo's own agent-timelines JSON
  * store was removed when timelines returned to runtime memory, so there is no
  * second source to fall back to.
  */
-export async function loadTranscriptSource(
-  record: StoredAgentRecord,
-  deps: TranscriptSourceDeps,
-): Promise<TranscriptSource | null> {
-  const nativePath = nativeHandlePath(record);
-  const diskEntries = await readProviderEntries(record, deps.logger);
-  if (diskEntries) {
-    const path = nativePath ?? grokPath(record);
-    const mtimeMs = await statMtime(path, record);
-    return { path, mtimeMs, entries: diskEntries };
-  }
-
-  return null;
-}
-
-async function readProviderEntries(
+export async function readTranscriptEntries(
   record: StoredAgentRecord,
   logger: Logger,
 ): Promise<ExtractableTimelineEntry[] | null> {
@@ -88,7 +79,7 @@ async function statMtime(path: string | null, record: StoredAgentRecord): Promis
       return Math.trunc(info.mtimeMs);
     } catch {
       // Fall through to the record clock — missing files still need a
-      // stable signal so the sweep does not re-read them every five minutes.
+      // stable signal so the sweep does not re-read them on every pass.
     }
   }
   const updated = Date.parse(record.updatedAt);

@@ -121,7 +121,12 @@ export interface WarmWorktreePool {
 }
 
 const DEFAULT_TARGET_IDLE = 1;
-const DEFAULT_MAINTENANCE_INTERVAL_MS = 30_000;
+// Each pass runs `git worktree list`, ref lookups and a checkout read for every project, about
+// 13 git processes per project, whether or not anything changed. Claims refill their own repo
+// right away, and the base only moves when the 5-minute base-checkout sync fetches, so a faster
+// pass only re-learns what is already known: at 30s this was ~150 git spawns a minute on a Mac
+// with six projects.
+const DEFAULT_MAINTENANCE_INTERVAL_MS = 5 * 60_000;
 // Provisioning runs the project's worktree.setup, so a broken setup (missing deps, a
 // failing build) fails every attempt. Without backoff the maintenance timer retries
 // every 30s forever, each attempt paying a `git worktree add` + failed setup + cleanup.
@@ -228,20 +233,30 @@ export class WarmWorktreePoolManager implements WarmWorktreePool {
       );
     });
 
-    if (this.maintenanceIntervalMs > 0) {
-      this.maintenanceTimer = setInterval(() => {
-        void this.maintain().catch((error) => {
+    this.scheduleMaintenance();
+  }
+
+  /**
+   * The next pass is armed when the previous one ends, so a pass a laptop's sleep froze is never
+   * joined by another one at the next dark wake.
+   */
+  private scheduleMaintenance(): void {
+    if (this.maintenanceIntervalMs <= 0 || this.isStopped) return;
+    this.maintenanceTimer = setTimeout(() => {
+      this.maintenanceTimer = null;
+      void this.maintain()
+        .catch((error) => {
           this.logger.warn({ err: error }, "Warm worktree pool maintenance task failed");
-        });
-      }, this.maintenanceIntervalMs);
-      this.maintenanceTimer.unref();
-    }
+        })
+        .finally(() => this.scheduleMaintenance());
+    }, this.maintenanceIntervalMs);
+    this.maintenanceTimer.unref();
   }
 
   public async stop(): Promise<void> {
     this.isStopped = true;
     if (this.maintenanceTimer) {
-      clearInterval(this.maintenanceTimer);
+      clearTimeout(this.maintenanceTimer);
       this.maintenanceTimer = null;
     }
     this.logger.info("Stopped warm worktree pool manager");
