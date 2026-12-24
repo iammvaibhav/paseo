@@ -1,3 +1,4 @@
+import type { ReadingPlace } from "./reading-place-store";
 import type { DisclosureTriggerEdge } from "./strategy";
 
 interface RowGeometry {
@@ -104,6 +105,16 @@ export function createReadingAnchor() {
     // edge stays in place through the toggle, even when another row sits under the reading line.
     pin(row: RowGeometry, edge: DisclosureTriggerEdge, scrollTop: number) {
       anchor = { id: row.id, edge, position: edgeOf(row, edge), pinnedScrollTop: scrollTop };
+    },
+    // Puts the viewport back at a place in a row: the next reconcile that finds the row returns
+    // the offset for it.
+    hold(place: ReadingPlace) {
+      anchor = { id: place.rowId, edge: "top", position: 0, pinnedScrollTop: place.offset };
+    },
+    placeAt(scrollTop: number): ReadingPlace | null {
+      const row =
+        geometry.find((candidate) => candidate.id === anchor?.id) ?? readingRow(scrollTop);
+      return row ? { rowId: row.id, offset: scrollTop - row.top } : null;
     },
     scroll(scrollTop: number) {
       const next = readingRow(scrollTop);

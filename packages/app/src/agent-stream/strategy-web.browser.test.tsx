@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
 import type { StreamItem } from "@/types/stream";
 import type { DisclosureTriggerEdge, StreamRenderInput, StreamViewportHandle } from "./strategy";
+import { readingPlaceStore } from "./reading-place-store";
 import { createWebStreamStrategy } from "./strategy-web";
 import { estimateStreamItemHeight } from "./web-virtualization";
 
@@ -134,6 +135,7 @@ interface MountTimelineOptions {
   onReadingPositionChange?: StreamRenderInput["onReadingPositionChange"];
   listEmptyComponent?: StreamRenderInput["listEmptyComponent"];
   pluginFooters?: StreamRenderInput["pluginFooters"];
+  routeBottomAnchorRequest?: StreamRenderInput["routeBottomAnchorRequest"];
 }
 
 function mountTimeline(
@@ -148,6 +150,7 @@ function mountTimeline(
     onReadingPositionChange,
     listEmptyComponent = null,
     pluginFooters,
+    routeBottomAnchorRequest = null,
   }: MountTimelineOptions = {},
 ) {
   host.style.height = `${viewportHeight}px`;
@@ -171,7 +174,7 @@ function mountTimeline(
     listEmptyComponent,
     pluginFooters,
     viewportRef,
-    routeBottomAnchorRequest: null,
+    routeBottomAnchorRequest,
     isAuthoritativeHistoryReady: true,
     onNearBottomChange: () => {},
     onReadingPositionChange,
@@ -993,5 +996,84 @@ describe("web virtualizer reconcile stability", () => {
     expect(timeline.distanceFromEnd()).toBeLessThanOrEqual(1);
     // Ensure virtualized rows right above the collapsed window are mounted and visible (no blank range).
     expect(host.querySelector('[data-history-row-id="message-109"]')).not.toBeNull();
+  });
+});
+
+describe("a chat that mounts again", () => {
+  const routeBottomAnchorRequest = {
+    agentId: "agent",
+    reason: "resume",
+    requestKey: "server:agent:resume",
+  } as const;
+
+  function open(historyMounted: StreamItem[], historyVirtualized: StreamItem[] = []) {
+    return mountTimeline(historyMounted, { historyVirtualized, routeBottomAnchorRequest });
+  }
+
+  // A workspace pane hides a chat first and unmounts it once more tabs have been opened.
+  function unload() {
+    host.style.display = "none";
+    act(() => root.render(null));
+    host.style.display = "flex";
+  }
+
+  afterEach(() => readingPlaceStore.set("agent", null));
+
+  it("returns to the place inside a tall row, past rows that load late and new messages", async () => {
+    const history = Array.from({ length: 60 }, (_, index) => row(index));
+    history[30] = row(30, 2_000);
+    const first = open(history.slice(40), history.slice(0, 40));
+    await first.settle();
+    first.scrollUp(1_900);
+    await first.settle();
+    const place = first.rowTop("message-30");
+    expect(place).toBeLessThan(-500);
+    unload();
+
+    const nextHistory = [...history, row(60), row(61)];
+    const second = open(nextHistory.slice(42), nextHistory.slice(0, 42));
+    await second.settle();
+    expect(second.rowTop("message-30")).toBe(place);
+
+    const grown = nextHistory.map((item, index) => (index === 28 ? row(28, 900) : item));
+    second.render({ historyMounted: grown.slice(42), historyVirtualized: grown.slice(0, 42) });
+    await second.settle();
+    expect(second.rowTop("message-30")).toBe(place);
+    expect(second.distanceFromEnd()).toBeGreaterThan(80);
+  });
+
+  it("waits for its row to grow back when the chat is too short to reach the place", async () => {
+    const history = [row(0), row(1, 1_000)];
+    const first = open(history);
+    await first.settle();
+    first.scrollUp(200);
+    await first.settle();
+    const place = first.rowTop("message-1");
+    unload();
+
+    const second = open([row(0), row(1, 160)]);
+    await second.settle();
+    expect(second.rowTop("message-1")).toBeGreaterThan(place);
+    second.render({ historyMounted: history });
+    await second.settle();
+    expect(second.rowTop("message-1")).toBe(place);
+  });
+
+  it("follows the newest message when the reader left at the end", async () => {
+    const history = Array.from({ length: 30 }, (_, index) => row(index));
+    const first = open(history);
+    await first.settle();
+    first.scrollUp(400);
+    await first.settle();
+    first.scrollTo(1e6);
+    await first.settle();
+    unload();
+
+    const second = open([...history, row(30)]);
+    await second.settle();
+    expect(second.distanceFromEnd()).toBeLessThanOrEqual(1);
+    second.render({ historyMounted: [...history, row(30), row(31)] });
+    await second.settle();
+    expect(second.distanceFromEnd()).toBeLessThanOrEqual(1);
   });
 });

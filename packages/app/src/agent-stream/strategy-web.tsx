@@ -25,6 +25,7 @@ import type { Theme } from "@/styles/theme";
 import { WEB_SCROLLBAR_SIZE_PX } from "@/styles/web-scrollbar";
 import { DomOverlayScrollbar } from "@/components/ui/overlay-scrollbar/dom-overlay-scrollbar";
 import { createReadingAnchor } from "./reading-anchor";
+import { type ReadingPlace, readingPlaceStore } from "./reading-place-store";
 import type { StreamRenderInput, StreamStrategy, StreamViewportHandle } from "./strategy";
 import { useRevisedHistoryRows } from "./history-row-revision";
 import { createStreamStrategy, resolveDefaultItemKey } from "./strategy";
@@ -166,6 +167,19 @@ function findNonVirtualizedRowIndex<T>(
     (row, index) => resolveKey(row, index) === rowId,
   );
   return liveHeadIndex >= 0 ? segments.historyMounted.length + liveHeadIndex : -1;
+}
+
+function hasRow<T>(
+  segments: StreamRenderInput<T>["segments"],
+  rowId: string,
+  resolveKey: (item: T, index: number) => string,
+  replacements: StreamRenderInput["readingRowReplacements"],
+): boolean {
+  const currentId = replacements?.get(rowId) ?? rowId;
+  return (
+    segments.historyVirtualized.some((row, index) => resolveKey(row, index) === currentId) ||
+    findNonVirtualizedRowIndex(segments, currentId, resolveKey) >= 0
+  );
 }
 
 interface CommittedLayoutMetrics {
@@ -525,10 +539,23 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
       keyExtractor ? keyExtractor(item, index) : resolveDefaultItemKey(item, index),
     [keyExtractor],
   );
-  const [followOutput, setFollowOutputr] = useState(true);
+  // A route-owned chat (a workspace tab) returns its reader to the place they left it at. Other
+  // surfaces, such as grid tiles, always open at the end and must not disturb that place.
+  const placeAgentId = routeBottomAnchorRequest?.agentId ?? null;
+  const [leftAtPlace] = useState(() => {
+    const place = placeAgentId ? readingPlaceStore.get(placeAgentId) : null;
+    return place && hasRow(segments, place.rowId, resolveKey, props.readingRowReplacements)
+      ? place
+      : null;
+  });
+  // Held until the reader moves: content that is still loading can leave the chat too short to
+  // reach the place, or change height above it.
+  const heldPlaceRef = useRef<ReadingPlace | null>(leftAtPlace);
+  const [followOutput, setFollowOutputr] = useState(leftAtPlace === null);
   const [rangeProjectionEpoch, setRangeProjectionEpoch] = useState(0);
   const followOutputRef = useRef(followOutput);
   const setFollowOutput = (value: boolean) => {
+    heldPlaceRef.current = null;
     followOutputRef.current = value;
     setFollowOutputr(value);
     return value;
@@ -563,7 +590,11 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
   const savedScrollPositionRef = useRef<SavedWebScrollPosition | null>(null);
   const suppressStickToBottomRef = useRef(false);
   const pendingRestoreFrameRef = useRef<number | null>(null);
-  const readingAnchor = useMemo(createReadingAnchor, []);
+  const readingAnchor = useMemo(() => {
+    const anchor = createReadingAnchor();
+    if (leftAtPlace) anchor.hold(leftAtPlace);
+    return anchor;
+  }, [leftAtPlace]);
   const measuredRowHeights = useRef(new Map<string, { width: number; height: number }>());
   const mountedRowSnapshotRef = useRef<MountedRowSnapshot>({
     firstRowId: null,
@@ -1213,6 +1244,7 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
     // before it is measurable. The final offset no longer looks clamped.
     const resumeReading = shouldAnchor && pendingReadingResumeRef.current;
     pendingReadingResumeRef.current = false;
+    if (shouldAnchor && heldPlaceRef.current) readingAnchor.hold(heldPlaceRef.current);
     const correctedTop = readingAnchor.reconcile(
       resumeReading ? lastClampedBaselineScrollTopRef.current : anchorScrollTop,
       rows,
@@ -1296,6 +1328,15 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
     rearmHistoryStartFromUserIntent();
   });
 
+  // The chat is usually hidden by the time it unmounts, so this reads the last committed layout.
+  useLayoutEffect(() => {
+    if (!placeAgentId) return;
+    return () => {
+      const place = heldPlaceRef.current ?? readingAnchor.placeAt(lastKnownScrollTopRef.current);
+      readingPlaceStore.set(placeAgentId, followOutputRef.current ? null : place);
+    };
+  }, [placeAgentId, readingAnchor]);
+
   // Upward intent must drop stick immediately. Waiting for the paired scroll event races
   // stream layout effects that re-anchor while followOutput is still true, yanking the
   // viewport back to the live tail while the user is mid-history.
@@ -1330,6 +1371,7 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
       rearmHistoryStartFromUserIntent();
     }
 
+    if (scrolledUp || scrolledDown) heldPlaceRef.current = null;
     lastKnownScrollTopRef.current = currentScrollTop;
     lastClampedBaselineScrollTopRef.current = currentScrollTop;
     if (!followOutputRef.current && !isJumpSettling() && (scrolledUp || scrolledDown)) {

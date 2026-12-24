@@ -33,7 +33,8 @@ class PageStateStore {
     this.store(key, { state, height: this.getHeight(key) });
   }
 
-  setHeight(key: string, height: number): void {
+  /** A page the growth limit stopped has no height of its own: it starts over, with null. */
+  setHeight(key: string, height: number | null): void {
     this.store(key, { state: this.get(key), height });
   }
 

@@ -152,6 +152,8 @@ import { recordRenderProfileReasons } from "@/utils/render-profiler";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import type { WorkspaceDraftForkSource } from "@/workspace-tabs/model";
 import type { SelectionAskConfig } from "@/selection-ask/use-selection-ask";
+import type { ReadingRowReplacements } from "./reading-anchor";
+import { readingPlaceStore } from "./reading-place-store";
 import { useStreamHistoryWindow } from "./use-stream-history-window";
 import { PluginTimelineItemView, useInstalledTimelineTransform } from "@/plugins/timeline";
 import { PluginChatFooterItems, useInsidePluginChatFooter } from "@/plugins/chat-footer-items";
@@ -359,6 +361,15 @@ const EMPTY_HISTORY_GAPS: TimelineGap[] = [];
 // their scroll-to-message plumbing when its identity changes.
 function streamItemKeyExtractor(item: StreamItem): string {
   return item.id;
+}
+
+/** The row the reader was at when this chat last unmounted, under its current id. */
+function useLeftAtRowId(
+  agentId: string | undefined,
+  replacements: ReadingRowReplacements,
+): string | null {
+  const [rowId] = useState(() => (agentId ? readingPlaceStore.get(agentId)?.rowId : undefined));
+  return rowId ? (replacements.get(rowId) ?? rowId) : null;
 }
 
 function useRetainedValue<T>(value: T, active: boolean): T {
@@ -785,6 +796,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       ],
     );
     turnCollapse.syncLiveTurn(presentation.turns.liveTurn);
+    const leftAtRowId = useLeftAtRowId(
+      routeBottomAnchorRequest?.agentId,
+      presentation.readingRowReplacements,
+    );
     const {
       start: historyWindowStart,
       hasLocalHistory,
@@ -793,6 +808,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     } = useStreamHistoryWindow({
       items: presentation.tail,
       loadRemoteOlder,
+      openAtRowId: leftAtRowId,
     });
     const isLoadingOlder = remoteIsLoadingOlder;
     const hasOlder = hasLocalHistory || remoteHasOlder;

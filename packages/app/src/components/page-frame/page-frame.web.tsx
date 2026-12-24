@@ -113,7 +113,9 @@ export function PageFrame({
       if (!message) return;
       if (message.type === "height") {
         setContentHeight(message.height);
-        if (stateKeyRef.current) pageStateStore.setHeight(stateKeyRef.current, message.height);
+        if (stateKeyRef.current) {
+          pageStateStore.setHeight(stateKeyRef.current, message.limited ? null : message.height);
+        }
       } else if (message.type === "open") onOpenUrlRef.current(message.url);
       else if (message.type === "escape") onEscapeRef.current?.();
       else if (message.type === "state") {

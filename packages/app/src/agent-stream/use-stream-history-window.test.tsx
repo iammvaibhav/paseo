@@ -27,6 +27,23 @@ describe("useStreamHistoryWindow", () => {
     expect(result.current.start).toBe(2);
   });
 
+  it("opens far enough back to show the row a reader left at, with rows above it", () => {
+    const items = Array.from({ length: 40 }, (_, turn) => [
+      message(`u${turn}`, "user_message"),
+      message(`a${turn}`, "assistant_message"),
+    ]).flat();
+
+    const { result } = renderHook(() =>
+      useStreamHistoryWindow({ items, loadRemoteOlder: vi.fn(), openAtRowId: "a19" }),
+    );
+    expect(result.current.start).toBe(20);
+
+    const { result: missing } = renderHook(() =>
+      useStreamHistoryWindow({ items, loadRemoteOlder: vi.fn(), openAtRowId: "gone" }),
+    );
+    expect(missing.current.start).toBe(60);
+  });
+
   it("reveals loaded history before requesting an older daemon page", async () => {
     Object.defineProperty(globalThis, "__PASEO_E2E_WEB_MOUNTED_RECENT_STREAM_ITEMS", {
       value: 2,

@@ -115,7 +115,7 @@ const LOOP_TITLE = "Endless growth";
 const URL_TITLE = "Embedded app";
 const TAIL_TITLE = "Newest page";
 
-const state = { workspaceId: null, agentId: null, siblingId: null, app: null, failures: [] };
+const state = { workspaceId: null, agentId: null, siblingIds: [], app: null, failures: [] };
 
 function observe(ctx, condition, message) {
   if (condition) return true;
@@ -255,6 +255,26 @@ async function readPaintedTop(page, title) {
   return tops.at(-1);
 }
 
+/** Opens a sibling agent's tab from the sidebar, whose agent list is already expanded. */
+async function openSibling(page, n) {
+  const id = state.siblingIds[n - 1];
+  await page
+    .locator(`[data-testid^="sidebar-workspace-agent-row-"][data-testid$="-${id}"]`)
+    .first()
+    .click();
+  await page.getByText(`sibling ${n} 1`, { exact: true }).waitFor({ timeout: UI_TIMEOUT_MS });
+  await page.waitForTimeout(500);
+}
+
+async function openPagesTab(page) {
+  await page
+    .getByTestId("workspace-pane-main")
+    .locator('[data-testid^="workspace-tab-"]')
+    .filter({ hasText: "Inline pages" })
+    .first()
+    .click();
+}
+
 const chatTop = (page) => scroller(page).evaluate((element) => Math.round(element.scrollTop));
 
 export const steps = [
@@ -307,8 +327,12 @@ export const steps = [
         await client.waitForAgentUpsert(agent.id, (s) => s.status === "idle", 20_000);
         return agent.id;
       };
-      state.agentId = await seed("Inline pages", [timeline]);
-      state.siblingId = await seed("Sibling", [[...filler("sibling", 1)]]);
+      state.agentId = await seed("Inline pages", [timeline, filler("meanwhile", 6)]);
+      // A pane keeps three tabs mounted, so opening all three siblings unloads the chat.
+      state.siblingIds = [];
+      for (const n of [1, 2, 3]) {
+        state.siblingIds.push(await seed(`Sibling ${n}`, [filler(`sibling ${n}`, 1)]));
+      }
       const page = ctx.page;
       await page.addInitScript(() => {
         globalThis.__PASEO_E2E_WEB_PARTIAL_VIRTUALIZATION_THRESHOLD = 12;
@@ -484,20 +508,8 @@ export const steps = [
         `[data-testid^="sidebar-workspace-agents-toggle-"][data-testid$=":${state.workspaceId}"]`,
       );
       if ((await toggle.count()) > 0) await toggle.first().click();
-      await page
-        .locator(
-          `[data-testid^="sidebar-workspace-agent-row-"][data-testid$="-${state.siblingId}"]`,
-        )
-        .first()
-        .click();
-      await page.getByText("sibling 1", { exact: true }).waitFor({ timeout: UI_TIMEOUT_MS });
-      await page.waitForTimeout(500);
-      await page
-        .getByTestId("workspace-pane-main")
-        .locator('[data-testid^="workspace-tab-"]')
-        .filter({ hasText: "Inline pages" })
-        .first()
-        .click();
+      await openSibling(page, 1);
+      await openPagesTab(page);
       await page.waitForTimeout(1_000);
       const after = await section.boundingBox();
       observe(
@@ -505,6 +517,57 @@ export const steps = [
         after && Math.abs(after.y - before.y) <= 2,
         `section 150 moved from y=${before.y} to y=${after?.y}`,
       );
+      settle(ctx);
+    },
+  },
+  {
+    id: "unloaded",
+    label: "A chat unloaded by three other tabs reopens at the reader's place in the long page",
+    narrate: "Three other tabs unload the chat. It reopens where the reader was, not at its end.",
+    async run(ctx) {
+      const page = ctx.page;
+      const frame = page.locator(frameSelector("Long page"));
+      const section = page.frameLocator(frameSelector("Long page")).locator("#sec-150");
+      const loadedAt = () => section.evaluate(() => performance.timeOrigin);
+      const before = {
+        top: await readPaintedTop(page, "Long page"),
+        section: Math.round((await section.boundingBox()).y),
+        loadedAt: await loadedAt(),
+      };
+      for (const n of [1, 2, 3]) await openSibling(page, n);
+      ctx.expect((await frame.count()) === 0, "the chat is still loaded after three other tabs");
+      // Messages that arrive meanwhile also push the page out of the chat's opening window.
+      await ctx.host().client.sendMessage(state.agentId, "Anything new?");
+      await page.waitForTimeout(3_000);
+
+      await openPagesTab(page);
+      await frame.waitFor({ state: "attached", timeout: UI_TIMEOUT_MS });
+      // Long enough for the late chart above to shrink its frame and grow it again.
+      const painted = await samplePaintedTops(page, "Long page", 4_000);
+      const after = Math.round((await section.boundingBox()).y);
+      ctx.log(`page top ${before.top} -> ${painted.join(", ")}; section 150 at ${after}`);
+      observe(ctx, (await loadedAt()) !== before.loadedAt, "the page was never unloaded");
+      observe(ctx, Math.abs(after - before.section) <= 2, `section ${before.section} -> ${after}`);
+      observe(
+        ctx,
+        painted.every((top) => Math.abs(top - before.top) <= 2),
+        `the page moved while it loaded: ${before.top} -> ${painted.join(", ")}`,
+      );
+      await ctx.shot("reopened");
+
+      const jump = page.getByTestId("scroll-to-bottom-button");
+      ctx.expect(await jump.isVisible(), "no jump-to-latest button over the reader's place");
+      await jump.click();
+      await page.getByText("meanwhile 6", { exact: true }).waitFor({ timeout: UI_TIMEOUT_MS });
+      await page.waitForTimeout(800);
+      for (const n of [1, 2, 3]) await openSibling(page, n);
+      await openPagesTab(page);
+      await page.getByText("meanwhile 6", { exact: true }).waitFor({ timeout: UI_TIMEOUT_MS });
+      await page.waitForTimeout(3_000);
+      const fromEnd = await scroller(page).evaluate((element) =>
+        Math.round(element.scrollHeight - element.clientHeight - element.scrollTop),
+      );
+      observe(ctx, fromEnd <= 1, `a chat left at its end reopened ${fromEnd}px above it`);
       settle(ctx);
     },
   },
@@ -572,11 +635,16 @@ export const steps = [
       const fit = await expectFits(ctx, "Viewport units");
       observe(ctx, fit.frame < 3_000, `100vh page is ${fit.frame}px tall`);
       await ctx.shot("viewport-units");
-      const loop = await showFrame(page, LOOP_TITLE, { settleMs: 5_000 });
+      // The kit withholds a few growth steps, a second each, before it stops the page.
+      const loop = await showFrame(page, LOOP_TITLE, { settleMs: 2_000 });
+      const deadline = Date.now() + 15_000;
+      while ((await loop.boundingBox()).height !== 640 && Date.now() < deadline) {
+        await page.waitForTimeout(250);
+      }
       const first = (await loop.boundingBox()).height;
       await page.waitForTimeout(1_500);
       const second = (await loop.boundingBox()).height;
-      observe(ctx, first === second && second < 1_000, `endless page: ${first} -> ${second}px`);
+      observe(ctx, first === 640 && second === 640, `endless page: ${first} -> ${second}px`);
       // Stopped, it hides content, so this one page scrolls.
       const { scrolled } = await readFit(page, LOOP_TITLE);
       observe(ctx, scrolled > 0, "the stopped page hides content that cannot be reached");

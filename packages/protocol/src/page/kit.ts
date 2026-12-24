@@ -329,7 +329,7 @@ const KIT_SCRIPT = `
     setTimeout(function(){
       holding = false;
       if (!shown() || contentHeight() !== held) { run = null; measure(); return; }
-      if (++run.holds > 2) { limitHeight(Math.max(run.from, ${INLINE_VIEWPORT_HEIGHT})); return; }
+      if (++run.holds > 2) { limitHeight(${INLINE_VIEWPORT_HEIGHT}); return; }
       sendHeight(held);
     }, HOLD_MS);
   }

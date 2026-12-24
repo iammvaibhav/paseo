@@ -99,7 +99,7 @@ export function PageFrame({
       if (message.type === "height") {
         setContentHeight(message.height);
         setLimited(message.limited);
-        if (stateKey) pageStateStore.setHeight(stateKey, message.height);
+        if (stateKey) pageStateStore.setHeight(stateKey, message.limited ? null : message.height);
       } else if (message.type === "open") onOpenUrl(message.url);
       else if (message.type === "escape") onEscape?.();
       else if (message.type === "state") {
