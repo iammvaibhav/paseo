@@ -40,7 +40,7 @@ function hostScript(): string {
 /** An agent's page as a document that runs outside Paseo, with the kit in it. */
 export function buildStandalonePage(html: string): string {
   const theme = buildPageKitTheme(PAGE_PREVIEW_THEMES.light);
-  const page = buildPageDocument({ html, theme, bridge: "iframe" });
+  const page = buildPageDocument({ html, theme, bridge: "iframe", scrolls: true });
   const kitEnd = page.indexOf(SCRIPT_END, page.indexOf(KIT_SCRIPT_START)) + SCRIPT_END.length;
   return page.slice(0, kitEnd) + hostScript() + page.slice(kitEnd);
 }

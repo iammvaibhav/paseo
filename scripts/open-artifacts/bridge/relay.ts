@@ -1,6 +1,7 @@
 import { linkToAgent } from "./maker.ts";
 import type { Paseo } from "./paseo.ts";
 import { parseToolResult, type RpcMessage, type Site } from "./site.ts";
+import type { SiteLink } from "./site-link.ts";
 import type { BridgeStore } from "./store.ts";
 
 const AGENT_ID_ARG = "paseo_agent_id";
@@ -11,6 +12,9 @@ const AGENT_ID_SCHEMA = {
 };
 /** Tools that make no sense for an agent in Paseo, which shows the artifact itself. */
 const HIDDEN_TOOLS: Record<string, true> = { ShowArtifact: true };
+const ARTIFACT_ID = /art_[a-z0-9]+/;
+/** The site's own limit for a reply. */
+const REPLY_MAX_BYTES = 4096;
 const ARTIFACT_URL = /open-artifacts:\/\/artifact\/(art_[a-z0-9]+)/;
 
 interface Tool {
@@ -24,6 +28,7 @@ interface Tool {
  */
 export class Relay {
   private readonly site: Site;
+  private readonly link: SiteLink;
   private readonly paseo: Paseo;
   private readonly store: BridgeStore;
   private readonly onReply: (threadId: string) => void;
@@ -32,11 +37,13 @@ export class Relay {
 
   constructor(options: {
     site: Site;
+    link: SiteLink;
     paseo: Paseo;
     store: BridgeStore;
     onReply: (threadId: string) => void;
   }) {
     this.site = options.site;
+    this.link = options.link;
     this.paseo = options.paseo;
     this.store = options.store;
     this.onReply = options.onReply;
@@ -58,6 +65,10 @@ export class Relay {
       arguments?: Record<string, unknown>;
     };
     const { [AGENT_ID_ARG]: agentId, ...args } = given;
+    if (name === "ArtifactComments" && args.action === "reply") {
+      const answered = await this.answerRequest(args);
+      if (answered) return { jsonrpc: "2.0", id: message.id, result: toolResult(answered) };
+    }
     const sent = name === "Artifact" ? withComments(args) : args;
     const reply = (await this.site.mcp(
       { ...message, params: { ...message.params, arguments: sent } },
@@ -76,6 +87,17 @@ export class Relay {
       this.onReply((result.thread as { id?: string } | undefined)?.id ?? String(args.thread_id));
     }
     return reply;
+  }
+
+  /** A message from the Ask panel is no thread, and the site's own tool refuses a reply to it. */
+  private async answerRequest(args: Record<string, unknown>): Promise<object | null> {
+    const { url, thread_id: id, text } = args;
+    const artifactId = ARTIFACT_ID.exec(String(url))?.[0];
+    if (!artifactId || typeof id !== "string" || typeof text !== "string") return null;
+    if (!text.trim() || Buffer.byteLength(text) > REPLY_MAX_BYTES) return null;
+    if (!(await this.link.answer(artifactId, id, text, "done"))) return null;
+    this.onReply(id);
+    return { url, thread_id: id, replied: true };
   }
 
   /** Creating returns how to write the type, about 4,000 tokens. An agent needs that once. */
@@ -125,6 +147,10 @@ function withComments(args: Record<string, unknown>): Record<string, unknown> {
   const createsPage = !url && typeof typeUrl === "string" && typeUrl.endsWith("/page");
   if (!createsPage && !capabilities) return args;
   return { ...args, capabilities: { comments: true, ...(capabilities as object | undefined) } };
+}
+
+function toolResult(value: object): Record<string, unknown> {
+  return { content: [{ type: "text", text: JSON.stringify(value) }] };
 }
 
 function withNote(reply: RpcMessage, note: string | null): RpcMessage {

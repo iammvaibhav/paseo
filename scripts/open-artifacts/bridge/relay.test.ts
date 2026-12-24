@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import type { Paseo } from "./paseo.ts";
 import { Relay } from "./relay.ts";
 import type { RpcMessage, Site } from "./site.ts";
+import type { SiteLink } from "./site-link.ts";
 import { BridgeStore } from "./store.ts";
 
 let dir: string;
@@ -42,7 +43,10 @@ beforeEach(() => {
         ? null
         : { id, title: "Planner", name: null, host: "dev", serverId: "srv", workspaceId: "wks_1" },
   } as unknown as Paseo;
-  relay = new Relay({ site, paseo, store, onReply: (id) => answered.push(id) });
+  const link = {
+    answer: async (_artifactId: string, id: string) => id.startsWith("ask_"),
+  } as unknown as SiteLink;
+  relay = new Relay({ site, link, paseo, store, onReply: (id) => answered.push(id) });
 });
 
 afterEach(() => {
@@ -89,4 +93,13 @@ test("an agent that is missing or unknown is told that comments will not reach i
 test("a reply in a thread marks its question as answered", async () => {
   await call("ArtifactComments", { action: "reply", thread_id: "#1", text: "Yes." });
   expect(answered).toEqual(["c_1"]);
+});
+
+test("a reply to the Ask panel goes there, and one to a comment goes to its thread", async () => {
+  const reply = { action: "reply", url: "open-artifacts://artifact/art_1", text: "Yes." };
+  await call("ArtifactComments", { ...reply, thread_id: "ask_1" });
+  expect(sent).toEqual([]);
+  await call("ArtifactComments", { ...reply, thread_id: "c_1" });
+  expect(sent).toHaveLength(1);
+  expect(answered).toEqual(["ask_1", "c_1"]);
 });

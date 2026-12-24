@@ -34,6 +34,7 @@ const paseo = new PaseoFleet({
 const questions = new Questions({ site, link, paseo, store, origin });
 const relay = new Relay({
   site,
+  link,
   paseo,
   store,
   onReply: (threadId) => questions.noteReply(threadId),

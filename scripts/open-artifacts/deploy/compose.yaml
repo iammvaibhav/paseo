@@ -3,7 +3,7 @@ name: open-artifacts
 services:
   site:
     # Built by build.sh from the pinned release plus patches/.
-    image: open-artifacts-host:v0.30.0-paseo
+    image: open-artifacts-host:v0.30.0-paseo.2
     container_name: open-artifacts
     user: "1001:1001"
     init: true

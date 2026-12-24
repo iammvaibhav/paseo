@@ -94,7 +94,7 @@ function shownPage(callId, text) {
       type: "unknown",
       input: {
         title: PAGE_TITLE,
-        html: `<h2>${PAGE_TITLE}</h2><p id="text">${text}</p><div id="chart" style="height:200px"></div><script>paseo.chart("#chart",{xAxis:{type:"category",data:["a","b"]},yAxis:{},series:[{type:"bar",data:[1,2]}]})</script>`,
+        html: `<h2>${PAGE_TITLE}</h2><p id="text">${text}</p><div id="chart" style="height:200px"></div><script>paseo.chart("#chart",{xAxis:{type:"category",data:["a","b"]},yAxis:{},series:[{type:"bar",data:[1,2]}]})</script><div style="height:600px"></div><p>End</p>`,
       },
       output: { content: [] },
     },
@@ -389,7 +389,15 @@ export const steps = [
         "the chart did not draw in the artifact",
       );
       await ctx.shot("opened");
-      return "saved once, updated, opened with its chart";
+      // Inside the chat a page never scrolls by itself; as an artifact it has to.
+      const box = await tab.boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.wheel(0, 400);
+      await waitFor(
+        () => shell.childFrames()[0].evaluate(() => window.scrollY > 0),
+        "the saved page does not scroll",
+      );
+      return "saved once, updated, opened with its chart, scrolls";
     },
   },
   {

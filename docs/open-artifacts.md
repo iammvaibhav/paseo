@@ -20,7 +20,8 @@ plugins need a server entry.
 
 ## How a comment reaches an agent
 
-1. You write on the page. "Send to Paseo" is ticked; untick it for a note to yourself.
+1. You pin a comment on the page or write in its Ask Paseo panel. On a comment "Send to Paseo" is
+   ticked; untick it for a note to yourself.
 2. The site puts the comment in its owner's queue. The bridge follows that queue (the site's Link
    API) and acknowledges a comment only once an agent has it, so a restart loses nothing.
 3. The bridge prompts the agent through `/mcp/fleet`: the one you picked, else the maker, else the
@@ -29,6 +30,15 @@ plugins need a server entry.
 4. The agent replies in the thread with its own `ArtifactComments` tool. If its turn ends without a
    reply, the bridge posts the turn's last message. If that turn was already running when the
    comment came, its last message is about other work, so the bridge asks once more instead.
+
+Two things about the site's queue that its types do not tell you:
+
+- The Ask panel names the sender on every message, the owner too. A comment names one only when it is
+  somebody else. The bridge goes by the sender's `role`, which the site sets from the sign-in. What it
+  refuses is logged and shows as "not delivered" on the page.
+- A message from the Ask panel (`ask_…`) is no comment thread. A hosted site takes no reply to it from
+  its own tools, whatever their description says, so the bridge sends that answer over the Link API
+  (patch 3).
 
 An agent is known by the `paseo_agent_id` it passes when it publishes. The bridge adds that argument
 to the site's tools and removes it before the site sees it.
@@ -68,6 +78,7 @@ the build.
 | ------------------------------ | ---------------------------------------------------------------------------------------------------- |
 | `1-pages-on-one-domain`        | Upstream turns HTML pages off when the app and the pages share a domain. There is no setting for it. |
 | `2-send-comments-to-the-agent` | Upstream leaves "Send to agent" unticked, and an agent may not answer a comment that was not sent.   |
+| `3-answers-in-the-ask-panel`   | The panel can show answers, but a hosted site neither takes nor keeps them.                          |
 
 ## Run it on prod
 

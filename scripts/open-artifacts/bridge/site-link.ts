@@ -11,13 +11,19 @@ export interface LinkMessage {
   at?: string;
 }
 
+/** Who sent something, as the site worked it out from the sign-in. Nobody can type a role. */
+export interface LinkSender {
+  name?: string;
+  role?: string;
+}
+
 export interface LinkThread {
   id: string;
   where?: string;
   anchor?: string;
   messages?: LinkMessage[];
-  /** Set when somebody other than the owner wrote it. */
-  from?: unknown;
+  /** Set when somebody other than the owner sent it. */
+  from?: LinkSender;
 }
 
 export interface LinkRequest {
@@ -26,7 +32,7 @@ export interface LinkRequest {
   /** What the person typed, without what the page adds. */
   userText?: string;
   comment?: LinkThread;
-  from?: unknown;
+  from?: LinkSender;
 }
 
 export type LinkEvent =
@@ -36,7 +42,8 @@ export type LinkEvent =
       artifact: string;
       threads?: LinkThread[];
       requests?: LinkRequest[];
-      from?: unknown;
+      /** The Ask panel always sets it, for the owner too; a comment only for somebody else. */
+      from?: LinkSender;
       /** Prepared for later: wakes nobody. */
       stage?: true;
     }
@@ -92,12 +99,33 @@ export class SiteLink {
     await this.post("requests", { states: [{ artifact, kind, id, state }] });
   }
 
-  private async post(route: string, body: unknown): Promise<void> {
-    const response = await this.request(route, {
+  /**
+   * Puts an answer under a message from the Ask panel. The site's tools reply to comment threads
+   * only; this takes `patches/3-answers-in-the-ask-panel`. False when it is no such message.
+   */
+  async answer(
+    artifactId: string,
+    requestId: string,
+    reply: string,
+    state: QuestionState,
+  ): Promise<boolean> {
+    const states = [{ artifact: artifactId, kind: "request", id: requestId, state, reply }];
+    const response = await this.send("requests", { states });
+    if (response.status === 404) return false;
+    if (!response.ok) throw new Error(`link.requests answered ${response.status}`);
+    return ((await response.json()) as { answered?: number }).answered === 1;
+  }
+
+  private send(route: string, body: unknown): Promise<Response> {
+    return this.request(route, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
     });
+  }
+
+  private async post(route: string, body: unknown): Promise<void> {
+    const response = await this.send(route, body);
     if (!response.ok) throw new Error(`link.${route} answered ${response.status}`);
   }
 
