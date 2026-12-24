@@ -386,6 +386,50 @@ describe("client-message source", () => {
   });
 });
 
+describe("thread sources", () => {
+  const encoded = formatAgentMessage({
+    id: "t-1",
+    source: { kind: "thread", threadIds: ["dth_1", "dth_2"], label: "pricing.py:6 Why 1 + TAX?" },
+    text: "Thread dth_1: answer with reply_to_thread",
+  });
+
+  test("a question from a thread is a row that names it, never the prompt", () => {
+    const [row] = project(encoded);
+    expect(row).toMatchObject({
+      type: "tool_call",
+      name: "answered_in_thread",
+      detail: { type: "plain_text", label: "pricing.py:6 Why 1 + TAX?" },
+      metadata: { threadIds: ["dth_1", "dth_2"] },
+    });
+    expect(JSON.stringify(row)).not.toContain("reply_to_thread");
+  });
+
+  test("a file comment from before chat threads is still a row", () => {
+    const legacy = encoded
+      .replace('kind="thread"', 'kind="file-comment"')
+      .replace(/ source-thread-id="[^"]*"/, "");
+    expect(legacy).toContain('kind="file-comment"');
+    const [row] = project(legacy);
+    expect(row).toMatchObject({ type: "tool_call", name: "answered_in_thread" });
+    expect(JSON.stringify(row)).not.toContain("reply_to_thread");
+  });
+
+  test("a summary shows what the user approved, without the note to the agent", () => {
+    const [row] = project(
+      formatAgentMessage({
+        id: "t-2",
+        source: { kind: "thread-summary", threadId: "dth_1", label: "Why not a hash?" },
+        text: "- Keep the row ids\n\n- Log repeats\n\n(The user decided this.)",
+      }),
+    );
+    expect(row).toMatchObject({
+      name: "summary_from_thread",
+      detail: { text: "- Keep the row ids\n\n- Log repeats" },
+      metadata: { threadIds: ["dth_1"] },
+    });
+  });
+});
+
 describe("isNotificationOnlyPrompt", () => {
   test("returns true for single and batched agent-notification prompts", () => {
     const finishNotice = formatAgentMessage({

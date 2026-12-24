@@ -8,7 +8,7 @@ import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createAgentMessageDeliveryStub } from "../test-utils/session-stubs.js";
 import { AgentManager, type ManagedAgent } from "./agent-manager.js";
 import { AgentStorage } from "./agent-storage.js";
-import { forkAgentToSibling, type ForkAgentBoundary } from "./fork-agent.js";
+import { forkAgentToSibling, openThreadFork, type ForkAgentBoundary } from "./fork-agent.js";
 import { wrapSessionProvider } from "./provider-registry.js";
 import { createTestEnsureAgentInitialized } from "./test-utils/agent-loading.js";
 import type {
@@ -588,4 +588,42 @@ test("snapshot fork passes custom labels when provided", async () => {
 
   const options = scenario.createAgent.mock.calls[0]?.[2];
   expect(options?.labels).toEqual({ "paseo.selection-ask": "1" });
+});
+
+test("takes the tools that change something from a Claude fork that answers a thread", async () => {
+  const createAgent = vi.fn(async (_config: AgentSessionConfig) => ({ id: "fork" }));
+  const source = {
+    id: "source",
+    provider: "claude",
+    cwd: "/tmp/project",
+    workspaceId: "wks_1",
+    persistence: null,
+    config: {
+      provider: "claude",
+      cwd: "/tmp/project",
+      mcpServers: { mail: { type: "stdio", command: "mail" } },
+      providerOptions: { allowedTools: ["Bash"], extraArgs: { debug: null } },
+    },
+  } as unknown as ManagedAgent;
+  await openThreadFork({
+    agentManager: {
+      getAgent: () => source,
+      fetchTimeline: async () => ({ rows: [], epoch: "e" }),
+      createAgent,
+    } as unknown as AgentManager,
+    agentStorage: {} as AgentStorage,
+    sourceAgentId: "source",
+    session: null,
+  });
+  const [config] = createAgent.mock.calls[0]!;
+  expect(config).toMatchObject({
+    modeId: "default",
+    internal: true,
+    providerOptions: { extraArgs: { debug: null, "strict-mcp-config": null } },
+  });
+  expect(config.mcpServers).toBeUndefined();
+  expect(config.providerOptions).not.toHaveProperty("allowedTools");
+  expect(config.providerOptions!["disallowedTools"]).toEqual(
+    expect.arrayContaining(["Bash", "Edit", "Write", "mcp__paseo"]),
+  );
 });

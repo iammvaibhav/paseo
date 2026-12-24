@@ -1,4 +1,4 @@
-import { isTurnBoundary } from "./turn-membership";
+import { isThreadQuestion, isTurnBoundary } from "./turn-membership";
 import type { ChatDisplay } from "@/hooks/use-settings";
 import type { TimelineGap } from "@/timeline/timeline-sync-plan";
 import type { TimelineItemTransform } from "@/plugins/timeline/model";
@@ -11,6 +11,7 @@ import {
   type ToolCallDetailProjection,
 } from "@/tool-calls/detail-level/projection";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
+import { getPaseoToolLeafName } from "@getpaseo/protocol/tool-name-normalization";
 import { legacyAgentNotificationToolCall } from "@getpaseo/protocol/paseo-tool-presentation/index";
 import {
   getStreamItemMessageId,
@@ -113,6 +114,76 @@ function resolveThoughtActivity(input: PresentationInput) {
   return { active, streaming, activeHistoryThought: keepLatest ? retained : undefined };
 }
 
+function isThreadReply(item: AgentToolCallItem): boolean {
+  const { name } = item.payload.data;
+  return (getPaseoToolLeafName(name) ?? name) === "reply_to_thread";
+}
+
+/** The thread a row is about, or null when it is about several. */
+function threadOfRow(item: AgentToolCallItem): string | null {
+  const ids: unknown = item.payload.data.metadata?.threadIds;
+  return Array.isArray(ids) && ids.length === 1 && typeof ids[0] === "string" ? ids[0] : null;
+}
+
+interface ThreadFold {
+  /** The threads that have their row already. */
+  shown: Set<string>;
+  previous: StreamItem | null;
+  /**
+   * In a turn that a thread's question started: `answering` until the agent has replied in the
+   * thread, `answered` until it ends or says or does anything more. Null outside such a turn.
+   */
+  phase: "answering" | "answered" | null;
+}
+
+const newThreadFold = (): ThreadFold => ({
+  shown: new Set(),
+  previous: null,
+  phase: null,
+});
+
+/** The agent may end such a turn with a line like "Nothing is left to do". */
+const CLOSING_LINE_CHARS = 200;
+
+/**
+ * A thread has one row in the chat, at its first question; follow-ups change that row. The thread
+ * shows the reply, so what the agent thinks and writes on the way to it stays out of the chat.
+ */
+function foldThreads(rows: StreamItem[], fold: ThreadFold): StreamItem[] {
+  const kept = rows.filter((row) => {
+    const startsTurn = fold.previous === null || isTurnBoundary(fold.previous, row);
+    fold.previous = row;
+    if (isThreadQuestion(row)) {
+      if (startsTurn) fold.phase = "answering";
+      const threadId = threadOfRow(row);
+      if (threadId === null) return true;
+      if (fold.shown.has(threadId)) return false;
+      fold.shown.add(threadId);
+      return true;
+    }
+    if (startsTurn) fold.phase = null;
+    if (isAgentToolCallItem(row) && isThreadReply(row)) {
+      if (fold.phase) fold.phase = "answered";
+      return false;
+    }
+    return !isAnswerTalk(row, fold);
+  });
+  return kept.length === rows.length ? rows : kept;
+}
+
+function isAnswerTalk(row: StreamItem, fold: ThreadFold): boolean {
+  if (fold.phase === null) return false;
+  if (row.kind === "thought" || (row.kind === "notification" && row.level === "info")) return true;
+  if (row.kind === "assistant_message") {
+    if (fold.phase === "answering") return true;
+    // One short line closes the turn. More than that is about something else.
+    fold.phase = null;
+    return row.text.length <= CLOSING_LINE_CHARS;
+  }
+  if (row.kind === "tool_call") fold.phase = null;
+  return false;
+}
+
 /** Source messages reach plugins before display projection. */
 export function createStreamPresentation() {
   const userMessageCache = new WeakMap<UserMessageItem, UserMessageItem>();
@@ -150,6 +221,7 @@ export function createStreamPresentation() {
   let historyThought: StreamItem | undefined;
   let historyTransform: TimelineItemTransform | undefined;
   let historyRows: StreamItem[] = [];
+  let historyThreads = newThreadFold();
   let preparedTail: StreamItem[] | undefined;
   let preparedAutoExpandReasoning: boolean | undefined;
   let preparedLevel: ToolCallDetailLevel | undefined;
@@ -242,8 +314,12 @@ export function createStreamPresentation() {
     const historyChanged = historySource !== input.tail || historyTransform !== input.transform;
     if (historyChanged || historyThought !== activeHistoryThought) {
       const history = finalizeActiveThoughts(input.tail, activeHistoryThought);
-      historyRows = projectPluginTimelineItems(history, input.transform).flatMap<StreamItem>(
-        (item) => presentRows(item),
+      historyThreads = newThreadFold();
+      historyRows = foldThreads(
+        projectPluginTimelineItems(history, input.transform).flatMap<StreamItem>((item) =>
+          presentRows(item),
+        ),
+        historyThreads,
       );
       historySource = input.tail;
       historyTransform = input.transform;
@@ -255,6 +331,7 @@ export function createStreamPresentation() {
       const blocks = presentRows(item);
       head.push(...blocks);
     }
+    const headRows = foldThreads(head, { ...historyThreads, shown: new Set(historyThreads.shown) });
     if (
       preparedTail !== historyRows ||
       preparedLevel !== level ||
@@ -278,7 +355,7 @@ export function createStreamPresentation() {
     const projection = projectToolCallDetailLevel({
       level,
       tail: historyRows,
-      head,
+      head: headRows,
       preparedHistory,
       isTurnActive: active,
     });

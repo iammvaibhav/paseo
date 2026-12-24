@@ -449,25 +449,25 @@ export function buildStandardContextMenuItems(
 }
 
 /**
- * Event the app listens for to open the selection Ask popover on the current selection
- * (packages/app/src/selection-ask/selection-popover.web.tsx). The popover only opens from this
- * menu item, never on a plain text selection.
+ * Asks the app to start a thread on the selected text
+ * (packages/app/src/threads/thread-layer.web.tsx). The name is from the Ask box that threads
+ * replaced; an installed desktop app and a newer web app still have to agree on it.
  */
-export const SELECTION_ASK_EVENT = "paseo:selection-ask";
+export const START_THREAD_EVENT = "paseo:selection-ask";
 
-/** "Ask" for selected, non-editable text in the app window; the app decides if it applies. */
-export function buildSelectionAskContextMenuItems(
+/** "Start thread" for selected, non-editable text in the app window; the app decides if it applies. */
+export function buildStartThreadContextMenuItems(
   contents: Pick<WebContents, "executeJavaScript">,
   params: Pick<Electron.ContextMenuParams, "isEditable" | "selectionText">,
 ): MenuItemConstructorOptions[] {
   if (params.isEditable || params.selectionText.trim().length === 0) return [];
   return [
     {
-      label: "Ask",
+      label: "Start thread",
       click: () => {
         void contents
           .executeJavaScript(
-            `window.dispatchEvent(new CustomEvent(${JSON.stringify(SELECTION_ASK_EVENT)}))`,
+            `window.dispatchEvent(new CustomEvent(${JSON.stringify(START_THREAD_EVENT)}))`,
           )
           .catch(() => undefined);
       },
@@ -482,7 +482,7 @@ export function setupDefaultContextMenu(
 ): void {
   win.webContents.on("context-menu", (_event, params) => {
     const menu = Menu.buildFromTemplate([
-      ...buildSelectionAskContextMenuItems(win.webContents, params),
+      ...buildStartThreadContextMenuItems(win.webContents, params),
       ...buildStandardContextMenuItems(win.webContents, params, options),
     ]);
     menu.popup({ window: win });

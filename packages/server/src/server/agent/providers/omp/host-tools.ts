@@ -52,6 +52,8 @@ const ESSENTIAL_PASEO_TOOLS: Record<string, true> = {
   release_secure_input: true,
   show_secret: true,
   revoke_secret: true,
+  // The user waits in a thread for this call, and its text is shown while the model writes it.
+  reply_to_thread: true,
 };
 
 export function serializeOmpHostTools(catalog: PaseoToolCatalog): OmpRpcHostToolDefinition[] {

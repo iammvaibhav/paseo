@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
 import { useTranslation } from "react-i18next";
@@ -11,9 +11,10 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { InlineReviewEditor } from "@/review/surface";
 import type { Theme } from "@/styles/theme";
+import { ThreadBox, type ThreadBoxMessage } from "@/threads/thread-box";
 import { lineLabel, type LineRange } from "./lines";
+import { FileThreadCard } from "./thread-view";
 import type { FileThreads } from "./use-file-threads";
 
 const ThemedChevron = withUnistyles(ChevronDown);
@@ -32,48 +33,61 @@ export function NewFileThread({
   onCreated?(thread: DocThread): void;
 }) {
   const { t } = useTranslation();
-  const [body, setBody] = useState("");
   const [pickedId, setPickedId] = useState<string | null>(null);
   const { recipients } = model;
   const recipient = recipients.find((agent) => agent.agentId === pickedId) ?? recipients[0];
   const agentId = recipient?.agentId;
-  const save = useCallback(
-    async (text: string) => {
-      const thread = agentId ? await model.create({ agentId, range, body: text }) : null;
-      if (!thread) return;
+  const send = useCallback(
+    async (body: string) => {
+      const thread = agentId ? await model.create({ agentId, range, body }) : null;
+      if (!thread) return false;
       onClose();
       onCreated?.(thread);
+      return true;
     },
     [agentId, model, onClose, onCreated, range],
   );
+  const picker = useMemo(
+    () =>
+      recipient && (
+        <RecipientPicker recipients={recipients} selected={recipient} onSelect={setPickedId} />
+      ),
+    [recipient, recipients],
+  );
   if (!recipient) {
     return (
-      <View style={styles.card} testID="file-thread-no-agent">
-        <Text style={styles.context}>{t("fileThreads.noAgent")}</Text>
-        <View style={styles.actions}>
+      <FileThreadCard testID="file-thread-no-agent">
+        <View style={styles.noAgent}>
+          <Text style={styles.context}>{t("fileThreads.noAgent")}</Text>
           <Button size="sm" variant="ghost" onPress={onClose}>
             {t("common.actions.close")}
           </Button>
         </View>
-      </View>
+      </FileThreadCard>
     );
   }
   return (
-    <View style={styles.newThread} testID="file-thread-new">
-      <View style={styles.newHeader}>
-        <Text style={styles.context}>{lineLabel(range, t)}</Text>
-        <RecipientPicker recipients={recipients} selected={recipient} onSelect={setPickedId} />
-      </View>
-      <InlineReviewEditor
-        body={body}
-        onChangeBody={setBody}
-        onCancel={onClose}
-        onSave={save}
-        testID="file-thread-new-editor"
+    <FileThreadCard testID="file-thread-new">
+      <ThreadBox
+        quote={null}
+        title={lineLabel(range, t)}
+        messages={NO_MESSAGES}
+        progress={null}
+        answeredByFork={false}
+        closed={false}
+        autoFocus
+        composerLeading={picker}
+        onSend={send}
+        onSendAgain={noop}
+        onSetClosed={null}
+        onDismiss={onClose}
       />
-    </View>
+    </FileThreadCard>
   );
 }
+
+const NO_MESSAGES: readonly ThreadBoxMessage[] = [];
+const noop = () => {};
 
 function RecipientPicker({
   recipients,
@@ -141,29 +155,12 @@ function RecipientOption({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  card: {
-    backgroundColor: theme.colors.surface1,
-    borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
-    borderRadius: theme.borderRadius.lg,
-    paddingHorizontal: theme.spacing[3],
-    paddingVertical: theme.spacing[2],
-    gap: theme.spacing[2],
-  },
-  newThread: { gap: theme.spacing[1] },
-  newHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: theme.spacing[2],
-    paddingHorizontal: theme.spacing[1],
-  },
+  noAgent: { padding: theme.spacing[3], gap: theme.spacing[2], alignItems: "flex-end" },
   context: {
-    flexShrink: 1,
+    alignSelf: "stretch",
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
   },
-  actions: { flexDirection: "row", justifyContent: "flex-end", gap: theme.spacing[2] },
   recipientTrigger: {
     flexShrink: 1,
     flexDirection: "row",
@@ -172,6 +169,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   recipient: {
     flexShrink: 1,
+    // The menu's trigger is a button element, which does not inherit the app's font.
+    fontFamily: theme.fontFamily.ui,
     color: theme.colors.foreground,
     fontSize: theme.fontSize.sm,
   },

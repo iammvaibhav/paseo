@@ -3,7 +3,7 @@ import { View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
-import { ThreadView } from "@/threads/thread-view";
+import { ThreadView } from "./thread-view";
 import { lineLabel, rangeOf } from "./lines";
 import { NewFileThread } from "./new-thread";
 import type { FileComments } from "./use-file-comments";

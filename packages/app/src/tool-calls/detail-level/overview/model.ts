@@ -5,6 +5,12 @@ import { describeToolCall, type GroupableItem, type ToolCallRun } from "../group
 
 const DIRECT_SEARCH_TOOL_SUFFIX_PATTERN = /(?:^|[_.:/])(?:web_search|llm_context)$/;
 
+/** The rows the daemon projects from a thread's messages; they are not calls of a Paseo tool. */
+const THREAD_ROW_ACTIONS: Record<string, string> = {
+  answered_in_thread: "Answered in thread",
+  summary_from_thread: "Summary from thread",
+};
+
 export interface OverviewSummary {
   thoughtCount: number;
   editedFileCount: number;
@@ -51,7 +57,9 @@ export function summarizeToolCalls(calls: readonly GroupableItem[]): OverviewSum
     if (descriptor.status === "failed") {
       failedCount += 1;
     }
-    const action = getPaseoToolActionLabel(descriptor.name, descriptor.mcp);
+    const action =
+      THREAD_ROW_ACTIONS[descriptor.name] ??
+      getPaseoToolActionLabel(descriptor.name, descriptor.mcp);
     if (action) {
       paseoActions[action] = (paseoActions[action] ?? 0) + 1;
     } else if (descriptor.detail.type === "edit" || descriptor.detail.type === "write") {

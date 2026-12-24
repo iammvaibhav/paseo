@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  buildSelectionAskContextMenuItems,
+  buildStartThreadContextMenuItems,
   applyMacWindowControlsUpdate,
   applyMacWindowVibrancy,
   buildStandardContextMenuItems,
@@ -188,22 +188,22 @@ describe("window-manager", () => {
     });
   });
 
-  describe("buildSelectionAskContextMenuItems", () => {
-    it("offers Ask only for selected text outside editable fields", () => {
+  describe("buildStartThreadContextMenuItems", () => {
+    it("offers a thread only for selected text outside editable fields", () => {
       const contents = { executeJavaScript: vi.fn().mockResolvedValue(undefined) };
       expect(
-        buildSelectionAskContextMenuItems(contents, { isEditable: false, selectionText: "  " }),
+        buildStartThreadContextMenuItems(contents, { isEditable: false, selectionText: "  " }),
       ).toEqual([]);
       expect(
-        buildSelectionAskContextMenuItems(contents, { isEditable: true, selectionText: "text" }),
+        buildStartThreadContextMenuItems(contents, { isEditable: true, selectionText: "text" }),
       ).toEqual([]);
 
-      const [ask] = buildSelectionAskContextMenuItems(contents, {
+      const [start] = buildStartThreadContextMenuItems(contents, {
         isEditable: false,
         selectionText: "some text",
       });
-      expect(ask?.label).toBe("Ask");
-      ask?.click?.({} as never, undefined, {} as never);
+      expect(start?.label).toBe("Start thread");
+      start?.click?.({} as never, undefined, {} as never);
       expect(contents.executeJavaScript).toHaveBeenCalledWith(
         'window.dispatchEvent(new CustomEvent("paseo:selection-ask"))',
       );

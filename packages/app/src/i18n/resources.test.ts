@@ -70,7 +70,6 @@ const forkKeyPrefixes = [
   "realtimeVoice.actions.stopLive",
   "realtimeVoice.live",
   "reminders",
-  "selectionAsks",
   "sessions",
   "settings.appearance.agentGrid",
   "settings.appearance.fonts.agentGridSize",

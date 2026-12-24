@@ -32,7 +32,20 @@ const clientMessageSourceSchema = z.object({
   kind: z.literal("client-message"),
   name: z.string().min(1),
 });
-// The user's comment on a line of a file (doc threads). `label` is `path:line`.
+// The user's message in a side thread (doc threads). `label` is the start of it.
+const threadSourceSchema = z.object({
+  kind: z.literal("thread"),
+  threadIds: z.array(z.string().min(1)).min(1),
+  label: z.string().min(1),
+});
+// What a thread's fork and the user decided. `label` is what the thread was about.
+const threadSummarySourceSchema = z.object({
+  kind: z.literal("thread-summary"),
+  threadId: z.string().min(1),
+  label: z.string().min(1),
+});
+// COMPAT(fileCommentSource): messages sent before chat threads, added 2026-12-24, remove after
+// 2027-06-24. Read from old conversations, never written.
 const fileCommentSourceSchema = z.object({
   kind: z.literal("file-comment"),
   label: z.string().min(1),
@@ -43,13 +56,16 @@ export const agentPromptSourceSchema = z.discriminatedUnion("kind", [
   agentMessageSourceSchema,
   agentNotificationSourceSchema,
   clientMessageSourceSchema,
-  fileCommentSourceSchema,
+  threadSourceSchema,
+  threadSummarySourceSchema,
 ]);
 const markedSourceSchema = z.discriminatedUnion("kind", [
   changeRequestSourceSchema,
   agentMessageSourceSchema,
   agentNotificationSourceSchema,
   clientMessageSourceSchema,
+  threadSourceSchema,
+  threadSummarySourceSchema,
   fileCommentSourceSchema,
   z.object({ kind: z.literal("schedule") }),
 ]);
@@ -135,7 +151,10 @@ function markerAttributes(message: AgentMessage): Array<[string, string]> {
   const { source } = message;
   const attributes: Array<[string, string]> = [["kind", source?.kind ?? "user-message"]];
   if (source?.kind === "client-message") attributes.push(["source-name", source.name]);
-  if (source?.kind === "file-comment") attributes.push(["source-label", source.label]);
+  if (source?.kind === "thread" || source?.kind === "thread-summary") {
+    const ids = source.kind === "thread" ? source.threadIds : [source.threadId];
+    attributes.push(["source-thread-id", ids.join(" ")], ["source-label", source.label]);
+  }
   attributes.push(["message-id", message.id]);
   if (source?.kind === "agent-message" || source?.kind === "agent-notification") {
     attributes.push(["source-agent-id", source.agentId]);
@@ -184,6 +203,8 @@ function toMessage(attributes: Map<string, string>, text: string): AgentMessage 
     url: attributes.get("source-url"),
     name: attributes.get("source-name"),
     label: attributes.get("source-label"),
+    threadId: attributes.get("source-thread-id"),
+    threadIds: attributes.get("source-thread-id")?.split(" "),
   });
   return source.success ? { id, source: source.data, text } : null;
 }
@@ -420,10 +441,35 @@ function projectAgentMessage(
       return {
         type: "tool_call",
         callId: `${AGENT_MESSAGE_CALL}${message.id}`,
-        name: "file_comment",
+        name: "answered_in_thread",
         status: "completed",
         error: null,
-        detail: { type: "plain_text", label: source.label, text: message.text },
+        detail: { type: "plain_text", label: source.label, text: source.label },
+      };
+    case "thread":
+      // The prompt itself is for the agent; the user reads the thread.
+      return {
+        type: "tool_call",
+        callId: `${AGENT_MESSAGE_CALL}${message.id}`,
+        name: "answered_in_thread",
+        status: "completed",
+        error: null,
+        detail: { type: "plain_text", label: source.label, text: source.label },
+        metadata: { threadIds: source.threadIds },
+      };
+    case "thread-summary":
+      return {
+        type: "tool_call",
+        callId: `${AGENT_MESSAGE_CALL}${message.id}`,
+        name: "summary_from_thread",
+        status: "completed",
+        error: null,
+        detail: {
+          type: "plain_text",
+          label: source.label,
+          text: message.text.slice(0, message.text.lastIndexOf("\n\n")),
+        },
+        metadata: { threadIds: [source.threadId] },
       };
     case "agent-notification":
       return {

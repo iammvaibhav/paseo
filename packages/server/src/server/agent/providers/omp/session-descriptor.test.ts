@@ -14,6 +14,7 @@ import { describe, expect, test } from "vitest";
 
 import {
   cloneOmpSessionFile,
+  readActiveOmpEntryChain,
   hasOmpSessionHeader,
   listOmpImportableSessions,
   locateOmpSessionFile,
@@ -439,6 +440,39 @@ describe("OMP session descriptor", () => {
     const clone = await cloneOmpSessionFile(source, { targetUserTurnCount: 5 });
     const [, ...entryLines] = (await readFile(clone.sessionFile, "utf8")).split("\n");
     expect(entryLines).toEqual([...lines.slice(1), ""]);
+  });
+
+  test("cloneOmpSessionFile gives calls that are still running a result", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "paseo-omp-session-clone-open-calls-"));
+    const source = path.join(root, "2026-08-04T00-00-00-000Z_source.jsonl");
+    const call = (id: string) => ({ type: "toolCall", id, name: "bash", arguments: {} });
+    const entries = [
+      { type: "session", version: 3, id: "source", cwd: root },
+      {
+        type: "message",
+        id: "a1",
+        parentId: null,
+        message: { role: "assistant", content: [call("done"), call("running")] },
+      },
+      {
+        type: "message",
+        id: "r1",
+        parentId: "a1",
+        message: { role: "toolResult", toolCallId: "done", toolName: "bash", content: [] },
+      },
+    ];
+    // The copy can end in the middle of the record omp is writing.
+    await writeFile(source, `${entries.map((e) => JSON.stringify(e)).join("\n")}\n{"type":"mes`);
+
+    const clone = await cloneOmpSessionFile(source, { openCallResult: "still running" });
+    const chain = await readActiveOmpEntryChain(clone.sessionFile);
+    expect(chain.map((entry) => entry.parentId)).toEqual([null, "a1", "r1"]);
+    expect(chain.at(-1)?.message).toMatchObject({
+      role: "toolResult",
+      toolCallId: "running",
+      toolName: "bash",
+      content: [{ type: "text", text: "still running" }],
+    });
   });
 
   test("hasOmpSessionHeader rejects a transcript whose session record is gone", async () => {

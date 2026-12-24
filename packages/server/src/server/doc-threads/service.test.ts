@@ -6,11 +6,17 @@ import type { DocThread, DocThreadAnchor } from "@getpaseo/protocol/doc-threads/
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { DocThreadsError, DocThreadsService, type DocThreadChangedEvent } from "./service.js";
 import { DocThreadStore, newDocThreadId } from "./store.js";
-import { formatDocThreadPrompt, type DocThreadsAgentRunner } from "./delivery.js";
+import {
+  formatDocThreadPrompt,
+  readPartialJsonString,
+  type DocThreadsAgentRunner,
+} from "./delivery.js";
+import type { ForkAsk } from "./forks.js";
 import { DocThreadsSession } from "./session.js";
 import { registerDocThreadTools } from "./tools.js";
 import type { PaseoToolDefinition } from "../agent/tools/types.js";
 import type { SessionOutboundMessage } from "../messages.js";
+import { tryLoadNodeSqlite } from "../search/sqlite.js";
 
 let directory: string;
 let store: DocThreadStore;
@@ -19,14 +25,21 @@ const agentWorkspaces = new Map<string, { workspaceId: string; cwd: string }>();
 
 /** An agent whose turns end when the test says so. */
 class FakeRunner implements DocThreadsAgentRunner {
-  readonly sent: Array<{ agentId: string; prompt: string; label: string }> = [];
+  readonly sent: Parameters<DocThreadsAgentRunner["send"]>[0][] = [];
+  writeReply: ((reply: { threadId: string; text: string }) => void) | null = null;
   busy = false;
   message: string | null = null;
   private finish: ((result: { failed: boolean }) => void) | null = null;
 
-  async send(input: { agentId: string; prompt: string; label: string }) {
+  async send(input: Parameters<DocThreadsAgentRunner["send"]>[0]) {
     this.sent.push(input);
     return this.busy ? ("steered" as const) : ("turn_started" as const);
+  }
+  observeReplies(_agentId: string, onText: NonNullable<FakeRunner["writeReply"]>) {
+    this.writeReply = onText;
+    return () => {
+      this.writeReply = null;
+    };
   }
   settled() {
     return new Promise<{ failed: boolean }>((resolve) => {
@@ -46,6 +59,28 @@ class FakeRunner implements DocThreadsAgentRunner {
 }
 let runner: FakeRunner;
 
+/** Forks that answer when the test says so. */
+class FakeForks {
+  readonly asked: Array<ForkAsk & { answer(text: string): Promise<void> }> = [];
+  readonly removed: string[] = [];
+
+  ask(input: ForkAsk): Promise<string> {
+    return new Promise((resolve) => {
+      this.asked.push({
+        ...input,
+        answer: async (text) => {
+          resolve(text);
+          await new Promise((done) => setImmediate(done));
+        },
+      });
+    });
+  }
+  async remove(threadId: string) {
+    this.removed.push(threadId);
+  }
+}
+let forks: FakeForks;
+
 beforeEach(async () => {
   directory = await mkdtemp(path.join(os.tmpdir(), "paseo-doc-threads-"));
   const opened = await DocThreadStore.open({ directory, logger: createTestLogger() });
@@ -58,15 +93,18 @@ beforeEach(async () => {
   agentWorkspaces.set("ag-2", { workspaceId: "ws-1", cwd: "/repo" });
 
   runner = new FakeRunner();
+  forks = new FakeForks();
   service = new DocThreadsService({
     store,
     runner,
+    createForks: () => forks,
     logger: createTestLogger(),
     agents: {
       async getAgentWorkspace(agentId) {
         return agentWorkspaces.get(agentId) ?? null;
       },
       getAgentTitle: async (agentId) => `Title of ${agentId}`,
+      canFork: async (agentId) => agentId !== "ag-2",
       listAgents: async () =>
         [...agentWorkspaces].map(([agentId, { cwd }]) => ({
           agentId,
@@ -111,13 +149,14 @@ describe("DocThreadStore & Anchoring", () => {
       cwd: "/repo",
       path: "src/foo.ts",
       anchor,
+      answeredBy: "agent",
       status: "open",
       createdAt: now,
       updatedAt: now,
       firstMessage: { author: "user", body: "Is this correct?", ts: now },
     });
 
-    const thread = store.getThread(id);
+    const thread = store.getThreadRecord(id);
     expect(thread).not.toBeNull();
     expect(thread?.id).toBe(id);
     expect(thread?.agentId).toBe("ag-1");
@@ -144,6 +183,7 @@ describe("DocThreadStore & Anchoring", () => {
       cwd: "/repo",
       path: "README.md",
       anchor: { quote: "intro", startLine: 1, endLine: 1 },
+      answeredBy: "agent",
       status: "open",
       createdAt: t0,
       updatedAt: t0,
@@ -156,18 +196,18 @@ describe("DocThreadStore & Anchoring", () => {
       updatedAt: t1,
     });
 
-    let thread = store.getThread(id);
+    let thread = store.getThreadRecord(id);
     expect(thread?.messages).toHaveLength(2);
     expect(thread?.messages[1]).toEqual({ author: "agent", body: "second", ts: t1 });
     expect(thread?.updatedAt).toBe(t1);
 
     store.setStatus(id, "resolved", t2);
-    thread = store.getThread(id);
+    thread = store.getThreadRecord(id);
     expect(thread?.status).toBe("resolved");
     expect(thread?.updatedAt).toBe(t2);
   });
 
-  it("lists thread records filtered by agent, workspace, and optional path", () => {
+  it("lists thread records filtered by agent and optional path", () => {
     const t0 = new Date(1000).toISOString();
     store.insertThread({
       id: "t1",
@@ -176,6 +216,7 @@ describe("DocThreadStore & Anchoring", () => {
       cwd: "/repo",
       path: "a.ts",
       anchor: { quote: "a", startLine: 1, endLine: 1 },
+      answeredBy: "agent",
       status: "open",
       createdAt: t0,
       updatedAt: t0,
@@ -188,6 +229,7 @@ describe("DocThreadStore & Anchoring", () => {
       cwd: "/repo",
       path: "b.ts",
       anchor: { quote: "b", startLine: 1, endLine: 1 },
+      answeredBy: "agent",
       status: "open",
       createdAt: t0,
       updatedAt: t0,
@@ -200,28 +242,62 @@ describe("DocThreadStore & Anchoring", () => {
       cwd: "/repo",
       path: "a.ts",
       anchor: { quote: "a", startLine: 1, endLine: 1 },
+      answeredBy: "agent",
       status: "open",
       createdAt: t0,
       updatedAt: t0,
       firstMessage: { author: "user", body: "msg", ts: t0 },
     });
 
-    const ag1All = store.listThreadRecords({ agentId: "ag-1", workspaceId: "ws-1" });
+    const ag1All = store.listThreadRecords({ agentId: "ag-1" });
     expect(ag1All.map((r) => r.id)).toEqual(["t1", "t2"]);
 
     const ag1PathA = store.listThreadRecords({
       agentId: "ag-1",
-      workspaceId: "ws-1",
       path: "a.ts",
     });
     expect(ag1PathA.map((r) => r.id)).toEqual(["t1"]);
 
     const ag2PathA = store.listThreadRecords({
       agentId: "ag-2",
-      workspaceId: "ws-1",
       path: "a.ts",
     });
     expect(ag2PathA.map((r) => r.id)).toEqual(["t3"]);
+  });
+});
+
+describe("A database from before chat threads", () => {
+  it("keeps its file threads, answered ones as read", async () => {
+    const legacy = path.join(directory, "legacy");
+    await mkdir(legacy);
+    const sqlite = (await tryLoadNodeSqlite())!;
+    const db = new sqlite.DatabaseSync(path.join(legacy, "doc-threads.db"));
+    db.exec(`
+      CREATE TABLE doc_threads (
+        id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, workspace_id TEXT NOT NULL, cwd TEXT NOT NULL,
+        path TEXT NOT NULL, quote TEXT NOT NULL, start_line INTEGER NOT NULL,
+        end_line INTEGER NOT NULL, before_text TEXT NOT NULL, after_text TEXT NOT NULL, status TEXT NOT NULL,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE doc_thread_messages (
+        rowid INTEGER PRIMARY KEY AUTOINCREMENT,
+        thread_id TEXT NOT NULL, author TEXT NOT NULL, body TEXT NOT NULL, ts TEXT NOT NULL);
+      INSERT INTO doc_threads VALUES
+        ('dth_old', 'ag-1', 'ws-1', '/repo', 'a.ts', 'q', 3, 3, '', '', 'open', 't', 't');
+      INSERT INTO doc_thread_messages (thread_id, author, body, ts) VALUES
+        ('dth_old', 'user', 'Why?', 't'), ('dth_old', 'agent', 'Because.', 't');
+    `);
+    db.close();
+    const opened = (await DocThreadStore.open({
+      directory: legacy,
+      logger: createTestLogger(),
+    }))!;
+    expect(opened.getThreadRecord("dth_old")).toMatchObject({
+      path: "a.ts",
+      answeredBy: "agent",
+      forkSession: null,
+      seenMessages: 2,
+    });
+    opened.close();
   });
 });
 
@@ -323,7 +399,11 @@ describe("DocThreadsService", () => {
     });
     expect(forSend).toBe(true);
     expect(runner.sent).toHaveLength(1);
-    expect(runner.sent[0]!.label).toBe("1.ts:1, 2.ts:1");
+    expect(runner.sent[0]!.source).toEqual({
+      kind: "thread",
+      threadIds: [t1.id, t2.id],
+      label: "1.ts:1 b1 · 2.ts:1 b2",
+    });
 
     await expect(
       service.sendThreads({ cwd: "/repo", agentId: "ag-1", threadIds: [t3.id] }),
@@ -423,7 +503,7 @@ describe("Delivery to the agent", () => {
   it("shows the agent working until it replies in the thread", async () => {
     const thread = await create();
     expect(thread.delivery).toEqual({ state: "working" });
-    expect(runner.sent[0]).toMatchObject({ agentId: "ag-1", label: "a.ts:1" });
+    expect(runner.sent[0]).toMatchObject({ agentId: "ag-1", source: { label: "a.ts:1 Why 1?" } });
     const request = { cwd: "/repo", threadId: thread.id, body: "Because." };
     await service.replyToThread(request, "agent", "ag-1");
     expect((await current()).delivery).toEqual({ state: "idle" });
@@ -492,6 +572,124 @@ describe("Delivery to the agent", () => {
   });
 });
 
+describe("Threads in the chat", () => {
+  const anchor = { quote: "derived from its first and last row id", startLine: 1, endLine: 1 };
+  const subject = { kind: "message" as const, itemId: "msg-1" };
+  const start = (answeredBy: "agent" | "fork", agentId = "ag-1") =>
+    service.createThread({
+      cwd: "/repo",
+      agentId,
+      subject,
+      answeredBy,
+      anchor,
+      body: "Why not a hash?",
+      send: true,
+    });
+  const list = () => service.listThreads({ cwd: "/repo", agentId: "ag-1", subjects: true });
+
+  it("keeps them from clients that know threads on files only", async () => {
+    const thread = await start("agent");
+    expect(thread).toMatchObject({ path: "", subject, answeredBy: "agent" });
+    expect(runner.sent[0]!.source).toMatchObject({ label: "Why not a hash?" });
+    expect(await service.listThreads({ cwd: "/repo", agentId: "ag-1" })).toEqual([]);
+    expect(await service.listThreads({ cwd: "/repo" })).toEqual([]);
+    expect((await list()).map(({ id }) => id)).toEqual([thread.id]);
+  });
+
+  it("shows the reply while the agent writes it, and as unread until it is opened", async () => {
+    const pieces: Array<{ offset: number; text: string }> = [];
+    service.onAnswering(({ offset, text }) => pieces.push({ offset, text }));
+    const { id } = await start("agent");
+    await vi.waitFor(() => expect(runner.writeReply).not.toBeNull());
+    runner.writeReply!({ threadId: id, text: "A hash" });
+    runner.writeReply!({ threadId: id, text: "A hash costs a pass." });
+    expect(pieces).toEqual([
+      { offset: 0, text: "A hash" },
+      { offset: 6, text: " costs a pass." },
+    ]);
+    expect((await list())[0]).toMatchObject({ answering: "A hash costs a pass.", unread: false });
+
+    await service.replyToThread(
+      { cwd: "", threadId: id, body: "A hash costs a pass." },
+      "agent",
+      "ag-1",
+    );
+    const [answered] = await list();
+    expect(answered).toMatchObject({ unread: true, delivery: { state: "idle" } });
+    expect(answered!.answering).toBeUndefined();
+    service.markRead(id);
+    expect((await list())[0]!.unread).toBe(false);
+  });
+
+  it("lets a fork answer without a word to the agent", async () => {
+    const { id } = await start("fork");
+    expect(runner.sent).toEqual([]);
+    expect(forks.asked[0]!.introduction).toContain("> derived from its first and last row id");
+    expect(forks.asked[0]!.question).toBe("Why not a hash?");
+    // A second question while the first is being answered.
+    await service.replyToThread({ cwd: "", threadId: id, body: "And uuids?", send: true }, "user");
+    await forks.asked[0]!.answer("It costs a pass.");
+    expect((await list())[0]!.delivery).toEqual({ state: "working" });
+    await forks.asked[1]!.answer("They change on a retry.");
+    const [thread] = await list();
+    expect(thread!.delivery).toEqual({ state: "idle" });
+    expect(thread!.messages.map(({ body }) => body)).toEqual([
+      "Why not a hash?",
+      "And uuids?",
+      "It costs a pass.",
+      "They change on a retry.",
+    ]);
+  });
+
+  it("sends the agent the summary the user approved", async () => {
+    const { id } = await start("fork");
+    await forks.asked[0]!.answer("It costs a pass.");
+    const summary = service.summarize(id);
+    await forks.asked[1]!.answer("- Keep the row ids");
+    expect(await summary).toBe("- Keep the row ids");
+    expect(runner.sent).toEqual([]);
+
+    const sent = await service.sendSummary({ threadId: id, summary: "- Keep the row ids!" });
+    expect(sent.messages.at(-1)).toMatchObject({ kind: "summary", body: "- Keep the row ids!" });
+    expect(runner.sent[0]!.source).toMatchObject({
+      kind: "thread-summary",
+      threadId: id,
+      label: "Why not a hash?",
+    });
+    expect(runner.sent[0]!.prompt.startsWith("- Keep the row ids!\n\n")).toBe(true);
+    await expect(service.summarize((await start("agent")).id)).rejects.toThrow(DocThreadsError);
+  });
+
+  it("removes an archived agent's forks and keeps their threads", async () => {
+    const { id } = await start("fork");
+    await start("agent");
+    service.removeForks("ag-1");
+    expect(forks.removed).toEqual([id]);
+    expect(await list()).toHaveLength(2);
+  });
+
+  it("removes the fork when the thread is closed", async () => {
+    const { id } = await start("fork");
+    await service.resolveThread({ cwd: "", threadId: id, resolved: true });
+    expect(forks.removed).toEqual([id]);
+    await expect(start("fork", "ag-2")).rejects.toThrow(/cannot answer from a fork/);
+  });
+});
+
+describe("readPartialJsonString", () => {
+  it("reads a value that is still being written", () => {
+    const json = JSON.stringify({ threadId: "dth_1", body: 'Say "hi"\n\u00e9 \\ done' });
+    const whole = 'Say "hi"\n\u00e9 \\ done';
+    for (let length = 0; length <= json.length; length += 1) {
+      const text = readPartialJsonString(json.slice(0, length), "body");
+      if (text !== null) expect(whole.startsWith(text)).toBe(true);
+    }
+    expect(readPartialJsonString(json, "body")).toBe(whole);
+    expect(readPartialJsonString('{"body":"a\\u00', "body")).toBe("a");
+    expect(readPartialJsonString('{"thr', "body")).toBeNull();
+  });
+});
+
 describe("DocThreadsSession RPCs & Prompt Formatting", () => {
   it("formats a thread with its ID, file, lines, quote and history", () => {
     const prompt = formatDocThreadPrompt([
@@ -510,6 +708,9 @@ describe("DocThreadsSession RPCs & Prompt Formatting", () => {
         status: "open",
         createdAt: "2026-10-01T00:00:00Z",
         updatedAt: "2026-10-01T00:01:00Z",
+        answeredBy: "agent",
+        forkSession: null,
+        seenMessages: 3,
       },
     ]);
 
@@ -518,6 +719,10 @@ describe("DocThreadsSession RPCs & Prompt Formatting", () => {
     expect(prompt).toContain("Earlier in the thread:\n\n[user] Why 42?\n\n[agent] The answer.");
     expect(prompt).toContain("[user] To what?");
     expect(prompt).toContain("reply_to_thread");
+    // Without these an agent edits the file when the user only asked about it.
+    expect(prompt).toContain(
+      "If it is a question, answer it and change nothing. If it asks for a change, make it, then say in the thread what you did.",
+    );
   });
 
   it("dispatches RPC messages and emits correlated responses", async () => {

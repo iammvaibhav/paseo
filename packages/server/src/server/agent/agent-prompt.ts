@@ -621,7 +621,8 @@ async function resolvePromptSource(
     !source ||
     source.kind === "change-request-update" ||
     source.kind === "client-message" ||
-    source.kind === "file-comment" ||
+    source.kind === "thread" ||
+    source.kind === "thread-summary" ||
     source.title
   )
     return source;

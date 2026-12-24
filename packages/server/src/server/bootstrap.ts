@@ -2744,6 +2744,9 @@ async function assemblePaseoDaemon({
     docThreadsService.onChange((change) => {
       wsServer?.broadcast(wrapSessionMessage({ type: "doc_threads.changed", ...change }));
     });
+    docThreadsService.onAnswering((piece) => {
+      wsServer?.broadcast(wrapSessionMessage({ type: "doc_threads.answering", ...piece }));
+    });
     app.use("/api/doc-threads", createDocThreadsRouter(docThreadsService, logger));
   }
   const fleetBrowser = await openFleetBrowser({
@@ -2839,6 +2842,7 @@ async function assemblePaseoDaemon({
   agentManager.setAgentArchivedCallback(async (agentId, context) => {
     wsServer?.agentQueue.evict({ agentId });
     wsServer?.evictAgentNotificationState(agentId);
+    docThreadsService?.removeForks(agentId);
     await agentSubscriptions
       .onAgentClosed({
         agentId,
@@ -2900,6 +2904,7 @@ async function assemblePaseoDaemon({
           logger.warn({ err, agentId }, "Could not update agent subscriptions on delete"),
         );
       agentQueue.evict({ agentId });
+      docThreadsService?.removeForks(agentId);
       onAgentRemoved?.(agentId);
     });
     agentMessages.onWithdrawn(

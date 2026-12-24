@@ -31,6 +31,9 @@ export const OmpToolCallContentSchema = z
   })
   .passthrough();
 
+/** The shell of a call the model starts to write; its arguments follow as deltas. */
+export const OmpToolCallBlockSchema = z.object({ name: z.string() });
+
 export const OmpAssistantContentSchema = z.discriminatedUnion("type", [
   OmpTextContentSchema,
   OmpThinkingContentSchema,

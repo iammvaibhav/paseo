@@ -1,0 +1,83 @@
+# Threads
+
+A question beside a piece of text that the agent answers in place, without the question or the answer becoming part of its chat. A thread is on a message in the agent's chat, on a page the agent showed there, or on lines of a file. The code calls all of them doc threads (`doc_threads.*`): one store, one delivery, one `reply_to_thread` tool, one box.
+
+[Review comments](glossary.md) on a diff are something else: drafts that live in the app, go to the agent together as one message, and are gone after sending.
+
+## Who owns what
+
+| Piece                                           | Owner                                                                 |
+| ----------------------------------------------- | --------------------------------------------------------------------- |
+| Threads, delivery, forks, where a thread sits   | The agent's daemon (`packages/server/src/server/doc-threads/`)        |
+| The thread box, and threads in the chat         | `packages/app/src/threads/`; `ThreadBox` knows nothing about anchors  |
+| Finding and lighting text inside an inline page | The page kit (`packages/protocol/src/page/kit.ts`)                    |
+| Paseo's file viewer, toolbar menu, phone sheet  | `packages/app/src/file-threads/`                                      |
+| VS Code Web                                     | The bridge extension (`scripts/code-server/paseo-bridge/comments.js`) |
+| What the agent calls                            | `reply_to_thread`, `list_threads`, `comment_on_file`                  |
+
+Clients keep no thread state except unsent text (`drafts.ts`). They list, send, and list again when `doc_threads.changed` arrives, so a thread started in one shows in the other. `doc_threads.answering` carries the pieces of an answer while the agent writes it.
+
+## Who answers
+
+**The same agent**, by default. The question is steered into the running turn. omp moves a command that is running to the background when a message arrives, so the agent answers within seconds even during a long command, and picks the command up again after. A provider that cannot steer gets the question when the turn ends.
+
+**A fork**, with the toggle of a new thread. The daemon clones the agent's session and runs the copy as an internal agent. The original's session file is only read, so the agent is neither interrupted nor told. The fork may look but not change anything: it runs in the provider's asking mode and every permission request is denied. Claude asks only for what the user's own settings do not allow, so a Claude fork gets no tools that change something and no MCP servers. The process of a fork is released after five idle minutes and starts again from its own session file for a follow-up. Closing the thread, or archiving or deleting the agent, deletes that file; a later question forks the agent again.
+
+| Provider      | Same agent | Fork                                     |
+| ------------- | ---------- | ---------------------------------------- |
+| omp           | Yes        | Yes, a clone of the session              |
+| Claude Code   | Yes        | Yes, from a snapshot of the chat history |
+| Codex, others | Yes        | No; the toggle is not shown              |
+
+Only omp reports a tool's arguments while the model writes them, so only there the same agent's answer streams. On other providers it appears whole.
+
+**Send summary to agent** has the fork write what its agent has to know. The user sees the text in a field and edits it; the agent gets exactly that. An edited summary is never replaced: it is part of the thread's draft and survives going back, closing the thread and a reload.
+
+## In the chat
+
+A thread is one row like a tool call's ("Answered in thread" and the question), grouped with its neighbours. The daemon stores that row instead of the prompt (`agent-messages/envelope.ts`), so search, live voice, transcripts and notifications never see the prompt. The app does the rest in `agent-stream/presentation.ts`: it hides the `reply_to_thread` call, folds follow-ups into the first row, and, in a turn that a thread started, leaves out what the agent writes up to its reply and one short closing line. Anything else the agent says or does in that turn shows.
+
+The box stands in the right margin beside its text. The chat moves left as far as the box needs, with CSS `translate`, so line breaks and the reading position stay. Without room for both, the box goes under the text, and on a phone it is a sheet. `placement.ts` holds those rules.
+
+An answer is unread until the thread is opened on any client; the daemon keeps that (`seen_messages`).
+
+Native iOS and Android show, open and answer threads. Starting one from selected text needs the web view's selection, so it is web and desktop only.
+
+### On pages
+
+The app cannot look into a page's frame. The kit reports the selection, the shortcut, and where each thread's passage is; the app draws the button, the marks and the box over the frame. Both sides find a passage the same way (`quote-range.ts` and `findPassage` in the kit): without whitespace, choosing between equal passages by the text around them. What a page reports is untrusted, so positions are clamped to its frame. A page from a URL has no kit and takes no threads.
+
+## Threads on files
+
+### Placing a thread
+
+The daemon places threads, so both clients agree. A thread stores the lines it is about and up to three lines on each side; `placement.ts` finds them in the current text. Moved and re-indented lines keep their thread. When the lines themselves changed, the thread is `outdated`: it shows where they were, with what they said.
+
+A client whose text is not the file on disk (unsaved edits, a Git revision in a diff) sends that text as `content` and gets placements for it.
+
+### Markdown previews
+
+A comment on rendered Markdown is stored on its source lines, so it is the same thread in Preview, Source and VS Code.
+
+**In Paseo** (`packages/app/src/file-threads/preview/`) the preview's DOM says nothing about source lines. The words it shows are lined up with the words of the source (`words.ts`), which gives every shown word its line, both to anchor a selection and to light an existing thread. The native text view cannot be drawn on: there a comment starts from the text selection menu, and a thread opens from the toolbar's list.
+
+**In VS Code** it uses only what the preview offers other extensions: a markdown-it plugin draws the threads and writes each block's lines into the HTML, and a preview script hands the selected lines to the context menu through `data-vscode-context`. A preview script cannot call the extension, which is why commenting, replying and resolving are context menu entries. VS Code renders a preview only when its file changes, so the extension asks for a refresh when a thread did.
+
+## Delivery
+
+- **Who gets it.** In a chat, its agent. On a file, the agent the user picks: any agent whose directory is the workspace, except subagents. With one there is no question. A follow-up goes to the thread's agent.
+- **No reply.** When a turn started for a single thread ends without `reply_to_thread`, the daemon posts the agent's last message as the answer. After a steer it does not, because that message is about other work; the thread then offers **Send again**.
+- **Restart.** `delivery` is in memory. After a daemon restart an unanswered thread also offers **Send again**.
+
+## VS Code Web
+
+The extension runs on the daemon's host and uses its owner socket, which only this user can open, so it needs no password. It finds the socket through `ownerEndpoint` in `$PASEO_HOME/paseo.pid` and talks to `/api/doc-threads/rpc` and `/api/doc-threads/events`. A code-server with another `PASEO_HOME` shows that daemon's threads.
+
+- The gutter `+` appears once the feed is connected. On a daemon without the feature there is none.
+- In a diff only the new side takes comments.
+- `comments.openView` is `never` by default, so the Comments panel does not open by itself. Run **Comments: Focus on Comments View** to see every thread of the project.
+- VS Code empties the comment box before the daemon answers. If sending fails, the error offers **Copy Comment**.
+
+## Checks
+
+`chat-threads` in [verification](verification.md) runs a busy agent, a fork, the summary, a page and the window sizes. `file-threads` runs Paseo and VS Code against one daemon. Both use real agents. The extension's own tests: `node --test scripts/code-server/paseo-bridge/*.test.js`.

@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button";
 import { FloatingSurface } from "@/components/ui/floating";
 import { getOverlayRoot } from "@/lib/overlay-root";
 import type { Theme } from "@/styles/theme";
-import { ThreadView } from "@/threads/thread-view";
+import { ThreadView } from "../thread-view";
 import { rangeOf } from "../lines";
 import { NewFileThread } from "../new-thread";
 import type { FileComments } from "../use-file-comments";
@@ -408,12 +408,6 @@ const styles = StyleSheet.create((theme) => ({
     borderColor: theme.colors.border,
     ...theme.shadow.md,
   },
-  box: {
-    backgroundColor: theme.colors.surface1,
-    borderRadius: theme.borderRadius.lg,
-    borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
-    padding: theme.spacing[1],
-    ...theme.shadow.lg,
-  },
+  // The card inside draws the border.
+  box: { borderRadius: theme.borderRadius["2xl"], ...theme.shadow.lg },
 }));

@@ -42,7 +42,42 @@ export type PageFrameMessage =
   /** The reader scrolls up over a page that has nothing to scroll. Iframes only. */
   | { source: typeof PAGE_FRAME_SOURCE; type: "scroll-up" }
   /** Escape pressed in the page and not handled by it. */
-  | { source: typeof PAGE_FRAME_SOURCE; type: "escape" };
+  | { source: typeof PAGE_FRAME_SOURCE; type: "escape" }
+  /** The reader finished selecting text, or null once nothing is selected. Iframes only. */
+  | { source: typeof PAGE_FRAME_SOURCE; type: "selection"; selection: PageSelection | null }
+  /** The shortcut that starts a thread was pressed in the page. */
+  | { source: typeof PAGE_FRAME_SOURCE; type: "start-thread" }
+  /** Where the passages of a `threads` message are. A passage that is not shown has none. */
+  | { source: typeof PAGE_FRAME_SOURCE; type: "thread-places"; places: Record<string, PageRect> };
+
+/** In pixels from the top left of the page's window. */
+export interface PageRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** A passage of the page, and the text around it to tell equal passages apart. */
+export interface PageQuote {
+  quote: string;
+  before: string;
+  after: string;
+}
+
+export interface PageSelection extends PageQuote {
+  rects: PageRect[];
+  /** Where the reader let go of the mouse. */
+  pointer: { x: number; y: number } | null;
+}
+
+/** The passages with a thread: the page lights them up and reports where they are. */
+export interface PageHostThreadsMessage {
+  source: typeof PAGE_HOST_SOURCE;
+  type: "threads";
+  threads: Array<PageQuote & { id: string; isOpen: boolean }>;
+  colors: { thread: string; open: string };
+}
 
 export interface PageHostThemeMessage {
   source: typeof PAGE_HOST_SOURCE;
@@ -69,6 +104,45 @@ export function buildPageKitTheme(tokens: PageThemeTokens): PageKitTheme {
   };
 }
 
+const MAX_QUOTE_CHARS = 20_000;
+const MAX_CONTEXT_CHARS = 200;
+const MAX_RECTS = 500;
+
+function parseRect(value: unknown): PageRect | null {
+  if (!value || typeof value !== "object") return null;
+  const { left, top, right, bottom } = value as Record<string, unknown>;
+  const edges = [left, top, right, bottom];
+  if (!edges.every((edge) => typeof edge === "number" && Number.isFinite(edge))) return null;
+  return { left, top, right, bottom } as PageRect;
+}
+
+function parseSelection(value: unknown): PageSelection | null {
+  if (!value || typeof value !== "object") return null;
+  const { quote, before, after, rects, pointer } = value as Record<string, unknown>;
+  if (typeof quote !== "string" || !quote.trim() || quote.length > MAX_QUOTE_CHARS) return null;
+  const context = (text: unknown) =>
+    typeof text === "string" ? text.slice(0, MAX_CONTEXT_CHARS) : "";
+  const parsed = Array.isArray(rects) ? rects.slice(0, MAX_RECTS).map(parseRect) : [];
+  const at = pointer as { x?: unknown; y?: unknown } | null | undefined;
+  return {
+    quote,
+    before: context(before),
+    after: context(after),
+    rects: parsed.filter((rect) => rect !== null),
+    pointer: typeof at?.x === "number" && typeof at.y === "number" ? { x: at.x, y: at.y } : null,
+  };
+}
+
+function parsePlaces(value: unknown): Record<string, PageRect> {
+  const places: Record<string, PageRect> = {};
+  if (!value || typeof value !== "object") return places;
+  for (const [id, rect] of Object.entries(value)) {
+    const parsed = parseRect(rect);
+    if (parsed) places[id] = parsed;
+  }
+  return places;
+}
+
 /** Narrows an untrusted `postMessage` payload from a page. */
 export function parsePageFrameMessage(value: unknown): PageFrameMessage | null {
   if (!value || typeof value !== "object") return null;
@@ -77,6 +151,15 @@ export function parsePageFrameMessage(value: unknown): PageFrameMessage | null {
   if (record.type === "ready") return { source: PAGE_FRAME_SOURCE, type: "ready" };
   if (record.type === "escape") return { source: PAGE_FRAME_SOURCE, type: "escape" };
   if (record.type === "scroll-up") return { source: PAGE_FRAME_SOURCE, type: "scroll-up" };
+  if (record.type === "start-thread") return { source: PAGE_FRAME_SOURCE, type: "start-thread" };
+  if (record.type === "selection") {
+    const selection = parseSelection(record.selection);
+    return { source: PAGE_FRAME_SOURCE, type: "selection", selection };
+  }
+  if (record.type === "thread-places") {
+    const places = parsePlaces(record.places);
+    return { source: PAGE_FRAME_SOURCE, type: "thread-places", places };
+  }
   if (record.type === "height" && typeof record.height === "number" && record.height >= 0) {
     return {
       source: PAGE_FRAME_SOURCE,
@@ -616,6 +699,7 @@ const KIT_SCRIPT = `
     if (!message || message.source !== ${JSON.stringify(PAGE_HOST_SOURCE)}) return;
     if (message.type === "theme" && message.theme) applyTheme(message.theme);
     if (message.type === "visibility") setVisible(message.visible === true);
+    if (message.type === "threads") setThreads(message);
   }
   window.__paseoPageReceive = receive;
   window.addEventListener("message", function(event){ receive(event.data); });
@@ -671,6 +755,126 @@ const KIT_SCRIPT = `
     if (event.key !== "Escape" || event.isComposing) return;
     setTimeout(function(){ if (!event.defaultPrevented) post({ type: "escape" }); }, 0);
   });
+  // Threads on the page's text. The host draws the button and the marks; the page finds the text.
+  var threads = [], openThread, threadsTimer = 0, placesSent = "", selectionTimer = 0, selectionSent = false, pointerAt = null;
+  function squash(text){ return text.replace(/\\s+/g, ""); }
+  function pageText(){
+    var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), runs = [], text = "", node;
+    while ((node = walker.nextNode())) {
+      if (/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(node.parentNode.nodeName)) continue;
+      runs.push({ node: node, start: text.length });
+      text += squash(node.data);
+    }
+    return { runs: runs, text: text };
+  }
+  function shared(left, right, fromEnd){
+    var n = 0, max = Math.min(left.length, right.length);
+    while (n < max && (fromEnd ? left[left.length - 1 - n] === right[right.length - 1 - n] : left[n] === right[n])) n++;
+    return n;
+  }
+  function pointIn(runs, at){
+    for (var i = runs.length - 1; i >= 0; i--) {
+      var data = runs[i].node.data;
+      if (runs[i].start > at || !squash(data)) continue;
+      for (var offset = 0, left = at - runs[i].start; offset < data.length; offset++) {
+        if (/\\s/.test(data[offset])) continue;
+        if (left-- === 0) return { node: runs[i].node, offset: offset };
+      }
+      return null;
+    }
+    return null;
+  }
+  // As quoteRange in the app: whitespace is ignored, and the surroundings pick between equals.
+  function findPassage(page, passage){
+    var quote = squash(passage.quote), before = squash(passage.before), after = squash(passage.after), best = -1, bestScore = -1;
+    if (!quote) return null;
+    for (var at = page.text.indexOf(quote); at >= 0; at = page.text.indexOf(quote, at + 1)) {
+      var end = at + quote.length;
+      var score = shared(page.text.slice(Math.max(0, at - before.length), at), before, true) + shared(page.text.slice(end, end + after.length), after, false);
+      if (score > bestScore) { best = at; bestScore = score; }
+    }
+    var from = best < 0 ? null : pointIn(page.runs, best), to = best < 0 ? null : pointIn(page.runs, best + quote.length - 1);
+    if (!from || !to) return null;
+    var range = document.createRange();
+    range.setStart(from.node, from.offset);
+    range.setEnd(to.node, to.offset + 1);
+    return range;
+  }
+  function edges(rect){ return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }; }
+  function placeThreads(){
+    threadsTimer = 0;
+    if (!shown()) return;
+    var page = threads.length ? pageText() : null, places = {}, lit = [], open = [];
+    for (var i = 0; i < threads.length; i++) {
+      var range = findPassage(page, threads[i]);
+      if (!range) continue;
+      (threads[i].isOpen ? open : lit).push(range);
+      var rect = range.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) places[threads[i].id] = edges(rect);
+    }
+    if (window.Highlight && CSS.highlights) {
+      CSS.highlights.set("paseo-thread", new (Function.prototype.bind.apply(Highlight, [null].concat(lit)))());
+      CSS.highlights.set("paseo-thread-open", new (Function.prototype.bind.apply(Highlight, [null].concat(open)))());
+    }
+    var key = JSON.stringify(places);
+    if (key === placesSent) return;
+    placesSent = key;
+    post({ type: "thread-places", places: places });
+  }
+  function scheduleThreads(){ if (threads.length && !threadsTimer) threadsTimer = setTimeout(placeThreads, 60); }
+  function setThreads(message){
+    var opened = openThread;
+    threads = Array.isArray(message.threads) ? message.threads : [];
+    openThread = threads.filter(function(thread){ return thread.isOpen; }).map(function(thread){ return thread.id; })[0];
+    // The thread lights its passage from here on.
+    if (openThread && !opened) document.getSelection().removeAllRanges();
+    placesSent = "";
+    var style = document.getElementById("paseo-threads") || document.head.appendChild(document.createElement("style"));
+    style.id = "paseo-threads";
+    style.textContent = "::highlight(paseo-thread){background-color:" + message.colors.thread + "}::highlight(paseo-thread-open){background-color:" + message.colors.open + "}";
+    placeThreads();
+  }
+  function readSelection(){
+    var selection = document.getSelection();
+    if (!selection || selection.rangeCount !== 1 || selection.isCollapsed) return null;
+    var range = selection.getRangeAt(0), quote = range.toString().trim();
+    if (!quote || !document.body.contains(range.commonAncestorContainer)) return null;
+    var before = document.createRange(), after = document.createRange();
+    before.setStart(document.body, 0);
+    before.setEnd(range.startContainer, range.startOffset);
+    after.setStart(range.endContainer, range.endOffset);
+    after.setEnd(document.body, document.body.childNodes.length);
+    var rects = Array.prototype.slice.call(range.getClientRects(), 0, 500).filter(function(rect){ return rect.width > 0; });
+    return { quote: quote, before: before.toString().slice(-64), after: after.toString().slice(0, 64), rects: rects.map(edges), pointer: pointerAt };
+  }
+  function sendSelection(){
+    var selection = readSelection();
+    if (!selection && !selectionSent) return;
+    selectionSent = !!selection;
+    post({ type: "selection", selection: selection });
+  }
+  if (BRIDGE === "iframe" && INLINE) {
+    var selecting = false;
+    // Not while dragging. A double click settles before a triple click selects the paragraph.
+    var settleSelection = function(){
+      clearTimeout(selectionTimer);
+      if (selecting || !document.getSelection() || document.getSelection().isCollapsed) { if (selectionSent) { selectionSent = false; post({ type: "selection", selection: null }); } }
+      if (!selecting) selectionTimer = setTimeout(sendSelection, 200);
+    };
+    document.addEventListener("selectionchange", settleSelection);
+    window.addEventListener("pointerdown", function(){ selecting = true; settleSelection(); }, true);
+    window.addEventListener("pointerup", function(event){ selecting = false; pointerAt = { x: event.clientX, y: event.clientY }; settleSelection(); }, true);
+    window.addEventListener("pointercancel", function(){ selecting = false; settleSelection(); }, true);
+    window.addEventListener("resize", scheduleThreads);
+    window.addEventListener("scroll", scheduleThreads, true);
+    window.addEventListener("keydown", function(event){
+      if (event.defaultPrevented || !event.isTrusted || !event.shiftKey || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "m") return;
+      if (!readSelection()) return;
+      event.preventDefault();
+      sendSelection();
+      post({ type: "start-thread" });
+    });
+  }
   window.open = function(url){ if (url) post({ type: "open", url: String(url) }); return null; };
   applyTheme(theme);
   document.addEventListener("DOMContentLoaded", function(){
@@ -689,7 +893,7 @@ const KIT_SCRIPT = `
       observer.observe(document.documentElement);
       observer.observe(document.body);
     }
-    if (window.MutationObserver) new MutationObserver(scheduleMeasure).observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true });
+    if (window.MutationObserver) new MutationObserver(function(){ scheduleMeasure(); scheduleThreads(); }).observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true });
     post({ type: "ready" });
     startRestore();
   });

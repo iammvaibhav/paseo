@@ -103,6 +103,7 @@ import {
   type ProviderSwitchTimelineItem,
   RewindAppliedError,
   RewindNotAppliedError,
+  ToolInputListener,
 } from "./agent-sdk-types.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
 import type {
@@ -3130,6 +3131,11 @@ export class AgentManager implements DaemonPermissionHost {
     return () => {
       this.subscribers.delete(record);
     };
+  }
+
+  /** No-op for a provider that delivers tool arguments only when they are complete. */
+  observeToolInput(agentId: string, listener: ToolInputListener): () => void {
+    return this.agents.get(agentId)?.session?.observeToolInput?.(listener) ?? (() => undefined);
   }
 
   subscriptionCount(): number {

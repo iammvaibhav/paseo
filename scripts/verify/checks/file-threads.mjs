@@ -378,22 +378,30 @@ export const steps = [
     async run(ctx) {
       const { page } = ctx;
       await page.bringToFront();
-      await editorLine(page, "return subtotal").hover();
       const add = page.getByTestId("file-thread-add");
-      await add.waitFor({ timeout: UI_TIMEOUT_MS });
+      // A pointer that already rests there when the threads connect gets no button until it moves.
+      await poll(
+        async () => {
+          await page.mouse.move(0, 0);
+          await editorLine(page, "return subtotal").hover();
+          return await add.isVisible();
+        },
+        Boolean,
+        "No + next to the hovered line",
+      );
       await ctx.shot("paseo-add");
       await add.click();
       await page.getByTestId("file-thread-recipient").click();
       await page.getByTestId(`file-thread-recipient-${state.pricingAgent}`).click();
       state.first = `Why 1 + TAX? ${JUST_ANSWER}`;
-      await page.getByTestId("file-thread-new-editor-input").fill(state.first);
+      await page.getByTestId("file-thread-new").getByTestId("thread-input").fill(state.first);
       await ctx.shot("paseo-new");
-      await page.getByTestId("file-thread-new-editor-save").click();
-      await page.getByTestId("file-thread-working").waitFor({ timeout: UI_TIMEOUT_MS });
+      await page.getByTestId("file-thread-new").getByTestId("thread-send").click();
+      await page.getByTestId("thread-waiting").waitFor({ timeout: UI_TIMEOUT_MS });
       const thread = await answered(ctx, state.first);
       ctx.expect(thread.agentId === state.pricingAgent, "The picked agent got the comment");
       ctx.expect(thread.placement.startLine === 6, `Placed at ${thread.placement.startLine}`);
-      await page.getByTestId("file-thread-message-agent").waitFor({ timeout: UI_TIMEOUT_MS });
+      await page.getByTestId("thread-message-agent").waitFor({ timeout: UI_TIMEOUT_MS });
       await ctx.shot("paseo-answer");
       await state.vscode.bringToFront();
       const view = await expandVsCodeThread("return subtotal", "Why 1 + TAX?");
@@ -413,7 +421,7 @@ export const steps = [
       ctx.expect(thread.messages[2].body === body, "The follow-up is in the same thread");
       await ctx.page.bringToFront();
       await poll(
-        () => ctx.page.getByTestId("file-thread-message-agent").count(),
+        () => ctx.page.getByTestId("thread-message-agent").count(),
         (count) => count === 2,
         "Paseo did not show the second answer",
       );
@@ -456,7 +464,7 @@ export const steps = [
       await shotVsCode(ctx, "vscode-start-answer");
       await ctx.page.bringToFront();
       await openInPaseo(ctx, "catalog/stock.py");
-      await ctx.page.getByTestId("file-thread-message-agent").waitFor({ timeout: UI_TIMEOUT_MS });
+      await ctx.page.getByTestId("thread-message-agent").waitFor({ timeout: UI_TIMEOUT_MS });
       await state.vscode.bringToFront();
       return thread.messages[1].body;
     },
@@ -509,7 +517,7 @@ export const steps = [
       ctx.expect(!thread.placement.outdated, "The thread is at its line");
       await ctx.page.bringToFront();
       await openInPaseo(ctx, state.outside);
-      await ctx.page.getByTestId("file-thread-message-agent").waitFor({ timeout: UI_TIMEOUT_MS });
+      await ctx.page.getByTestId("thread-message-agent").waitFor({ timeout: UI_TIMEOUT_MS });
       return thread.messages[1].body;
     },
   },
@@ -520,7 +528,7 @@ export const steps = [
     async run(ctx) {
       const { page } = ctx;
       await openInPaseo(ctx, "pricing.py");
-      await page.getByTestId("file-thread-message-agent").first().waitFor();
+      await page.getByTestId("thread-message-agent").first().waitFor();
       const file = path.join(state.root, "pricing.py");
       fs.writeFileSync(file, `# Prices are net.\n\n${PRICING.replace("TAX = 0.18", "TAX = 0.2")}`);
       const placed = await poll(
@@ -583,7 +591,7 @@ export const steps = [
       await ctx.shot("paseo-menu");
       await page.locator('[data-testid^="file-thread-option-"]').last().click();
       const thread = page.locator(".cm-paseo-comment").filter({ hasText: "Why 1 + TAX?" });
-      await thread.getByTestId("file-thread-resolve").click();
+      await thread.getByTestId("thread-close").click();
       await poll(
         async () => (await threads(ctx)).find((item) => item.messages[0].body === state.first),
         (item) => item?.status === "open",
@@ -619,14 +627,14 @@ export const steps = [
       await start.click();
       state.preview = `When do these ship? ${JUST_ANSWER}`;
       const box = page.getByTestId("file-thread-box");
-      await box.getByTestId("file-thread-new-editor-input").fill(state.preview);
-      await box.getByTestId("file-thread-new-editor-save").click();
+      await box.getByTestId("thread-input").fill(state.preview);
+      await box.getByTestId("thread-send").click();
       const thread = await answered(ctx, state.preview);
       ctx.expect(
         thread.anchor.startLine === 7 && thread.anchor.endLine === 7,
         `Anchored to ${JSON.stringify(thread.anchor)}`,
       );
-      await box.getByTestId("file-thread-message-agent").waitFor({ timeout: UI_TIMEOUT_MS });
+      await box.getByTestId("thread-message-agent").waitFor({ timeout: UI_TIMEOUT_MS });
       await ctx.shot("paseo-preview-answer");
       // Closed, the passage keeps its mark, which opens the thread again.
       await page.getByText("Rollout plan").click();
@@ -722,7 +730,7 @@ export const steps = [
       );
       await page.getByText("pricing.py:6").first().waitFor({ timeout: UI_TIMEOUT_MS });
       ctx.expect(
-        (await page.getByText("reads the answer next to that line").count()) === 0,
+        (await page.getByText("reads the answer there, not in this chat").count()) === 0,
         "The prompt's instructions stay out of the chat",
       );
       await ctx.shot("paseo-chat");
@@ -751,7 +759,10 @@ export const steps = [
       await phone.getByText("Why 1 + TAX?").first().waitFor({ timeout: UI_TIMEOUT_MS });
       await editorLine(phone, "subtotal = sum").tap();
       await phone.getByTestId("file-thread-add").tap();
-      await phone.getByTestId("file-thread-new-editor-input").waitFor({ timeout: UI_TIMEOUT_MS });
+      await phone
+        .getByTestId("file-thread-new")
+        .getByTestId("thread-input")
+        .waitFor({ timeout: UI_TIMEOUT_MS });
       const width = await phone.evaluate(() => {
         const box = document
           .querySelector('[data-testid="file-thread-new"]')

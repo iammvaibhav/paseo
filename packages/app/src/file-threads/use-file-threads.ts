@@ -5,7 +5,8 @@ import { useToast } from "@/contexts/toast-context";
 import { useFetchQuery } from "@/data/query";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
-import type { ThreadActions } from "@/threads/thread-view";
+import type { ThreadActions } from "./thread-view";
+import { withAnswerPiece } from "@/threads/state";
 import { digestText } from "./digest";
 import type { LineRange } from "./lines";
 
@@ -43,6 +44,8 @@ export function useFileThreads(input: {
   const client = useHostRuntimeClient(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
   const supported = useHostFeature(serverId, "docThreadsWorkspace");
+  // A host refuses a subscription to an event it does not know.
+  const streamsAnswers = useHostFeature(serverId, "chatThreads");
   const queryClient = useQueryClient();
   const toast = useToast();
   const content = useSettledText(input.content);
@@ -79,14 +82,21 @@ export function useFileThreads(input: {
 
   useEffect(() => {
     if (!client || !enabled) return;
-    const observation = client.observeEvents(["doc_threads.changed"]);
+    const queryKey = [...fileThreadsQueryRoot(serverId), "list"];
+    const refetch = () => void queryClient.invalidateQueries({ queryKey });
+    const observation = client.observeEvents(
+      streamsAnswers ? ["doc_threads.changed", "doc_threads.answering"] : ["doc_threads.changed"],
+    );
     observation.subscribe({
       snapshot: () => {},
       update: (message) => {
-        if (message.type !== "doc_threads.changed") return;
-        void queryClient.invalidateQueries({
-          queryKey: [...fileThreadsQueryRoot(serverId), "list"],
-        });
+        if (message.type === "doc_threads.changed") refetch();
+        if (message.type !== "doc_threads.answering") return;
+        for (const [key, current] of queryClient.getQueriesData<DocThread[]>({ queryKey })) {
+          const next = current && withAnswerPiece(current, message);
+          if (next) queryClient.setQueryData<DocThread[]>(key, next);
+          else if (next === null) refetch();
+        }
       },
     });
     return () => {
@@ -94,7 +104,7 @@ export function useFileThreads(input: {
         .release()
         .catch((error) => console.warn("[FileThreads] Failed to release change feed", error));
     };
-  }, [client, enabled, queryClient, serverId]);
+  }, [client, enabled, queryClient, serverId, streamsAnswers]);
 
   /** Null when the host refused, after saying why; the caller keeps what was typed. */
   const run = useCallback(
@@ -154,6 +164,9 @@ export function useFileThreads(input: {
             threadIds: [thread.id],
           }),
         )) !== null,
+      markRead: (threadId) => {
+        void run(() => client.docThreadsRequest("doc_threads.mark_read.request", { threadId }));
+      },
     } satisfies FileThreads;
   }, [agents, client, cwd, liveContent, path, run, supported, threads]);
 }

@@ -14771,6 +14771,7 @@ const PASSTHROUGH_EVENT_CATEGORIES: Record<string, true> = {
   // COMPAT(tickets-removed): retained for old client subscription cleanup. Remove after 2027-01-12.
   "notes.changed": true,
   "doc_threads.changed": true,
+  "doc_threads.answering": true,
   "fleet_browser.changed": true,
   "secret_card.changed": true,
   mission_control_event: true,

@@ -82,6 +82,29 @@ export class DocThreadsSession {
         });
         return;
       }
+      case "doc_threads.mark_read.request": {
+        const { error } = await this.attempt(async (service) => service.markRead(message.threadId));
+        this.emit({ type: "doc_threads.mark_read.response", payload: { requestId, error } });
+        return;
+      }
+      case "doc_threads.summarize.request": {
+        const { value, error } = await this.attempt((service) =>
+          service.summarize(message.threadId),
+        );
+        this.emit({
+          type: "doc_threads.summarize.response",
+          payload: { requestId, error, summary: value ?? "" },
+        });
+        return;
+      }
+      case "doc_threads.send_summary.request": {
+        const { value, error } = await this.attempt((service) => service.sendSummary(message));
+        this.emit({
+          type: "doc_threads.send_summary.response",
+          payload: { requestId, error, thread: value },
+        });
+        return;
+      }
       case "doc_threads.recipients.request": {
         const { value, error } = await this.attempt((service) =>
           service.listRecipients(message.cwd),

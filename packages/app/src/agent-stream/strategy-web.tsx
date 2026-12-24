@@ -1974,7 +1974,7 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
         id={`agent-chat-scroll-${shouldUseVirtualizer ? "web-dom-virtualized" : "web-dom-scroll"}`}
         style={scrollContainerStyle}
       >
-        <div ref={handleContentRef} style={contentContainerStyle}>
+        <div ref={handleContentRef} style={contentContainerStyle} data-chat-rail-rows="">
           {historyStartSlot}
           {topSlot}
           <div ref={rowsHostRef} style={streamRowsHostStyle}>

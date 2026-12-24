@@ -1,12 +1,18 @@
 import { stat } from "node:fs/promises";
 
+import { readOnlyForkMode } from "@getpaseo/protocol/doc-threads/forks";
 import type { Logger } from "pino";
 
 import { buildAgentForkContextAttachment, selectForkContextRows } from "./activity-curator.js";
 import type { AgentMessageDelivery } from "./agent-messages/index.js";
 import type { AgentManager, ManagedAgent } from "./agent-manager.js";
 import { sendPromptToAgent } from "./agent-prompt.js";
-import type { AgentMetadata, AgentPromptInput, AgentSessionConfig } from "./agent-sdk-types.js";
+import type {
+  AgentMetadata,
+  AgentPersistenceHandle,
+  AgentPromptInput,
+  AgentSessionConfig,
+} from "./agent-sdk-types.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
 import { resolveCreateAgentTitles } from "./create-agent-title.js";
 import { buildAgentPrompt } from "./prompt-attachments.js";
@@ -68,8 +74,7 @@ export async function forkAgentToSibling(input: ForkAgentInput): Promise<ForkAge
   const source = await resolveSourceAgent(input);
   // A provisional title derived from the fork's first prompt keeps the new tab
   // from being an exact duplicate of the source title. The caller can pin an
-  // explicit title via `overrides.title` (e.g. the selection-ask popover
-  // derives one from the user's question); when both are absent the prompt's
+  // explicit title via `overrides.title`; when both are absent the prompt's
   // first line wins.
   const { provisionalTitle } = resolveCreateAgentTitles({
     configTitle: input.overrides?.title ?? null,
@@ -106,7 +111,9 @@ export async function forkAgentToSibling(input: ForkAgentInput): Promise<ForkAge
  * live. The projection carries the fields both fork strategies need, notably
  * the persisted provider handle (native session file) for the native path.
  */
-async function resolveSourceAgent(input: ForkAgentInput): Promise<ManagedAgent> {
+async function resolveSourceAgent(
+  input: Pick<ForkAgentInput, "agentManager" | "agentStorage" | "sourceAgentId">,
+): Promise<ManagedAgent> {
   const live = input.agentManager.getAgent(input.sourceAgentId);
   if (live) {
     return live;
@@ -158,20 +165,12 @@ async function tryNativeSessionFork(params: {
   // Native clone+resume is only implemented for OMP session files today, and
   // only when the fork stays on OMP — a provider switch cannot reuse the file.
   const forkProvider = input.overrides?.provider ?? source.config.provider;
-  if (source.provider !== "omp" || forkProvider !== "omp") {
-    return null;
-  }
-
   const handle = source.persistence;
-  if (!handle || typeof handle.nativeHandle !== "string" || handle.nativeHandle.trim() === "") {
+  if (forkProvider !== "omp" || !handle) {
     return null;
   }
-
-  // locateOmpSessionFile finds the real file when the handle is a stub or
-  // stale path; a file that still cannot be resolved has no durable session.
-  const resolvedFile = await locateOmpSessionFile(handle.nativeHandle);
-  const fileStat = await stat(resolvedFile).catch(() => null);
-  if (!fileStat?.isFile() || fileStat.size === 0) {
+  const resolvedFile = await findOmpSessionFile(source);
+  if (!resolvedFile) {
     return null;
   }
 
@@ -199,6 +198,107 @@ async function tryNativeSessionFork(params: {
     },
   );
   return { agentId: resumed.id };
+}
+
+export interface ThreadForkInput {
+  agentManager: AgentManager;
+  agentStorage: AgentStorage;
+  sourceAgentId: string;
+  /** The fork's session from an earlier call; null forks the agent as it is now. */
+  session: AgentPersistenceHandle | null;
+}
+
+export interface ThreadFork {
+  agentId: string;
+  session: AgentPersistenceHandle | null;
+  /** The history of a fork that could not take over the provider's session. */
+  attachments: AgentAttachment[];
+}
+
+/**
+ * A copy of an agent that answers one thread. It is internal, so no agent list shows it, and it
+ * runs in a mode that asks before a tool changes anything; the caller refuses those requests.
+ * The source keeps running and is never touched.
+ */
+export async function openThreadFork(input: ThreadForkInput): Promise<ThreadFork> {
+  const source = await resolveSourceAgent(input);
+  const modeId = readOnlyForkMode(source.provider);
+  if (!modeId) throw new Error(`${source.provider} agents cannot answer from a fork`);
+  const config = {
+    ...buildNativeForkConfig({ input: {}, source, provisionalTitle: "Thread" }),
+    provider: source.provider,
+    cwd: source.cwd,
+    modeId,
+    // The source's policy may allow tools unasked, and nothing may change on a fork's account.
+    toolPolicy: undefined,
+    ...(source.provider === "claude" ? claudeReadOnlyConfig(source.config) : {}),
+    internal: true,
+  };
+  const session = input.session ?? (await cloneThreadSession(source));
+  if (session) {
+    const agent = await input.agentManager.resumeAgentFromPersistence(
+      { ...session, metadata: buildForkPersistenceMetadata(config, source.cwd) },
+      config,
+      undefined,
+      { workspaceId: source.workspaceId, internal: true },
+    );
+    return { agentId: agent.id, session, attachments: [] };
+  }
+  const timeline = await input.agentManager.fetchTimeline(source.id, {
+    direction: "tail",
+    limit: 0,
+  });
+  const history = buildAgentForkContextAttachment({
+    rows: timeline.rows,
+    cursorBoundary: null,
+    boundaryMessageId: null,
+    agentTitle: source.config.title ?? null,
+    cwd: source.cwd,
+  });
+  const agent = await input.agentManager.createAgent(config, undefined, {
+    workspaceId: source.workspaceId,
+  });
+  return { agentId: agent.id, session: null, attachments: [history.attachment] };
+}
+
+/**
+ * Claude asks only for what the user's own settings do not allow already, so the tools that change
+ * something are taken away instead. A denied tool stays denied whatever the settings allow.
+ */
+function claudeReadOnlyConfig(source: AgentSessionConfig): Partial<AgentSessionConfig> {
+  const { allowedTools: _allowedTools, extraArgs, ...options } = source.providerOptions ?? {};
+  return {
+    mcpServers: undefined,
+    providerOptions: {
+      ...options,
+      disallowedTools: ["Bash", "Edit", "Write", "NotebookEdit", "Task", "Agent", "mcp__paseo"],
+      extraArgs: { ...(extraArgs as object | undefined), "strict-mcp-config": null },
+    },
+  };
+}
+
+async function cloneThreadSession(source: ManagedAgent): Promise<AgentPersistenceHandle | null> {
+  const file = await findOmpSessionFile(source);
+  if (!file || !source.persistence) return null;
+  const clone = await cloneOmpSessionFile(file, {
+    openCallResult: "[Still running when this copy was made. Its result is not known here.]",
+  });
+  return {
+    ...source.persistence,
+    sessionId: clone.sessionId,
+    nativeHandle: clone.sessionFile,
+  };
+}
+
+/** Null when the agent has no session file on disk to copy. */
+async function findOmpSessionFile(source: ManagedAgent): Promise<string | null> {
+  const handle = source.persistence?.nativeHandle;
+  if (source.provider !== "omp" || typeof handle !== "string" || !handle.trim()) return null;
+  // locateOmpSessionFile finds the real file when the handle is a stub or
+  // stale path; a file that still cannot be resolved has no durable session.
+  const file = await locateOmpSessionFile(handle);
+  const info = await stat(file).catch(() => null);
+  return info?.isFile() && info.size > 0 ? file : null;
 }
 
 async function resolveForkTargetUserTurnCount(input: ForkAgentInput): Promise<number | undefined> {
@@ -240,7 +340,7 @@ function buildForkPersistenceMetadata(
  * Mirrors the snapshot path's same-provider inheritance.
  */
 function buildNativeForkConfig(params: {
-  input: ForkAgentInput;
+  input: Pick<ForkAgentInput, "overrides">;
   source: ManagedAgent;
   provisionalTitle: string | null;
 }): Partial<AgentSessionConfig> {

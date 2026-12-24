@@ -1473,6 +1473,7 @@
         "packages/app/src/rich-text/prompt/prompt-editor.tsx",
         "packages/app/src/rich-text/prompt/prompt-editor.web.tsx",
         "packages/app/src/terminal/native-renderer/terminal-input.native.tsx",
+        "packages/app/src/threads/thread-composer.tsx",
         "packages/app/src/workspace-rename/internal/inline-title-field.tsx"
       ],
       "rules": {

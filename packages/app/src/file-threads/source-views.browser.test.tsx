@@ -61,6 +61,7 @@ describe("the native source view", () => {
       reply: async () => true,
       resolve: async () => true,
       sendAgain: async () => true,
+      markRead: () => {},
     };
     function Screen() {
       const [composing, compose] = useState<LineRange | null>(null);
@@ -101,12 +102,15 @@ describe("the native source view", () => {
     );
     await page.getByTestId("file-source-line-2").click();
     await expect.element(page.getByText("It comes after one.")).toBeVisible();
-    await page.getByTestId("file-comment-sheet").getByRole("button", { name: "Close" }).click();
+    await page
+      .getByTestId("file-comment-sheet")
+      .getByRole("button", { name: "Close", exact: true })
+      .click();
     await expect.element(page.getByText("It comes after one.")).not.toBeInTheDocument();
 
     await page.getByTestId("file-source-line-3").click();
-    await page.getByTestId("file-thread-new-editor-input").fill("And three?");
-    await page.getByTestId("file-thread-new-editor-save").click();
+    await page.getByTestId("thread-input").fill("And three?");
+    await page.getByTestId("thread-send").click();
     expect(create).toHaveBeenCalledWith({
       agentId: "agent-1",
       range: { startLine: 3, endLine: 3 },

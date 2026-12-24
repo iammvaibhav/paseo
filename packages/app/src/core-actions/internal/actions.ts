@@ -109,6 +109,7 @@ export const CORE_ACTIONS: readonly CoreActionDefinition[] = [
   { id: "paseo/message-input.model-toggle", title: "Toggle model picker", context: "agent" },
   { id: "paseo/message-input.effort-cycle", title: "Cycle effort", context: "agent" },
   { id: "paseo/message-input.mode-cycle", title: "Cycle agent mode", context: "agent" },
+  { id: "paseo/thread.start", title: "Start thread from selection", context: "agent" },
   { id: "paseo/message-input.voice-toggle", title: "Toggle voice mode", context: "agent" },
   { id: "paseo/message-input.voice-mute-toggle", title: "Mute voice mode", context: "agent" },
   { id: "paseo/message-input.dictation-toggle", title: "Start/stop dictation", context: "agent" },

@@ -1,6 +1,6 @@
 /**
  * Paseo's threads in VS Code's Markdown preview, through the preview's own extension points
- * (docs/file-threads.md): a markdown-it plugin that says which source lines a block came from and
+ * (docs/threads.md): a markdown-it plugin that says which source lines a block came from and
  * draws the threads, and `media/preview.js`, which hands the selected lines to the context menu.
  */
 
