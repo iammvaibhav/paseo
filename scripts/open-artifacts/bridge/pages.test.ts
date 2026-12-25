@@ -2,6 +2,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import { buildStandalonePage } from "../../../packages/protocol/src/page/standalone.ts";
+import { withPagePadding } from "./page-padding.ts";
 import { Pages, type ShownPage } from "./pages.ts";
 import type { Paseo } from "./paseo.ts";
 import type { Site } from "./site.ts";
@@ -57,7 +59,7 @@ function shown(version: string, extra: Partial<ShownPage> = {}): ShownPage {
 
 test("a saved page is an artifact of its agent", async () => {
   const saved = await pages.save(shown("1"));
-  expect(artifacts.get(saved.artifactId)).toBe("<p>version 1</p>");
+  expect(artifacts.get(saved.artifactId)).toContain("<p>version 1</p>");
   expect(store.link(saved.artifactId)).toMatchObject({ agentId: "a1", workspaceId: "wks_1" });
   expect(await pages.saved("a1")).toEqual([saved]);
 });
@@ -72,7 +74,7 @@ test("a newer version replaces the content of the same artifact", async () => {
   const first = await pages.save(shown("1"));
   const second = await pages.save(shown("2"));
   expect(second).toMatchObject({ artifactId: first.artifactId, version: "2" });
-  expect([...artifacts.values()]).toEqual(["<p>version 2</p>"]);
+  expect([...artifacts.values()]).toEqual([expect.stringContaining("<p>version 2</p>")]);
 });
 
 test("pages with the same name from two agents stay apart", async () => {
@@ -87,4 +89,33 @@ test("after he deletes the artifact, the page can be saved again", async () => {
   expect(await pages.saved("a1")).toEqual([]);
   await pages.save(shown("1"));
   expect(artifacts.size).toBe(1);
+});
+
+test("a page gets space around it, unless it brings its own or fills the window", () => {
+  const added = (html: string) => {
+    const page = buildStandalonePage(html);
+    const saved = withPagePadding(page);
+    expect(withPagePadding(saved)).toBe(saved);
+    if (saved !== page)
+      expect(saved).toMatch(/<style id="page-padding">.*<\/style><\/body><\/html>$/);
+    return saved !== page;
+  };
+  const plain = [
+    "<p>Hello</p>",
+    "<style>*{padding:0}body{margin:0;color:red}body p{padding:4px}</style><p>Hello</p>",
+    "<style>/* body{padding:9px} */@media print{body{padding:0}}.box{padding:8px;min-height:100vh}</style>",
+    "<script>const css = '<style>body{padding:9px}</style>'</script>",
+  ];
+  const own = [
+    "<style>body{padding:24px}</style>",
+    "<style>p{color:red}html, body{margin:0;padding:0}</style>",
+    "<style>@media (min-width:600px){body.wide{padding-inline:9px}}</style>",
+    '<body style="padding:1rem">',
+    '<body class="font-sans p-8">',
+    "<style>.map{height:calc(100vh - 40px)}</style>",
+    '<div style="width:100vw"></div>',
+    "<style>html,body{height:100%}</style>",
+  ];
+  expect(plain.map(added)).toEqual(plain.map(() => true));
+  expect(own.map(added)).toEqual(own.map(() => false));
 });

@@ -1,4 +1,5 @@
 import { linkToAgent } from "./maker.ts";
+import { withPagePadding } from "./page-padding.ts";
 import type { Paseo } from "./paseo.ts";
 import type { Site } from "./site.ts";
 import type { BridgeStore, SavedPage } from "./store.ts";
@@ -51,7 +52,7 @@ export class Pages {
     await this.site.callTool("Artifact", {
       action: "publish",
       url: `open-artifacts://artifact/${artifactId}`,
-      files: { "index.html": page.html },
+      files: { "index.html": withPagePadding(page.html) },
     });
     const saved = { agentId, name, artifactId, version, shownAt };
     this.store.savePage(saved);

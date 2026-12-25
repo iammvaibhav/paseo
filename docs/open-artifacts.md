@@ -59,6 +59,8 @@ runs. The button shows only when the app can reach the site; pages shown by URL 
   opens the artifact. When the agent shows a newer version, the button offers the update.
 - The artifact carries Paseo's page kit (`packages/protocol/src/page/standalone.ts`), so charts and
   theme colors work outside Paseo.
+- The bridge adds space around it (`bridge/page-padding.ts`), which the chat gives it otherwise. Not to
+  a page that sets a body padding, 0 included, or that is sized to the window.
 - Lost in an artifact: pictures from other sites, API calls, localhost calls and frames, and
   `paseo.state` after a reload. Open-artifacts' sandbox blocks all of them.
 
