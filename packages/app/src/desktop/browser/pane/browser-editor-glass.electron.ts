@@ -277,9 +277,16 @@ export function buildBrowserEditorGlassCss(palette: BrowserEditorGlassPalette): 
     `${WORKBENCH} .monaco-editor :is(.current-line-exact, .current-line-exact-margin) {`,
     `  background-color: ${palette.raised} !important;`,
     "}",
-    // The focused input element sits under the lines, where the opaque current line hides its
-    // focus outline. The cursor already shows the focus.
-    `${WORKBENCH} .monaco-editor .native-edit-context { outline: none !important; }`,
+    // The focused input element sits under the lines, where VS Code's opaque background hides its
+    // focus outline and the browser's own cursor, which stays at the start of the text. VS Code
+    // draws the real cursor.
+    `${WORKBENCH} .monaco-editor .native-edit-context {`,
+    "  outline: none !important;",
+    "  caret-color: transparent !important;",
+    "}",
+    // A comment field marks its cursor line with a dash at its right edge, which means nothing in a
+    // field of a few lines.
+    `${WORKBENCH} .review-widget canvas.decorationsOverviewRuler { display: none !important; }`,
     // Long lines run on under the minimap, so it stays filled.
     `${WORKBENCH} .monaco-editor .minimap,`,
     `${WORKBENCH} .monaco-tree-sticky-container {`,
