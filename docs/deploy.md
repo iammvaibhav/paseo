@@ -14,6 +14,7 @@ Options:
 
 - `--hosts a,b` — limit to specific inventory hosts.
 - `--force` — redeploy unchanged components too.
+- `--pending` — only bring the MacBook what an earlier run could not ([below](#when-the-macbook-is-offline)).
 - `--dry-run` — print the plan; make no commits, pushes, or host changes.
 - `--commit "msg"` — commit uncommitted changes with this subject before deploying.
 - `--merge-upstream` — merge `upstream/main` before pushing to `origin`.
@@ -33,6 +34,7 @@ An agent on the deploy host starts it over ssh: `ssh dev 'cd /data/paseo && ./sc
 
 - Deploy runs only from `vaibhav/customizations`. It refuses other branches.
 - Deploy owns pushing to `origin`. Worktrees merge locally into `vaibhav/customizations` via [`scripts/land-worktree.sh`](../scripts/land-worktree.sh); do not push to `origin` directly.
+- A push deploys nothing, on any host. A push while a deploy runs does not change what that deploy ships.
 - Uncommitted changes stop deploy unless `--commit "<subject>"` is passed.
 - Merging `upstream/main` (`--merge-upstream`) stops on conflict with the merge left in progress. Resolve the conflict, commit, and rerun deploy. Deploy never invents commit subjects or resolves conflicts.
 
@@ -65,7 +67,7 @@ Every daemon host runs the same set, so agents behave the same wherever they lan
 | `code-server`   | VS Code Web on `codeServerPort` for **Open → VS Code Web** ([docs](code-server.md))                 | every host                                                                      |
 | `stall-cron`    | per-minute stall check of this host's agents                                                        | every host                                                                      |
 | `voice`         | Commander Voice node; npm-installs from the checkout. Opt-in: list it only on a host you want it on | none by default                                                                 |
-| `macbook-watch` | redeploys the MacBook when it comes back online                                                     | the deploy host                                                                 |
+| `macbook-watch` | brings the MacBook what a deploy could not ([below](#when-the-macbook-is-offline))                  | the deploy host                                                                 |
 | `omp-proxy`     | omp auth broker, proxy, refresher (`scripts/omp-proxy/deploy-prod.sh`)                              | `prod`                                                                          |
 
 On targets (`prod`, `dell-server`) deploy keeps dictation and voice mode off unless the host's config turns them on, so the daemon never downloads its local speech models (~765 MiB under `~/.paseo/models/local-speech`).
@@ -127,6 +129,19 @@ The MacBook is a builder with `daemon: "desktop"`.
 - Before replacement, it copies `/Applications/Paseo.app` to `/Applications/Paseo (Orig).app` as a fallback.
 - It stops running Paseo processes, deletes `/Applications/Paseo.app`, copies the new build into place, and opens the app.
 - [`scripts/deploy/host/desktop-daemon.sh`](../scripts/deploy/host/desktop-daemon.sh) restarts the MacBook daemon only when daemon code changed. It snapshots running agents with [`scripts/deploy-nudge.mjs`](../scripts/deploy-nudge.mjs), restarts the supervisor worker via [`scripts/restart-local-daemon.sh`](../scripts/restart-local-daemon.sh), and nudges the snapshot so agents resume on the new worker.
+
+### When the MacBook is offline
+
+A run that includes the MacBook and cannot reach it, or loses it halfway (`exited 255`), notes its commit on the deploy host. `macbook-watch`, a systemd user timer that runs every two minutes, delivers exactly that commit once the MacBook answers, even when the branch has moved on. See what is pending with:
+
+```bash
+cat ~/.paseo/macbook-pending-deploy.json   # no such file: nothing is pending
+```
+
+- The next run that includes the MacBook replaces the note. A run without it (`--hosts prod`) adds nothing and leaves an older note alone.
+- Delete the file to call the delivery off. `./scripts/deploy.sh --pending` delivers now instead of waiting for the timer.
+- A delivery touches no other host and does not update their omp. One that fails for another reason than the connection is repeated after 30 minutes. Its log is a normal run directory, and `~/.paseo/macbook-redeploy-watch.log` has a line for each start.
+- When a step fails on a MacBook that is online in a run you started, nothing is noted: read the log, fix it, and deploy again.
 
 ## iOS app (ios.thevm.space)
 

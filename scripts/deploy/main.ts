@@ -20,6 +20,8 @@ import { homedir } from "node:os";
 import path from "node:path";
 import type { Host, Service } from "./inventory.ts";
 import { daemonHostnames, loadInventory, passwordVar, peersFor, selfHost } from "./inventory.ts";
+import type { Outcome, Pending } from "./pending.ts";
+import { outcomeFor, pendingAfter, readPending, writePending } from "./pending.ts";
 import type { Component, DeployMode, HostPlan, HostState } from "./plan.ts";
 import { COMPONENT_PATHS, describePlan, makePlan } from "./plan.ts";
 import type { Job } from "./shell.ts";
@@ -34,6 +36,7 @@ const USAGE = `Usage: ./scripts/deploy.sh [desktop|ios] [options]
 Options:
   --hosts a,b       only these inventory hosts
   --force           redeploy unchanged parts too
+  --pending         only bring the MacBook what an earlier run could not, if anything
   --dry-run         print the plan; change nothing (no commit, no push)
   --commit "msg"    commit the dirty tree with this subject first
   --merge-upstream  also merge upstream/main before pushing
@@ -42,13 +45,14 @@ Options:
 Inventory: ~/.paseo/fleet-hosts.json   Secrets: ~/.paseo/deploy.env (chmod 600)`;
 
 const ROOT = path.resolve(import.meta.dirname, "..", "..");
-const HOST_SCRIPTS = path.join(ROOT, "scripts", "deploy", "host");
 const BRANCH = "vaibhav/customizations";
 const PASEO_HOME = path.join(homedir(), ".paseo");
 const LOG_ROOT = path.join(PASEO_HOME, "deploy-logs");
 const LOCK_FILE = path.join(PASEO_HOME, "deploy.lock");
 const DEPLOY_ENV = path.join(PASEO_HOME, "deploy.env");
 const VERCEL_STATE = path.join(PASEO_HOME, "deploy-vercel");
+/** What the MacBook is still owed; no file means nothing. */
+const PENDING_FILE = path.join(PASEO_HOME, "macbook-pending-deploy.json");
 /** Builders' checkouts, relative to the remote $HOME. */
 const REMOTE_REPO = "$HOME/paseo";
 
@@ -56,6 +60,7 @@ interface Options {
   mode: DeployMode;
   hosts: string[];
   force: boolean;
+  pending: boolean;
   dryRun: boolean;
   commit: string;
   mergeUpstream: boolean;
@@ -68,6 +73,7 @@ function parseArgs(argv: string[]): Options {
     mode: "all",
     hosts: [],
     force: false,
+    pending: false,
     dryRun: false,
     commit: "",
     mergeUpstream: false,
@@ -80,6 +86,7 @@ function parseArgs(argv: string[]): Options {
     if (arg === "desktop" || arg === "ios") options.mode = arg;
     else if (arg === "--hosts") options.hosts = value().split(",").filter(Boolean);
     else if (arg === "--force") options.force = true;
+    else if (arg === "--pending") options.pending = true;
     else if (arg === "--dry-run") options.dryRun = true;
     else if (arg === "--commit") options.commit = value();
     else if (arg === "--merge-upstream") options.mergeUpstream = true;
@@ -209,8 +216,20 @@ function syncGit(options: Options, log: Log): void {
   execFileSync("git", ["-C", ROOT, "push", "-q", "origin", BRANCH], { stdio: "inherit" });
 }
 
-/** True when a file of `component` changed between `since` and HEAD. */
-function changedSince(component: Component, since: string | undefined): boolean {
+/** True when `commit` is `ancestor` or a later one. */
+function contains(commit: string, ancestor: string): boolean {
+  try {
+    execFileSync("git", ["-C", ROOT, "merge-base", "--is-ancestor", ancestor, commit], {
+      stdio: "ignore",
+    });
+    return true;
+  } catch {
+    return false; // an older or another line, or a commit this checkout does not know
+  }
+}
+
+/** True when a file of `component` changed between `since` and the commit this run ships. */
+function changedSince(component: Component, since: string | undefined, head: string): boolean {
   if (!since) return true;
   try {
     execFileSync("git", [
@@ -219,7 +238,7 @@ function changedSince(component: Component, since: string | undefined): boolean 
       "diff",
       "--quiet",
       since,
-      "HEAD",
+      head,
       "--",
       ...COMPONENT_PATHS[component],
     ]);
@@ -322,8 +341,9 @@ async function stamp(run: Run, host: Host, log: Log, values: HostState): Promise
   );
 }
 
-function hostScript(name: string): string {
-  return readFileSync(path.join(HOST_SCRIPTS, name), "utf8");
+/** From the commit being shipped, which is older than this checkout when it was pending. */
+function hostScript(run: Run, name: string): string {
+  return git("show", `${run.head}:scripts/deploy/host/${name}`);
 }
 
 function repoDir(run: Run, host: Host): string {
@@ -346,7 +366,7 @@ const KIT_SERVICES = new Set<Service>(["omp", "code-server", "stall-cron"]);
 const HOST_NODE =
   'NODE="$HOME/.local/share/paseo/current/bin/node"; [ -x "$NODE" ] || NODE="$(command -v node)"';
 
-/** HEAD's kit files plus a paseo-bridge .vsix (packaged here: targets have no npx). */
+/** The commit's kit files plus a paseo-bridge .vsix (packaged here: targets have no npx). */
 function buildKit(run: Run, log: Log): Promise<string> {
   run.kit ??= (async () => {
     const stage = path.join(run.runDir, "kit");
@@ -355,7 +375,7 @@ function buildKit(run: Run, log: Log): Promise<string> {
     log.line("building the service kit");
     await runLocal(
       `rm -rf '${stage}' && mkdir -p '${stage}'
-git -C '${ROOT}' archive HEAD ${KIT_PATHS.join(" ")} | tar -x -C '${stage}'
+git -C '${ROOT}' archive ${run.head} ${KIT_PATHS.join(" ")} | tar -x -C '${stage}'
 sed -i.bak 's/"version": *"[^"]*"/"version": "0.1.'"$(date +%s)"'"/' '${bridge}/package.json' && rm '${bridge}/package.json.bak'
 (cd '${bridge}' && pnpm dlx @vscode/vsce package --skip-license --no-dependencies --allow-missing-repository --out ../paseo-bridge.vsix >/dev/null)
 tar -czf '${tarball}' -C '${stage}' . && rm -rf '${stage}'`,
@@ -511,7 +531,7 @@ echo "::tarball::$(PASEO_REPO_DIR="$PWD" PASEO_ARTIFACT_DIR="$dir" node --input-
       log,
       cwd: repoDir(run, host),
       env: { ARTIFACT_DIR: host.artifactDir },
-      input: hostScript("package-runtime.mjs"),
+      input: hostScript(run, "package-runtime.mjs"),
     },
   );
   const tarball = /::tarball::(\S+)/.exec(out)?.[1];
@@ -526,7 +546,7 @@ async function activate(
   tarball: string,
   log: Log,
 ) {
-  await runScript(host, run.self.name, hostScript("activate-runtime.sh"), {
+  await runScript(host, run.self.name, hostScript(run, "activate-runtime.sh"), {
     log,
     args: [mode, tarball],
     env: {
@@ -559,7 +579,7 @@ async function writeConfig(
     {
       log,
       env: { PASEO_HOST_CONFIG: JSON.stringify(payload) },
-      input: hostScript("host-config.cjs"),
+      input: hostScript(run, "host-config.cjs"),
     },
   );
 }
@@ -592,7 +612,7 @@ function jobsFor(run: Run, plans: HostPlan[]): Job[] {
         name: host.name,
         run: async (jobLog) => {
           if (remote || plan.build) {
-            await runScript(host, run.self.name, hostScript("sync-checkout.sh"), {
+            await runScript(host, run.self.name, hostScript(run, "sync-checkout.sh"), {
               log: jobLog,
               cwd: repoDir(run, host),
               env: { EXPECT: run.head, BRANCH, FETCH: remote ? "1" : "0" },
@@ -606,27 +626,28 @@ function jobsFor(run: Run, plans: HostPlan[]): Job[] {
           }
           await hostServices(run, host, plan, jobLog);
           if (plan.app) {
-            await runScript(host, run.self.name, hostScript("desktop-app.sh"), {
+            await runScript(host, run.self.name, hostScript(run, "desktop-app.sh"), {
               log: jobLog,
               cwd: repoDir(run, host),
             });
             await stamp(run, host, jobLog, { app: run.head });
           }
           if (plan.daemon && host.daemon === "desktop") {
-            await runScript(host, run.self.name, hostScript("desktop-daemon.sh"), {
+            await runScript(host, run.self.name, hostScript(run, "desktop-daemon.sh"), {
               log: jobLog,
               cwd: repoDir(run, host),
             });
             await stamp(run, host, jobLog, { daemon: run.head });
           }
           if (plan.ios) {
-            await runScript(host, run.self.name, hostScript("ios-app.sh"), {
+            await runScript(host, run.self.name, hostScript(run, "ios-app.sh"), {
               log: jobLog,
               cwd: repoDir(run, host),
               env: { SOURCE: `${BRANCH} ${run.head.slice(0, 9)}` },
             });
             await stamp(run, host, jobLog, { ios: run.head });
           }
+          if (plan.routine) await stamp(run, host, jobLog, { complete: run.head });
         },
       });
       continue;
@@ -744,9 +765,98 @@ cd '${staging}' && pnpm dlx vercel@latest link --yes --project paseo-web >/dev/n
   };
 }
 
+/** The MacBook's name, and what it was owed when this run started. */
+interface MacbookPart {
+  name: string;
+  owed: Pending | null;
+}
+
+/** With --pending, the run takes over what the run that missed the MacBook was asked to do. */
+function macbookPart(options: Options, hosts: Host[]): MacbookPart {
+  const name = hosts.find((host) => host.daemon === "desktop")?.name ?? "";
+  const owed = readPending(PENDING_FILE);
+  if (options.pending) {
+    if (!owed || !name) die("nothing is pending for the MacBook");
+    options.mode = owed.mode;
+    options.force = owed.force;
+    options.hosts = [name];
+    owed.triedAt = new Date().toISOString();
+    if (!options.dryRun) writePending(PENDING_FILE, owed);
+  }
+  return { name, owed };
+}
+
+/** The pending commit, or the branch after the git steps. */
+function commitToShip(options: Options, owed: Pending | null, log: Log): string {
+  if (options.pending && owed) return owed.commit;
+  if (!options.dryRun) syncGit(options, log);
+  return git("rev-parse", "HEAD");
+}
+
+/** Notes what the MacBook is owed after a run that ended with `outcome` for it. */
+function settle(
+  outcome: Outcome,
+  { name, owed }: MacbookPart,
+  options: Options,
+  head: string,
+  log: Log,
+): void {
+  const pending = pendingAfter({
+    outcome,
+    previous: owed,
+    delivering: options.pending,
+    commit: head,
+    mode: options.mode,
+    force: options.force,
+    now: new Date().toISOString(),
+  });
+  writePending(PENDING_FILE, pending);
+  if (pending && outcome !== "left out")
+    log.line(`pending: ${name} gets ${pending.commit.slice(0, 9)} when it is back`);
+}
+
+/** The stamp a finished run of each mode leaves on the MacBook. */
+const DONE_STAMP = { all: "complete", desktop: "app", ios: "ios" } as const;
+
+function alreadyHas(state: HostState | undefined, mode: DeployMode, head: string): boolean {
+  const received = state?.[DONE_STAMP[mode]];
+  return received !== undefined && contains(received, head);
+}
+
+/** A pending commit does not move the fleet to a new omp. */
+function updatesOmp(options: Options, hosts: Host[]): boolean {
+  if (options.mode !== "all" || options.dryRun || options.pending) return false;
+  return hosts.some(
+    (host) =>
+      (options.hosts.length === 0 || options.hosts.includes(host.name)) &&
+      host.services.some((service) => service === "omp" || service === "omp-proxy"),
+  );
+}
+
+function checkHostNames(names: string[], hosts: Host[]): void {
+  for (const name of names) {
+    if (!hosts.some((host) => host.name === name))
+      die(`--hosts: "${name}" is not in the inventory`);
+  }
+}
+
+function report(run: Run, unreachable: string[], failed: string[], log: Log): void {
+  if (unreachable.length > 0) log.line(`unreachable, not deployed: ${unreachable.join(", ")}`);
+  if (failed.length > 0) {
+    log.line(`deploy FAILED: ${failed.join(", ")} (logs in ${run.runDir})`);
+    process.exitCode = 1;
+  } else {
+    log.line(`deploy complete (${run.head.slice(0, 9)})`);
+  }
+}
+
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   const options = parseArgs(argv);
+  if (options.pending && !readPending(PENDING_FILE)) {
+    console.log("nothing is pending for the MacBook");
+    return;
+  }
   if (!options.foreground && !options.child && !options.dryRun) detach(argv);
 
   const runDir =
@@ -761,28 +871,21 @@ async function main(): Promise<void> {
 
   const hosts = loadInventory();
   const self = selfHost(hosts);
-  for (const name of options.hosts) {
-    if (!hosts.some((host) => host.name === name))
-      die(`--hosts: "${name}" is not in the inventory`);
-  }
+  const macbook = macbookPart(options, hosts);
+  checkHostNames(options.hosts, hosts);
   log.line(
     `deploy ${argv.filter((arg) => arg !== "--child" && arg !== options.child).join(" ")} from ${self.name}`,
   );
 
-  if (!options.dryRun) syncGit(options, log);
-  const head = git("rev-parse", "HEAD");
-  const ompUpdate =
-    options.mode === "all" &&
-    !options.dryRun &&
-    hosts.some(
-      (host) =>
-        (options.hosts.length === 0 || options.hosts.includes(host.name)) &&
-        host.services.some((service) => service === "omp" || service === "omp-proxy"),
-    );
-  const ompTarget = localOmpVersion(log, ompUpdate);
+  const head = commitToShip(options, macbook.owed, log);
+  const ompTarget = localOmpVersion(log, updatesOmp(options, hosts));
   if (!options.dryRun) ensurePasswords(hosts, log);
 
-  const { states, reachable } = await readStates(hosts, self.name, log);
+  const { states, reachable } = await readStates(
+    options.pending ? hosts.filter((host) => host.name === macbook.name) : hosts,
+    self.name,
+    log,
+  );
   const vercelState = existsSync(VERCEL_STATE)
     ? readFileSync(VERCEL_STATE, "utf8").trim()
     : undefined;
@@ -797,31 +900,36 @@ async function main(): Promise<void> {
     vercelState,
     vercelEnabled: Boolean(process.env.VERCEL_TOKEN),
     ompTarget,
-    changed: changedSince,
+    changed: (component, since) => changedSince(component, since, head),
   });
   log.line(`plan for ${head.slice(0, 9)}:\n${describePlan(plan).join("\n")}`);
   if (options.dryRun) return;
+  if (options.pending && alreadyHas(states[macbook.name], options.mode, head)) {
+    settle("delivered", macbook, options, head, log);
+    log.line(`${macbook.name} already has ${head.slice(0, 9)}`);
+    return;
+  }
   if (options.mode !== "all" && !plan.hosts.some((hostPlan) => hostPlan.app || hostPlan.ios)) {
+    if (macbook.name) settle("offline", macbook, options, head, log);
     die(`${options.mode}: the MacBook is unreachable`);
   }
 
   const run: Run = { self, hosts, head, ompTarget, states, tarballs: new Map(), runDir };
   const jobs = jobsFor(run, plan.hosts);
   if (plan.vercel) jobs.push(vercelJob(run, runDir));
-  const failed = await runJobs(jobs, log, runDir);
+  const { failed, lost } = await runJobs(jobs, log, runDir);
+  const outcome = outcomeFor(macbook.name, {
+    planned: plan.hosts.map(({ host }) => host.name),
+    offline: [...plan.unreachable, ...lost],
+    failed,
+  });
+  settle(outcome, macbook, options, head, log);
   if (plan.config) {
     log.line("syncing peers + web UI, reloading daemons");
     failed.push(...(await syncConfig(run, reachable, log)));
   }
 
-  if (plan.unreachable.length > 0)
-    log.line(`unreachable, not deployed: ${plan.unreachable.join(", ")}`);
-  if (failed.length > 0) {
-    log.line(`deploy FAILED: ${failed.join(", ")} (logs in ${runDir})`);
-    process.exitCode = 1;
-  } else {
-    log.line(`deploy complete (${head.slice(0, 9)})`);
-  }
+  report(run, plan.unreachable, failed, log);
 }
 
 await main();
