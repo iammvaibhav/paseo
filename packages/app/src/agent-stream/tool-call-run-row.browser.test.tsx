@@ -296,6 +296,53 @@ it("draws no frame below the expanded Read header", () => {
   expectNoFrame(header);
 });
 
+const LONG_LINE = `start ${"word ".repeat(200)}end`;
+type Detail = NonNullable<React.ComponentProps<typeof ToolCall>["detail"]>;
+const BOXED: [string, Detail][] = [
+  ["thought", { type: "plain_text", text: "start of a thought" }],
+  ["shell", { type: "shell", command: LONG_LINE, output: "ok" }],
+  ["read", { type: "read", filePath: "notes.txt", content: LONG_LINE }],
+  ["write", { type: "write", filePath: "notes.txt", content: LONG_LINE }],
+  ["fetch", { type: "fetch", url: "https://example.com", result: LONG_LINE }],
+  ["search", { type: "search", query: "q", content: LONG_LINE }],
+  ["found files", { type: "search", query: "q", filePaths: [LONG_LINE] }],
+  ["JSON", { type: "unknown", input: { text: LONG_LINE }, output: null }],
+];
+
+/** The nearest filled box around the element, and the scroller that moves the text sideways. */
+function boxOf(element: HTMLElement) {
+  let scroller: HTMLElement | null = null;
+  for (let node: HTMLElement | null = element; node; node = node.parentElement) {
+    const style = getComputedStyle(node);
+    if (style.overflowX === "auto" || style.overflowX === "scroll") scroller ??= node;
+    if (style.backgroundColor !== "rgba(0, 0, 0, 0)") {
+      return { box: node.getBoundingClientRect(), scroller };
+    }
+  }
+  throw new Error("no box around the text");
+}
+
+it.each(BOXED)(
+  "keeps the text of a %s off its box's edges, in line with the label",
+  (_, detail) => {
+    const header = expandRow(() => (
+      <ToolCall itemId="row" toolName="Probe" status="completed" detail={detail} isLastInSequence />
+    ));
+    const text = [...container.querySelectorAll<HTMLElement>('[dir="auto"]')].findLast(
+      (element) => !header.contains(element) && element.textContent!.includes("start"),
+    )!;
+    const { box, scroller } = boxOf(text);
+    const label = header.querySelector<HTMLElement>('[dir="auto"]')!;
+    // A read's line starts with its number.
+    const first = detail.type === "read" ? (text.previousElementSibling ?? text) : text;
+    const left = first.getBoundingClientRect().left;
+    expect(left - box.left).toBeCloseTo(12, 0);
+    expect(left).toBeCloseTo(label.getBoundingClientRect().left, 0);
+    if (scroller) scroller.scrollLeft = scroller.scrollWidth;
+    expect(box.right - text.getBoundingClientRect().right).toBeGreaterThanOrEqual(11.5);
+  },
+);
+
 it("keeps the inline error heading and message in the destructive color", () => {
   expandRow(() => (
     <ToolCall

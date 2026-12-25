@@ -75,6 +75,7 @@ function DetailSectionBody({
 // ---- Content Component ----
 
 interface ToolCallDetailsContentProps {
+  /** Under a row of the timeline: text stands on a filled box, in line with the row's label. */
   borderless?: boolean;
   toolName?: string;
   mcp?: McpToolIdentity;
@@ -141,7 +142,12 @@ interface DetailStyles {
   codeVerticalScrollStyle: StyleProp<ViewStyle>;
   scrollAreaFillStyle: StyleProp<ViewStyle>;
   scrollAreaStyle: StyleProp<ViewStyle>;
-  jsonScrollCombined: StyleProp<ViewStyle>;
+  /** Around text that wraps, on the box itself. */
+  textInsetStyle: StyleProp<ViewStyle>;
+  /** Around text that scrolls sideways: above and below, with `insetStyle` inside the scroller. */
+  codeAreaStyle: StyleProp<ViewStyle>;
+  /** Left and right. Also for headings and content without a box, to line up with the boxes. */
+  insetStyle: StyleProp<ViewStyle>;
   fullBleedContainerStyle: StyleProp<ViewStyle>;
   loadingContainerStyle: StyleProp<ViewStyle>;
   shouldFill: boolean;
@@ -196,7 +202,8 @@ function useDetailStyles({
     () => [scrollAreaStyle, shouldFill && styles.fillHeight],
     [scrollAreaStyle, shouldFill],
   );
-  const jsonScrollCombined = borderless ? styles.borderless : styles.jsonScroll;
+  // Boxes and sheets have edges to keep clear of. A permission card's text stands on the card.
+  const isInset = borderless || fillAvailableHeight;
   const fullBleedContainerStyle = useMemo(
     () => [
       isFullBleed ? styles.fullBleedContainer : styles.paddedContainer,
@@ -216,7 +223,9 @@ function useDetailStyles({
     codeVerticalScrollStyle,
     scrollAreaFillStyle,
     scrollAreaStyle,
-    jsonScrollCombined,
+    textInsetStyle: isInset ? styles.boxText : styles.scrollContent,
+    codeAreaStyle: isInset ? styles.boxCodeArea : styles.scrollContent,
+    insetStyle: isInset ? styles.boxInset : null,
     fullBleedContainerStyle,
     loadingContainerStyle,
     shouldFill,
@@ -232,6 +241,35 @@ function useEditDiffLines(detail: Extract<ToolCallDetail, { type: "edit" }>): Di
     return buildLineDiff(detail.oldString ?? "", detail.newString ?? "");
   }, [detail]);
   return useHighlightedDiffLines(baseDiffLines, detail.filePath);
+}
+
+/** Text that scrolls sideways. Its inset scrolls along, so long lines run to the box's edges. */
+function CodeScroll({ ds, children }: { ds: DetailStyles; children: ReactNode }) {
+  return (
+    <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator>
+      <View style={ds.insetStyle}>{children}</View>
+    </ScrollView>
+  );
+}
+
+function CodeBoxSection({ text, ds }: { text: string; ds: DetailStyles }) {
+  return (
+    <View style={styles.section}>
+      <DetailSectionBody
+        fillAvailableHeight={ds.fillAvailableHeight}
+        style={ds.scrollAreaStyle}
+        contentContainerStyle={ds.codeAreaStyle}
+        nestedScrollEnabled
+        showsVerticalScrollIndicator
+      >
+        <CodeScroll ds={ds}>
+          <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
+            {text}
+          </Text>
+        </CodeScroll>
+      </DetailSectionBody>
+    </View>
+  );
 }
 
 interface ShellDetailProps {
@@ -250,11 +288,11 @@ function ShellDetailSection({ command, output, ds }: ShellDetailProps) {
       <DetailSectionBody
         fillAvailableHeight={ds.fillAvailableHeight}
         style={ds.scrollAreaFillStyle}
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={ds.codeAreaStyle}
         nestedScrollEnabled
         showsVerticalScrollIndicator
       >
-        <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator>
+        <CodeScroll ds={ds}>
           <View dataSet={CODE_SURFACE_DATASET}>
             <Text selectable style={styles.scrollText}>
               <Text style={styles.shellPrompt}>$ </Text>
@@ -262,7 +300,7 @@ function ShellDetailSection({ command, output, ds }: ShellDetailProps) {
               {hasOutput ? `\n\n${commandOutput}` : ""}
             </Text>
           </View>
-        </ScrollView>
+        </CodeScroll>
       </DetailSectionBody>
     </View>
   );
@@ -528,11 +566,11 @@ function ScrollableTextSection({
     <DetailSectionBody
       fillAvailableHeight={ds.fillAvailableHeight}
       style={ds.scrollAreaFillStyle}
-      contentContainerStyle={styles.scrollContent}
+      contentContainerStyle={ds.codeAreaStyle}
       nestedScrollEnabled
       showsVerticalScrollIndicator={true}
     >
-      <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={true}>
+      <CodeScroll ds={ds}>
         {keyedLines ? (
           <HighlightedLines lines={keyedLines} startLine={startLine} />
         ) : (
@@ -540,7 +578,7 @@ function ScrollableTextSection({
             {content}
           </Text>
         )}
-      </ScrollView>
+      </CodeScroll>
     </DetailSectionBody>
   );
   if (!wrapInSectionFill) return body;
@@ -559,15 +597,15 @@ function FetchDetailSection({ url, result, ds }: FetchDetailProps) {
       <DetailSectionBody
         fillAvailableHeight={ds.fillAvailableHeight}
         style={ds.scrollAreaFillStyle}
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={ds.codeAreaStyle}
         nestedScrollEnabled
         showsVerticalScrollIndicator
       >
-        <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator>
+        <CodeScroll ds={ds}>
           <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
             {result ? `${url}\n\n${result}` : url}
           </Text>
-        </ScrollView>
+        </CodeScroll>
       </DetailSectionBody>
     </View>
   );
@@ -579,7 +617,7 @@ function ScrollablePlainTextSection({ text, ds }: { text: string; ds: DetailStyl
       <DetailSectionBody
         fillAvailableHeight={ds.fillAvailableHeight}
         style={ds.scrollAreaStyle}
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={ds.textInsetStyle}
         nestedScrollEnabled
         showsVerticalScrollIndicator
       >
@@ -601,52 +639,18 @@ interface SearchDetail {
 }
 
 function buildSearchSections(detail: SearchDetail, ds: DetailStyles): ReactNode[] {
+  const texts = [
+    { key: "search-content", text: detail.content },
+    { key: "search-files", text: detail.filePaths?.join("\n") },
+    {
+      key: "search-web-results",
+      text: detail.webResults?.map((entry) => `${entry.title}\n${entry.url}`).join("\n\n"),
+    },
+    { key: "search-annotations", text: detail.annotations?.join("\n\n") },
+  ];
   const out: ReactNode[] = [];
-  if (detail.content) {
-    out.push(
-      <View key="search-content" style={styles.section}>
-        <DetailSectionBody
-          fillAvailableHeight={ds.fillAvailableHeight}
-          style={ds.scrollAreaStyle}
-          contentContainerStyle={styles.scrollContent}
-          nestedScrollEnabled
-          showsVerticalScrollIndicator
-        >
-          <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator>
-            <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
-              {detail.content}
-            </Text>
-          </ScrollView>
-        </DetailSectionBody>
-      </View>,
-    );
-  }
-  if (detail.filePaths && detail.filePaths.length > 0) {
-    out.push(
-      <View key="search-files" style={styles.section}>
-        <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
-          {detail.filePaths.join("\n")}
-        </Text>
-      </View>,
-    );
-  }
-  if (detail.webResults && detail.webResults.length > 0) {
-    out.push(
-      <View key="search-web-results" style={styles.section}>
-        <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
-          {detail.webResults.map((entry) => `${entry.title}\n${entry.url}`).join("\n\n")}
-        </Text>
-      </View>,
-    );
-  }
-  if (detail.annotations && detail.annotations.length > 0) {
-    out.push(
-      <View key="search-annotations" style={styles.section}>
-        <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
-          {detail.annotations.join("\n\n")}
-        </Text>
-      </View>,
-    );
+  for (const { key, text } of texts) {
+    if (text) out.push(<CodeBoxSection key={key} text={text} ds={ds} />);
   }
   if (out.length === 0 && detail.query) {
     return [<ScrollablePlainTextSection key="search-query" text={detail.query} ds={ds} />];
@@ -693,25 +697,11 @@ function buildUnknownSections(detail: UnknownDetail, ds: DetailStyles, t: TFunct
       continue;
     }
     out.push(
-      <View key={`${section.title}-header`} style={styles.groupHeader}>
+      <View key={`${section.title}-header`} style={[styles.groupHeader, ds.insetStyle]}>
         <Text style={styles.groupHeaderText}>{section.title}</Text>
       </View>,
     );
-    out.push(
-      <View key={`${section.title}-value`} style={styles.section}>
-        <ScrollView
-          horizontal
-          nestedScrollEnabled
-          style={ds.jsonScrollCombined}
-          contentContainerStyle={styles.jsonContent}
-          showsHorizontalScrollIndicator={true}
-        >
-          <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
-            {value}
-          </Text>
-        </ScrollView>
-      </View>,
-    );
+    out.push(<CodeBoxSection key={`${section.title}-value`} text={value} ds={ds} />);
   }
   return out;
 }
@@ -752,7 +742,7 @@ function buildPaseoUnknownSections(
 }
 function HubDetailSection({ model, ds }: { model: HubDetailModel; ds: DetailStyles }) {
   return (
-    <View style={ds.sectionFillStyle} testID="hub-tool-details">
+    <View style={[ds.sectionFillStyle, ds.insetStyle]} testID="hub-tool-details">
       <View style={styles.section}>
         <View style={styles.groupHeader}>
           <Text style={styles.groupHeaderText}>
@@ -824,16 +814,9 @@ function HubDetailSection({ model, ds }: { model: HubDetailModel; ds: DetailStyl
       ))}
       {model.notice ? (
         <View style={styles.section}>
-          <ScrollView
-            style={ds.scrollAreaStyle}
-            contentContainerStyle={styles.scrollContent}
-            nestedScrollEnabled
-            showsVerticalScrollIndicator
-          >
-            <Text selectable style={styles.plainText}>
-              {model.notice}
-            </Text>
-          </ScrollView>
+          <Text selectable style={styles.plainText}>
+            {model.notice}
+          </Text>
         </View>
       ) : null}
     </View>
@@ -907,7 +890,7 @@ function buildReadSections(
   ds: DetailStyles,
 ): ReactNode[] {
   if (IMAGE_FILE_PATTERN.test(detail.filePath)) {
-    return [<ReadImageSection key="read-image" filePath={detail.filePath} />];
+    return [<ReadImageSection key="read-image" filePath={detail.filePath} ds={ds} />];
   }
   if (!detail.content) return [];
   return [
@@ -924,12 +907,12 @@ function buildReadSections(
 const IMAGE_FILE_PATTERN = /\.(png|jpe?g|gif|webp|bmp|avif)$/i;
 
 /** A read of an image file shows the image itself, loaded from the agent's host. */
-function ReadImageSection({ filePath }: { filePath: string }) {
+function ReadImageSection({ filePath, ds }: { filePath: string; ds: DetailStyles }) {
   const source = useToolCallImageSource();
   // Angle brackets keep spaces and parentheses in the path inside the image destination.
   const markdown = useMemo(() => `![${filePath}](<${filePath}>)`, [filePath]);
   return (
-    <View style={styles.readImage}>
+    <View style={[styles.readImage, ds.insetStyle]}>
       <MarkdownRenderer
         text={markdown}
         compact
@@ -945,22 +928,20 @@ function ErrorSection({ errorText, ds }: { errorText: string; ds: DetailStyles }
   const { t } = useTranslation();
   return (
     <View style={styles.section}>
-      <Text style={[styles.sectionTitle, styles.errorText]}>{t("toolCallDetails.error")}</Text>
-      <ScrollView
-        horizontal
-        nestedScrollEnabled
-        style={ds.jsonScrollCombined}
-        contentContainerStyle={styles.jsonContent}
-        showsHorizontalScrollIndicator={true}
-      >
-        <Text
-          selectable
-          style={[styles.scrollText, styles.errorText]}
-          dataSet={CODE_SURFACE_DATASET}
-        >
-          {errorText}
-        </Text>
-      </ScrollView>
+      <Text style={[styles.sectionTitle, styles.errorText, ds.insetStyle]}>
+        {t("toolCallDetails.error")}
+      </Text>
+      <View style={[ds.scrollAreaStyle, ds.codeAreaStyle]}>
+        <CodeScroll ds={ds}>
+          <Text
+            selectable
+            style={[styles.scrollText, styles.errorText]}
+            dataSet={CODE_SURFACE_DATASET}
+          >
+            {errorText}
+          </Text>
+        </CodeScroll>
+      </View>
     </View>
   );
 }
@@ -993,10 +974,14 @@ function PreviewPageDetailBody({
   const { t } = useTranslation();
   return (
     <DetailBody maxHeight={maxHeight} followTail={followTail} style={ds.fullBleedContainerStyle}>
-      <PreviewPageDetail model={model} />
+      <View style={ds.insetStyle}>
+        <PreviewPageDetail model={model} />
+      </View>
       {model.html ? (
         <View style={styles.section}>
-          <Text style={styles.previewSourceTitle}>{t("toolCallDetails.previewPage.source")}</Text>
+          <Text style={[styles.previewSourceTitle, ds.insetStyle]}>
+            {t("toolCallDetails.previewPage.source")}
+          </Text>
           <ScrollableTextSection content={model.html} ds={ds} filePath="page.html" />
         </View>
       ) : null}
@@ -1024,7 +1009,19 @@ function ToolHiveDetailBody({
   );
 }
 
-export function ToolCallDetailsContent({
+/**
+ * Boxes start left of the row's label by their own inset, so the text in them lines up with it.
+ */
+export function ToolCallDetailsContent(props: ToolCallDetailsContentProps) {
+  if (!props.borderless) return <DetailsContent {...props} />;
+  return (
+    <View style={styles.boxOutdent}>
+      <DetailsContent {...props} />
+    </View>
+  );
+}
+
+function DetailsContent({
   toolName,
   mcp,
   detail,
@@ -1155,7 +1152,7 @@ const styles = StyleSheet.create((theme) => {
     },
     paseoSection: {
       gap: theme.spacing[3],
-      paddingHorizontal: theme.spacing[4],
+      paddingHorizontal: insets.padding,
       paddingVertical: theme.spacing[4],
       borderBottomWidth: theme.borderWidth[1],
       borderBottomColor: theme.colors.border,
@@ -1260,6 +1257,22 @@ const styles = StyleSheet.create((theme) => {
     scrollContent: {
       paddingVertical: theme.spacing[1],
     },
+    // One inset for every detail, the one diffs, Eval cells and ToolHive details have.
+    boxOutdent: {
+      marginLeft: -insets.padding,
+      flexShrink: 1,
+      minWidth: 0,
+    },
+    boxInset: {
+      paddingHorizontal: insets.padding,
+    },
+    boxCodeArea: {
+      paddingVertical: theme.spacing[2],
+    },
+    boxText: {
+      paddingHorizontal: insets.padding,
+      paddingVertical: theme.spacing[2],
+    },
     scrollText: {
       fontFamily: theme.fontFamily.mono,
       fontSize: theme.fontSize.code,
@@ -1357,10 +1370,6 @@ const styles = StyleSheet.create((theme) => {
       fontSize: theme.fontSize.xs,
       color: theme.colors.foreground,
       lineHeight: 18,
-    },
-    jsonScroll: {},
-    jsonContent: {
-      paddingVertical: theme.spacing[1],
     },
     errorText: {
       color: theme.colors.destructive,
