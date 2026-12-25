@@ -4,15 +4,13 @@ import { gfmTable } from "micromark-extension-gfm-table";
 import type { Nodes } from "mdast";
 import { normalizeMarkdownHtml } from "@/components/markdown/html";
 import type { MarkdownSelection } from "@/components/markdown/selection-actions";
-import { QUOTE_CONTEXT_CHARS, type QuoteAnchor } from "./quote-range";
+import { MAX_QUOTE_CHARS, QUOTE_CONTEXT_CHARS, type QuoteAnchor } from "./quote-range";
 
 const PARSE_OPTIONS = { extensions: [gfmTable()], mdastExtensions: [gfmTableFromMarkdown()] };
 /** Letters and digits: what a source and its rendering share for certain. */
 const SHARED = /[\p{L}\p{N}]/u;
 /** Stands for an image or a formula in the native text. */
 const DRAWN = /[\uFFFC\u200B]/g;
-/** The longest quote a host takes. */
-const MAX_QUOTE_CHARS = 20_000;
 /** The native renderer shows these in a view of their own, which counts its text from zero. */
 const OWN_VIEW: ReadonlySet<Nodes["type"]> = new Set(["blockquote", "code", "tableCell"]);
 

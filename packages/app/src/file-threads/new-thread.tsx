@@ -13,7 +13,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import type { Theme } from "@/styles/theme";
 import { ThreadBox, type ThreadBoxMessage } from "@/threads/thread-box";
-import { lineLabel, type LineRange } from "./lines";
+import { lineLabel, type ThreadLines } from "./lines";
 import { FileThreadCard } from "./thread-view";
 import type { FileThreads } from "./use-file-threads";
 
@@ -27,7 +27,7 @@ export function NewFileThread({
   onClose,
   onCreated,
 }: {
-  range: LineRange;
+  range: ThreadLines;
   model: FileThreads;
   onClose(): void;
   onCreated?(thread: DocThread): void;

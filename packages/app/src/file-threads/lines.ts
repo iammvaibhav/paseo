@@ -1,8 +1,18 @@
-import type { DocThread } from "@getpaseo/protocol/doc-threads/types";
+import type { DocThread, DocThreadAnchor } from "@getpaseo/protocol/doc-threads/types";
+import { MAX_QUOTE_CHARS, type QuoteAnchor } from "@/threads/quote-range";
 
 export interface LineRange {
   startLine: number;
   endLine: number;
+}
+
+/** Lines to start a thread on, and what of them is selected. */
+export interface ThreadLines extends LineRange {
+  selected?: DocThreadAnchor["selected"];
+}
+
+export function selectedText({ quote, ...around }: QuoteAnchor): ThreadLines["selected"] {
+  return { text: quote.slice(0, MAX_QUOTE_CHARS), ...around };
 }
 
 export function rangeOf(thread: DocThread): LineRange {

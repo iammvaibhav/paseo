@@ -40,6 +40,10 @@ function isOldSideOfDiff(vscode, uri) {
   );
 }
 
+/** The longest selection a host takes. */
+const MAX_SELECTED_CHARS = 20000;
+const SELECTED_CONTEXT_CHARS = 64;
+
 /** The quoted lines. A blank line is quoted as its line break. */
 function anchorFor(text, startLine, endLine) {
   const lines = text.split(/\r?\n/).slice(startLine - 1, endLine);
@@ -50,6 +54,24 @@ function anchorFor(text, startLine, endLine) {
 function selectedLines({ start, end }) {
   const endLine = end.character === 0 && end.line > start.line ? end.line : end.line + 1;
   return { startLine: start.line + 1, endLine };
+}
+
+/** The selected text and some of what is around it, which tells equal words apart. */
+function selectedText(text, { start, end }) {
+  const lines = text.split(/\r?\n/);
+  const offsetOf = ({ line, character }) =>
+    lines.slice(0, line).reduce((sum, { length }) => sum + length + 1, 0) + character;
+  const all = lines.join("\n");
+  const [from, to] = [offsetOf(start), offsetOf(end)];
+  const selected = all.slice(from, Math.min(to, from + MAX_SELECTED_CHARS));
+  if (!selected.trim()) {
+    return null;
+  }
+  return {
+    text: selected,
+    before: all.slice(Math.max(0, from - SELECTED_CONTEXT_CHARS), from),
+    after: all.slice(to, to + SELECTED_CONTEXT_CHARS),
+  };
 }
 
 /** What VS Code shows for a thread besides its comments. */
@@ -86,6 +108,8 @@ class PaseoComments {
     this.request = request;
     this.controller = null;
     this.lens = null;
+    /** The selection a thread was last started for in the text editor. */
+    this.asked = null;
     /** `<thread id> <document uri>` → the VS Code thread and the daemon thread it shows. */
     this.shown = new Map();
     /** The document whose thread box we know to be open. */
@@ -253,6 +277,8 @@ class PaseoComments {
     const { document, selection } = editor;
     const { startLine, endLine } = selectedLines(selection);
     this.lens.use(selection);
+    // The box VS Code opens knows only the lines.
+    this.asked = { uri: document.uri.toString(), selection };
     const isTaken = this.inDocument(document.uri).some(
       (thread) => (thread.placement ?? thread.anchor).endLine === endLine,
     );
@@ -443,26 +469,41 @@ class PaseoComments {
     }
     this.focusFile(view.uri);
     const document = await this.vscode.workspace.openTextDocument(view.uri);
+    const text = document.getText();
+    const lines = selectedLines(view.range);
     await this.change(async () => {
       const { thread } = await this.requestCreate({
         file: documentFile(view.uri),
-        text: document.getText(),
-        ...selectedLines(view.range),
+        text,
+        ...lines,
+        selected: this.askedText(view.uri, text, lines),
         body,
         agentId: agent.agentId,
       });
+      this.asked = null;
       const entry = { view, thread: null };
       this.shown.set(`${thread.id} ${view.uri.toString()}`, entry);
       this.render(entry, thread);
     }, body);
   }
 
-  requestCreate({ file, text, startLine, endLine, body, agentId }) {
+  /** What was selected when the box on these lines was opened; null for one opened by its lines. */
+  askedText(uri, text, { startLine, endLine }) {
+    if (this.asked?.uri !== uri.toString()) {
+      return null;
+    }
+    const { selection } = this.asked;
+    const lines = selectedLines(selection);
+    const isSame = lines.startLine === startLine && lines.endLine === endLine;
+    return isSame ? selectedText(text, selection) : null;
+  }
+
+  requestCreate({ file, text, startLine, endLine, selected, body, agentId }) {
     return this.request("doc_threads.create.request", {
       cwd: this.projectFolder(),
       agentId,
       path: file,
-      anchor: anchorFor(text, startLine, endLine),
+      anchor: { ...anchorFor(text, startLine, endLine), ...(selected ? { selected } : {}) },
       body,
       send: true,
     });
@@ -591,4 +632,4 @@ class PaseoComments {
   }
 }
 
-module.exports = { PaseoComments, anchorFor, describeThread, documentFile };
+module.exports = { PaseoComments, anchorFor, describeThread, documentFile, selectedText };

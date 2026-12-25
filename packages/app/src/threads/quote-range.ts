@@ -8,6 +8,8 @@ export interface QuoteAnchor {
 const SPACE = /\s/;
 /** How much text around a selection is kept to tell two equal quotes apart. */
 export const QUOTE_CONTEXT_CHARS = 64;
+/** The longest quote a host takes. */
+export const MAX_QUOTE_CHARS = 20_000;
 
 function squash(text: string): string {
   return text.replace(/\s+/g, "");

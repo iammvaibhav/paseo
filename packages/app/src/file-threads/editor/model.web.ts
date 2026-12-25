@@ -17,7 +17,8 @@ import {
   gutter,
   type DecorationSet,
 } from "@codemirror/view";
-import type { LineRange } from "../lines";
+import { MAX_QUOTE_CHARS, QUOTE_CONTEXT_CHARS } from "@/threads/quote-range";
+import type { ThreadLines } from "../lines";
 
 /** Something the React layer shows under a line, in a DOM node the editor lays out. */
 export interface EditorBlock {
@@ -74,7 +75,7 @@ export class EditorCommentsModel {
       EditorView.findFromDOM(entry.target as HTMLElement)?.requestMeasure();
     }
   });
-  onAdd: ((range: LineRange) => void) | null = null;
+  onAdd: ((range: ThreadLines) => void) | null = null;
 
   readonly extension: Extension = this.compartment.of([]);
 
@@ -234,7 +235,7 @@ function replacesDocument(changes: ChangeSet, before: EditorState): boolean {
 }
 
 /** The selected lines when the pressed line is one of them, else the pressed line. */
-function commentedLines(state: EditorState, position: number): LineRange {
+function commentedLines(state: EditorState, position: number): ThreadLines {
   const pressed = state.doc.lineAt(position).number;
   if (!state.selection.main.empty) {
     const selected = selectedLines(state);
@@ -243,13 +244,18 @@ function commentedLines(state: EditorState, position: number): LineRange {
   return { startLine: pressed, endLine: pressed };
 }
 
-export function selectedLines(state: EditorState): LineRange {
+export function selectedLines(state: EditorState): ThreadLines {
   const { from, to } = state.selection.main;
   const startLine = state.doc.lineAt(from).number;
   const last = state.doc.lineAt(to);
   // A selection that ends at the start of a line does not include it.
   const endLine = last.from === to && last.number > startLine ? last.number - 1 : last.number;
-  return { startLine, endLine };
+  const selected = {
+    text: state.sliceDoc(from, Math.min(to, from + MAX_QUOTE_CHARS)),
+    before: state.sliceDoc(Math.max(0, from - QUOTE_CONTEXT_CHARS), from),
+    after: state.sliceDoc(to, to + QUOTE_CONTEXT_CHARS),
+  };
+  return { startLine, endLine, ...(selected.text.trim() ? { selected } : {}) };
 }
 
 const COMMENT_THEME = EditorView.baseTheme({

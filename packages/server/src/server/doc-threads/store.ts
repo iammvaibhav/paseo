@@ -14,6 +14,7 @@ import {
   type DocThreadMessage,
   type DocThreadSubject,
 } from "@getpaseo/protocol/doc-threads/types";
+import { MessagePlaceSchema, type MessagePlace } from "./message-place.js";
 import { tryLoadNodeSqlite, type SqliteDatabase } from "../search/sqlite.js";
 
 export function newDocThreadId(): string {
@@ -59,6 +60,8 @@ const ADDED_COLUMNS = {
     answered_by: "TEXT NOT NULL DEFAULT 'agent'",
     fork_session: "TEXT",
     seen_messages: "INTEGER NOT NULL DEFAULT 0",
+    selected: "TEXT",
+    message_place: "TEXT",
   },
   doc_thread_messages: { kind: "TEXT" },
 };
@@ -107,12 +110,14 @@ function num(row: DocThreadRow, column: string): number {
 }
 
 export function toDocThreadAnchor(row: DocThreadRow): DocThreadAnchor {
+  const selected = optionalText(row, "selected");
   return DocThreadAnchorSchema.parse({
     quote: text(row, "quote"),
     startLine: num(row, "start_line"),
     endLine: num(row, "end_line"),
     before: text(row, "before_text"),
     after: text(row, "after_text"),
+    ...(selected ? { selected: JSON.parse(selected) } : {}),
   });
 }
 
@@ -133,6 +138,8 @@ export type DocThreadRecord = DocThread & {
   forkSession: string | null;
   /** How many of the messages the user has had in front of them. */
   seenMessages: number;
+  /** Where in the chat the selection is. Missing for a file, a page, and older threads. */
+  messagePlace?: MessagePlace;
 };
 
 export interface OpenDocThreadStoreOptions {
@@ -205,6 +212,7 @@ export class DocThreadStore {
     cwd: string;
     path: string;
     subject?: DocThreadSubject;
+    messagePlace: MessagePlace | null;
     answeredBy: DocThreadAnswerer;
     anchor: DocThreadAnchor;
     status: "open" | "resolved";
@@ -217,8 +225,8 @@ export class DocThreadStore {
         `INSERT INTO doc_threads
            (id, agent_id, workspace_id, cwd, path, quote, start_line, end_line,
             before_text, after_text, status, created_at, updated_at,
-            subject, answered_by, seen_messages)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            subject, answered_by, seen_messages, selected, message_place)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         input.id,
         input.agentId,
@@ -236,6 +244,8 @@ export class DocThreadStore {
         input.subject ? JSON.stringify(input.subject) : null,
         input.answeredBy,
         input.firstMessage.author === "user" ? 1 : 0,
+        input.anchor.selected ? JSON.stringify(input.anchor.selected) : null,
+        input.messagePlace ? JSON.stringify(input.messagePlace) : null,
       );
       db.prepare(
         `INSERT INTO doc_thread_messages (thread_id, author, body, ts) VALUES (?, ?, ?, ?)`,
@@ -323,9 +333,11 @@ export class DocThreadStore {
       )
       .all(threadId);
     const subject = optionalText(row, "subject");
+    const messagePlace = optionalText(row, "message_place");
     return {
       id: threadId,
       ...(subject ? { subject: DocThreadSubjectSchema.parse(JSON.parse(subject)) } : {}),
+      ...(messagePlace ? { messagePlace: MessagePlaceSchema.parse(JSON.parse(messagePlace)) } : {}),
       answeredBy: DocThreadAnswererSchema.parse(text(row, "answered_by")),
       forkSession: optionalText(row, "fork_session"),
       seenMessages: num(row, "seen_messages"),

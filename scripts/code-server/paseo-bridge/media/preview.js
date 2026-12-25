@@ -9,6 +9,7 @@
   const TEXT_BLOCK = /^(H[1-6]|P|LI|TR|PRE|CODE)$/;
   const NEW_BOX = "new";
   const MAX_SELECTED = 2000;
+  const CONTEXT_CHARS = 64;
   const MAX_SUBJECT = 80;
   const ICONS = {
     comment: "M2.5 3h11v8H7l-3 2.5V11H2.5z",
@@ -344,6 +345,7 @@
           box: NEW_BOX,
           block: newThread.block,
           selected: newThread.selected,
+          around: newThread.around,
           body: text,
           agentId: agent.value,
         });
@@ -430,6 +432,20 @@
     );
   }
 
+  /** What stands before and after the selection, which tells equal words apart. */
+  function textAround(range) {
+    const before = document.createRange();
+    before.setStart(body, 0);
+    before.setEnd(range.startContainer, range.startOffset);
+    const after = document.createRange();
+    after.setStart(range.endContainer, range.endOffset);
+    after.setEnd(body, body.childNodes.length);
+    return {
+      before: before.toString().slice(-CONTEXT_CHARS),
+      after: after.toString().slice(0, CONTEXT_CHARS),
+    };
+  }
+
   function currentSelection() {
     const selection = window.getSelection();
     if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
@@ -446,6 +462,7 @@
     return {
       range,
       selected: selection.toString().slice(0, MAX_SELECTED),
+      around: textAround(range),
       block: {
         startLine: Math.min(...blocks.map(({ startLine }) => startLine)),
         endLine: Math.max(...blocks.map(({ endLine }) => endLine)),
@@ -482,7 +499,11 @@
     if (!selection) {
       return;
     }
-    newThread = { block: selection.block, selected: selection.selected };
+    newThread = {
+      block: selection.block,
+      selected: selection.selected,
+      around: selection.around,
+    };
     post({ type: "recipients" });
     window.getSelection().removeAllRanges();
     layOut();

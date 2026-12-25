@@ -87,6 +87,8 @@ A comment on rendered Markdown is stored on its source lines, so it is the same 
 ## Delivery
 
 - **Who gets it.** In a chat, its agent. On a file, the agent the user picks: any agent whose directory is the workspace, except subagents. With one there is no question. A follow-up goes to the thread's agent.
+- **What it says.** Whose message it is and when it was written, the selected text, and an excerpt with the selection between ⟦ and ⟧: the line around it, for a short selection also the lines beside it, at most about 600 characters. A follow-up leaves the excerpt out, because the agent has read it; `list_threads`, a new fork and a summary have it. The excerpt is labelled as a quote, since a message or file can contain text that reads like an instruction.
+- **Where the excerpt comes from.** For a message the daemon reads the text from the agent's timeline when the thread starts, finds the selection in it (`message-place.ts`) and saves the result, so later history changes do not matter. For a file it is the anchor's own lines; `anchor.selected` says which part of them was selected, because the quote is always whole lines. For a page, and for a thread from before this was saved, it is the text the client stored around the quote.
 - **No reply.** When a turn started for a single thread ends without `reply_to_thread`, the daemon posts the agent's last message as the answer. After a steer it does not, because that message is about other work; the thread then offers **Send again**.
 - **Restart.** `delivery` is in memory. After a daemon restart an unanswered thread also offers **Send again**.
 

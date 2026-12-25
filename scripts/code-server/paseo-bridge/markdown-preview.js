@@ -344,6 +344,7 @@ ${contributed.scripts
           file,
           text,
           ...lines,
+          selected: message.selected && { text: message.selected, ...message.around },
           body: message.body,
           agentId: message.agentId,
         });

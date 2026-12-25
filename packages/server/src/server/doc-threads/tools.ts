@@ -78,12 +78,7 @@ export function registerDocThreadTools(options: RegisterDocThreadToolsOptions): 
     async (raw, context) => {
       const args = z.object({ path: z.string().optional() }).parse(raw);
       const agentId = requireCaller(options.callerAgentId, context);
-      const threads = await options.resolveService().listThreads({
-        agentId,
-        cwd: "",
-        subjects: true,
-        ...(args.path ? { path: args.path } : {}),
-      });
+      const threads = await options.resolveService().listThreadsForAgent(agentId, args.path);
       return result({ ok: true, threads });
     },
   );

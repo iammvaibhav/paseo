@@ -16,9 +16,10 @@ import { Button } from "@/components/ui/button";
 import { FloatingSurface } from "@/components/ui/floating";
 import { getOverlayRoot } from "@/lib/overlay-root";
 import type { Theme } from "@/styles/theme";
+import { anchorOfRange } from "@/threads/quote-range";
 import { StartThreadChip } from "../start-chip.web";
 import { ThreadView } from "../thread-view";
-import { rangeOf } from "../lines";
+import { rangeOf, selectedText } from "../lines";
 import { NewFileThread } from "../new-thread";
 import type { FileComments } from "../use-file-comments";
 import { RenderedWords } from "./rendered.web";
@@ -110,7 +111,8 @@ function CommentLayer({
           range.toString(),
           (range.getBoundingClientRect().top - bounds.top) / Math.max(1, bounds.height),
         );
-      if (lines) compose(lines);
+      const selected = anchorOfRange([content], range);
+      if (lines) compose({ ...lines, ...(selected ? { selected: selectedText(selected) } : {}) });
       window.getSelection()?.removeAllRanges();
     },
     [compose, contentRef, words],
