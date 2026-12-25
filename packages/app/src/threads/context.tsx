@@ -66,7 +66,8 @@ export interface MessageThread {
   id: string;
   anchor: QuoteAnchor;
   isNew: boolean;
-  isActive: boolean;
+  /** Its box is open, which tints the text a little more. */
+  isOpen: boolean;
   hasMark: boolean;
 }
 
@@ -108,7 +109,6 @@ export function usePagePlaces(): PagePlaces | null {
 function messageThreads(
   threads: readonly DocThread[],
   boxes: readonly OpenBox[],
-  activeKey: string | null,
 ): ReadonlyMap<string, readonly MessageThread[]> {
   const byMessage = new Map<string, MessageThread[]>();
   const add = (messageId: string, thread: MessageThread) => {
@@ -122,7 +122,7 @@ function messageThreads(
       id: thread.id,
       anchor: { quote, before, after },
       isNew: thread.unread === true,
-      isActive: box !== undefined && box.key === activeKey,
+      isOpen: box !== undefined,
       hasMark: true,
     });
   }
@@ -132,7 +132,7 @@ function messageThreads(
       id: box.key,
       anchor: box.thread.anchor,
       isNew: false,
-      isActive: box.key === activeKey,
+      isOpen: box.isMinimised !== true,
       hasMark: box.isMinimised === true,
     });
   }
@@ -347,8 +347,8 @@ export function ChatThreadsProvider({
     showStarted,
   ]);
   const messages = useMemo(
-    () => (threads ? messageThreads(threads, allBoxes, activeKey) : NO_MESSAGES),
-    [activeKey, allBoxes, threads],
+    () => (threads ? messageThreads(threads, allBoxes) : NO_MESSAGES),
+    [allBoxes, threads],
   );
   const heldMessages = useSameContent(messages, JSON.stringify([...messages]));
   const offersThreads = value !== null;

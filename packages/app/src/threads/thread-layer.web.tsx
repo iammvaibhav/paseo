@@ -96,8 +96,7 @@ function ActiveThreadLayer({
   return (
     <MarginHostContext.Provider value={setHost}>
       <div ref={rootRef} data-thread-root="" style={DISPLAY_CONTENTS}>
-        <style>{`::highlight(${THREAD_HIGHLIGHT}) { background-color: ${styles.highlight.backgroundColor}; } ::highlight(${OPEN_THREAD_HIGHLIGHT}) { background-color: ${styles.openHighlight.backgroundColor}; }
-[data-thread-frame="active"] > * { border-color: ${styles.active.borderColor} !important; outline: 1px solid ${styles.active.borderColor}; }`}</style>
+        <style>{`::highlight(${THREAD_HIGHLIGHT}) { background-color: ${styles.highlight.backgroundColor}; } ::highlight(${OPEN_THREAD_HIGHLIGHT}) { background-color: ${styles.openHighlight.backgroundColor}; }`}</style>
         {children}
         {isCompact ? <ThreadSheet /> : null}
         {!isCompact && host && marginLeft !== null ? (
@@ -272,5 +271,4 @@ function cursorOf(
 const styles = StyleSheet.create((theme) => ({
   highlight: { backgroundColor: theme.colors.threadHighlight },
   openHighlight: { backgroundColor: theme.colors.threadHighlightOpen },
-  active: { borderColor: theme.colors.accentBright },
 }));

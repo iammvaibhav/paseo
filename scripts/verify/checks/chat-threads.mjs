@@ -662,7 +662,7 @@ export const steps = [
     id: "scrolling",
     label: "Threads scroll with the chat, and the one the reader is at is active",
     narrate:
-      "Scrolling moves the boxes with their text. The thread nearest to the text being read is lit.",
+      "Scrolling moves the boxes with their text. The thread nearest to the text being read stands exactly beside it.",
     async run(ctx) {
       const { page } = ctx;
       const all = [room(3), room(4), room(5)];

@@ -49,12 +49,12 @@ function PageThreadsImpl({
   const handleEscape = useCallback(() => pages?.escape(), [pages]);
   const threads = useMemo(
     (): PageFrameThreads => ({
-      passages: marks.map(({ anchor, id, isActive }) => ({
+      passages: marks.map(({ anchor, id, isOpen }) => ({
         id,
         quote: anchor.quote,
         before: anchor.before ?? "",
         after: anchor.after ?? "",
-        isOpen: isActive,
+        isOpen,
       })),
       colors: { thread, open },
       onSelection: handleSelection,

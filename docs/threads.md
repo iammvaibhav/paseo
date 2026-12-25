@@ -43,7 +43,7 @@ A comment on an [artifact](open-artifacts.md) is such a row too, with the same m
 
 Open threads stand in the right margin like the comments of a Google Doc, any number of them, each beside its text. The chat moves left once, by what a box needs, with CSS `translate`, so line breaks and the reading position stay. Without room beside the text only the active thread shows, under its text; on a phone it is a sheet. `placement.ts` holds those rules, `margin.ts` the ones below.
 
-- **One is active.** It is exactly beside its text. The others keep their text's order and full size, and are pushed up or down only as far as they would cover each other. No position is remembered, so a box is back beside its text as soon as its neighbour is put away.
+- **One is active.** It is exactly beside its text; nothing else marks it. The others keep their text's order and full size, and are pushed up or down only as far as they would cover each other. No position is remembered, so a box is back beside its text as soon as its neighbour is put away.
 - **The reader decides which.** Scrolling activates the thread nearest to the line two fifths of the way down the chat. A thread the user clicked or opened stays active until he has scrolled on a little, and one with text in its field until he sends or empties it.
 - **A box always fits the chat.** A long thread scrolls inside its box. Low in the window the active box stands higher than its text, so that the reply field stays in view.
 - **Put away is not done.** Escape and the minus put the active thread away: the mark at its text and the list open it again. The tick closes the thread. Escape works wherever the focus is, also in a page; a menu or dialog on top takes it first.

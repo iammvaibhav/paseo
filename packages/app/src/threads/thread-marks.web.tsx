@@ -52,7 +52,7 @@ function Marks({ messageId, threads }: { messageId: string; threads: readonly Me
       for (const thread of threads) {
         const range = quoteRange(rows, thread.anchor);
         if (!range || !row.contains(range.startContainer)) continue;
-        unpaint.push(paintRange(thread.isActive ? OPEN_THREAD_HIGHLIGHT : THREAD_HIGHLIGHT, range));
+        unpaint.push(paintRange(thread.isOpen ? OPEN_THREAD_HIGHLIGHT : THREAD_HIGHLIGHT, range));
         const first = range.getClientRects()[0];
         if (first && thread.hasMark) next.set(thread.id, first.top - top + first.height / 2);
       }
