@@ -101,7 +101,7 @@ export type MissionControlDeliveryMode = z.infer<typeof MissionControlDeliveryMo
 
 /**
  * Approval-gate proposal: an outbound send from mission-control machinery
- * (verifier contact, stall nudge, commander digest-initiated steer) awaiting
+ * (verifier contact, commander digest-initiated steer) awaiting
  * user approval in Ask mode, or logged as sent in Auto mode. Cards ride the
  * feed as kind:"proposal" events (supersede-chain per proposal id).
  */
@@ -243,7 +243,7 @@ export const MissionControlProposalSchema = z.object({
   // proposal/exchange, so the app can drill from the card into its thread.
   verifierAgentId: z.string().optional(),
   allowPair: z.boolean().optional(),
-  // Machinery-only audit trail (stall status-ask nudges): the card renders in
+  // Machinery-only audit trail (status asks): the card renders in
   // verbose mode only; the auto-sent proposal record + log stay. Additive —
   // absent on every normal-mode card (escalation, verifier, commander).
   verboseOnly: z.boolean().optional(),
@@ -253,7 +253,7 @@ export const MissionControlProposalSchema = z.object({
   // are not answering an instruction.
   respondsTo: z.string().optional(),
   // How the delivered prompt classifies on the target agent's own timeline
-  // row: "machinery" (status asks — stall nudges) vs "instruction" (Commander
+  // row: "machinery" (status asks) vs "instruction" (Commander
   // direction changes, Verifier proof demands, recovery). Absent = instruction
   // (visible). Additive; the feed's verboseOnly gating is independent.
   timelineClassification: z.enum(["machinery", "instruction"]).optional(),
@@ -345,8 +345,8 @@ export const MissionControlEventSchema = z.object({
   // (verifiers stay hidden from board buckets but are reachable from their
   // card). Additive; absent on cards without a verifier.
   verifierAgentId: z.string().optional(),
-  // Machinery-only card: rendered ONLY in verbose mode (stall status-ask
-  // nudges). Absent on normal-mode cards — the app must not render this card
+  // Machinery-only card: rendered ONLY in verbose mode (status asks).
+  // Absent on normal-mode cards — the app must not render this card
   // in the default feed. Mirrors proposal.verboseOnly; additive.
   verboseOnly: z.boolean().optional(),
   // Original report_status kind (finding/fix/milestone/decision/progress) on
@@ -693,32 +693,21 @@ export const MissionControlCentralConfigSchema = z.object({
   ownTurnNotify: z.enum(["always", "not_viewing", "never"]).optional(),
   // Preferred host when the Commander routes work.
   defaultDispatchHost: z.string().nullable().optional(),
-  // Stall detection thresholds (seconds). Two nudge triggers share one
-  // action: silenceNudgeSeconds (no timeline output at all) and
-  // statusNudgeSeconds (no report_status even with timeline flowing).
-  // nudgeSeconds is the deprecated pre-rename alias for statusNudgeSeconds.
+  // COMPAT(silent-agent-nudge): ignored since v0.22.5 (the daemon no longer
+  // prompts a silent agent); remove after 2027-06-25 once app floor >= v0.22.5.
+  // Kept optional so older apps can still patch them.
   silenceNudgeSeconds: z.number().optional(),
   statusNudgeSeconds: z.number().optional(),
   nudgeSeconds: z.number().optional(),
   escalateSeconds: z.number().optional(),
-  // Master switch for the stall machinery: when false the daemon never asks
-  // agents for status updates (no silence/status nudges, no escalation) — the
-  // dormant-turn detector still runs as hard-wedge protection.
   stallDetectionEnabled: z.boolean().optional(),
-  // Dormant-turn detector: seconds a running agent may sit with NO timeline
-  // output AND no tool call in flight before the turn is treated as wedged
-  // (omp loop-advance failure) and recovered via the interrupt path. Default
-  // 300 (5 min). The floor is set by the slowest legitimate MODEL call
-  // (178.6s max of 8242 samples; one 727k-token call took 48s TTFT + 54s) —
-  // Paseo cannot observe a model request in flight (it lives inside omp and
-  // produces no timeline rows), so values under ~4 min risk false positives.
   dormantTurnSeconds: z.number().optional(),
   // COMPAT(commander-to-worker-mode): ignored since v0.11.0-beta.4 (fleet_send_prompt
   // always steers unless the call passes `mode`); remove after 2027-01-15 once
   // app floor >= v0.11.0-beta.4. Kept optional so older apps can still patch it.
   commanderToWorkerMode: MissionControlDeliveryModeSchema.optional(),
   // Default delivery mode for verifier-origin contacts (contact_worker /
-  // proof demands). Same union; stall nudges unaffected.
+  // proof demands). Same union.
   verifierToWorkerMode: MissionControlDeliveryModeSchema.optional(),
   // M6 context architecture: the Hindsight fleet memory bank. hindsightUrl
   // unset (null) = disabled — run records stay local only; the fleet_recall
@@ -847,7 +836,7 @@ export type MissionControlConfigPatchResponse = z.infer<
 // NOT a request/response pair: the commander host pushes a full snapshot after
 // every patch (and on peer connect, sync-on-connect); the receiving daemon
 // replaces its local central-config.json + in-memory store (last-writer-wins)
-// so every host's consumers (stall detector, hindsight writer, verifier) read
+// so every host's consumers (hindsight writer, verifier) read
 // the same fleet policy. Additive wire message; older daemons that never send
 // it are unaffected, and a daemon that cannot handle it would simply not
 // parse it (the session dispatcher must exist on the receiving side).

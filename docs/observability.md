@@ -22,7 +22,7 @@ node scripts/stall-check.mjs --fleet    # all hosts over ssh
 node scripts/stall-check.mjs --recover  # interrupt + resume anything parked
 ```
 
-Exit code is 1 when anything is dormant, so it gates a cron or an alert. It reads agent records and omp transcripts straight off disk, so it works when the daemon is unhealthy and needs no RPC. A local run costs ~0.13s against a 7 MB transcript.
+Exit code is 1 when anything is dormant, so it gates a cron or an alert. It reads agent records and omp transcripts straight off disk, so it works when the daemon is unhealthy and needs no RPC. A local run costs ~0.13s against a 7 MB transcript. `--recover` prompts agents only when you run it by hand; Paseo itself [never prompts a silent agent](mission-control.md#watchdogs--the-terminal-state-guarantee).
 
 ### Installed stall-check schedule (every host)
 
@@ -32,7 +32,7 @@ Deploy installs a per-minute schedule on each host that runs the local check and
 2. **systemd user timer** (Linux without cron) — `paseo-stall-check.service` (oneshot) + `paseo-stall-check.timer` (`OnCalendar=minutely`) under `~/.config/systemd/user/`, enabled and started with `systemctl --user`. Idempotent: rewriting the units and re-enabling never duplicates. On headless hosts the timer only runs while the user manager is up, so linger matters — the script reports `loginctl`'s `Linger` state and enables it when it can (`sudo loginctl enable-linger`).
 3. **neither** — the script warns and exits 0. The stall check is a safety net, not a critical path: a missing scheduler must never fail a host's deploy job (it once did, on a host with no cron package — exit 127 killed the whole remote deploy).
 
-- **Schedule:** one `stall-check.mjs` run per host per minute. The log captures output; a dormant agent makes the run exit 1 (nothing else happens — recovery stays approval-gated behind the daemon's own detector, so the schedule never interrupts an agent on a false positive).
+- **Schedule:** one `stall-check.mjs` run per host per minute. The log captures output; a dormant agent makes the run exit 1 (nothing else happens: the schedule never prompts an agent).
 - **Node path:** resolved at install time and baked into the scheduled command absolutely, because both cron and systemd run with a minimal environment. Check with `crontab -l | grep paseo-stall-check` or `systemctl --user cat paseo-stall-check.timer`.
 - **Log:** `~/.paseo/stall-check.log`. Rotation lives in the scheduled command itself — once the log passes 5 MiB (~2 weeks of minute-ly runs) it is trimmed to the last 5 MiB. The rotation+run string is shared verbatim between the cron entry and the systemd unit, so the two schedulers cannot drift.
 - **Disable:** remove `"stall-cron"` from the host's `services` in `~/.paseo/fleet-hosts.json` on the next deploy; to also stop an already-installed schedule, delete the marker line and the command line beneath it from the crontab, or `systemctl --user disable --now paseo-stall-check.timer` (plus remove `~/.config/systemd/user/paseo-stall-check.{service,timer}`).
@@ -47,7 +47,7 @@ Recovery sends a prompt, which carries interrupt semantics: it cancels the parke
 | `~/.omp/logs/omp.<date>.<pid>.log`                    | Provider errors with status and `retry-after`, session exits with reason, extension load, compaction decisions                                 | Timestamps are **local time** (`+05:30`), not UTC. One file per omp process; find yours by grepping for the session id          |
 | `~/.omp/stats.db` (`messages`, `tool_calls`)          | The same per-call telemetry, normalized and queryable by model/provider/folder                                                                 | Ingests **lazily** via a `file_offsets` cursor. Observed 5 hours stale. Useless for live debugging, good for distributions      |
 | `$PASEO_HOME/daemon.log`                              | Daemon-side agent lifecycle, RPC failures                                                                                                      | Single file, no retained history — a 30-minute-old incident can already be gone. Do not plan forensics around it                |
-| `$PASEO_HOME/mission-control/events.jsonl`            | Self-reported status feed, stall proposals, verdicts                                                                                           | Only what agents and machinery chose to report                                                                                  |
+| `$PASEO_HOME/mission-control/events.jsonl`            | Self-reported status feed, dead-process events, verdicts                                                                                       | Only what agents and machinery chose to report                                                                                  |
 
 A useful distribution query, since `stats.db` is the only place these are aggregated:
 
@@ -58,12 +58,11 @@ FROM messages WHERE model = 'claude-opus-5' AND stop_reason = 'toolUse';
 
 ## What to measure
 
-| Signal             | Definition                                               | Healthy | Alarm                                   |
-| ------------------ | -------------------------------------------------------- | ------- | --------------------------------------- |
-| Dormancy age       | time since last timeline row **while no tool in flight** | < 90s   | > threshold (default 300s)              |
-| Steer ack latency  | steer accepted → agent's next timeline row               | 5–90s   | > 90s with no tool in flight            |
-| Undelivered steers | steer acked by the provider, no subsequent activity      | 0       | ≥ 1                                     |
-| Dormant recoveries | times the detector fired                                 | 0/day   | rising means the upstream bug is biting |
+| Signal             | Definition                                               | Healthy | Alarm                        |
+| ------------------ | -------------------------------------------------------- | ------- | ---------------------------- |
+| Dormancy age       | time since last timeline row **while no tool in flight** | < 90s   | > threshold (default 300s)   |
+| Steer ack latency  | steer accepted → agent's next timeline row               | 5–90s   | > 90s with no tool in flight |
+| Undelivered steers | steer acked by the provider, no subsequent activity      | 0       | ≥ 1                          |
 
 Measured baselines, so thresholds are not guesses: across 8,242 `claude-opus-5` tool-use calls, mean duration 11.4s and **max 178.6s**; one call on a 727k-token context took 54s with 48s to first token. Nudge-to-response across healthy agents was 62s and 88s. So a legitimate gap can reach ~3 minutes, and anything past 5 is unambiguous. Do not set the dormancy threshold below ~4 minutes.
 

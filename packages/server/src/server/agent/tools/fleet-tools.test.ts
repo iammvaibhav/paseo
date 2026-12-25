@@ -741,7 +741,7 @@ describe("fleet_send_prompt mode", () => {
       appendTimelineItem,
     } as unknown as AgentManager;
 
-    // Machinery prompts (stall status-ask nudges) reach dispatchLocalPromptMode
+    // Machinery prompts (status asks) reach dispatchLocalPromptMode
     // from the mission-control approval path with an explicit classification.
     const result = await dispatchLocalPromptMode({
       agentManager,

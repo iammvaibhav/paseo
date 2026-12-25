@@ -130,7 +130,6 @@ function NumberRow({
   onCommit,
   testID,
   isCompact,
-  disabled = false,
 }: {
   title: string;
   hint: string;
@@ -138,16 +137,12 @@ function NumberRow({
   onCommit: (next: number) => void;
   testID: string;
   isCompact: boolean;
-  disabled?: boolean;
 }): ReactElement {
   const draftRef = useRef<string | null>(null);
   const handleChange = useCallback((text: string) => {
     draftRef.current = text.replace(/[^0-9]/g, "");
   }, []);
   const handleCommit = useCallback(() => {
-    if (disabled) {
-      return;
-    }
     const raw = draftRef.current;
     draftRef.current = null;
     const parsed = parsePositiveInt(raw);
@@ -155,26 +150,21 @@ function NumberRow({
       return;
     }
     onCommit(parsed);
-  }, [disabled, onCommit, value]);
-  const accessibilityState = useMemo(() => ({ disabled }), [disabled]);
+  }, [onCommit, value]);
   return (
-    <View style={disabled ? styles.disabledRow : null}>
-      <SettingsRow label={title} hint={hint}>
-        <FormTextInput
-          size={isCompact ? "md" : "sm"}
-          initialValue={String(value)}
-          onChangeText={handleChange}
-          onBlur={handleCommit}
-          keyboardType="number-pad"
-          inputMode="numeric"
-          editable={!disabled}
-          accessibilityLabel={title}
-          accessibilityState={accessibilityState}
-          testID={testID}
-          style={styles.numberInput}
-        />
-      </SettingsRow>
-    </View>
+    <SettingsRow label={title} hint={hint}>
+      <FormTextInput
+        size={isCompact ? "md" : "sm"}
+        initialValue={String(value)}
+        onChangeText={handleChange}
+        onBlur={handleCommit}
+        keyboardType="number-pad"
+        inputMode="numeric"
+        accessibilityLabel={title}
+        testID={testID}
+        style={styles.numberInput}
+      />
+    </SettingsRow>
   );
 }
 
@@ -411,42 +401,6 @@ export function MissionControlSection(): ReactElement {
     (next: string) => void patch({ defaultDispatchHost: next }),
     [patch],
   );
-  const handleStatusNudgeSecondsCommit = useCallback(
-    (next: number | null) => {
-      if (next !== null) {
-        void patch({ statusNudgeSeconds: next });
-      }
-    },
-    [patch],
-  );
-  const handleSilenceNudgeSecondsCommit = useCallback(
-    (next: number | null) => {
-      if (next !== null) {
-        void patch({ silenceNudgeSeconds: next });
-      }
-    },
-    [patch],
-  );
-  const handleEscalateSecondsCommit = useCallback(
-    (next: number | null) => {
-      if (next !== null) {
-        void patch({ escalateSeconds: next });
-      }
-    },
-    [patch],
-  );
-  const handleDormantTurnSecondsCommit = useCallback(
-    (next: number) => {
-      if (next !== null) {
-        void patch({ dormantTurnSeconds: next });
-      }
-    },
-    [patch],
-  );
-  const handleStallDetectionEnabledChange = useCallback(
-    (next: boolean) => void patch({ stallDetectionEnabled: next }),
-    [patch],
-  );
 
   if (resolvingHost || isLoading) {
     return (
@@ -540,58 +494,6 @@ export function MissionControlSection(): ReactElement {
           </SettingsRow>
         </SettingsCard>
       </SettingsSection>
-
-      <SettingsSection title="Stall detection">
-        <SettingsCard>
-          <SettingsRow
-            label="Enabled"
-            hint="When off, Mission Control never asks agents for status updates."
-          >
-            <Switch
-              value={config.stallDetectionEnabled}
-              onValueChange={handleStallDetectionEnabledChange}
-              accessibilityLabel="Stall detection enabled"
-              testID="mission-control-settings-stall-detection-enabled"
-            />
-          </SettingsRow>
-          <NumberRow
-            title="Silence nudge"
-            hint="Seconds of total silence (no output) before the agent is asked for a status."
-            value={config.silenceNudgeSeconds}
-            onCommit={handleSilenceNudgeSecondsCommit}
-            testID="mission-control-settings-silence-nudge-seconds"
-            isCompact={isCompact}
-            disabled={!config.stallDetectionEnabled}
-          />
-          <NumberRow
-            title="Status nudge"
-            hint="Seconds without a status update before the agent is asked for one."
-            value={config.statusNudgeSeconds}
-            onCommit={handleStatusNudgeSecondsCommit}
-            testID="mission-control-settings-status-nudge-seconds"
-            isCompact={isCompact}
-            disabled={!config.stallDetectionEnabled}
-          />
-          <NumberRow
-            title="Escalate after"
-            hint="Seconds after a nudge with no response before recovery."
-            value={config.escalateSeconds}
-            onCommit={handleEscalateSecondsCommit}
-            testID="mission-control-settings-escalate-seconds"
-            isCompact={isCompact}
-            disabled={!config.stallDetectionEnabled}
-          />
-          <NumberRow
-            title="Dormant turn"
-            hint="Seconds a running agent may sit with no output AND no tool in flight before its turn is treated as wedged and recovered. Healthy agents respond in 5-90s; the slowest legitimate model call observed was 178.6s (max of 8242 samples — one 727k-token call took 48s TTFT + 54s), and Paseo cannot see a model request in flight (it lives inside omp), so values under ~4 min risk false positives."
-            value={config.dormantTurnSeconds}
-            onCommit={handleDormantTurnSecondsCommit}
-            testID="mission-control-settings-dormant-turn-seconds"
-            isCompact={isCompact}
-            disabled={!config.stallDetectionEnabled}
-          />
-        </SettingsCard>
-      </SettingsSection>
     </View>
   );
 }
@@ -676,9 +578,6 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.statusDanger,
     fontSize: theme.fontSize.xs,
     marginTop: theme.spacing[1],
-  },
-  disabledRow: {
-    opacity: 0.45,
   },
   routingCard: {
     marginTop: theme.spacing[3],

@@ -36,25 +36,10 @@ export interface ResolvedMissionControlCentralConfig {
   namingTheme: string;
   hideAgentNames: boolean;
   defaultDispatchHost: string | null;
-  silenceNudgeSeconds: number;
-  statusNudgeSeconds: number;
-  escalateSeconds: number;
-  // Master switch for the stall machinery: when false the daemon never asks
-  // agents for status updates (no silence/status nudges, no escalation) — the
-  // dormant-turn detector still runs as hard-wedge protection.
-  stallDetectionEnabled: boolean;
-  // Dormant-turn detector: seconds a running agent may sit with NO timeline
-  // output AND no tool call in flight before the turn is treated as wedged
-  // (omp loop-advance failure) and recovered via the interrupt path. Default
-  // 300 (5 min). Floor = slowest legitimate model call (178.6s max of 8242
-  // samples; a 727k-token call took 48s TTFT + 54s) — Paseo cannot observe a
-  // model request in flight (omp-internal, no timeline rows), so values under
-  // ~4 min risk false positives.
-  dormantTurnSeconds: number;
   // Delivery semantics for verifier → worker sends (contact_worker and proof
-  // demands). Default "interrupt": a proof demand is time-sensitive. Stall
-  // nudges are unaffected (always native steer). Commander → worker sends have
-  // no setting: fleet_send_prompt always steers unless the call passes mode.
+  // demands). Default "interrupt": a proof demand is time-sensitive. Commander
+  // → worker sends have no setting: fleet_send_prompt always steers unless the
+  // call passes mode.
   verifierToWorkerMode: "steer" | "interrupt" | "queue";
   // M6 context architecture: Hindsight fleet memory bank. hindsightUrl null =
   // disabled (run records stay local; fleet_recall degrades to "memory
@@ -127,11 +112,6 @@ export const DEFAULT_CENTRAL_MISSION_CONTROL_CONFIG: ResolvedMissionControlCentr
   readyAgeOutDays: 0,
   hideAgentNames: false,
   defaultDispatchHost: null,
-  silenceNudgeSeconds: 120,
-  statusNudgeSeconds: 300,
-  escalateSeconds: 300,
-  stallDetectionEnabled: true,
-  dormantTurnSeconds: 300,
   verifierToWorkerMode: "interrupt",
   hindsightUrl: null,
   hindsightBank: "paseo-fleet",
@@ -192,27 +172,6 @@ export class CentralMissionControlConfigStore {
       const parsed: unknown = JSON.parse(content);
       if (isRecord(parsed)) {
         this.config = pickCentralConfigKeys(parsed);
-        // Migrate the pre-rename knob (nudgeSeconds -> statusNudgeSeconds):
-        // pre-release central config, so one read at load is enough — the old
-        // key is dropped from the persisted file.
-        if (
-          typeof parsed["nudgeSeconds"] === "number" &&
-          this.config.statusNudgeSeconds === undefined
-        ) {
-          this.config.statusNudgeSeconds = parsed["nudgeSeconds"];
-          try {
-            await writeJsonFileAtomic(join(this.dir, CENTRAL_CONFIG_FILENAME), this.config);
-            this.logger.info(
-              { component: "config", from: "nudgeSeconds", to: "statusNudgeSeconds" },
-              "mission_control.config.migrated_nudge_knob",
-            );
-          } catch (error) {
-            this.logger.warn(
-              { err: error },
-              "Failed to persist migrated central config (legacy nudgeSeconds)",
-            );
-          }
-        }
       }
     } catch (error) {
       this.logger.warn({ err: error }, "Failed to parse central mission control config");
@@ -293,8 +252,8 @@ export class CentralMissionControlConfigStore {
    * last-writer-wins. Used when this host receives a
    * mission_control.config.replica from the commander host — the receiver
    * never merges (the snapshot is authoritative) and never re-pushes (that
-   * would loop). The in-memory store updates so every consumer (stall
-   * detector, hindsight writer, verifier) sees the new fleet policy live.
+   * would loop). The in-memory store updates so every consumer (hindsight
+   * writer, verifier) sees the new fleet policy live.
    */
   async replace(
     snapshot: MissionControlCentralConfig,
@@ -328,11 +287,6 @@ const CENTRAL_CONFIG_KEYS: readonly (keyof ResolvedMissionControlCentralConfig)[
   "readyAgeOutDays",
   "hideAgentNames",
   "defaultDispatchHost",
-  "silenceNudgeSeconds",
-  "statusNudgeSeconds",
-  "escalateSeconds",
-  "stallDetectionEnabled",
-  "dormantTurnSeconds",
   "verifierToWorkerMode",
   "hindsightUrl",
   "hindsightBank",
@@ -398,7 +352,6 @@ function resolveNullableStringKnobs(
 type BooleanKnobs = Pick<
   ResolvedMissionControlCentralConfig,
   | "hideAgentNames"
-  | "stallDetectionEnabled"
   | "trackCommanderWorkers"
   | "trackVerifiers"
   | "trackSubagents"
@@ -412,7 +365,6 @@ function resolveBooleanKnobs(
 ): BooleanKnobs {
   return {
     hideAgentNames: stored.hideAgentNames ?? defaults.hideAgentNames,
-    stallDetectionEnabled: stored.stallDetectionEnabled ?? defaults.stallDetectionEnabled,
     trackCommanderWorkers: stored.trackCommanderWorkers ?? defaults.trackCommanderWorkers,
     trackVerifiers: stored.trackVerifiers ?? defaults.trackVerifiers,
     trackSubagents: stored.trackSubagents ?? defaults.trackSubagents,
@@ -434,12 +386,6 @@ function resolveCentralConfig(
     retentionDays: stored.retentionDays ?? defaults.retentionDays,
     namingTheme: stored.namingTheme ?? defaults.namingTheme,
     readyAgeOutDays: stored.readyAgeOutDays ?? defaults.readyAgeOutDays,
-    silenceNudgeSeconds: stored.silenceNudgeSeconds ?? defaults.silenceNudgeSeconds,
-    // Legacy fallback: pre-rename files carry status cadence as nudgeSeconds.
-    statusNudgeSeconds:
-      stored.statusNudgeSeconds ?? stored.nudgeSeconds ?? defaults.statusNudgeSeconds,
-    escalateSeconds: stored.escalateSeconds ?? defaults.escalateSeconds,
-    dormantTurnSeconds: stored.dormantTurnSeconds ?? defaults.dormantTurnSeconds,
     verifierToWorkerMode: stored.verifierToWorkerMode ?? defaults.verifierToWorkerMode,
     hindsightBank: stored.hindsightBank ?? defaults.hindsightBank,
     voiceMode: stored.voiceMode ?? defaults.voiceMode,

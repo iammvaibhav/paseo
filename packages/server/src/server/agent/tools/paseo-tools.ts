@@ -7389,7 +7389,7 @@ export async function dispatchLocalPromptMode(params: {
   messageId?: string;
   /**
    * How the delivered prompt classifies on the agent's OWN timeline row:
-   * "machinery" (status asks — stall nudges) vs "instruction" (Commander
+   * "machinery" (status asks) vs "instruction" (Commander
    * direction changes, Verifier proof demands, recovery). Absent =
    * "instruction" (visible). Machinery rows render as a muted one-line
    * placeholder in the agent chat (verbose mode only); instruction rows must

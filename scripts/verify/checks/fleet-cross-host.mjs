@@ -219,12 +219,12 @@ export const steps = [
       const commanderClient = ctx.host("commander").client;
       const peerBClient = ctx.host("peer-b").client;
 
-      const targetStatusNudge = 220;
+      const targetRetentionDays = 45;
       const targetNamingTheme = "space";
 
       // 1. Patch central config on commander (the designated owner)
       const patchRes = await commanderClient.missionControlConfigPatch({
-        statusNudgeSeconds: targetStatusNudge,
+        retentionDays: targetRetentionDays,
         namingTheme: targetNamingTheme,
       });
       ctx.expect(
@@ -239,7 +239,7 @@ export const steps = [
           const cfg = res.config;
           if (
             cfg &&
-            cfg.statusNudgeSeconds === targetStatusNudge &&
+            cfg.retentionDays === targetRetentionDays &&
             cfg.namingTheme === targetNamingTheme
           ) {
             return cfg;
@@ -247,18 +247,18 @@ export const steps = [
           return null;
         },
         {
-          description: `peer-b to receive central-config replica with statusNudgeSeconds=${targetStatusNudge}`,
+          description: `peer-b to receive central-config replica with retentionDays=${targetRetentionDays}`,
         },
       );
 
       ctx.expect(Boolean(peerBConfig), "peer-b received replicated central config");
       ctx.expect(
-        peerBConfig.statusNudgeSeconds === targetStatusNudge,
-        "statusNudgeSeconds matches on peer-b",
+        peerBConfig.retentionDays === targetRetentionDays,
+        "retentionDays matches on peer-b",
       );
       ctx.expect(peerBConfig.namingTheme === targetNamingTheme, "namingTheme matches on peer-b");
 
-      return `central config replicated to peer-b (statusNudgeSeconds: ${targetStatusNudge}, namingTheme: ${targetNamingTheme})`;
+      return `central config replicated to peer-b (retentionDays: ${targetRetentionDays}, namingTheme: ${targetNamingTheme})`;
     },
   },
   {

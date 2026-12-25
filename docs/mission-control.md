@@ -8,15 +8,15 @@ No LLM gateway in this feature. Everything is omp.
 
 ## Vocabulary (glossary-bound)
 
-| Term             | Meaning                                                                                                           |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Board            | Every agent, every host, grouped by bucket. Plain data, no AI, cannot die.                                        |
-| Inspector        | Embedded agent view inside Mission Control. Clicking a board row opens the agent here, never navigates away.      |
-| Ready for review | The agent finished a run (or reported `completed`) and awaits a user verdict.                                     |
-| Done             | Reviewed and confirmed complete. Bookkeeping only: marking an agent done never archives it or its workspace.      |
-| Dormant          | Pre-rollout or long-idle agents. Hidden by default; visible via the "All unarchived" toggle.                      |
-| report_status    | The tool every agent gets: self-reported status, title, description, milestones, proofs, learnings.               |
-| Machinery prompt | A prompt the daemon itself sends an agent (status ask, stall recovery, abort resume). Never a user's instruction. |
+| Term             | Meaning                                                                                                                  |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Board            | Every agent, every host, grouped by bucket. Plain data, no AI, cannot die.                                               |
+| Inspector        | Embedded agent view inside Mission Control. Clicking a board row opens the agent here, never navigates away.             |
+| Ready for review | The agent finished a run (or reported `completed`) and awaits a user verdict.                                            |
+| Done             | Reviewed and confirmed complete. Bookkeeping only: marking an agent done never archives it or its workspace.             |
+| Dormant          | Pre-rollout or long-idle agents. Hidden by default; visible via the "All unarchived" toggle.                             |
+| report_status    | The tool every agent gets: self-reported status, title, description, milestones, proofs, learnings.                      |
+| Machinery prompt | A prompt the daemon itself sends an agent (status ask, dead-process recovery, abort resume). Never a user's instruction. |
 
 ## Architecture
 
@@ -25,8 +25,7 @@ worker agents --report_status--> event store --instant push--> app (board, inspe
                                    |
                                    +--ready-for-review--> run record --> fleet-memory (outbox)
 terminal-state guarantee --run ended, zero self-reports--> one status-ask steer (machinery prompt)
-dormant-turn detector --no output, no tool in flight--> recovery interrupt (machinery prompt)
-watchdog --dead session, running record--> self-heal + stalled event
+watchdog --dead session, running record--> self-heal + stalled event + recovery interrupt (machinery prompt)
 bots --/mcp/fleet--> fleet tools (spawn, send, wait, meta, memory) --> agents on any host
 itsaplan Todo ticket --bridge--> fleet_create_agent (placed from the brief)
 ```
@@ -109,21 +108,20 @@ Every prompt the daemon delivers into a worker's chat carries a classification o
 
 - **Steers record a row — always.** The native OMP `/steer` records no row in Paseo's timeline, so `dispatchLocalPromptMode` appends one on a handled steer.
 - **Status asks are auditable, never raw**: a `"machinery"` row renders as a muted "Mission Control asked for a status" placeholder only in verbose mode.
-- **Machinery rows are not agent activity**: the stall tracker ignores them for the dormant-turn clock.
 - **A user stop always wins**: machinery never prompts an agent whose last run the user stopped (`deliverMachineryPrompt`).
 
 ## Watchdogs + the terminal-state guarantee
 
 The only automatic status ask is the **terminal-state guarantee**: when a run ends (finished, failed, machinery interrupt — never user-stop) with ZERO self-sourced `report_status` calls, the daemon sends exactly ONE status-ask steer per finish chain. If the steer's run still produces nothing, the record gets a deterministic description fallback. `fleet_agent_status { fresh: true }` is the only mid-run status ask.
 
-No wall-clock nudges. What remains is failure recovery, delivered directly as machinery prompts:
+Failure recovery is delivered directly as machinery prompts:
 
 - **Eligibility — root agents with a run in progress.** Subagents and machinery-labeled agents are never recovered.
 - **Reconciliation watchdog**: record `running` but provider runtime dead >2 min → self-heal to error, emit stalled, log loudly, send the recovery interrupt.
-- **Dormant-turn detector** (`dormantTurnSeconds`, default 300): a running agent with no timeline output AND no unmatched in-flight tool call has a wedged turn → interrupt-and-continue. An agent inside a long declared tool call (a 30-minute `hub wait`) is working, never flagged. A pending permission counts as in flight.
 - **Provider-side abort** (`stopReason=aborted` with no user stop): one resume steer per run epoch.
 - **Boot adoption of surviving runs**: records still `running` whose runtime is alive are adopted into tracking at boot, seeded from `lastActivityAt`.
-- Knobs: `dormantTurnSeconds` and the `stallDetectionEnabled` master switch. `silenceNudgeSeconds`, `statusNudgeSeconds`, and `escalateSeconds` are legacy keys nothing consumes. Values under ~4 min risk false positives: the slowest legitimate model call observed was 178.6s, and Paseo cannot see a model request in flight.
+
+**A silent agent is never prompted.** Until December 2026 the daemon interrupted an agent after 5 minutes without output or a tool call. Paseo cannot see a model request in flight or background work, so it hit healthy agents: of its last 26 prompts, 7 cut off a running model answer, and 19 reached agents that had finished their message, most of them waiting for background work. An agent that really hangs shows up in the [stall check](observability.md#checking-right-now). A message sent to it with Interrupt starts a fresh run.
 
 ## Fleet MCP (`/mcp/fleet`) and the Commander role
 
@@ -196,9 +194,9 @@ Per host, all of it; nothing replicates between daemons. Flotilla owns `config.j
 - `retentionDays` (default 30), `readyAgeOutDays` (default 0), `evaluationScope`
 - `namingTheme`, `hideAgentNames`, `defaultDispatchHost`
 - `routing` (placement: hosts, project roots, work hosts, `hostAliases`, model per mode, rules) and `itsaplan`. `hostAliases` are host names in every fleet tool too.
-- `stallDetectionEnabled`, `dormantTurnSeconds`, `trackSubagents`
+- `trackSubagents`
 
-Commander-era keys (`commanderHost`, `commanderModel`, `commanderInstructions`, `mode`, `verifier*`, `trackCommanderWorkers`, `trackVerifiers`, `hindsight*`, `voice*`) still parse and are ignored.
+Commander-era keys (`commanderHost`, `commanderModel`, `commanderInstructions`, `mode`, `verifier*`, `trackCommanderWorkers`, `trackVerifiers`, `hindsight*`, `voice*`) still parse and are ignored. The keys of the removed silent-agent prompt (`silenceNudgeSeconds`, `statusNudgeSeconds`, `escalateSeconds`, `stallDetectionEnabled`, `dormantTurnSeconds`) are dropped on load.
 
 ## App
 
@@ -220,7 +218,7 @@ Commander-era keys (`commanderHost`, `commanderModel`, `commanderInstructions`, 
 
 ## Logging
 
-Background mechanisms log under `module: "mission-control"` with `component`: `stall` (status ask, watchdog heal, machinery prompts), `dormant-turn`, `turn-lifecycle` (turn-step transitions with ages), `context`, `naming`. `grep mission-control ~/.paseo/daemon.log` must tell the whole story.
+Background mechanisms log under `module: "mission-control"` with `component`: `stall` (status ask, watchdog heal, machinery prompts), `turn-lifecycle` (turn-step transitions with ages), `context`, `naming`. `grep mission-control ~/.paseo/daemon.log` must tell the whole story.
 
 **Turn-step lifecycle retention**: turn-step transitions also mirror to `~/.paseo/mission-control-lifecycle.jsonl`, rotated at 10 MB to `<name>.1` (~20 MB retained) — the single-file daemon.log had already rotated past a 30-minute-old incident window.
 
