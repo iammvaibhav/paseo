@@ -219,6 +219,18 @@ async function sendTwoLines(page, field, [first, second]) {
  * thread stays open where it stands beside the text.
  */
 async function selectPhrase(page, phrase = PHRASE) {
+  // The chat still glides for a moment after the wheel stopped.
+  let top;
+  await poll(
+    async () => {
+      const last = top;
+      top = await phraseTop(page, phrase);
+      return top !== null && top === last;
+    },
+    Boolean,
+    `"${phrase}" does not come to rest`,
+    5_000,
+  );
   const rects = await page.evaluate((text) => {
     for (const content of [
       ...document.querySelectorAll('[data-message-text="true"]'),
