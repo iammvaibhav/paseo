@@ -4207,16 +4207,24 @@ import { UrlFrame } from "@getpaseo/plugin/client/ui";
 <UrlFrame url="https://boards.example.com/b/42" title="Launch board" />;
 ```
 
-| Prop     | Meaning                                                    |
-| -------- | ---------------------------------------------------------- |
-| `url`    | An absolute HTTP(S) address on another origin than Paseo's |
-| `title`  | What the page is, for screen readers                       |
-| `testID` | Test identifier                                            |
+| Prop       | Meaning                                                                                         |
+| ---------- | ----------------------------------------------------------------------------------------------- |
+| `url`      | An absolute HTTP(S) address on another origin than Paseo's                                      |
+| `title`    | What the page is, for screen readers                                                            |
+| `testID`   | Test identifier                                                                                 |
+| `isReady`  | Says whether a message the page posted to its parent means that it is showing (web and desktop) |
+| `fallback` | Shown instead of a page that did not load                                                       |
 
 The page keeps its own storage, sign-in, and network, and cannot reach Paseo. On web and desktop it
 is an iframe, so the site must list Paseo's origin (`paseo://app` on desktop) in its
 `frame-ancestors`. On iOS and Android it is a WebView. Links to other sites open in the browser. For
 HTML you hold as a string, use [HtmlFrame](#htmlframe).
+
+A browser does not tell Paseo when a site refuses the frame or cannot be reached: the area stays
+blank. If your page posts a message when it starts, pass `isReady` and `fallback`. The fallback shows
+when no such message came 4 seconds after the frame loaded, or 20 seconds after it was asked for, and
+goes away if the page speaks later. On iOS and Android the fallback shows when the WebView reports an
+error.
 
 **Version requirement:** Apps older than the release that introduces `UrlFrame` do not export it.
 Check `if (UrlFrame)` before you render it.

@@ -1,0 +1,155 @@
+diff --git a/packages/shell/src/lib/i18n.ts b/packages/shell/src/lib/i18n.ts
+index 34da3d5..ab6aa28 100644
+--- a/packages/shell/src/lib/i18n.ts
++++ b/packages/shell/src/lib/i18n.ts
+@@ -533,6 +533,7 @@ const EN = {
+   bootFailed: 'The page did not open: {error}',
+   frameNotOpen: 'The page is not open any more (its server may have restarted), and opening it again did not work.',
+   frameNotGranted: 'This page is not open to you here any more.',
++  editorSilent: 'The editor did not load.',
+ 
+   // ---- the home page
+   homeTitle: 'Open Artifacts',
+@@ -1777,6 +1778,7 @@ const ZH: Partial<Record<MessageKey, string>> = {
+   bootFailed: '页面没有打开：{error}',
+   frameNotOpen: '页面已经不在打开状态（它的服务可能重启过），重新打开也没成功。',
+   frameNotGranted: '这个页面在这里已经不对你开放了。',
++  editorSilent: '编辑器没有加载。',
+   homeTitle: 'Open Artifacts',
+   untitledArtifact: '未命名{type}',
+   artifacts: '作品',
+diff --git a/packages/shell/src/shell/actions.ts b/packages/shell/src/shell/actions.ts
+index 048b0bc..8b27af7 100644
+--- a/packages/shell/src/shell/actions.ts
++++ b/packages/shell/src/shell/actions.ts
+@@ -183,6 +183,12 @@ export async function startBlank(): Promise<string | null> {
+   return null;
+ }
+ 
++/** A site's editor never said anything ({@link EDITOR_SILENT_MS}): says so instead of showing its blank frame. */
++export function editorSilent(): void {
++  const boot = useShell.getState().boot;
++  if (boot && !boot.pending) useShell.getState().setBoot(problemBoot(boot, t('editorSilent')), null, true);
++}
++
+ /** The frame was refused once already and has not shown its page since. */
+ let deniedAgain = false;
+ 
+diff --git a/packages/shell/src/shell/bridge.ts b/packages/shell/src/shell/bridge.ts
+index a602cda..a516d84 100644
+--- a/packages/shell/src/shell/bridge.ts
++++ b/packages/shell/src/shell/bridge.ts
+@@ -30,8 +30,9 @@
+  *   prompt or comment text, links or saved files (`toHostMessage`). A Shell
+  *   opened as a top-level view (`?oa_view=<ticket>`, no parent) speaks the
+  *   same protocol through the daemon instead (`view-channel.ts`);
+- * - **portal**, one way: a site's artifact tells the listed portal that frames it which artifact it shows
+- *   (`shell_hello`, to that origin only), and hears nothing from it;
++ * - **portal**, one way: a site's artifact tells the app that frames it which artifact it shows (`shell_hello`), and
++ *   hears nothing from it. The browser lets only listed apps frame it, so the message names no origin: the list here
++ *   takes https origins only, and a proxy may allow others;
+  * - **embed**, with a page artifact that shows this Shell inside one of its elements (`open_artifacts_embed=1`, framed,
+  *   no view ticket): its `embed_input` goes on to the page frame, and the page frame's `embed_size` and `embed_emit`
+  *   back to its origin (`embed-relay.ts`). The page's offer of a board port goes nowhere then. A site's Shell opens it
+@@ -46,7 +47,7 @@
+  * read as `openArtifacts` (`legacy-wire.ts`).
+  */
+ 
+-import { copyShellLink, frameDenied } from './actions.ts';
++import { copyShellLink, editorSilent, frameDenied } from './actions.ts';
+ import {
+   BOARD_PAGE_FRAGMENT,
+   DESIGN_PLACE_FRAGMENT,
+@@ -73,14 +74,13 @@ import { toast } from '@openartifactsai/ui';
+ import { mayComment, roleOf } from '../lib/cloud.ts';
+ import { hostsForHellos } from '../lib/host-origins.ts';
+ import { t } from '../lib/i18n.ts';
+-import { portalTargets } from '../lib/portal.ts';
+ import { call as brokerCall, setSavedFileListener, want as brokerWant, type PagePost } from './broker.ts';
+ import { browserClipboard, createClipboardRelay } from './clipboard.ts';
+ import { createEmbedOverlays } from './embed-overlay.ts';
+ import { createOverlayView } from './embed-overlay-view.ts';
+ import { createEmbedRelay, embedChannelOpen, parentOnOwnOrigin, type EmbedRelay } from './embed-relay.ts';
+ import {
+-  FRAME_READY_FALLBACK_MS, RENAME_TIMEOUT_MS, actionOf, browserAddress, designShownFragment, exportRequestId, frameDeniedReason,
++  EDITOR_SILENT_MS, FRAME_READY_FALLBACK_MS, RENAME_TIMEOUT_MS, actionOf, browserAddress, designShownFragment, exportRequestId, frameDeniedReason,
+   hostOf, hostVerdict, inlineView, normalizeReport, readyOnLoad, renameAnswer, sheetPageFragment, showsComments,
+   savedMessage, shownTitle, toHostMessage, unansweredRename, type ExportEntry, type HostInfo,
+ } from './model.ts';
+@@ -254,6 +254,7 @@ export function frameLoaded(): void {
+     showPage();
+   };
+   if (showsOnLoad) showUnreportedPage();
++  else if (store.boot?.cloud) readyTimer = setTimeout(editorSilent, EDITOR_SILENT_MS);
+   else readyTimer = setTimeout(showUnreportedPage, FRAME_READY_FALLBACK_MS);
+ }
+ 
+@@ -785,17 +786,14 @@ function onBeforeUnload(event: BeforeUnloadEvent): void {
+ /** Tells the portal that frames a site's artifact which one it shows: on load, and when its title changes. */
+ function tellPortal(): () => void {
+   const { boot } = useShell.getState();
+-  const portals = embedded ? boot?.cloud?.portals : undefined;
+-  if (!boot || !portals) return () => {};
+-  // Not every browser has `ancestorOrigins`.
+-  const targets = portalTargets(portals, location.ancestorOrigins?.[0]);
++  if (!boot?.cloud?.portals || !embedded || embedRelay) return () => {};
+   let told: string | null = null;
+   const tell = (): void => {
+     const title = shownTitle(useShell.getState());
+     if (title === told) return;
+     told = title;
+     const hello: ShellToHost = { openArtifacts: 'shell_hello', version: boot.version, protocol: HOST_PROTOCOL, artifact: boot.url, id: boot.id, title, type: boot.type };
+-    for (const origin of targets) window.parent.postMessage(hello, origin);
++    window.parent.postMessage(hello, '*');
+   };
+   tell();
+   return useShell.subscribe(tell);
+diff --git a/packages/shell/src/shell/components/Stage.tsx b/packages/shell/src/shell/components/Stage.tsx
+index 349b644..3aef08d 100644
+--- a/packages/shell/src/shell/components/Stage.tsx
++++ b/packages/shell/src/shell/components/Stage.tsx
+@@ -4,13 +4,13 @@
+  */
+ 
+ import { SHELL_FRAME_NAME, builtinStartOf } from '@openartifactsai/protocol';
+-import { Copy, FilePlus, LoaderCircle, MessageSquare, Play, RotateCw, TriangleAlert } from 'lucide-react';
++import { Copy, ExternalLink, FilePlus, LoaderCircle, MessageSquare, Play, RotateCw, TriangleAlert } from 'lucide-react';
+ import { useCallback, useEffect, useMemo, useState } from 'react';
+ import { Button, cn } from '@openartifactsai/ui';
+ import { copyText } from '../../lib/format.ts';
+ import { t } from '../../lib/i18n.ts';
+ import { chosenLanguage, viewerLanguage } from '../../lib/language.ts';
+-import { attachEmbedLayer, attachFrame, embedded, frameLoaded } from '../bridge.ts';
++import { attachEmbedLayer, attachFrame, embedded, frameLoaded, openInBrowser } from '../bridge.ts';
+ import { ask, checkWritten, frameShown, markPhase, newSession, retryBoot, startBlank } from '../actions.ts';
+ import { placeToastsOver } from '../frame-toasts.ts';
+ import { useAgentName, useCloud, useMayAsk, useRole } from '../hooks.ts';
+@@ -313,6 +313,11 @@ export function ProblemState() {
+             {t('tryAgain')}
+           </Button>
+         ) : null}
++        {cloud && embedded ? (
++          <Button size="lg" icon={<ExternalLink className="size-3.5" />} onClick={openInBrowser}>
++            {t('openInBrowser')}
++          </Button>
++        ) : null}
+         {askable ? (
+           <Button size="lg" icon={<MessageSquare className="size-3.5" />} onClick={() => void ask(t('problemAsk', { problem }), agent)}>
+             {t('askToLook', { agent })}
+diff --git a/packages/shell/src/shell/model.ts b/packages/shell/src/shell/model.ts
+index d2eff6c..ae7e4a0 100644
+--- a/packages/shell/src/shell/model.ts
++++ b/packages/shell/src/shell/model.ts
+@@ -879,6 +879,12 @@ export function readyOnLoad(pageKind: ShellBoot['pageKind']): boolean {
+ 
+ /** The longest the cover stays after the frame's `load` when its page has not said it is ready. */
+ export const FRAME_READY_FALLBACK_MS = 1_500;
++/**
++ * How long a site's editor may stay silent after the frame's `load` before the Shell says that it did not open. A
++ * browser that refuses the frame (its `frame-ancestors` misses an app around the Shell) fires `load` too, and shows a
++ * blank page.
++ */
++export const EDITOR_SILENT_MS = 10_000;
+ /** How long the cover takes to fade. */
+ export const COVER_FADE_MS = 150;
+ 

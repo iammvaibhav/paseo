@@ -32,6 +32,11 @@ plugins need a server entry.
    reply, the bridge posts the turn's last message. If that turn was already running when the
    comment came, its last message is about other work, so the bridge asks once more instead.
 
+The agent's chat shows one row for all of this, "Answered on artifact" with the title and the question.
+The row opens the artifact at the comment. It is a [thread's row](threads.md#in-the-chat): the bridge
+names the thread in `_meta["paseo/thread"]` of its `fleet_send_prompt` call. A daemon that does not know
+it shows the prompt as a message instead.
+
 Two things about the site's queue that its types do not tell you:
 
 - The Ask panel names the sender on every message, the owner too. A comment names one only when it is
@@ -75,12 +80,14 @@ runs. The button shows only when the app can reach the site; pages shown by URL 
 `scripts/open-artifacts/deploy/patches/`, applied by `build.sh`. A patch that no longer fits stops
 the build.
 
-| Patch                               | Why                                                                                                  |
-| ----------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `1-pages-on-one-domain`             | Upstream turns HTML pages off when the app and the pages share a domain. There is no setting for it. |
-| `2-send-comments-to-the-agent`      | Upstream leaves "Send to agent" unticked, and an agent may not answer a comment that was not sent.   |
-| `3-answers-in-the-ask-panel`        | The panel can show answers, but a hosted site neither takes nor keeps them.                          |
-| `4-only-paseo-hears-what-you-write` | An acknowledgement counts for every linked computer, so a linked Mac could swallow a comment.        |
+| Patch                               | Why                                                                                                                             |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `1-pages-on-one-domain`             | Upstream turns HTML pages off when the app and the pages share a domain. There is no setting for it.                            |
+| `2-send-comments-to-the-agent`      | Upstream leaves "Send to agent" unticked, and an agent may not answer a comment that was not sent.                              |
+| `3-answers-in-the-ask-panel`        | The panel can show answers, but a hosted site neither takes nor keeps them.                                                     |
+| `4-only-paseo-hears-what-you-write` | An acknowledgement counts for every linked computer, so a linked Mac could swallow a comment.                                   |
+| `5-thin-scrollbars`                 | A page without `color-scheme` had a thick white scrollbar on a dark background. What a page says about its own scrollbars wins. |
+| `6-never-a-blank-editor`            | An editor that did not load left a blank area. Also tells the Mac app that the page is there, not only https origins.           |
 
 ## Run it on prod
 
@@ -95,10 +102,13 @@ the build.
   To restore, stop the stack, unpack a file into `~/open-artifacts`, start it. `PROXY_SECRET` in `.env`
   must equal `/etc/caddy/open-artifacts-proxy-secret`, which is not in the backup.
 - **Caddy:** `Caddyfile` here is the block in `/etc/caddy/Caddyfile`. It also adds the desktop app and
-  the daemons' web UI to the site's `frame-ancestors`, which upstream limits to https origins.
+  the daemons' web UI to `frame-ancestors`, which upstream limits to https origins. Both hosts need the
+  list: an editor's frame on `*.artifact-pages` has its own, and a page has none, so a page that works
+  proves nothing about the editors. `caddy reload` lets running requests finish.
 - **Tools for agents:** `bifrost.py check|add|remove`, then a ToolHive restart.
 - **Go back:** the version before stays as an image. Set its tag in `compose.yaml` and run
-  `docker compose up -d --no-deps site`. An older version runs on a newer database as long as the
+  `docker compose up -d --no-deps site`. Without patch 6 the Mac app says that every artifact did not
+  load, because it waits for the page's greeting. An older version runs on a newer database as long as the
   migrations in between only add; try it on a copy first.
 
 ## Link the Open Artifacts app on a Mac

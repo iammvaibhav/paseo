@@ -6,7 +6,7 @@ import type { UrlFrameProps } from "@getpaseo/plugin/client/ui";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { openExternalUrl } from "@/utils/open-external-url";
 
-export function UrlFrame({ url, title, testID }: UrlFrameProps) {
+export function UrlFrame({ url, title, testID, fallback }: UrlFrameProps) {
   // Native keeps hidden panels mounted; a page should not load before it is on screen.
   const active = useRetainedPanelActive();
   const shown = useRef(active);
@@ -24,6 +24,8 @@ export function UrlFrame({ url, title, testID }: UrlFrameProps) {
     [url],
   );
 
+  const renderError = useMemo(() => (fallback ? () => fallback : undefined), [fallback]);
+
   if (!shown.current) return null;
   return (
     <WebView
@@ -32,6 +34,7 @@ export function UrlFrame({ url, title, testID }: UrlFrameProps) {
       testID={testID}
       style={styles.frame}
       onShouldStartLoadWithRequest={handleShouldStartLoad}
+      renderError={renderError}
       setSupportMultipleWindows={false}
       allowsInlineMediaPlayback
       nestedScrollEnabled

@@ -1,7 +1,8 @@
 import { type PluginTimelineItemProps, useAgent, useWorkspaceLayout } from "@getpaseo/plugin/client";
-import { Icon, UrlFrame } from "@getpaseo/plugin/client/ui";
+import { Icon } from "@getpaseo/plugin/client/ui";
 import { useMemo } from "react";
 import { Pressable, Text, View } from "react-native";
+import { ArtifactFrame } from "./artifact-frame.js";
 import { TYPE_ICONS, useArtifacts, useSiteOrigin } from "./artifacts.js";
 import type { ArtifactCard } from "./tool-call.js";
 
@@ -66,7 +67,12 @@ export function ArtifactTimelineCard(props: PluginTimelineItemProps<ArtifactCard
       </Pressable>
       {created && origin && !layout.compact ? (
         <View style={styles.frame}>
-          <UrlFrame url={`${origin}/a/${id}?ask=0`} title={title} />
+          <ArtifactFrame
+            url={`${origin}/a/${id}?ask=0`}
+            browserUrl={`${origin}/a/${id}`}
+            title={title}
+            theme={theme}
+          />
         </View>
       ) : null}
     </View>
