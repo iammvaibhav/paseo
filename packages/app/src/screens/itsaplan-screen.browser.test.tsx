@@ -1,7 +1,7 @@
 import React, { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearResidentBrowserWebviewsForTests } from "@/desktop/browser/resident-webviews";
-import { warmItsaplanEmbed } from "@/itsaplan/itsaplan-webview";
+import { prefetchItsaplanProject, warmItsaplanEmbed } from "@/itsaplan/itsaplan-webview";
 import {
   leavePane,
   makeItsaplanHost,
@@ -22,7 +22,10 @@ vi.mock("@/itsaplan/itsaplan-webview", () => import("@/itsaplan/itsaplan-webview
 vi.mock("@/components/headers/menu-header", () => ({ MenuHeader: () => null }));
 
 const ORIGIN = "http://tracker-host:3001";
-type Guest = HTMLElement & { src: string; executeJavaScript: (code: string) => Promise<unknown> };
+type Guest = HTMLElement & { src: string };
+
+/** Scripts Paseo ran in the page. */
+let scripts: string[] = [];
 
 function guest(): Guest {
   const webview = document.querySelector<Guest>('[data-paseo-browser-id="itsaplan-embed"]');
@@ -32,7 +35,23 @@ function guest(): Guest {
 
 /** Answers the scripts Paseo runs in the page; `status` is the document's HTTP status. */
 function servePage(status = 200): void {
-  guest().executeJavaScript = async (code) => (code.includes("responseStatus") ? status : "bridge");
+  Object.assign(guest(), {
+    getWebContentsId: () => 1,
+    executeJavaScript: async (code: string) => {
+      scripts.push(code);
+      return code.includes("responseStatus") ? status : "bridge";
+    },
+  });
+}
+
+/** Until the page process is attached, Electron's methods on the element throw on the spot. */
+function delayAttachment(): void {
+  const notAttached = () => {
+    throw new Error(
+      "The WebView must be attached to the DOM and the dom-ready event emitted before this method can be called.",
+    );
+  };
+  Object.assign(guest(), { getWebContentsId: notAttached, executeJavaScript: notAttached });
 }
 
 async function emit(type: string, detail: Record<string, unknown> = {}): Promise<void> {
@@ -59,6 +78,7 @@ async function failLoad(): Promise<void> {
 const paneShowsGuest = () => guest().parentElement?.getAttribute("aria-hidden") === "false";
 
 beforeEach(() => {
+  scripts = [];
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("fetch", async () => new Response(null));
@@ -110,6 +130,22 @@ describe("ItsaplanScreen in the desktop app", () => {
 
     await setCovered(false);
     expect(paneShowsGuest()).toBe(true);
+    expect(spinner()).toBeNull();
+  });
+
+  // Both come from an effect right after launch, where a throw replaces the whole app with its
+  // error screen: the sidebar prefetches the projects it lists, the pane sends Paseo's palette.
+  it("waits with prefetch and palette until the page is attached", async () => {
+    await openPane();
+    await leavePane();
+    delayAttachment();
+
+    prefetchItsaplanProject("PASEO");
+    await openPane();
+    expect(scripts).toEqual([]);
+
+    await loadPage();
+    expect(scripts.filter((code) => code.includes('prefetchProject("PASEO")'))).toHaveLength(1);
     expect(spinner()).toBeNull();
   });
 

@@ -6,6 +6,7 @@ import {
   ensurePersistentBrowserWebview,
   getResidentBrowserWebview,
   hidePersistentBrowserWebview,
+  isBrowserWebviewAttached,
   navigatePersistentBrowserWebview,
   showPersistentBrowserWebview,
 } from "@/desktop/browser/resident-webviews";
@@ -114,9 +115,10 @@ function resolveGuestScriptTarget(): WebviewWithScript | null {
   return webview;
 }
 
+/** False when there is no attached guest to run it, which is the case for a moment after launch. */
 function runScriptInWebview(script: string): boolean {
   const webview = resolveGuestScriptTarget();
-  if (!webview) {
+  if (!webview || !isBrowserWebviewAttached(webview)) {
     return false;
   }
   webview.executeJavaScript?.(script).catch(() => undefined);
