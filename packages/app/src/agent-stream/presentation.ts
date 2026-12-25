@@ -11,7 +11,7 @@ import {
   type ToolCallDetailProjection,
 } from "@/tool-calls/detail-level/projection";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
-import { getPaseoToolLeafName } from "@getpaseo/protocol/tool-name-normalization";
+import { isThreadClosing, isThreadReplyTool } from "@getpaseo/protocol/doc-threads/closing";
 import { legacyAgentNotificationToolCall } from "@getpaseo/protocol/paseo-tool-presentation/index";
 import {
   getStreamItemMessageId,
@@ -116,8 +116,7 @@ function resolveThoughtActivity(input: PresentationInput) {
 }
 
 function isThreadReply(item: AgentToolCallItem): boolean {
-  const { name } = item.payload.data;
-  return (getPaseoToolLeafName(name) ?? name) === "reply_to_thread" || isArtifactReply(item);
+  return isThreadReplyTool(item.payload.data.name) || isArtifactReply(item);
 }
 
 /** The thread a row is about, or null when it is about several. */
@@ -139,6 +138,8 @@ interface ThreadFold {
    * the agent does or says anything else after a reply.
    */
   phase: "answering" | "working" | "answered" | "closed" | null;
+  /** The agent has just replied in a thread, in any turn: a word that closes that is not shown. */
+  hasReplied: boolean;
   /**
    * The question is on an artifact. The agent often reads or changes the artifact first: that
    * shows, and what it says stays on the artifact all the same.
@@ -151,6 +152,7 @@ const newThreadFold = (): ThreadFold => ({
   newest: new Map(),
   previous: null,
   phase: null,
+  hasReplied: false,
   isOnArtifact: false,
 });
 
@@ -182,9 +184,13 @@ function foldThreads(rows: StreamItem[], fold: ThreadFold): StreamItem[] {
     if (startsTurn) fold.phase = null;
     if (isAgentToolCallItem(row) && isThreadReply(row)) {
       if (fold.phase) fold.phase = "answered";
+      fold.hasReplied = true;
       return false;
     }
-    return !isAnswerTalk(row, fold);
+    const closesReply =
+      fold.hasReplied && row.kind === "assistant_message" && isThreadClosing(row.text);
+    if (row.kind !== "thought" && row.kind !== "notification") fold.hasReplied = false;
+    return !isAnswerTalk(row, fold) && !closesReply;
   });
   if (kept.length === rows.length) return rows;
   return fold.newest.size === 0 ? kept : kept.map((row) => withNewestQuestion(row, fold.newest));

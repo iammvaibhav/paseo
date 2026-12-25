@@ -309,6 +309,9 @@ async function startThread(page, question, { fork = false, check } = {}) {
   // A box that has just closed lets the chat slide back.
   await page.waitForTimeout(400);
   await scrollToPhrase(page);
+  // At its end the chat follows the agent, and the text would move under the mouse.
+  await page.mouse.wheel(0, -100);
+  await page.waitForTimeout(200);
   await selectPhrase(page);
   await page.getByTestId("thread-start").waitFor({ timeout: UI_TIMEOUT_MS });
   if (check) await check();

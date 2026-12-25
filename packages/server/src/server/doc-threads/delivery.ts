@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { Logger } from "pino";
+import { THREAD_CLOSING } from "@getpaseo/protocol/doc-threads/closing";
 import type { DocThreadDelivery } from "@getpaseo/protocol/doc-threads/types";
 import type { AgentManager } from "../agent/agent-manager.js";
 import { envelopeMessage, type AgentPromptSource } from "../agent/agent-messages/envelope.js";
@@ -315,9 +316,9 @@ export function formatDocThreadPrompt(threads: readonly DocThreadRecord[]): stri
       `Answer now, before anything else: call the reply_to_thread tool (threadId, body) for ${which}. ` +
       "If it is a question, answer it and change nothing. If it asks for a change, make it, then say in the thread what you did. " +
       "Then go on with what you were doing as if nothing had interrupted you, and do not mention the thread in this chat. " +
-      // omp takes a turn that ends without text for an accident and asks for more. The app hides
-      // one short line, and nobody is notified of it.
-      'With nothing else to do, end your turn with the single word "Done".',
+      // omp takes a turn that ends without text for an accident and asks for more. The app and
+      // notifications leave this word out.
+      `With nothing else to do, end your turn with the single word "${THREAD_CLOSING}".`,
   ].join("\n\n");
 }
 

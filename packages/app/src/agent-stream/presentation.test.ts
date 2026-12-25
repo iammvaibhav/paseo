@@ -1296,6 +1296,11 @@ describe("thread rows", () => {
           inTurn("3b", { ...work, id: "read" }),
           inTurn("3b", reply),
           inTurn("3b", said("Done")),
+          // A question that reaches the agent at the end of its own work.
+          inTurn("3c", said("the result")),
+          inTurn("3c", row("late", ["f"])),
+          inTurn("3c", reply),
+          inTurn("3c", said("Done")),
           inTurn("4", row("follow-up", ["a"])),
         ],
         [inTurn("4", said("done")), inTurn("5", said("after"))],
@@ -1312,6 +1317,8 @@ describe("thread rows", () => {
       "changed it",
       "lookup",
       "read",
+      "the result",
+      "late",
       "after",
     ]);
   });

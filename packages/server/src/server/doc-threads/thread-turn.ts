@@ -1,4 +1,4 @@
-import { getPaseoToolLeafName } from "@getpaseo/protocol/tool-name-normalization";
+import { isThreadReplyTool } from "@getpaseo/protocol/doc-threads/closing";
 import type { AgentTimelineItem } from "../agent/agent-sdk-types.js";
 
 /** The most the agent writes to close a turn that a thread started; the app hides this too. */
@@ -18,7 +18,7 @@ export function staysInThreads(items: readonly AgentTimelineItem[]): boolean {
     if (item.type === "user_message") return false;
     if (item.type === "assistant_message" && hasReplied) after += item.text;
     if (item.type !== "tool_call" || isThreadQuestion(item)) continue;
-    if (isThreadReply(item.name)) {
+    if (isThreadReplyTool(item.name)) {
       hasReplied = true;
       after = "";
     } else if (hasReplied) {
@@ -31,8 +31,4 @@ export function staysInThreads(items: readonly AgentTimelineItem[]): boolean {
 
 function isThreadQuestion(item: AgentTimelineItem): boolean {
   return item.type === "tool_call" && item.name === "answered_in_thread";
-}
-
-function isThreadReply(name: string): boolean {
-  return (getPaseoToolLeafName(name) ?? name) === "reply_to_thread";
 }
