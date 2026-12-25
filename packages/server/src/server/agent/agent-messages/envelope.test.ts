@@ -388,6 +388,23 @@ describe("client-message source", () => {
   });
 });
 
+test("what a client wants shown reaches the row and never the agent", () => {
+  const display = { source: "WhatsApp", text: "Vaibhav: Yes" };
+  const source = promptSourceFromSender({ kind: "client", name: "n8n-wren", display });
+  const plain = promptSourceFromSender({ kind: "client", name: "n8n-wren" });
+  const { prompt } = prepareAgentMessage("[WhatsApp: x]\nVaibhav: Yes", source, "shown-1");
+  expect(prompt).toBe(
+    formatAgentMessage({ id: "shown-1", source: plain!, text: "[WhatsApp: x]\nVaibhav: Yes" }),
+  );
+  expect(project(prompt as string)).toEqual([
+    expect.objectContaining({
+      agentMessage: expect.objectContaining({
+        sender: { id: "n8n-wren", title: "n8n-wren", kind: "client", display },
+      }),
+    }),
+  ]);
+});
+
 describe("thread sources", () => {
   const encoded = formatAgentMessage({
     id: "t-1",

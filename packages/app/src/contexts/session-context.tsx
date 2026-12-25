@@ -1,4 +1,5 @@
 import { useRef, ReactNode, useCallback, useEffect } from "react";
+import { performVoiceScreenAction } from "@/voice/screen";
 import { Buffer } from "buffer";
 import { AppState } from "react-native";
 import { isNative } from "@/constants/platform";
@@ -218,7 +219,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
         if (!client) {
           throw new Error(t("common.errors.daemonUnavailable"));
         }
-        await client.setVoiceMode(enabled, agentId, options);
+        await client.setVoiceMode(enabled, agentId, { ...options, liveScreen: true });
       },
       sendVoiceAudioChunk: async (audioData, mimeType) => {
         if (!client) {
@@ -567,6 +568,17 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       voiceRuntime?.handleLiveStatus(serverId, message.payload);
     });
 
+    const unsubVoiceScreen = client.on("voice.live.screen.request", (message) => {
+      if (message.type !== "voice.live.screen.request") return;
+      const { requestId, agentId, action } = message.payload;
+      void performVoiceScreenAction(action, { serverId, agentId })
+        .catch((error: unknown) => {
+          console.warn("[Session] Live voice could not change the screen:", error);
+          return { status: "failed" };
+        })
+        .then((result) => client.answerLiveVoiceScreen(requestId, result));
+    });
+
     const unsubTerminalAttention = onFeed("terminal_attention_required", (message) => {
       if (message.type !== "terminal_attention_required") {
         return;
@@ -594,6 +606,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       unsubTranscription();
       unsubVoiceInputState();
       unsubVoiceLiveStatus();
+      unsubVoiceScreen();
       unsubTerminalAttention();
     };
   }, [

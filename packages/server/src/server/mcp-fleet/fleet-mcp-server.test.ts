@@ -478,6 +478,19 @@ describe("notifyTargets for MCP clients", () => {
     await close();
   });
 
+  test("what a client wants shown goes with the sender and not with the prompt", async () => {
+    const { senders, toolCalls, server } = setup();
+    const { client, close } = await connect(server);
+    const display = { source: "WhatsApp", text: "Vaibhav: Yes" };
+    await client.callTool({
+      name: "fleet_send_prompt",
+      arguments: { agentId: "agent-9", notifyTargets: ["n8n-reviews"], display },
+    });
+    expect(senders).toEqual([{ kind: "client", name: "n8n-reviews", display }]);
+    expect(toolCalls[0]).toEqual({ agentId: "agent-9" });
+    await close();
+  });
+
   test("a client that names a thread on an artifact sends the user's words, not its own", async () => {
     const { senders, toolCalls, server } = setup();
     const { client, close } = await connect(server);

@@ -160,12 +160,10 @@ import { ThreadLayer } from "@/threads/thread-layer";
 import { MessageSelectionMenu } from "@/threads/message-selection-menu";
 import { ThreadMarks } from "@/threads/thread-marks";
 import { voiceTaskRequest } from "./voice-call/model";
-import {
-  useVoiceRowDisclosure,
-  VoiceCallRow,
-  VoiceRowDisclosureProvider,
-  VoiceTaskRow,
-} from "./voice-call/row";
+import { VoiceCallRow, VoiceTaskRow } from "./voice-call/row";
+import { clientMessageLine } from "./client-message/model";
+import { ClientMessageRow } from "./client-message/row";
+import { FoldedRowsProvider, useFoldedRows, type FoldedRows } from "./folded-rows";
 import { isThreadRow, ThreadStreamRow } from "@/threads/thread-stream-row";
 import type { ReadingRowReplacements } from "./reading-anchor";
 import { readingPlaceStore } from "./reading-place-store";
@@ -534,18 +532,18 @@ function resolveStreamWorkspaceRoot(context: AgentStreamViewProps["context"]): s
 function ExpansionProviders({
   toolCalls,
   userMessages,
-  voiceRows,
+  foldedRows,
   children,
 }: {
   toolCalls: ContextType<typeof ToolCallExpansionContext>;
   userMessages: ContextType<typeof UserMessageExpansionContext>;
-  voiceRows: ReturnType<typeof useVoiceRowDisclosure>;
+  foldedRows: FoldedRows;
   children: ReactNode;
 }) {
   return (
     <ToolCallExpansionContext.Provider value={toolCalls}>
       <UserMessageExpansionContext.Provider value={userMessages}>
-        <VoiceRowDisclosureProvider value={voiceRows}>{children}</VoiceRowDisclosureProvider>
+        <FoldedRowsProvider value={foldedRows}>{children}</FoldedRowsProvider>
       </UserMessageExpansionContext.Provider>
     </ToolCallExpansionContext.Provider>
   );
@@ -933,27 +931,29 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           mountedHistoryMessageIds.has(messageId) || liveHeadMessageIds.has(messageId),
       };
     }, [baseRenderModel.segments.liveHead, mountedHistoryMessageIds]);
-    const voiceRows = useVoiceRowDisclosure();
-    // The voice row that holds a message, which shows its text only while it is open.
-    const voiceRowByMessageId = useMemo(() => {
+    const foldedRows = useFoldedRows();
+    // The one-line row that holds a message, which shows its text only while it is open.
+    const foldedRowByMessageId = useMemo(() => {
       const rows = new Map<string, string>();
       for (const item of [...presentation.tail, ...presentation.head]) {
         if (item.kind === "voice_call") {
           for (const line of item.lines) if (line.voiceMirrorKind) rows.set(line.id, item.id);
-        } else if (voiceTaskRequest(item) !== null) rows.set(item.id, item.id);
+        } else if (voiceTaskRequest(item) !== null || clientMessageLine(item)) {
+          rows.set(item.id, item.id);
+        }
       }
       return rows;
     }, [presentation.head, presentation.tail]);
     const visibleMessageIds = useMemo(
       () => ({
         has: (messageId: string) => {
-          const voiceRow = voiceRowByMessageId.get(messageId);
-          return voiceRow === undefined
+          const foldedRow = foldedRowByMessageId.get(messageId);
+          return foldedRow === undefined
             ? mountedMessageIds.has(messageId)
-            : mountedMessageIds.has(voiceRow) && voiceRows.isOpen(voiceRow);
+            : mountedMessageIds.has(foldedRow) && foldedRows.isOpen(foldedRow);
         },
       }),
-      [mountedMessageIds, voiceRowByMessageId, voiceRows],
+      [mountedMessageIds, foldedRowByMessageId, foldedRows],
     );
     const outlineRail = useChatOutlineRail();
     const outlineInset = outlineRail.inset;
@@ -1027,11 +1027,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const { setTurnExpanded } = turnCollapse;
     // Chat find reveals a match inside a collapsed turn by opening the turn first.
     const revealLoadedMessage = useStableEvent((messageId: string): boolean => {
-      const voiceRow = voiceRowByMessageId.get(messageId);
-      if (voiceRow !== undefined) {
-        const isClosed = !voiceRows.isOpen(voiceRow);
-        voiceRows.setOpen(voiceRow, true);
-        return isClosed || revealLoadedHistory(voiceRow);
+      const foldedRow = foldedRowByMessageId.get(messageId);
+      if (foldedRow !== undefined) {
+        const isClosed = !foldedRows.isOpen(foldedRow);
+        foldedRows.setOpen(foldedRow, true);
+        return isClosed || revealLoadedHistory(foldedRow);
       }
       const hostId = presentation.turns.hostIdByFoldedMessageId.get(messageId);
       if (hostId && !expandedTurnHostIds.has(hostId)) {
@@ -1093,11 +1093,13 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           layoutItem.aboveItem?.kind === "user_message" ? layoutItem.aboveItem : null,
           layoutItem.belowItem?.kind === "user_message" ? layoutItem.belowItem : null,
         );
-        return (
+        const line = clientMessageLine(item);
+        const message = (
           <>
             <ThreadMarks messageId={getStreamItemMessageId(item)} />
             <UserMessage
               itemId={item.id}
+              isWhole={line !== null}
               serverId={resolvedServerId}
               agentId={agentId}
               messageId={item.messageId}
@@ -1117,6 +1119,12 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
               }
             />
           </>
+        );
+        if (!line) return message;
+        return (
+          <ClientMessageRow rowId={item.id} line={line}>
+            {message}
+          </ClientMessageRow>
         );
       },
       [
@@ -1721,7 +1729,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       <ExpansionProviders
         toolCalls={toolCallExpansion}
         userMessages={userMessageExpansion}
-        voiceRows={voiceRows}
+        foldedRows={foldedRows}
       >
         {streamRenderStrategy.render({
           readingRowReplacements: presentation.readingRowReplacements,

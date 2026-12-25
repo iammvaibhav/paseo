@@ -28,7 +28,7 @@ export {
 } from "./config.js";
 
 /** What VoiceSessions needs from the session to run live voice; the socket supplies emit/onEnded. */
-export type LiveVoiceHostDeps = Omit<LiveVoiceDeps, "emit" | "onEnded">;
+export type LiveVoiceHostDeps = Omit<LiveVoiceDeps, "emit" | "onEnded" | "askScreen">;
 
 const IDLE_POLL_MS = 500;
 

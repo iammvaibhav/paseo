@@ -7,6 +7,7 @@ import type {
   ServerRequest,
 } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { MessageDisplaySchema } from "@getpaseo/protocol/agent-message";
 import {
   PromptThreadSchema,
   type PromptSender,
@@ -139,6 +140,9 @@ const NOTIFY_INPUT_SHAPE = {
     .max(MAX_NOTIFY_CONTEXT_LENGTH)
     .optional()
     .describe("Free-form tag echoed back verbatim as `context` in every callback."),
+  display: MessageDisplaySchema.optional().describe(
+    'Only for a program that relays messages (one webhook in notifyTargets): what the user sees of a long prompt, e.g. {source: "WhatsApp", text: "Asha: yes, do it"}. The agent does not get it.',
+  ),
 };
 
 // Parsed off the tool arguments before the catalog tool runs.
@@ -215,6 +219,13 @@ function senderFromTargets(refs: readonly McpNotifyTargetRef[]): PromptSender | 
   const ref = refs.length === 1 ? refs[0] : undefined;
   if (!ref) return undefined;
   return "name" in ref ? { kind: "client", name: ref.name } : { kind: "agent", agentId: ref.agent };
+}
+
+function withDisplay(
+  sender: PromptSender | undefined,
+  display: z.infer<typeof MessageDisplaySchema> | undefined,
+): PromptSender | undefined {
+  return sender?.kind === "client" && display ? { ...sender, display } : sender;
 }
 
 /**
@@ -600,13 +611,14 @@ export async function createFleetMcpServer(options: FleetMcpServerOptions): Prom
     signal: AbortSignal | undefined,
     thread: PromptThread | undefined,
   ): Promise<PaseoToolResult> => {
-    const { notifyContext: _context, notifyTargets: _targets, ...toolArgs } = args;
+    const { notifyContext: _context, notifyTargets: _targets, display, ...toolArgs } = args;
     const notify = parseNotifyArgs(args);
     if ("error" in notify) return errorResult(notify.error);
+    const shown = MessageDisplaySchema.safeParse(display);
     const promptSender: PromptSender | undefined =
       thread && options.clientName
         ? { kind: "client", name: options.clientName, thread }
-        : senderFromTargets(notify.refs);
+        : withDisplay(senderFromTargets(notify.refs), shown.data);
     const result = await catalog.executeTool(name, toolArgs, {
       signal,
       ...(promptSender ? { promptSender } : {}),

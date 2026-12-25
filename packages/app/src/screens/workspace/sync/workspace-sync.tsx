@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
 import { useDesktopBrowserNewTabRequests } from "@/desktop/browser/new-tab-requests";
@@ -5,7 +6,10 @@ import { useFleetBrowserExplorerTab } from "@/fleet-browser/use-fleet-browser-ex
 import { useActiveRefusalHost } from "@/hosts/host-refusal-sheet-state";
 import type { WorkspaceTerminals } from "@/screens/workspace/terminals/use-workspace-terminals";
 import { showsChat } from "@/screens/workspace/use-wait-before-chat-reads";
-import type { WorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
+import {
+  getWorkspacePaneDescriptors,
+  type WorkspacePaneState,
+} from "@/screens/workspace/workspace-pane-state";
 import type { WorkspaceLayoutTabs } from "@/screens/workspace/workspace-selectors";
 import type { WorkspaceAgentVisibility } from "@/workspace-tabs/agent-visibility";
 import { useWorkspaceRef, useWorkspaceScreenModel } from "@/workspace/context";
@@ -16,6 +20,7 @@ import {
   useViewedAgentTimelines,
 } from "./agent-sync";
 import { TabDocumentTitle } from "./document-title";
+import { VoiceOpenTabs } from "@/voice/screen";
 import {
   usePrefetchWorkspaceProviders,
   usePrepareWorkspaceRoute,
@@ -82,6 +87,7 @@ export function WorkspaceSync({
   const isCompact = useIsCompactFormFactor();
   const activeTab = focusedPane.activeTab?.descriptor ?? null;
   const { workspaceLayout, uiTabs } = layoutTabs;
+  const allTabs = useMemo(() => getWorkspacePaneDescriptors({ tabs: uiTabs }), [uiTabs]);
 
   useActiveRefusalHost(workspace.serverId, isFocused);
   usePrepareWorkspaceRoute(workspace);
@@ -136,8 +142,18 @@ export function WorkspaceSync({
     activeTabId: focusedPane.activeTabId,
   });
 
-  if (!isFocused || !isWeb || !isContentMounted || !activeTab) {
-    return null;
-  }
-  return <TabDocumentTitle tab={activeTab} workspace={workspace} />;
+  if (!isFocused) return null;
+  return (
+    <>
+      <VoiceOpenTabs
+        workspace={workspace}
+        focusedPane={focusedPane}
+        tabs={allTabs}
+        reveal={commands.tabs.reveal}
+      />
+      {isWeb && isContentMounted && activeTab ? (
+        <TabDocumentTitle tab={activeTab} workspace={workspace} />
+      ) : null}
+    </>
+  );
 }

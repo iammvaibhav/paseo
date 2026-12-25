@@ -172,6 +172,10 @@ In both modes a message reaches the agent at once, even while it is working: it 
 
 Switching to another agent, by tab or in the side panel, keeps the conversation going: voice moves to that agent, and Assistant tells you which agent you are on. A reply the previous agent still owes is still spoken. On an agent on another host, a new conversation starts.
 
+You can also ask for it: "open the deploy agent", "go to the one that's running", "go back". "Go to the last tab", "switch to the terminal" and "which tabs are open?" work the same way. This happens on the device you are calling from. When several agents or tabs fit, the voice asks which one you mean.
+
+Assistant sends a request to the agent without a word; the voice bar shows that the agent is working, and the next thing you hear is its answer.
+
 The microphone button, or Space in Assistant, mutes you.
 
 The key stays on the host; the app never receives it. Set either:

@@ -38,9 +38,19 @@ const webFadeStyle = { maskImage: FADE_MASK, WebkitMaskImage: FADE_MASK } as unk
 const previewOverflow = new LRUCache<string, boolean>(128);
 
 /** Caps a long message at the preview height, with a control to read the rest. */
-export function MessagePreview({ itemId, children }: { itemId: string; children: ReactNode }) {
+export function MessagePreview({
+  itemId,
+  isWhole = false,
+  children,
+}: {
+  itemId: string;
+  /** Shows all of the message, without the control. */
+  isWhole?: boolean;
+  children: ReactNode;
+}) {
   const { t } = useTranslation();
-  const { expanded, toggle: toggleExpanded } = useUserMessageExpanded(itemId);
+  const { expanded: isOpened, toggle: toggleExpanded } = useUserMessageExpanded(itemId);
+  const expanded = isWhole || isOpened;
   const bodyRef = useRef<View>(null);
   const [overflowing, setOverflowing] = useState(() => previewOverflow.peek(itemId) ?? false);
   // A hidden panel lays out at zero height, which says nothing about the message.
@@ -85,7 +95,7 @@ export function MessagePreview({ itemId, children }: { itemId: string; children:
           />
         ) : null}
       </View>
-      {overflowing ? (
+      {overflowing && !isWhole ? (
         <Button
           variant="ghost"
           size="sm"

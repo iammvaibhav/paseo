@@ -5139,6 +5139,9 @@ export class Session {
       case "voice.live.set_relay_hold.request":
         this.voiceSessions.handleRelayHold(msg);
         return undefined;
+      case "voice.live.screen.response":
+        this.voiceSessions.handleScreenAnswer(msg);
+        return undefined;
       case "restart_server_request":
         return this.handleRestartServerRequest(msg.requestId, msg.reason, {
           keepTerminals: msg.killTerminals !== true,

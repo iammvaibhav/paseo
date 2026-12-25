@@ -1,6 +1,8 @@
+import type { VoiceLiveScreenAction } from "@getpaseo/protocol/messages";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
 import type { OwnedOperation, SessionDelivery } from "../owned-subscriptions/index.js";
 import { LiveVoiceSession, type LiveVoiceHostDeps } from "./live/index.js";
+import { ScreenRequests } from "./live/screen-requests.js";
 import { VoiceSession, type VoiceSessionOptions } from "./voice-session.js";
 
 type VoiceMessage = Extract<
@@ -30,6 +32,7 @@ interface ActiveVoiceSource {
 /** Audio conversations belong to their requesting socket, including bootstrap and finalization. */
 export class VoiceSessions {
   private readonly sources = new Map<object, ActiveVoiceSource>();
+  private readonly screenRequests = new ScreenRequests();
 
   constructor(
     private readonly options: VoiceSessionOptions,
@@ -74,6 +77,13 @@ export class VoiceSessions {
     message: Extract<SessionInboundMessage, { type: "voice.live.set_relay_hold.request" }>,
   ): void {
     this.currentLive()?.setRelayHold(message.agentId, message.held);
+  }
+
+  /** What came of something the voice asked a client to do on its screen. */
+  handleScreenAnswer(
+    message: Extract<SessionInboundMessage, { type: "voice.live.screen.response" }>,
+  ): void {
+    this.screenRequests.answer(message.requestId, message.result);
   }
 
   private currentLive(): LiveVoiceSession | null {
@@ -213,6 +223,12 @@ export class VoiceSessions {
     const session = new LiveVoiceSession({
       ...liveHost,
       emit: (outbound) => active.owner.emit(outbound),
+      ...(message.liveScreen
+        ? {
+            askScreen: (callAgentId: string, action: VoiceLiveScreenAction) =>
+              this.screenRequests.ask(callAgentId, action, (request) => active.owner.emit(request)),
+          }
+        : {}),
       onEnded: () => {
         if (active.live === session) active.live = null;
         this.releaseIdle(active);
@@ -240,6 +256,7 @@ function isVoiceOutput(message: SessionOutboundMessage): boolean {
     case "transcription_result":
     case "voice_input_state":
     case "voice.live.status":
+    case "voice.live.screen.request":
     case "set_voice_mode_response":
     case "dictation_stream_ack":
     case "dictation_stream_partial":
