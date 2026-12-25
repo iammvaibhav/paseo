@@ -74,29 +74,23 @@ function paintedLinesByLabel(element: HTMLElement): Record<string, number> {
   return lines;
 }
 
-// The footer shows the duration and swaps to the end timestamp on hover or tap. Neither label
-// may be sized by the other: a timestamp with more characters can still paint narrower.
 it.each([
   {
     language: "en",
     timing: { completedAt: FRIDAY_NIGHT, durationMs: 26_000 },
-    duration: "Worked for 26s",
+    label: "Worked for 26s · Friday 11:11 PM",
   },
-  // CJK glyphs make the shorter string paint wider in every font.
   {
     language: "ja",
     timing: { completedAt: FRIDAY_NIGHT, durationMs: 59 * 60_000 + 58_000 },
-    duration: "作業時間 59m 58s",
+    label: "作業時間 59m 58s · Friday 11:11 PM",
   },
-])("keeps both timing labels on one line when the chat has room ($language)", async (input) => {
+])("says how long the turn took and when it ended, on one line ($language)", async (input) => {
   await i18n.changeLanguage(input.language);
 
   renderCompletedFooter(input.timing);
 
-  expect(paintedLinesByLabel(host)).toEqual({
-    [input.duration]: 1,
-    "Friday 11:11 PM": 1,
-  });
+  expect(paintedLinesByLabel(host)).toEqual({ [input.label]: 1 });
 });
 
 const COMPLETED_TIMING: TurnTiming = { completedAt: FRIDAY_NIGHT, durationMs: 26_000 };

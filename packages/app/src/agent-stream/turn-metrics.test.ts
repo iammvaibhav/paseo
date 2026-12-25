@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentUsage } from "@getpaseo/protocol/agent-types";
-import { compactTokens, formatTurnMetricsLine } from "./turn-metrics";
+import { compactTokens, formatTurnDetails, resolveTurnDuration } from "./turn-metrics";
 
 describe("compactTokens", () => {
   it("formats token counts compactly", () => {
@@ -18,19 +18,22 @@ describe("compactTokens", () => {
   });
 });
 
-describe("formatTurnMetricsLine", () => {
-  it("returns null when no fields are present", () => {
-    expect(formatTurnMetricsLine({})).toBeNull();
-    expect(formatTurnMetricsLine({ fallbackDurationMs: 0 })).toBeNull();
-    expect(formatTurnMetricsLine({ fallbackDurationMs: null })).toBeNull();
+describe("resolveTurnDuration", () => {
+  it("prefers the measured duration and knows when there is none", () => {
+    expect(resolveTurnDuration({ durationMs: 4000 }, 1250)).toBe(4000);
+    expect(resolveTurnDuration({ durationMs: 0 }, 1250)).toBe(1250);
+    expect(resolveTurnDuration(undefined, 0)).toBeNull();
+    expect(resolveTurnDuration(undefined, null)).toBeNull();
+  });
+});
+
+describe("formatTurnDetails", () => {
+  it("returns null when nothing is known besides the duration", () => {
+    expect(formatTurnDetails(undefined)).toBeNull();
+    expect(formatTurnDetails({ durationMs: 1000 })).toBeNull();
   });
 
-  it("renders fallback duration when metrics are absent", () => {
-    const line = formatTurnMetricsLine({ fallbackDurationMs: 1250 });
-    expect(line).toBe("Worked for 1s");
-  });
-
-  it("renders all known fields matching contract parity", () => {
+  it("renders all known fields", () => {
     const metrics: AgentUsage = {
       durationMs: 10000,
       model: "claude-3-7-sonnet",
@@ -39,44 +42,17 @@ describe("formatTurnMetricsLine", () => {
       cachedInputTokens: 12600,
       cacheWriteTokens: 0,
     };
-
-    const line = formatTurnMetricsLine({ metrics });
-    expect(line).toBe(
-      "Worked for 10s · claude-3-7-sonnet · 51 tok/s · cache 90% · in 1.4k · out 512 · cached 12.6k",
+    expect(formatTurnDetails(metrics)).toBe(
+      "claude-3-7-sonnet · 51 tok/s · cache 90% · in 1.4k · out 512 · cached 12.6k",
     );
   });
 
-  it("omits unknown / optional fields cleanly", () => {
-    const metrics: AgentUsage = {
-      durationMs: 4000,
-      outputTokens: 100,
-      // no model, no cache tokens, no input tokens
-    };
-
-    const line = formatTurnMetricsLine({ metrics });
-    expect(line).toBe("Worked for 4s · 25 tok/s · out 100");
+  it("omits unknown fields, and tok/s without a duration", () => {
+    expect(formatTurnDetails({ durationMs: 4000, outputTokens: 100 })).toBe("25 tok/s · out 100");
+    expect(formatTurnDetails({ durationMs: 0, outputTokens: 500 })).toBe("out 500");
   });
 
-  it("handles 0% cache hit when cached tokens are 0", () => {
-    const metrics: AgentUsage = {
-      inputTokens: 1000,
-      cachedInputTokens: 0,
-      outputTokens: 200,
-      durationMs: 2000,
-    };
-
-    const line = formatTurnMetricsLine({ metrics });
-    expect(line).toContain("cache 0%");
-  });
-
-  it("omits tok/s when duration is zero to avoid division by zero", () => {
-    const metrics: AgentUsage = {
-      outputTokens: 500,
-      durationMs: 0,
-    };
-
-    const line = formatTurnMetricsLine({ metrics });
-    expect(line).not.toContain("tok/s");
-    expect(line).toContain("out 500");
+  it("shows a cache hit of 0%", () => {
+    expect(formatTurnDetails({ inputTokens: 1000, cachedInputTokens: 0 })).toContain("cache 0%");
   });
 });

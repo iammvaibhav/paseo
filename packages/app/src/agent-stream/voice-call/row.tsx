@@ -1,9 +1,9 @@
-import { createContext, useCallback, useContext, useMemo, useState } from "react";
+import { useCallback, useMemo } from "react";
 import { Text, View } from "react-native";
 import Mic from "lucide-react-native/icons/mic";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
-import { useDisclosureHold } from "@/agent-stream/disclosure";
+import { useFoldedRow } from "@/agent-stream/folded-rows";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { ExpandableBadge } from "@/components/message";
 import { MessageSelectionMenu } from "@/threads/message-selection-menu";
@@ -12,48 +12,10 @@ import type { AssistantMessageItem, UserMessageItem, VoiceCallItem } from "@/typ
 import { formatDuration } from "@/utils/time";
 import { voiceTaskRequest } from "./model";
 
-interface VoiceRowDisclosure {
-  isOpen(rowId: string): boolean;
-  setOpen(rowId: string, open: boolean): void;
-}
-
-const VoiceRowDisclosureContext = createContext<VoiceRowDisclosure>({
-  isOpen: () => false,
-  setOpen: () => {},
-});
-
-export const VoiceRowDisclosureProvider = VoiceRowDisclosureContext.Provider;
-
-/** Which voice rows the reader opened. Held by the chat, since a row far away unmounts. */
-export function useVoiceRowDisclosure(): VoiceRowDisclosure {
-  const [openIds, setOpenIds] = useState<ReadonlySet<string>>(new Set());
-  const setOpen = useCallback((rowId: string, open: boolean) => {
-    setOpenIds((previous) => {
-      if (previous.has(rowId) === open) return previous;
-      const next = new Set(previous);
-      if (open) next.add(rowId);
-      else next.delete(rowId);
-      return next;
-    });
-  }, []);
-  return useMemo(() => ({ isOpen: (rowId) => openIds.has(rowId), setOpen }), [openIds, setOpen]);
-}
-
-function useRowDisclosure(rowId: string) {
-  const { isOpen, setOpen } = useContext(VoiceRowDisclosureContext);
-  const hold = useDisclosureHold();
-  const isExpanded = isOpen(rowId);
-  const toggle = useCallback(
-    () => hold(() => setOpen(rowId, !isExpanded)),
-    [hold, isExpanded, rowId, setOpen],
-  );
-  return { isExpanded, toggle };
-}
-
 /** A voice call: one line with its length and the last words, which opens to the conversation. */
 export function VoiceCallRow({ item }: { item: VoiceCallItem }) {
   const { t } = useTranslation();
-  const { isExpanded, toggle } = useRowDisclosure(item.id);
+  const { isExpanded, toggle } = useFoldedRow(item.id);
   const { lines, notice, durationMs } = item;
   const spoken = lines.filter((line) => line.voiceMirrorKind);
   const length = notice?.length ?? (durationMs >= 1000 ? formatDuration(durationMs) : null);
@@ -134,7 +96,7 @@ function VoiceCallLine({ line }: { line: UserMessageItem | AssistantMessageItem 
 /** What the voice sent to the agent: the request, which opens to the full text the agent got. */
 export function VoiceTaskRow({ item, request }: { item: UserMessageItem; request: string }) {
   const { t } = useTranslation();
-  const { isExpanded, toggle } = useRowDisclosure(item.id);
+  const { isExpanded, toggle } = useFoldedRow(item.id);
   const renderText = useCallback(
     () => (
       <Text selectable style={styles.sent} dataSet={MESSAGE_TEXT} testID="voice-task-text">

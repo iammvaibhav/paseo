@@ -1,5 +1,4 @@
 import type { AgentUsage } from "@getpaseo/protocol/agent-types";
-import { formatDuration } from "@/utils/time";
 
 const COMPACT_NUMBER_FORMAT = new Intl.NumberFormat("en-US", {
   notation: "compact",
@@ -16,25 +15,12 @@ export function compactTokens(tokens: number): string {
   return COMPACT_NUMBER_FORMAT.format(tokens).toLowerCase();
 }
 
-export interface TurnMetricsLineInput {
-  metrics?: AgentUsage;
-  fallbackDurationMs?: number | null;
-}
-
 /**
- * Human-readable metrics line for completed turns.
- * Formats duration, model, output tok/s, cache hit %, and input/output/cached tokens.
- * Omit unknown fields. Returns null when no fields are present.
+ * What is known about a completed turn besides its duration: model, output tok/s, cache hit % and
+ * input/output/cached tokens. Unknown fields are left out; null when nothing is known.
  */
-export function formatTurnMetricsLine(input: TurnMetricsLineInput): string | null {
+export function formatTurnDetails(metrics: AgentUsage | undefined): string | null {
   const fields: string[] = [];
-  const metrics = input.metrics;
-
-  const durationMs = resolveDisplayDuration(metrics?.durationMs, input.fallbackDurationMs);
-  if (durationMs !== undefined) {
-    fields.push(`Worked for ${formatDuration(durationMs)}`);
-  }
-
   const model = metrics?.model?.trim();
   if (model) {
     fields.push(model);
@@ -69,17 +55,13 @@ export function formatTurnMetricsLine(input: TurnMetricsLineInput): string | nul
   return fields.join(" · ");
 }
 
-function resolveDisplayDuration(
-  metricsMs: number | undefined,
+/** The turn's measured duration, else the one between its rows; null when neither is known. */
+export function resolveTurnDuration(
+  metrics: AgentUsage | undefined,
   fallbackMs: number | null | undefined,
-): number | undefined {
-  if (metricsMs !== undefined && metricsMs > 0) {
-    return metricsMs;
-  }
-  if (fallbackMs != null && fallbackMs > 0) {
-    return fallbackMs;
-  }
-  return undefined;
+): number | null {
+  if (metrics?.durationMs !== undefined && metrics.durationMs > 0) return metrics.durationMs;
+  return fallbackMs != null && fallbackMs > 0 ? fallbackMs : null;
 }
 
 function formatOutputRate(metrics: AgentUsage | undefined): string | null {

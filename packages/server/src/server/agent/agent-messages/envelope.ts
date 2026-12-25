@@ -1,6 +1,8 @@
 import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
 import { createHash, randomUUID } from "node:crypto";
+import { LRUCache } from "lru-cache";
 import { z } from "zod";
+import { MessageDisplaySchema } from "@getpaseo/protocol/agent-message";
 import { PromptThreadSchema, type PromptSender } from "@getpaseo/protocol/messages";
 import type { UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import type {
@@ -31,6 +33,7 @@ const agentNotificationSourceSchema = z.object({
 const clientMessageSourceSchema = z.object({
   kind: z.literal("client-message"),
   name: z.string().min(1),
+  display: MessageDisplaySchema.optional(),
 });
 // The user's message in a side thread (doc threads) or in a comment thread on an artifact.
 // `label` is the start of it.
@@ -81,7 +84,10 @@ export function promptSourceFromSender(
 ): AgentPromptSource | undefined {
   if (!sender) return undefined;
   if (sender.kind === "client") {
-    if (!sender.thread) return { kind: "client-message", name: sender.name };
+    if (!sender.thread) {
+      const { name, display } = sender;
+      return { kind: "client-message", name, ...(display ? { display } : {}) };
+    }
     const { ids, label, artifact } = sender.thread;
     return { kind: "thread", threadIds: ids, label, artifact };
   }
@@ -99,6 +105,15 @@ interface AgentMessage {
   source: MarkedSource | null;
   text: string;
 }
+
+/**
+ * What clients want shown of their messages, by message id, from sending until the row is saved.
+ * It stays out of the marker, which the agent reads. A row made again from the provider's
+ * transcript has none, and the app then shows the message itself.
+ */
+const displayByMessageId = new LRUCache<string, z.infer<typeof MessageDisplaySchema>>({
+  max: 500,
+});
 
 /** Each notification is its own tool; clients render it from the name and plain-text detail. */
 const NOTIFICATION_TOOL_NAMES: Record<AgentNotificationEvent, string> = {
@@ -394,6 +409,9 @@ export function envelopeMessage(
   id?: string,
 ): { prompt: AgentPromptInput; messageId: string } {
   const messageId = id ?? randomUUID();
+  if (source?.kind === "client-message" && source.display) {
+    displayByMessageId.set(messageId, source.display);
+  }
   const text = typeof prompt === "string" ? prompt : prompt.flatMap(renderMessageText).join("\n\n");
   // Render textual attachments before marking, so provider replay still contains one
   // complete marked message instead of one followed by provider-rendered context.
@@ -510,14 +528,20 @@ function projectAgentMessage(
           icon: "bot",
         },
       };
-    case "client-message":
+    case "client-message": {
+      const display = displayByMessageId.get(message.id);
       return {
         type: "tool_call",
         callId: `${AGENT_MESSAGE_CALL}${message.id}`,
         // The name doubles as the title, so a client that predates `kind` still reads it.
         agentMessage: {
           event: "message",
-          sender: { id: source.name, title: source.name, kind: "client" },
+          sender: {
+            id: source.name,
+            title: source.name,
+            kind: "client",
+            ...(display ? { display } : {}),
+          },
           text: message.text,
         },
         name: "agent_message",
@@ -525,6 +549,7 @@ function projectAgentMessage(
         error: null,
         detail: { type: "plain_text", text: message.text, icon: "bot" },
       };
+    }
     case "agent-message":
       return {
         type: "tool_call",

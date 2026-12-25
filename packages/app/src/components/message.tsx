@@ -1,12 +1,13 @@
 import { AppearanceText } from "@/appearance/text";
 import { useDisclosureHold } from "@/agent-stream/disclosure";
 import { MessageAuthor, MessagePreview, MessageSender } from "@/components/user-message";
-import { formatTurnMetricsLine } from "@/agent-stream/turn-metrics";
+import { formatTurnDetails, resolveTurnDuration } from "@/agent-stream/turn-metrics";
 import { ChartDataProvider } from "@/components/chart-data-context";
 import { JumpToUserMessageButton } from "@/components/jump-to-user-message-button";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { AssistantForkMenu, type AssistantForkTarget } from "@/components/assistant-fork-menu";
 import { TurnMetricsButton } from "@/components/turn-metrics";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { CompactMessageAttachments } from "@/components/message-attachments";
 import { MarkdownRenderer, type MarkdownRendererProps } from "@/components/markdown/renderer";
 import {
@@ -23,6 +24,7 @@ import { isNative, isWeb } from "@/constants/platform";
 import { useMeasuredWidth, type MeasuredWidthReader } from "@/hooks/use-measured-width";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
+import { useCalendarDay } from "@/hooks/use-calendar-day";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { useRevealedText, type MarkdownPhase } from "@/hooks/use-revealed-text";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
@@ -97,6 +99,8 @@ export type { InlinePathTarget } from "@/assistant-file-links";
 export type { AssistantForkTarget };
 
 interface UserMessageProps {
+  /** Shows all of a long message at once. */
+  isWhole?: boolean;
   /** The timeline item's id, which keeps the message's expanded state. */
   itemId: string;
   sender?: AgentMessage["sender"];
@@ -412,6 +416,7 @@ function useAttachmentPreviewStyle(hasText: boolean) {
 
 export const UserMessage = memo(function UserMessage({
   itemId,
+  isWhole,
   sender,
   author = null,
   serverId,
@@ -496,7 +501,7 @@ export const UserMessage = memo(function UserMessage({
         <MessageAuthor serverId={serverId} author={author} />
         <View style={userMessageStylesheet.bubbleRow}>
           <View style={userMessageStylesheet.bubble}>
-            <MessagePreview itemId={itemId}>
+            <MessagePreview itemId={itemId} isWhole={isWhole}>
               <UserMessageAttachments
                 images={images}
                 attachments={attachments}
@@ -597,35 +602,27 @@ const assistantTurnFooterStylesheet = StyleSheet.create((theme) => ({
     marginTop: 0,
     marginLeft: -theme.spacing[1],
   },
-  labelButton: {
-    flex: 1,
-    minHeight: 24,
-    flexDirection: "row",
-    alignItems: "center",
+  labelSlot: {
+    flexShrink: 1,
     minWidth: 0,
+    minHeight: 24,
+    justifyContent: "center",
   },
   label: {
-    width: "100%",
-    flexShrink: 0,
     color: theme.colors.foregroundMuted,
     fontSize: STREAM_METADATA_FONT_SIZE,
     // React Native Web preserves trailing spaces at line wraps by default.
     ...(isWeb ? { whiteSpace: "normal" } : {}),
   },
-  overlappingLabel: {
-    marginLeft: "-100%",
-  },
-  hiddenLabel: {
-    opacity: 0,
+  details: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.xs,
   },
 }));
 
-const TIMESTAMP_REVEAL_MS = 3000;
-
 /**
- * Footer rendered next to the copy button at the end of an assistant turn.
- * Shows the turn duration and swaps to the end timestamp when both are known.
- * A turn without a visible start shows its end timestamp directly.
+ * Footer rendered next to the copy button at the end of an assistant turn: how long the turn took
+ * and when it ended. The model and the token counts show on hover, or on a tap where nothing hovers.
  */
 export const AssistantTurnFooter = memo(function AssistantTurnFooter({
   getContent,
@@ -640,100 +637,58 @@ export const AssistantTurnFooter = memo(function AssistantTurnFooter({
   metrics,
 }: AssistantTurnFooterProps) {
   const { t } = useTranslation();
-  const { finePointer } = usePointerCapabilities();
-  const [hovered, setHovered] = useState(false);
-  const [pressedReveal, setPressedReveal] = useState(false);
-  const revealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (revealTimerRef.current) {
-        clearTimeout(revealTimerRef.current);
-        revealTimerRef.current = null;
-      }
-    };
-  }, []);
-
-  const metricsLine = useMemo(() => {
-    if (!turnMetricsEnabled) return null;
-    const mergedUsage = usage?.model || !model ? usage : { ...usage, model };
-    return formatTurnMetricsLine({
-      metrics: mergedUsage,
-      fallbackDurationMs: durationMs,
-    });
-  }, [turnMetricsEnabled, usage, model, durationMs]);
-
-  const durationLabel = useMemo(
+  const today = useCalendarDay();
+  const label = useMemo(() => {
+    const workedMs = resolveTurnDuration(turnMetricsEnabled ? usage : undefined, durationMs);
+    return [
+      workedMs === null ? null : getTurnDurationLabel(workedMs, t),
+      completedAt
+        ? formatMessageTimestamp(completedAt, new Date(Math.max(today, Date.now())))
+        : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }, [completedAt, durationMs, t, today, turnMetricsEnabled, usage]);
+  const details = useMemo(
     () =>
-      durationMs !== undefined && durationMs !== null ? getTurnDurationLabel(durationMs, t) : "",
-    [durationMs, t],
+      turnMetricsEnabled
+        ? formatTurnDetails(usage?.model || !model ? usage : { ...usage, model })
+        : null,
+    [turnMetricsEnabled, usage, model],
   );
-  const timestampLabel = useMemo(
-    () => (completedAt ? formatMessageTimestamp(completedAt) : ""),
-    [completedAt],
-  );
-
-  const primaryLabel = metricsLine || durationLabel || timestampLabel;
-  const canSwap = Boolean((metricsLine || durationLabel) && timestampLabel);
-  const showTimestamp = canSwap && (finePointer ? hovered : pressedReveal);
-
-  const handleHoverIn = useCallback(() => setHovered(true), []);
-  const handleHoverOut = useCallback(() => setHovered(false), []);
-  const handlePress = useCallback(() => {
-    if (finePointer || !canSwap) return;
-    if (revealTimerRef.current) {
-      clearTimeout(revealTimerRef.current);
-    }
-    setPressedReveal((prev) => !prev);
-    revealTimerRef.current = setTimeout(() => {
-      setPressedReveal(false);
-      revealTimerRef.current = null;
-    }, TIMESTAMP_REVEAL_MS);
-  }, [canSwap, finePointer]);
 
   return (
     <View style={assistantTurnFooterStylesheet.container}>
       <AssistantTurnFooterActions getContent={getContent} onFork={onFork} metrics={metrics} />
       {onJumpToUserMessage ? <JumpToUserMessageButton onPress={onJumpToUserMessage} /> : null}
-      {primaryLabel ? (
-        <Pressable
-          style={assistantTurnFooterStylesheet.labelButton}
-          onPress={handlePress}
-          onHoverIn={handleHoverIn}
-          onHoverOut={handleHoverOut}
-          accessibilityRole={canSwap ? "button" : undefined}
-          accessibilityLabel={canSwap ? `${primaryLabel}, ended ${timestampLabel}` : primaryLabel}
-        >
-          {/* Both labels participate in layout at the available width. Overlapping their
-              columns reserves the taller wrapped height without measuring text or characters. */}
-          <Text
-            testID={!showTimestamp ? "turn-footer-timing-label" : undefined}
-            aria-hidden={showTimestamp}
-            style={[
-              assistantTurnFooterStylesheet.label,
-              showTimestamp && assistantTurnFooterStylesheet.hiddenLabel,
-            ]}
-          >
-            {primaryLabel}
-          </Text>
-          {canSwap ? (
-            <Text
-              testID={showTimestamp ? "turn-footer-timing-label" : undefined}
-              aria-hidden={!showTimestamp}
-              style={[
-                assistantTurnFooterStylesheet.label,
-                assistantTurnFooterStylesheet.overlappingLabel,
-                !showTimestamp && assistantTurnFooterStylesheet.hiddenLabel,
-              ]}
-            >
-              {timestampLabel}
-            </Text>
-          ) : null}
-        </Pressable>
-      ) : null}
+      {label ? <TurnFooterLabel label={label} details={details} /> : null}
     </View>
   );
 });
+
+function TurnFooterLabel({ label, details }: { label: string; details: string | null }) {
+  const text = (
+    <Text testID="turn-footer-timing-label" style={assistantTurnFooterStylesheet.label}>
+      {label}
+    </Text>
+  );
+  if (!details) return <View style={assistantTurnFooterStylesheet.labelSlot}>{text}</View>;
+  return (
+    <Tooltip delayDuration={250} enabledOnDesktop enabledOnMobile>
+      <TooltipTrigger
+        style={assistantTurnFooterStylesheet.labelSlot}
+        accessibilityLabel={`${label}, ${details}`}
+      >
+        {text}
+      </TooltipTrigger>
+      <TooltipContent side="top" align="center" offset={8}>
+        <Text style={assistantTurnFooterStylesheet.details} testID="turn-footer-details">
+          {details}
+        </Text>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
 
 /** Copy, fork, and the provider's turn stats: the footer's leading buttons. */
 function AssistantTurnFooterActions({

@@ -1,4 +1,4 @@
-import { AgentMessageSchema } from "./agent-message.js";
+import { AgentMessageSchema, MessageDisplaySchema } from "./agent-message.js";
 import {
   AgentQueueCollection,
   ArchivedAgentHead,
@@ -2242,6 +2242,7 @@ export const PromptSenderSchema = z.discriminatedUnion("kind", [
     name: z.string().min(1),
     /** The prompt is what the user wrote in this thread, not a message from the client. */
     thread: PromptThreadSchema.optional(),
+    display: MessageDisplaySchema.optional(),
   }),
 ]);
 export type PromptSender = z.infer<typeof PromptSenderSchema>;
