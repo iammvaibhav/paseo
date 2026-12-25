@@ -40,8 +40,21 @@ export type AgentRunController = Pick<
 
 export class AgentTurnBusyError extends Error {}
 
-/** The turn a steer targeted ended or changed before the provider took the steer. */
+/**
+ * The turn a steer targeted ended or changed before the provider took the steer. The provider does
+ * not have the message, so sending it again cannot deliver it twice.
+ */
 export class AgentTurnChangedError extends Error {}
+
+/**
+ * For a caller that sends the prompt another way when a steer is unavailable. Only a missed turn
+ * reads as unavailable. After any other failure the provider may have the message, so it goes to
+ * the sender instead of risking a second delivery.
+ */
+export function steerMissedTurn(error: unknown): { status: "unavailable" } {
+  if (error instanceof AgentTurnChangedError) return { status: "unavailable" };
+  throw error;
+}
 
 /** The agent's provider has no such session mode, so no retry can succeed. */
 export class AgentModeUnavailableError extends Error {}

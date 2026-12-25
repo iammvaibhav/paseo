@@ -1918,8 +1918,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   function enqueueDirect(input: {
     direct: DirectPrompt;
     insertBeforeId?: string;
+    /** Defaults to the behavior the prompt was sent with. */
+    activeTurnBehavior?: AgentMessageBehavior;
   }): Promise<AgentMessageReceipt> {
-    const { direct, insertBeforeId } = input;
+    const { direct, insertBeforeId, activeTurnBehavior } = input;
     const { text, attachments } = directQueueContent(direct);
     return enqueueMessage(
       {
@@ -1934,7 +1936,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         providerSwitch: direct.providerSwitch,
         unarchive: direct.unarchive,
         clearPendingPermissions: direct.clearPendingPermissions,
-        activeTurnBehavior: direct.activeTurnBehavior ?? "interrupt",
+        activeTurnBehavior: activeTurnBehavior ?? direct.activeTurnBehavior ?? "interrupt",
         fingerprint: direct.fingerprint,
         onDispatch: direct.onDispatch,
       },
@@ -2039,6 +2041,15 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
             joined = prepareDirectPrompt(direct);
             result = await send(joined);
           } catch (error) {
+            // The turn it was sent into ended, and a later turn that takes no steer is running.
+            // The recipient does not have it, so it waits for that turn to end.
+            if (error instanceof AgentTurnChangedError) {
+              await enqueueDirect({ direct, activeTurnBehavior: "queue" }).then(
+                (receipt) => resolve(toDirectReceiptResult(receipt)),
+                reject,
+              );
+              return;
+            }
             reject(error);
             return;
           }

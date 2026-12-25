@@ -8168,12 +8168,16 @@ export class AgentManager implements DaemonPermissionHost {
     );
     // An unavailable answer is only safe to fall back from while this admission
     // still owns the active turn. Never let an A admission replace a later B.
-    if (result.status === "unavailable" && agent.activeTurnId !== expectedTurnId) {
-      throw new AgentTurnChangedError("Active turn changed before steering could be delivered");
-    }
+    if (result.status === "unavailable") this.assertSteerAdmissionOwnsTurn(agent, expectedTurnId);
     return result;
   }
 
+  /**
+   * Hand the prompt to the running turn, or replace that turn when the provider cannot take it.
+   * A turn that ends first is not an error: the prompt goes into the turn after it, or answers
+   * "inactive" so the caller starts one. It never replaces that later turn, which the sender did
+   * not see; then this throws {@link AgentTurnChangedError} and the prompt can wait its turn.
+   */
   async steerOrReplaceActiveTurn(
     agentId: string,
     prompt: AgentPromptInput,
@@ -8181,47 +8185,63 @@ export class AgentManager implements DaemonPermissionHost {
     promptStart?: ForegroundPromptStart,
   ): Promise<ActiveTurnSteerDispatchResult> {
     const allowReplace = options?.allowReplace ?? true;
-    // A turn that is still starting has no id to steer yet. Replacing it would drop its
-    // prompt, so wait until it is accepted (or fails) and steer the turn it became.
-    await this.runs.waitForForegroundStart(agentId);
-    const agent = this.requireSessionAgent(agentId);
-    const expectedTurnId = agent.activeForegroundTurnId ?? agent.activeTurnId;
-    if (!expectedTurnId) {
-      return { status: "inactive" };
-    }
+    for (let missedTurn = false; ; missedTurn = true) {
+      // A turn that is still starting has no id to steer yet. Replacing it would drop its
+      // prompt, so wait until it is accepted (or fails) and steer the turn it became.
+      await this.runs.waitForForegroundStart(agentId);
+      const agent = this.requireSessionAgent(agentId);
+      const expectedTurnId = agent.activeForegroundTurnId ?? agent.activeTurnId;
+      if (!expectedTurnId) {
+        return { status: "inactive" };
+      }
+      const turnEnded = () =>
+        (agent.activeForegroundTurnId ?? agent.activeTurnId) !== expectedTurnId;
 
-    const result = agent.session.steerActiveTurn
-      ? await this.runSteerAdmission(agent, expectedTurnId, () =>
-          this.admitSteer(agent, expectedTurnId, prompt, options),
-        )
-      : { status: "unavailable" as const };
-    if (result.status === "accepted") {
-      return { status: "steered" };
-    }
+      let result: SteerResult = { status: "unavailable" };
+      if (agent.session.steerActiveTurn) {
+        try {
+          result = await this.runSteerAdmission(agent, expectedTurnId, () =>
+            this.admitSteer(agent, expectedTurnId, prompt, options),
+          );
+        } catch (error) {
+          if (!(error instanceof AgentTurnChangedError) || !turnEnded()) throw error;
+        }
+      }
+      if (result.status === "accepted") {
+        return { status: "steered" };
+      }
+      if (turnEnded()) continue;
+      if (missedTurn) {
+        if (!allowReplace) return { status: "busy" };
+        throw new AgentTurnChangedError(
+          "Active turn changed before steering could be delivered, and the next one takes no steer",
+        );
+      }
 
-    // Providers without autonomous steering keep their existing dispatch behavior. The shared
-    // admission may recognize the turn, but only an accepted steer can own it without replacement.
-    if (agent.activeForegroundTurnId === null && agent.activeTurnId === expectedTurnId) {
-      return { status: "inactive" };
-    }
+      // Providers without autonomous steering keep their existing dispatch behavior. The shared
+      // admission may recognize the turn, but only an accepted steer can own it without replacement.
+      if (agent.activeForegroundTurnId === null && agent.activeTurnId === expectedTurnId) {
+        return { status: "inactive" };
+      }
 
-    this.assertSteerAdmissionOwnsTurn(agent, expectedTurnId);
-    if (!allowReplace) {
-      return { status: "busy" };
-    }
+      this.assertSteerAdmissionOwnsTurn(agent, expectedTurnId);
+      if (!allowReplace) {
+        return { status: "busy" };
+      }
 
-    await this.beforeSteerUnavailableFallback?.({ agentId, expectedTurnId });
-    this.assertSteerAdmissionOwnsTurn(agent, expectedTurnId);
-    return {
-      status: "replaced",
-      iterator: await this.replaceAdmittedForegroundTurn(
-        agent,
-        expectedTurnId,
-        prompt,
-        stripSteerOptions(options),
-        promptStart,
-      ),
-    };
+      await this.beforeSteerUnavailableFallback?.({ agentId, expectedTurnId });
+      if (turnEnded()) continue;
+      return {
+        status: "replaced",
+        iterator: await this.replaceAdmittedForegroundTurn(
+          agent,
+          expectedTurnId,
+          prompt,
+          stripSteerOptions(options),
+          promptStart,
+        ),
+      };
+    }
   }
 
   /**

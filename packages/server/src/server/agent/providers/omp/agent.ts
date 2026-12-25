@@ -577,6 +577,14 @@ function isOmpRequestAbortError(error: unknown): boolean {
   return /\brequest was aborted\b|\babort(ed)?\b/i.test(toDiagnosticErrorMessage(error));
 }
 
+/** A submitted message whose echo has not arrived. */
+interface OmpPendingClientMessage {
+  clientMessageId: string | null;
+  text: string;
+  /** Turn ends it outlives before its echo is given up on. */
+  missableTurnEnds: number;
+}
+
 function isOmpSteerTransportFailure(error: unknown): boolean {
   // JsonlRpcProcess currently uses plain Error for both RPC rejections and transport failures.
   // Only its own timeout/closed-process messages are transport failures; OMP rejections are unavailable.
@@ -857,8 +865,7 @@ export class OmpAgentSession implements AgentSession {
   private readonly pendingExtensionUiRequests = new Map<string, AgentPermissionRequest>();
   private readonly questionUi = new OmpQuestionUi();
   private activeTurnId: string | null = null;
-  private readonly pendingClientMessages: Array<{ clientMessageId: string | null; text: string }> =
-    [];
+  private readonly pendingClientMessages: OmpPendingClientMessage[] = [];
   private activeAssistantMessageId: string | null = null;
   private readonly activeAssistantContent = new MessageContentStream();
   private activeTurnTerminalAssistantMessage: OmpAgentMessage | null = null;
@@ -1164,7 +1171,11 @@ export class OmpAgentSession implements AgentSession {
     const payload = await convertPromptInput(prompt, { model: this.state.model });
     if (this.closed) throw new Error("OMP session is closed");
     if (this.activeTurnId !== turnId) return { turnId };
-    this.rememberClientMessage(options?.clientMessageId ?? null, payload.text);
+    this.rememberClientMessage({
+      clientMessageId: options?.clientMessageId ?? null,
+      text: payload.text,
+      missableTurnEnds: 0,
+    });
     this.activeNoTurnPromptText = payload.text;
     this.usagePoller.startTurn();
     if (announceTurn) {
@@ -1261,7 +1272,11 @@ export class OmpAgentSession implements AgentSession {
     // sit on the queue until Cursor finishes. Report unavailable and let
     // AgentManager interrupt-and-replace, which is Stop-then-send here.
     if (isCursorOmpModel(this.state.model)) return { status: "unavailable" };
-    const submission = this.rememberClientMessage(options.clientMessageId ?? null, payload.text);
+    const submission = this.rememberClientMessage({
+      clientMessageId: options.clientMessageId ?? null,
+      text: payload.text,
+      missableTurnEnds: 1,
+    });
     this.lastProviderActivityAt = Date.now();
     try {
       await this.runtimeSession.steer(payload.text, payload.images);
@@ -1270,8 +1285,9 @@ export class OmpAgentSession implements AgentSession {
       if (isOmpSteerTransportFailure(error)) throw error;
       return { status: "unavailable" };
     }
-    if (this.closed || this.activeTurnId !== options.expectedTurnId)
-      return { status: "unavailable" };
+    // The queue of a closed session is gone with its process.
+    if (this.closed) return { status: "unavailable" };
+    // OMP has the message, also when the turn ended meanwhile: an idle OMP starts a turn with it.
     if (options.clearPendingPermissions) {
       for (const requestId of this.pendingExtensionUiRequests.keys()) {
         await this.respondToPermission(requestId, {
@@ -1283,26 +1299,31 @@ export class OmpAgentSession implements AgentSession {
     return { status: "accepted" };
   }
 
-  private rememberClientMessage(
-    clientMessageId: string | null,
-    text: string,
-  ): {
-    clientMessageId: string | null;
-    text: string;
-  } {
-    const submission = { clientMessageId, text };
+  private rememberClientMessage(submission: OmpPendingClientMessage): OmpPendingClientMessage {
     this.pendingClientMessages.push(submission);
     if (this.pendingClientMessages.length > 16) this.pendingClientMessages.shift();
     return submission;
   }
 
-  private forgetClientMessage(submission: { clientMessageId: string | null; text: string }): void {
+  private forgetClientMessage(submission: OmpPendingClientMessage): void {
     const index = this.pendingClientMessages.indexOf(submission);
     if (index >= 0) this.pendingClientMessages.splice(index, 1);
   }
 
-  private takeClientMessage(): { clientMessageId: string | null; text: string } | undefined {
-    return this.pendingClientMessages.shift();
+  /**
+   * The submission OMP echoes. A template expands on the way, so a text without a match belongs to
+   * the oldest one.
+   */
+  private takeClientMessage(echoedText?: string): OmpPendingClientMessage | undefined {
+    const index = this.pendingClientMessages.findIndex(({ text }) => text === echoedText);
+    return this.pendingClientMessages.splice(Math.max(index, 0), 1)[0];
+  }
+
+  /** The turn is over. A steer OMP took too late for it is echoed by the turn that follows. */
+  private settleClientMessages(): void {
+    const kept = this.pendingClientMessages.filter(({ missableTurnEnds }) => missableTurnEnds > 0);
+    for (const message of kept) message.missableTurnEnds -= 1;
+    this.pendingClientMessages.splice(0, this.pendingClientMessages.length, ...kept);
   }
 
   subscribe(
@@ -1718,7 +1739,7 @@ export class OmpAgentSession implements AgentSession {
     this.outOfBandTurnStartAnnounced = false;
     this.activeTurnHasUserMessage = false;
     this.pendingAutoEffortLevel = null;
-    this.pendingClientMessages.length = 0;
+    this.settleClientMessages();
     this.turnMeter.reset();
     this.clearNoTurnBuffers();
     this.wakeExtensionUiWaiters();
@@ -1958,7 +1979,7 @@ export class OmpAgentSession implements AgentSession {
     const outputs = this.pendingNoTurnOutputs.filter((output) => output.turnId === turnId);
     this.clearNoTurnBuffers();
     if (promptText) {
-      const clientMessageId = this.takeClientMessage()?.clientMessageId;
+      const clientMessageId = this.takeClientMessage(promptText)?.clientMessageId;
       this.emit({
         type: "timeline",
         provider: this.provider,
@@ -2859,7 +2880,7 @@ export class OmpAgentSession implements AgentSession {
         }
         this.emittedUserMessageIds.add(resolvedMessageId);
       }
-      const clientMessageId = this.takeClientMessage()?.clientMessageId;
+      const clientMessageId = this.takeClientMessage(text)?.clientMessageId;
       this.emit({
         type: "timeline",
         provider: this.provider,

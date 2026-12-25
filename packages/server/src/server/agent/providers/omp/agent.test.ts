@@ -1450,6 +1450,32 @@ describe("OMP agent client and session", () => {
     ]);
   });
 
+  test("owns a steer OMP took as the turn ended and correlates its echo in the next turn", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    const session = omp.requireSession();
+    const { turnId } = await session.startTurn("first", { clientMessageId: "client-first" });
+    const runtime = omp.runtime();
+    runtime.beginTurn();
+    runtime.acceptPrompt("first", "native-first");
+    runtime.streamAssistantText("done");
+    runtime.onSteer = async () => {
+      runtime.finishTurn();
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+    await expect(
+      session.steerActiveTurn?.("late", { expectedTurnId: turnId, clientMessageId: "client-late" }),
+    ).resolves.toEqual({ status: "accepted" });
+    expect(omp.completedTurnCount()).toBe(1);
+
+    runtime.beginTurn();
+    runtime.acceptPrompt("late", "native-late");
+    expect(omp.timeline().filter((item) => item.type === "user_message")).toEqual([
+      expect.objectContaining({ messageId: "native-first", clientMessageId: "client-first" }),
+      expect.objectContaining({ messageId: "native-late", clientMessageId: "client-late" }),
+    ]);
+  });
+
   test("reports a rejected steer as unavailable", async () => {
     const omp = new OmpHarness();
     await omp.start();

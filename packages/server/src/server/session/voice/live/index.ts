@@ -7,6 +7,7 @@ import {
   AgentTurnBusyError,
   sendPromptToAgent,
   sendWhenIdle,
+  steerMissedTurn,
   type SendDirectPromptParams,
 } from "../../../agent/agent-prompt.js";
 import type { AgentStorage } from "../../../agent/agent-storage.js";
@@ -56,7 +57,7 @@ async function dispatchVoicePrompt(
   if (agentManager.hasInFlightRun(agentId) && agentManager.canSteer(agentId)) {
     const steered = await agentManager
       .steerAgentRun(agentId, prompt, messageId ? { clientMessageId: messageId } : undefined)
-      .catch(() => ({ status: "unavailable" as const }));
+      .catch(steerMissedTurn);
     if (steered.status === "accepted") return "steered";
   }
   if (!agentManager.hasInFlightRun(agentId)) {

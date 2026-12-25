@@ -1499,9 +1499,12 @@ export class PiRpcAgentSession implements AgentSession {
       }
       throw error;
     }
-    // The steer is already queued inside pi; if the turn moved on meanwhile its fate
-    // is ambiguous, so surface it instead of replacing the wrong turn.
-    if (this.closed || this.currentTurnIdForEvent() !== options.expectedTurnId) {
+    // The queue of a closed session is gone with its process.
+    if (this.closed) return { status: "unavailable" };
+    if (
+      this.currentTurnIdForEvent() !== options.expectedTurnId &&
+      (await this.withdrawStrandedSteer())
+    ) {
       return { status: "unavailable" };
     }
     this.pendingSteerSubmissions.push({
@@ -1512,6 +1515,23 @@ export class PiRpcAgentSession implements AgentSession {
       await this.clearPendingPermissionsForSteer();
     }
     return { status: "accepted" };
+  }
+
+  /**
+   * An idle Pi holds a steer until the next prompt instead of starting a turn with it. Take the
+   * steer back, so the caller can start that turn. False when Pi already runs it, or has no way to
+   * return it; then the next prompt takes it along.
+   */
+  private async withdrawStrandedSteer(): Promise<boolean> {
+    const state = await this.runtimeSession.getState();
+    if (state.isStreaming || state.pendingMessageCount === 0) return false;
+    try {
+      await this.runtimeSession.clearQueue(() => false);
+      return true;
+    } catch (error) {
+      if (isPiMissingClearQueueRpc(error)) return false;
+      throw error;
+    }
   }
 
   private async clearPendingPermissionsForSteer(): Promise<void> {
