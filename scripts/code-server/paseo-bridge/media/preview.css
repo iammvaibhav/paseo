@@ -213,7 +213,12 @@
   flex: 1;
   min-width: 0;
   box-sizing: border-box;
+  /* As high as its text. A measured height is a whole number, and a fraction less than the text
+     needs shows a scrollbar where the system always shows them. */
+  field-sizing: content;
   max-height: 40vh;
+  scrollbar-width: thin;
+  scrollbar-color: var(--vscode-scrollbarSlider-background) transparent;
   padding: 3px 0;
   border: 0;
   outline: none;
