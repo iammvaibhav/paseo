@@ -377,6 +377,7 @@ const FORK_INBOUND_TYPES = [
   "agent.pin.set.request",
   "voice.live.report_view.request",
   "voice.live.set_relay_hold.request",
+  "voice.live.screen.response",
   "client.telemetry.loader_span.report",
   "provider.usage.redeem_reset.request",
   "agent.fork.request",
@@ -886,6 +887,7 @@ type OutboundScopePolicy<T extends SessionOutboundMessage["type"]> =
 
 const FORK_OUTBOUND_TYPES = [
   "voice.live.status",
+  "voice.live.screen.request",
   "agent.fork.response",
   "agent.workspace.move.response",
   "agent.workspace.transfer.response",

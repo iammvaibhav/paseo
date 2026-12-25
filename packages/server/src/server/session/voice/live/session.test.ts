@@ -127,6 +127,7 @@ function createHarness(
     answerSetup?: boolean;
     mode?: "assistant" | "relay";
     grokToken?: string | Error;
+    askScreen?: LiveVoiceDeps["askScreen"];
   } = {},
 ) {
   const manager = new FakeAgentManager();
@@ -138,6 +139,7 @@ function createHarness(
   const grokCalls: number[] = [];
   const ended = vi.fn();
   const deps: LiveVoiceDeps = {
+    ...(options.askScreen ? { askScreen: options.askScreen } : {}),
     agentManager: manager.api,
     loadAgent: async (agentId) => {
       loaded.push(agentId);
@@ -506,7 +508,7 @@ describe("LiveVoiceSession", () => {
   }
 
   const SUMMARIZE =
-    "Summarize this for the user now in a few spoken sentences, leading with the answer.";
+    "Tell the user this now, once, in a few spoken sentences, leading with the answer. Leave out what you already told them.";
 
   test("send_task: sends at once, answers right away with how it was delivered, and a repeat is not sent twice", async () => {
     const { socket, manager, dispatched, ofType } = await startedTracked();
@@ -521,7 +523,7 @@ describe("LiveVoiceSession", () => {
     const first = toolResponse(socket, 0);
     expect(first.id).toBe("a1");
     expect(first.response.output).toMatchObject({ status: "delivered", task: 1 });
-    expect(first.response.scheduling).toBe("WHEN_IDLE");
+    expect(first.response.scheduling).toBe("SILENT");
     expect(statesOf(ofType("voice.live.status"))).toEqual(["ready", "asking_agent"]);
 
     socket.serverSend(sendTask("a2", "why is the  build slow?"));
@@ -530,7 +532,59 @@ describe("LiveVoiceSession", () => {
     expect(repeat.id).toBe("a2");
     expect(repeat.response.output.status).toBe("delivered");
     expect(String(repeat.response.output.note)).toContain("already sent");
+
+    // Nor is one that says more after the same first sentence, unless the user spoke in between.
+    socket.serverSend(sendTask("a3", "Why is the build slow? What makes it take so long?"));
+    await vi.waitFor(() => expect(socket.messagesOf("toolResponse")).toHaveLength(3));
     expect(dispatched).toHaveLength(1);
+    socket.serverSend({ voiceActivity: { type: "ACTIVITY_START" } });
+    socket.serverSend(sendTask("a4", "Why is the build slow? Is it the cache?"));
+    await vi.waitFor(() => expect(dispatched).toHaveLength(2));
+  });
+
+  test("open_agent and select_tab are done by the client in the call, and only offered when it can", async () => {
+    const plain = await startedTracked();
+    expect(JSON.stringify(plain.socket.messagesOf("setup"))).not.toContain("select_tab");
+
+    const asked: unknown[] = [];
+    const answers: Array<{ status: string; name?: string; callFollows?: boolean }> = [
+      { status: "opened", name: "Wren", callFollows: true },
+      { status: "switched", name: "README.md" },
+      { status: "app_not_visible" },
+    ];
+    const { socket } = await startedTracked({
+      askScreen: async (agentId, action) => {
+        asked.push([agentId, action]);
+        return answers.shift()!;
+      },
+    });
+    const setup = JSON.stringify(socket.messagesOf("setup"));
+    expect(setup).toContain("open_agent to open, show or go to an agent");
+    const call = (id: string, name: string, args: Record<string, unknown>) =>
+      socket.serverSend({ toolCall: { functionCalls: [{ id, name, args }] } });
+    call("o1", "open_agent", { name: "Wren" });
+    await vi.waitFor(() => expect(socket.messagesOf("toolResponse")).toHaveLength(1));
+    // The call moves to it, and the note about the move has the voice name it.
+    expect(toolResponse(socket, 0).response.scheduling).toBe("SILENT");
+    call("o2", "select_tab", { position: -1 });
+    await vi.waitFor(() => expect(socket.messagesOf("toolResponse")).toHaveLength(2));
+    expect(toolResponse(socket, 1).response).toMatchObject({
+      output: { status: "switched", name: "README.md" },
+      scheduling: "WHEN_IDLE",
+    });
+    // The model repeats calls; the user did not ask twice.
+    call("o2-again", "select_tab", { position: -1 });
+    await vi.waitFor(() => expect(socket.messagesOf("toolResponse")).toHaveLength(3));
+    expect(asked).toHaveLength(2);
+    socket.serverSend({ voiceActivity: { type: "ACTIVITY_START" } });
+    call("o3", "open_agent", { name: "Wren" });
+    await vi.waitFor(() => expect(socket.messagesOf("toolResponse")).toHaveLength(4));
+    expect(String(toolResponse(socket, 3).response.output.note)).toContain("locked");
+    expect(asked).toEqual([
+      [AGENT_ID, { kind: "open_agent", name: "Wren" }],
+      [AGENT_ID, { kind: "select_tab", position: -1 }],
+      [AGENT_ID, { kind: "open_agent", name: "Wren" }],
+    ]);
   });
 
   test("a task sent while the agent still works goes out at once, and one reply covering both is spoken when it finishes", async () => {
@@ -601,6 +655,8 @@ describe("LiveVoiceSession", () => {
 
   test("speaks every answer of a turn, an early one as soon as the agent moves on, and none twice", async () => {
     const { socket, manager, dispatched, delivery } = await startedTracked();
+    const SEVEN =
+      "Seven disks, and all of them are healthy: three hold the backups, two the photos, one the system and one is a spare. The oldest is from 2019 and has run for about forty thousand hours, so plan to replace it this year.";
     manager.inFlight = true;
     delivery.value = "steered";
     socket.serverSend(sendTask("a1", "How many disks?"));
@@ -615,7 +671,7 @@ describe("LiveVoiceSession", () => {
     manager.timeline = [
       { type: "assistant_message", text: "Something from before." },
       prompt(0),
-      { type: "assistant_message", text: "Seven disks." },
+      { type: "assistant_message", text: SEVEN },
       prompt(1),
       step,
     ];
@@ -628,7 +684,7 @@ describe("LiveVoiceSession", () => {
     } as AgentManagerEvent);
     await vi.waitFor(() => expect(socket.messagesOf("realtimeInput")).toHaveLength(1));
     expect(injected(socket, 0)).toMatch(
-      /^\[Agent update\] About task 1 \("How many disks\?"\) and task 2 .*\nSeven disks\.\n/,
+      /^\[Agent update\] About task 1 \("How many disks\?"\) and task 2 .*\nSeven disks, and/,
     );
 
     manager.timeline.push({ type: "assistant_message", text: "Eleven degrees." });
@@ -636,6 +692,70 @@ describe("LiveVoiceSession", () => {
     await vi.waitFor(() => expect(socket.messagesOf("realtimeInput")).toHaveLength(2));
     expect(injected(socket, 1)).toContain("\nEleven degrees.\n");
     expect(injected(socket, 1)).not.toContain("Seven");
+  });
+
+  test("after a send, talk about it is neither heard nor written down, and an answer is", async () => {
+    const { socket, manager, dispatched, ofType } = await startedTracked();
+    const say = (text: string) =>
+      socket.serverSend(
+        serverContent({
+          modelTurn: { parts: [{ inlineData: { mimeType: "audio/pcm", data: "AAAA" } }] },
+          outputTranscription: { text },
+        }),
+      );
+    const heard = () =>
+      ofType("audio_output").filter((message) => !message.payload.isLastChunk).length;
+    socket.serverSend(sendTask("a1", "Check the tests"));
+    await vi.waitFor(() => expect(socket.messagesOf("toolResponse")).toHaveLength(1));
+    say("I'm keeping an ");
+    say("eye on it. More soon.");
+    socket.serverSend(serverContent({ turnComplete: true }));
+    say("The project ");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(heard()).toBe(0);
+    say("codename is Blue Heron. ");
+    say("It has not changed.");
+    socket.serverSend(serverContent({ turnComplete: true }));
+    await vi.waitFor(() => expect(heard()).toBe(3));
+    deliver(manager, dispatched[0]!.messageId);
+    finishTurn(manager);
+    await vi.waitFor(() =>
+      expect(JSON.stringify(manager.appended)).toContain(
+        "The project codename is Blue Heron. It has not changed.",
+      ),
+    );
+    expect(JSON.stringify(manager.appended)).not.toContain("keeping an");
+  });
+
+  test('a short "on it" in the middle of a turn is told together with the answer, not by itself', async () => {
+    const { socket, manager, dispatched, delivery } = await startedTracked();
+    manager.inFlight = true;
+    delivery.value = "steered";
+    socket.serverSend(sendTask("a1", "Add the tool"));
+    await vi.waitFor(() => expect(dispatched).toHaveLength(1));
+    const step: AgentTimelineItem = { type: "reasoning", text: "Now add it." };
+    manager.timeline = [
+      {
+        type: "user_message",
+        text: dispatched[0]!.prompt,
+        clientMessageId: dispatched[0]!.messageId,
+      },
+      { type: "assistant_message", text: "Good idea, I'm passing it on." },
+      step,
+    ];
+    deliver(manager, dispatched[0]!.messageId);
+    manager.emit({
+      type: "agent_stream",
+      agentId: AGENT_ID,
+      event: { type: "timeline", provider: "claude", item: step },
+    } as AgentManagerEvent);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(socket.messagesOf("realtimeInput")).toHaveLength(0);
+
+    manager.timeline.push({ type: "assistant_message", text: "It is added." });
+    finishTurn(manager);
+    await vi.waitFor(() => expect(socket.messagesOf("realtimeInput")).toHaveLength(1));
+    expect(injected(socket, 0)).toContain("Good idea, I'm passing it on.\n\nIt is added.\n");
   });
 
   test("says that it still waits when the agent takes long, twice at most without news", async () => {
@@ -732,13 +852,13 @@ describe("LiveVoiceSession", () => {
     );
     socket.serverSend(sendTask("a1", "The demo is on Thursday"));
     await vi.waitFor(() => expect(dispatched).toHaveLength(1));
-    socket.serverSend(serverContent({ outputTranscription: { text: "I've told the agent." } }));
+    socket.serverSend(serverContent({ outputTranscription: { text: "The demo is noted." } }));
     socket.serverSend(serverContent({ turnComplete: true }));
     await vi.waitFor(() => expect(manager.appended).toHaveLength(2));
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(manager.appended.map((item) => ("text" in item ? item.text : ""))).toEqual([
       "I am now",
-      "I've told the agent.",
+      "The demo is noted.",
     ]);
     expect(socket.messagesOf("realtimeInput")).toHaveLength(0);
   });

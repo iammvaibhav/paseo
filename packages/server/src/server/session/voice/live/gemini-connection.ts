@@ -7,6 +7,7 @@ import {
   parseServerMessage,
 } from "./gemini-protocol.js";
 import type {
+  ToolAnswerOptions,
   VoiceCloseInfo,
   VoiceFunctionCall,
   VoiceModelConnection,
@@ -62,9 +63,10 @@ export class GeminiLiveConnection implements VoiceModelConnection {
   answerTool(
     call: VoiceFunctionCall,
     output: Record<string, unknown>,
-    options: { nonBlocking: boolean },
+    options: ToolAnswerOptions,
   ): boolean {
-    const scheduling = options.nonBlocking ? "WHEN_IDLE" : undefined;
+    let scheduling: "WHEN_IDLE" | "SILENT" | undefined;
+    if (options.nonBlocking) scheduling = options.silent ? "SILENT" : "WHEN_IDLE";
     return this.socket.send(
       buildToolResponse({ id: call.id, name: call.name, output, scheduling }),
     );

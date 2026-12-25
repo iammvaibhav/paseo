@@ -24,6 +24,8 @@ import path from "node:path";
 //   q10.wav "And the shape is a circle." (relay, before the second tap)
 //   q11.wav "What codename did this agent tell me?" (on the second agent)
 //   q12.wav "What does the message at the very top of my screen say?"
+//   q13.wav "Open the agent called Second Agent."
+//   q14.wav "Go to the first tab."
 // LIVE_VOICE_GROK=1 adds a short call on the Grok login of whoever runs it.
 
 const CLIPS = [
@@ -39,6 +41,8 @@ const CLIPS = [
   "q10.wav",
   "q11.wav",
   "q12.wav",
+  "q13.wav",
+  "q14.wav",
 ];
 
 export const meta = {
@@ -789,6 +793,50 @@ export const steps = [
       );
       await visible(liveLabel.filter({ hasText: /Listening/ }));
       return `named: ${JSON.stringify(named.text)} | answered: ${JSON.stringify(answered.text)} | moves: ${switches.map((record) => `${record.from.slice(0, 8)}→${record.agentId.slice(0, 8)}`).join(", ")}`;
+    },
+  },
+  {
+    id: "open-by-voice",
+    label: "The voice opens an agent and switches a tab on the caller's screen",
+    narrate: "Asked to open the other agent, the app shows it and the call moves to it.",
+    async run(ctx) {
+      const { page } = ctx;
+      const visible = (text) =>
+        page.getByText(text).filter({ visible: true }).first().waitFor({ timeout: UI_TIMEOUT_MS });
+      const spokenRows = async (agentId) =>
+        voiceRows(await timelineItems(ctx, agentId), "assistant_message");
+      const before = (await spokenRows(state.secondAgentId)).length;
+      await say(ctx, "q13.wav");
+      await visible(/red falcon/i);
+      const named = await pollUntil(
+        async () => (await spokenRows(state.secondAgentId)).slice(before)[0],
+        { timeoutMs: 30_000, description: "the voice naming the agent it opened" },
+      );
+      await ctx.shot("opened-by-voice");
+      // Let the sentence play out: speech over it would cut it off.
+      await sleep(5_000);
+      const first = await page
+        .locator('[data-testid^="workspace-tab-"]')
+        .filter({ visible: true })
+        .first()
+        .getAttribute("data-testid");
+      await say(ctx, "q14.wav");
+      const screens = await pollUntil(
+        async () => {
+          const all = daemonLogRecords(await ctx.readDaemonLog()).filter(
+            (record) => record.msg === "live_voice.screen",
+          );
+          return all.length >= 2 ? all : null;
+        },
+        { timeoutMs: 30_000, description: "the tab switch" },
+      );
+      await sleep(2_000);
+      await ctx.shot("tab-by-voice");
+      // The next steps go on in the first agent.
+      await page.locator(`[data-testid="workspace-tab-agent_${state.agentId}"]`).first().click();
+      await visible(/blue heron/i);
+      await sleep(8_000);
+      return `named: ${JSON.stringify(named.text)} | first tab: ${first} | ${screens.map((record) => `${record.kind} ${record.status}`).join(", ")}`;
     },
   },
   {

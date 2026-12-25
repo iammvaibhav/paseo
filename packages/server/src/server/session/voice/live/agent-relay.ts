@@ -16,6 +16,9 @@ const REPLY_LOOKBACK_ROWS = 400;
 
 /** While the agent works on, the user hears about it after this long, and then this often. */
 export const UPDATE_DELAYS_MS = [30_000, 120_000, 300_000] as const;
+/** A line this short is mostly "I'm on it", which waits this long to be told with what follows. */
+const SHORT_NEWS_CHARS = 200;
+export const SHORT_NEWS_HOLD_MS = 12_000;
 /** Updates that only say "still working" are given this many times; later ones need news. */
 const MAX_EMPTY_UPDATES = 2;
 
@@ -32,7 +35,7 @@ export interface VoiceTask {
  * admission; labelled envelope prompts cannot carry it).
  */
 export function formatVoiceTaskPrompt(task: VoiceTask): string {
-  return `Said by voice: ${task.request.trim()}\n\n(Your reply is read aloud by Paseo's voice assistant, so lead with the answer and keep it short. If you are in the middle of other work, answer this first.)`;
+  return `Said by voice: ${task.request.trim()}\n\n(Your reply is read aloud by Paseo's voice assistant, so lead with the answer, keep it short and do not say that you are starting. If you are in the middle of other work, answer this first.)`;
 }
 
 /** The agent moved on to a step of its own: a thought or a tool call. */
@@ -106,6 +109,7 @@ export class AgentRelayBatch {
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private deadline: ReturnType<typeof setTimeout> | null = null;
   private updateTimer: ReturnType<typeof setTimeout> | undefined;
+  private shortNewsTimer: ReturnType<typeof setTimeout> | undefined;
   private updatesDue = 0;
   private emptyUpdates = 0;
   /** A task joined a running turn: the agent answers it there and may work on for long. */
@@ -226,6 +230,15 @@ export class AgentRelayBatch {
     const news = messages.written.filter((message) => message.finished);
     if (news.length > 0) {
       const last = news.at(-1)!;
+      if (!due && joinMessages(news).length < SHORT_NEWS_CHARS) {
+        this.shortNewsTimer ??= setTimeout(() => {
+          this.shortNewsTimer = undefined;
+          void this.update(true);
+        }, SHORT_NEWS_HOLD_MS);
+        return;
+      }
+      clearTimeout(this.shortNewsTimer);
+      this.shortNewsTimer = undefined;
       this.toldThroughSeq = last.seq;
       this.lastTold = last.text;
       this.expectsAnswerMidTurn = false;
@@ -363,6 +376,7 @@ export class AgentRelayBatch {
     clearTimeout(this.idleTimer ?? undefined);
     clearTimeout(this.deadline ?? undefined);
     clearTimeout(this.updateTimer);
+    clearTimeout(this.shortNewsTimer);
     this.idleTimer = null;
     this.deadline = null;
     this.resolveResult(outcome);

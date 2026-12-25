@@ -37,15 +37,15 @@ The model pulls the view; nothing pushes it. A `clientContent` turn sent mid-ses
 
 ## Moving to another agent
 
-Live voice follows the agent the user is on. When the composer taking input belongs to another agent, the app moves the session 600 ms later, so tabbing through agents does not move it at every step. On the same host, `set_voice_mode` for another agent on a running session calls `switchAgent`: the Gemini connection and the conversation stay, the voice rows said so far go to the previous agent's chat, and a reply that agent still owes is still spoken, introduced as coming from it. Assistant gets a `[Switched agent]` message with the new agent's header and latest transcript, and names the agent in one sentence. Relay moves silently. On another host, the session stops and a new one starts.
+Live voice follows the agent the user is on. When the composer taking input belongs to another agent, the app moves the session 600 ms later, so tabbing through agents does not move it at every step. On the same host, `set_voice_mode` for another agent on a running session calls `switchAgent`: the Gemini connection and the conversation stay, the voice rows said so far go to the previous agent's chat, and a reply that agent still owes is still spoken, introduced as coming from it. Assistant gets a `[Switched agent]` message with the new agent's header and latest transcript, and names the agent in one sentence. Relay moves silently. On another host, the session stops and a new one starts. It knows nothing of the first: a call about work must not reach a personal host by accident.
 
 The app makes the new agent active before it asks, so the daemon's statuses for it are taken, and goes back to the previous agent if the daemon refuses. Moves run one at a time.
 
 ## Gemini Live rules that cost time to learn
 
 - Fast mode only: never send `thinkingConfig`. With `thinkingLevel` LOW/MEDIUM/HIGH the model never emits `toolCall` on our free-tier key (Google says billing-enabled projects work).
-- Tool `scheduling` goes inside `response` (`{ output, scheduling: "WHEN_IDLE" }`). Answer every call id exactly once; an unanswered call stalls the session. `SILENT` has open upstream bugs, so it is not used.
-- The model occasionally calls `send_task` twice for one request; the session drops a repeat of the same text within 15 seconds.
+- Tool `scheduling` goes inside `response` (`{ output, scheduling: "WHEN_IDLE" }`). Answer every call id exactly once; an unanswered call stalls the session. `SILENT` keeps the model quiet most of the time, not always; see [Sending is silent](#sending-is-silent).
+- The model occasionally calls `send_task` twice for one request; the session drops a repeat within 15 seconds. Until the user speaks again, one that only starts with the same sentence counts as a repeat too.
 - Connections last about 10 minutes. `goAway` precedes the close; the session reconnects with the last `sessionResumption` handle. A reply that comes in meanwhile waits and is sent on the resumed connection.
 - The free tier allows 65k tokens per minute. Keep the system instruction compact; `read_transcript` pages the rest on demand.
 - Old clients finish an `audio_output` group only on `isLastChunk`, so each model turn ends with a 10 ms silence chunk marked last. Never send an empty chunk: the web engine cannot create a zero-length buffer.
@@ -73,12 +73,12 @@ The agent's model sees them through one hidden `chat_history` attachment ("Voice
 
 ## Who answers
 
-The voice only talks; the agent does the work and keeps the approvals. The voice has five tools: `send_task`, `read_transcript`, `read_screen`, `search_conversations` and `end_call`. It gets no ToolHive, shell or web: a second set of hands would need the agent's safety rules too.
+The voice only talks; the agent does the work and keeps the approvals. The voice has `send_task`, `read_transcript`, `read_screen`, `search_conversations`, `end_call`, and `open_agent` and `select_tab` for [the screen](#agents-and-tabs-on-screen). It gets no ToolHive, shell or web: a second set of hands would need the agent's safety rules too.
 
-The instruction gives it three choices for each thing the user says: answer, look it up, or send it. Two parts of it came out of real calls and are easy to break:
+The instruction gives it one list of choices for each thing the user says: send it, look it up, open it on screen, or answer. Two parts of it came out of real calls and are easy to break:
 
 - Say what the agent can do before anything else. A model told only about itself answers "I can't open applications".
-- "Never say you don't know" needs "call `send_task` in this same turn" next to it, or the model fills the gap with a guess.
+- "Never say you don't know" needs "send it" next to it, or the model fills the gap with a guess.
 
 Before you change the instruction or a tool description, run the [behaviour check](#behaviour-check).
 
@@ -103,6 +103,23 @@ Gemini now and then writes down its own previous line as what the user said, wor
 `end_call` hangs up once the goodbye has played, and stays on the line when the user talks over it. The session ends with the `error` status without a message, which every app version handles as an end without an error.
 
 An idle agent can be unloaded during a call. The session loads it again before it saves voice rows; before that, those calls left no trace in the chat.
+
+## Sending is silent
+
+The user hears nothing about a send: not before, not with it, not after. The voice bar shows that the agent works, and the next words are its answer. The voice speaks about sending when it failed, when the agent needs the user, or when asked.
+
+The instruction, the tool results and `SILENT` scheduling (on Grok: no `response.create`) ask for this, and the model still says "I'm keeping an eye on it" now and then. So after a delivered `send_task`, until the user or the agent says something, the session holds the model's first sentence back and drops talk about sending or waiting (`after-send.ts`). It is not written to the chat either. Anything else plays: "the codename is Blue Heron, and I want the notes in French" is an answer and a task in one.
+
+A short line the agent writes in the middle of its turn ("on it") waits up to 12 seconds, so it is told together with the answer that follows instead of being read out as news of its own (`SHORT_NEWS_HOLD_MS`).
+
+## Agents and tabs on screen
+
+`open_agent` opens an agent, `select_tab` switches between open tabs. The daemon only carries the question: `voice.live.screen.request` goes to the socket that has the call, and the app answers with `voice.live.screen.response`. The app decides which agent or tab is meant (`packages/app/src/voice/screen/match.ts`), because only it knows the agents of every host, the names on the tabs and their order. The tools exist only in a call whose client sent `liveScreen`.
+
+- Several matches come back as a list, and the voice asks. "Opened" is said once the app has seen it on screen; a hidden or locked app says so instead.
+- Positions count in the pane in use. Names and kinds are looked up in all panes.
+- When the new tab or agent is another agent, the call moves to it, and the `[Switched agent]` note has the voice name it, so the tool result itself stays silent.
+- On another host the app waits until the voice has said that a new call starts there, then switches.
 
 ## Behaviour check
 

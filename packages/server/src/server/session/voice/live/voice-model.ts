@@ -14,7 +14,7 @@ export const INPUT_SAMPLE_RATE = 16_000;
 export type ToolBehavior = "BLOCKING" | "NON_BLOCKING";
 
 type FunctionParameter =
-  | { type: "STRING" | "INTEGER"; description: string }
+  | { type: "STRING" | "INTEGER" | "BOOLEAN"; description: string }
   | { type: "ARRAY"; items: { type: "STRING" | "INTEGER" }; description: string };
 
 export interface FunctionDeclaration {
@@ -83,6 +83,13 @@ export interface VoiceModelSetup {
   audible: boolean;
 }
 
+export interface ToolAnswerOptions {
+  /** The model went on talking after the call. */
+  nonBlocking: boolean;
+  /** The model takes the answer in and says nothing about it. */
+  silent?: boolean;
+}
+
 /** An open conversation with a voice model. Every sender returns false when the line is down. */
 export interface VoiceModelConnection {
   sendAudio(base64Pcm16: string): boolean;
@@ -94,7 +101,7 @@ export interface VoiceModelConnection {
   answerTool(
     call: VoiceFunctionCall,
     output: Record<string, unknown>,
-    options: { nonBlocking: boolean },
+    options: ToolAnswerOptions,
   ): boolean;
   close(): void;
 }

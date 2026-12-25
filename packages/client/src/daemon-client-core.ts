@@ -6215,7 +6215,12 @@ export class DaemonClientCore {
   async setVoiceMode(
     enabled: boolean,
     agentId?: string,
-    options?: { sendBehavior?: "interrupt" | "queue"; liveMode?: "assistant" | "relay" },
+    options?: {
+      sendBehavior?: "interrupt" | "queue";
+      liveMode?: "assistant" | "relay";
+      /** The caller answers voice.live.screen.request with `answerLiveVoiceScreen`. */
+      liveScreen?: boolean;
+    },
   ): Promise<SetVoiceModePayload> {
     const requestId = this.createRequestId();
     const message = this.codec.parseInbound({
@@ -6224,6 +6229,7 @@ export class DaemonClientCore {
       ...(agentId ? { agentId } : {}),
       ...(options?.sendBehavior ? { sendBehavior: options.sendBehavior } : {}),
       ...(options?.liveMode ? { liveMode: options.liveMode } : {}),
+      ...(options?.liveScreen ? { liveScreen: true } : {}),
       requestId,
     });
     const response = await this.sendRequest({
@@ -6268,6 +6274,11 @@ export class DaemonClientCore {
    */
   setLiveVoiceRelayHold(agentId: string, held: boolean): void {
     this.sendSessionMessage({ type: "voice.live.set_relay_hold.request", agentId, held });
+  }
+
+  /** What came of a voice.live.screen.request. */
+  answerLiveVoiceScreen(requestId: string, result: { status: string }): void {
+    this.sendSessionMessage({ type: "voice.live.screen.response", requestId, result });
   }
 
   async sendVoiceAudioChunk(audio: string, format: string, isLast = false): Promise<void> {

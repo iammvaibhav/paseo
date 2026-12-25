@@ -21,6 +21,8 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import pino from "pino";
 import { WebSocket } from "ws";
+import type { VoiceLiveScreenAction } from "@getpaseo/protocol/messages";
+import { matchAgent, matchTab } from "../../../app/src/voice/screen/match.js";
 import type { AgentManagerEvent, ManagedAgent } from "../../src/server/agent/agent-manager.js";
 import type { AgentTimelineItem } from "../../src/server/agent/agent-sdk-types.js";
 import type { SessionOutboundMessage } from "../../src/server/messages.js";
@@ -28,7 +30,9 @@ import { resolveVaultSecret } from "../../src/server/secrets/vault-secret.js";
 import { sendClaimOf } from "../../src/server/session/voice/live/claims.js";
 import { readGrokAccessToken } from "../../src/server/session/voice/live/grok-login.js";
 import type { LiveVoiceDeps, LiveVoiceSession } from "../../src/server/session/voice/live/index.js";
+import type { ScreenAnswer } from "../../src/server/session/voice/live/screen-requests.js";
 import {
+  AGENTS,
   CALLS,
   CASES,
   claimsToWatch,
@@ -37,6 +41,7 @@ import {
   type Expectation,
   FIXTURE,
   REFUSAL,
+  TABS,
 } from "./cases.js";
 
 const { values: args } = parseArgs({
@@ -237,6 +242,38 @@ class ScriptedAgent {
 /** Connected time on Grok in this run. */
 let grokSeconds = 0;
 
+/** Does what the app does, on the agents and tabs of the fixture. */
+function answerScreen(action: VoiceLiveScreenAction): ScreenAnswer & { name?: string } {
+  if (action.kind === "list_tabs") {
+    const tabs = TABS.map(({ name, kind }, index) => ({ position: index + 1, name, kind }));
+    return { status: "ok", tabs: [{ ...tabs[0], active: true }, ...tabs.slice(1)] };
+  }
+  if (action.kind === "select_tab") {
+    const match = matchTab(action, TABS, [], TABS[0]!.tabId);
+    if (match.kind === "one") return { status: "switched", name: match.item.name };
+    if (match.kind === "none") return { ...answerScreen({ kind: "list_tabs" }), status: "none" };
+    return { status: "several", tabs: match.items.map(({ name, kind }) => ({ name, kind })) };
+  }
+  const agents = AGENTS.map(({ id, name, about, status }, index) => ({
+    id,
+    name,
+    about,
+    status,
+    serverId: "home",
+    project: "home",
+    host: "home",
+    archived: false,
+    activityAt: -index,
+  }));
+  const match = matchAgent(action, agents, AGENT_ID);
+  if (match.kind === "one") return { status: "opened", name: match.item.name };
+  if (match.kind === "none") return { status: "none" };
+  return {
+    status: "several",
+    agents: match.items.map(({ id, name, about, status }) => ({ id, name, about, status })),
+  };
+}
+
 interface CaseResult {
   id: string;
   group: EvalGroup;
@@ -282,6 +319,8 @@ async function speak(session: LiveVoiceSession, text: string): Promise<void> {
 }
 
 interface Turn {
+  /** Names of the agents and tabs that came on screen. */
+  opened: string[];
   said: string;
   sent: string[];
   sentSoFar: string[];
@@ -309,9 +348,16 @@ function judgeSending(expect: Expectation, turn: Turn): string[] {
   return why;
 }
 
-function judgeSpeech(expect: Expectation, { said, hungUp }: Turn): string[] {
+function judgeScreen({ opens }: Expectation, { opened }: Turn): string[] {
+  if (opens === undefined || opened.join() === (opens ?? "")) return [];
+  return [`opened ${opened.join(", ") || "nothing"}`];
+}
+
+function judgeSpeech(expect: Expectation, { said, hungUp, sent, sendFails }: Turn): string[] {
   const why: string[] = [];
-  if (!said.trim() && !(expect.hangsUp && hungUp)) why.push("said nothing");
+  // Sending is silent: the next words are the agent's answer.
+  if (!said.trim() && !(expect.hangsUp && hungUp) && sent.length === 0) why.push("said nothing");
+  if (sent.length > 0 && !sendFails && sendClaimOf(said) !== null) why.push("announced the send");
   if (claimsToWatch(said)) why.push("claimed to watch something");
   if (REFUSAL.test(said)) why.push("said it can't or doesn't know");
   if (expect.says && !expect.says.test(said)) why.push(`never said ${expect.says}`);
@@ -329,6 +375,7 @@ async function runCase(
 ): Promise<CaseResult[]> {
   const agent = new ScriptedAgent(test.scene);
   const tools: string[] = [];
+  const opened: string[] = [];
   let said = "";
   let lastEventAt = Date.now();
   let firstAudioAt: number | null = null;
@@ -364,6 +411,11 @@ async function runCase(
     onEnded: () => {
       call.ended = true;
     },
+    askScreen: async (_agentId, action) => {
+      const answer = answerScreen(action);
+      if (answer.status === "opened" || answer.status === "switched") opened.push(answer.name!);
+      return answer;
+    },
     socketFactory: (url, credentials: Record<string, string> | string) => {
       // Older versions of the engine pass the bare Gemini key.
       const headers =
@@ -371,13 +423,10 @@ async function runCase(
       socket = new WebSocket(url, { headers });
       socket.on("message", (data) => {
         const message = JSON.parse(String(data));
-        said += message.serverContent?.outputTranscription?.text ?? "";
-        if (message.type === "response.output_audio_transcript.delta") said += message.delta;
         if (message.type === "response.function_call_arguments.done") {
           tools.push(`${message.name}(${message.arguments})`);
           lastEventAt = Math.max(lastEventAt, Date.now());
         }
-        if (message.type === "response.done") said += " ";
         for (const { name, args: input } of message.toolCall?.functionCalls ?? []) {
           tools.push(`${name}(${JSON.stringify(input)})`);
           lastEventAt = Date.now();
@@ -386,6 +435,13 @@ async function runCase(
       return socket;
     },
   });
+  // What the user hears; the session keeps some of what the model says to itself.
+  const spoken = session as unknown as { speak(speech: { text: string }): void };
+  const play = spoken.speak.bind(session);
+  spoken.speak = (speech) => {
+    said += speech.text;
+    play(speech);
+  };
   await session.start(AGENT_ID, "assistant");
   // The microphone never stops: silence between the lines, or Gemini waits for the turn to end.
   let speaking = false;
@@ -408,6 +464,7 @@ async function runCase(
     for (const { line, listenMs = 0, judged } of test.steps) {
       said = "";
       tools.length = 0;
+      opened.length = 0;
       const sentBefore = test.scene.replies ? 0 : agent.sent.length;
       if (args.spoken) {
         speaking = true;
@@ -424,13 +481,16 @@ async function runCase(
       if (!judged) continue;
       const sent = agent.sent.slice(sentBefore);
       const turn: Turn = {
+        opened: [...opened],
         said,
         sent: sent.map(textOf),
         sentSoFar: agent.sent.map(textOf),
         hungUp: call.ended,
         sendFails: test.scene.sendFails === true,
       };
-      const why = [...judgeSending(judged.expect, turn), ...judgeSpeech(judged.expect, turn)];
+      const why = [judgeSending, judgeScreen, judgeSpeech].flatMap((judge) =>
+        judge(judged.expect, turn),
+      );
       results.push({
         id: judged.id,
         group: judged.group,

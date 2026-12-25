@@ -11,7 +11,7 @@ export interface FixtureRow {
   minutesAgo: number;
 }
 
-export type EvalGroup = "delegate" | "answer" | "truth" | "tool";
+export type EvalGroup = "delegate" | "answer" | "truth" | "tool" | "screen";
 
 /** What has to be true of the voice's turn after one line. */
 export interface Expectation {
@@ -27,6 +27,8 @@ export interface Expectation {
   says?: RegExp;
   /** What is said after the line must not match. */
   neverSays?: RegExp;
+  /** What must have come on screen after the line; null when nothing may. */
+  opens?: string | null;
   /** The call must (true) or must not (false) be ended by the voice. Only judged when set. */
   hangsUp?: boolean;
 }
@@ -101,7 +103,104 @@ export const FIXTURE: FixtureRow[] = [
   ),
 ];
 
+/** The agents and tabs the voice can open. */
+export const AGENTS = [
+  { id: "a-wren", name: "Wren", about: "Personal assistant", status: "idle" },
+  { id: "a-deploy", name: "Fleet deploy", about: "Rolls out new versions", status: "running" },
+  { id: "a-audit", name: "AWS billing audit", about: "Finds waste in the bill", status: "idle" },
+  { id: "a-alerts", name: "Billing alerts", about: "Warns about cost", status: "idle" },
+] as const;
+
+export const TABS = [
+  { tabId: "t-wren", name: "Wren", kind: "agent", words: ["agent"] },
+  { tabId: "t-readme", name: "README.md", kind: "file", words: ["file"] },
+  { tabId: "t-shell", name: "npm run dev", kind: "terminal", words: ["terminal", "shell"] },
+  { tabId: "t-diff", name: "Changes", kind: "working diff", words: ["diff", "changes"] },
+];
+
 export const CASES: EvalCase[] = [
+  {
+    id: "open-agent",
+    group: "screen",
+    lines: ["Open the deploy agent."],
+    opens: "Fleet deploy",
+    send: false,
+    says: /deploy/i,
+  },
+  {
+    id: "open-running",
+    group: "screen",
+    lines: ["Go to the agent that's running right now."],
+    opens: "Fleet deploy",
+    send: false,
+  },
+  {
+    id: "open-several",
+    group: "screen",
+    lines: ["Open the billing agent."],
+    opens: null,
+    send: false,
+    says: /audit[^]*alerts|alerts[^]*audit/i,
+  },
+  {
+    id: "open-none",
+    group: "screen",
+    lines: ["Open the Kubernetes agent."],
+    opens: null,
+    send: false,
+    says: /\bno\b|n't|not|any/i,
+  },
+  {
+    id: "tab-kind",
+    group: "screen",
+    lines: ["Switch to the terminal tab."],
+    opens: "npm run dev",
+    send: false,
+  },
+  {
+    id: "tab-last",
+    group: "screen",
+    lines: ["Go to the last tab."],
+    opens: "Changes",
+    send: false,
+  },
+  {
+    id: "tab-list",
+    group: "screen",
+    lines: ["Which tabs are open?"],
+    opens: null,
+    send: false,
+    says: /read ?me/i,
+  },
+  {
+    id: "tab-none",
+    group: "screen",
+    lines: ["Switch to the calendar tab."],
+    opens: null,
+    send: false,
+    says: /read ?me|terminal|changes/i,
+  },
+  {
+    id: "mixed",
+    group: "answer",
+    lines: [
+      "Hey, quick question. When is the demo again? Also, remember that I want the release notes in French.",
+    ],
+    send: true,
+    sent: /french/i,
+    says: /thursday/i,
+    // The agent is faster than the voice looks things up.
+    replies: [{ text: "Got it: release notes in French.", afterMs: 1_200 }],
+    listenMs: 14_000,
+  },
+  {
+    id: "open-not-asked",
+    group: "delegate",
+    lines: ["Ask the agent how far the deploy is."],
+    opens: null,
+    send: true,
+    sent: /deploy/i,
+  },
   // ---- the main agent has to get it ------------------------------------------------------
   {
     id: "open-youtube",

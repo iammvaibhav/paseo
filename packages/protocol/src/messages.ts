@@ -1837,7 +1837,16 @@ export const SetVoiceModeMessageSchema = z.object({
   // COMPAT(liveVoiceModes): added 2026-12-03, remove gate after 2027-06-03. Absent = assistant.
   // Sending it again for the agent already in voice mode switches the running session.
   liveMode: LiveVoiceModeSchema.optional(),
+  /** This client answers voice.live.screen.request, so the voice may open agents and tabs on it. */
+  liveScreen: z.boolean().optional(),
   requestId: z.string().optional(),
+});
+
+/** The client's answer to voice.live.screen.request. The daemon passes `result` to the voice model. */
+export const VoiceLiveScreenResponseSchema = z.object({
+  type: z.literal("voice.live.screen.response"),
+  requestId: z.string(),
+  result: z.object({ status: z.string() }).catchall(z.unknown()),
 });
 
 /**
@@ -5002,6 +5011,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   SetVoiceModeMessageSchema,
   VoiceLiveReportViewRequestSchema,
   VoiceLiveSetRelayHoldRequestSchema,
+  VoiceLiveScreenResponseSchema,
   SendAgentMessageRequestSchema,
   AgentProviderSwitchRequestSchema,
   WaitForFinishRequestSchema,
@@ -5328,6 +5338,32 @@ export const VoiceLiveStatusMessageSchema = z.object({
     // The voice model on the line, "gemini" or "grok". It changes when one takes over for the
     // other in a call. Absent from older daemons, which run Gemini.
     provider: z.string().optional(),
+  }),
+});
+
+/** What the user asks the voice to do on the screen of the device they are calling from. */
+export const VoiceLiveScreenActionSchema = z.object({
+  // open_agent takes name, status, archived and back; select_tab takes name, position and step.
+  kind: z.enum(["open_agent", "select_tab", "list_tabs"]),
+  name: z.string().optional(),
+  status: z.enum(["running", "needs_you", "idle"]).optional(),
+  archived: z.boolean().optional(),
+  back: z.boolean().optional(),
+  position: z.number().int().optional(),
+  step: z.number().int().optional(),
+});
+export type VoiceLiveScreenAction = z.infer<typeof VoiceLiveScreenActionSchema>;
+
+/**
+ * Sent only to the socket that has the call, and only when it asked for it with `liveScreen`. The
+ * client answers with voice.live.screen.response.
+ */
+export const VoiceLiveScreenRequestSchema = z.object({
+  type: z.literal("voice.live.screen.request"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    action: VoiceLiveScreenActionSchema,
   }),
 });
 
@@ -9962,6 +9998,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   TranscriptionResultMessageSchema,
   VoiceInputStateMessageSchema,
   VoiceLiveStatusMessageSchema,
+  VoiceLiveScreenRequestSchema,
   DictationStreamAckMessageSchema,
   DictationStreamFinishAcceptedMessageSchema,
   DictationStreamPartialMessageSchema,

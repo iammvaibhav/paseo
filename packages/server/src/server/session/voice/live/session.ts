@@ -14,6 +14,7 @@ import {
   type RelayOutcome,
   type VoiceTask,
 } from "./agent-relay.js";
+import { AfterSend, type Speech } from "./after-send.js";
 import { sendClaimOf } from "./claims.js";
 import { MISSING_LIVE_VOICE_KEY_MESSAGE, type LiveVoiceConfig } from "./config.js";
 import {
@@ -34,6 +35,10 @@ import { isLeakedLine, type SpokenLine } from "./leaked-line.js";
 import {
   DUPLICATE_TASK_OUTPUT,
   END_CALL_TOOL,
+  OPEN_AGENT_TOOL,
+  REPEATED_SCREEN_OUTPUT,
+  screenOutput,
+  SELECT_TAB_TOOL,
   liveVoiceToolDeclarations,
   READ_SCREEN_TOOL,
   READ_TRANSCRIPT_TOOL,
@@ -41,9 +46,15 @@ import {
   SEND_TASK_TOOL,
   taskDeliveryOutput,
 } from "./tools.js";
+import {
+  VoiceLiveScreenActionSchema,
+  type VoiceLiveScreenAction,
+} from "@getpaseo/protocol/messages";
+import type { ScreenAnswer } from "./screen-requests.js";
 import { VoiceLine, type VoiceLineDeps } from "./voice-line.js";
 import {
   INPUT_SAMPLE_RATE,
+  type ToolAnswerOptions,
   type VoiceCloseInfo,
   type VoiceFunctionCall,
   type VoiceModelConnection,
@@ -72,18 +83,18 @@ const OUTPUT_BYTES_PER_MS = 48;
 const SILENCE_CHUNK_BASE64 = Buffer.alloc(480).toString("base64");
 const FATAL_CLOSE_CODES = new Set([1007, 1008]);
 const SUMMARIZE_REPLY =
-  "Summarize this for the user now in a few spoken sentences, leading with the answer.";
+  "Tell the user this now, once, in a few spoken sentences, leading with the answer. Leave out what you already told them.";
 /** Comes with every transcript read: next to the text it is about, the model keeps to it. */
 const TRANSCRIPT_NOTE =
   "This is what was written, not how things are now. If the user asks how something is going now, or for a fact or reason that is not in here, call send_task instead of answering from this.";
 const NOTHING_SENT =
-  "[Paseo] You said that you are asking the agent, checking something or will report back, but nothing was sent, so no answer will come. If the user's last words still need the agent, call send_task with them now, and say nothing before the call.";
+  "[Paseo] You said that you are asking the agent, checking something or will report back, but nothing was sent, so no answer will come. If the user's last words still need the agent, call send_task with them now. Say nothing about this.";
 const WORDS_LOST =
   "[Paseo] The user's last words were lost: all that arrived was your own previous sentence. Say in one short sentence that you missed what they said, and ask them to say it again.";
 const PASS_ON_UPDATE =
-  "The agent is still working. If this answers a task, tell the user the answer now; if it only says what it is doing, say that in one short sentence.";
+  "The agent is still working. If this answers a task, tell the user the answer now, once; otherwise say what is new in one short sentence. Do not repeat the request.";
 const STILL_WORKING =
-  "No answer yet; the agent is still working. Tell the user so in one short sentence, and do not guess the answer.";
+  "No answer yet. Say only that the agent is still working on it, in at most six words. Do not repeat the request or guess the answer.";
 
 export type LiveAgentManager = Pick<
   AgentManager,
@@ -108,6 +119,8 @@ export interface LiveVoiceDeps {
   readGrokToken: VoiceLineDeps["readGrokToken"];
   /** Adds a call to the Grok times kept on this host; returns the seconds of the last week. */
   recordGrokCall(seconds: number): Promise<number>;
+  /** Does something on the screen of the device the call comes from; absent when it cannot. */
+  askScreen?(agentId: string, action: VoiceLiveScreenAction): Promise<ScreenAnswer>;
   emit(message: SessionOutboundMessage): void;
   /** The session ended on its own (a fatal error mid-session): voice mode is off for the socket. */
   onEnded?: () => void;
@@ -193,6 +206,10 @@ export class LiveVoiceSession {
   private wordsAfterTurn = false;
   /** Since the user's last words a task was sent, or the model was told that it sent none. */
   private actedOnWords = false;
+  /** Since a task was sent, until the user or the agent says something. */
+  private afterSend: AfterSend | null = null;
+  /** What the model last did on the screen, until the user speaks again. */
+  private lastScreenCall: string | null = null;
   /** Finished voice rows not in an agent's timeline yet: they wait while it has a run in flight. */
   private readonly heldRows = new Map<string, AgentTimelineItem[]>();
   private readonly idleWatches = new Map<string, () => void>();
@@ -204,7 +221,7 @@ export class LiveVoiceSession {
   /** Every batch still owed a reply, a previous agent's included. */
   private readonly batches = new Set<AgentRelayBatch>();
   private readonly agentTitles = new Map<string, string>();
-  private lastTask: { key: string; at: number } | null = null;
+  private lastTask: { key: string; opening: string; at: number } | null = null;
   private taskCount = 0;
   private pendingInjections: string[] = [];
   private injectionTimer: ReturnType<typeof setTimeout> | undefined;
@@ -321,6 +338,7 @@ export class LiveVoiceSession {
       header,
       transcript,
       saidSoFar: takingOver ? this.recentLines : [],
+      hasScreen: this.deps.askScreen !== undefined,
     });
   }
 
@@ -420,7 +438,7 @@ export class LiveVoiceSession {
     const connection = await this.line!.connect(
       {
         systemInstruction: this.systemInstruction,
-        tools: relay ? [] : liveVoiceToolDeclarations(),
+        tools: relay ? [] : liveVoiceToolDeclarations(this.deps.askScreen !== undefined),
         resumptionHandle: handle,
         audible: !relay,
       },
@@ -535,6 +553,7 @@ export class LiveVoiceSession {
     }
     if (event.turnComplete) {
       this.turns += 1;
+      this.speakHeld();
       this.finishAudioGroup();
       this.endModelTurn(true);
     }
@@ -548,6 +567,10 @@ export class LiveVoiceSession {
 
   private onVoiceActivity(kind: "start" | "end"): void {
     this.activityOpen = kind === "start";
+    if (this.activityOpen) {
+      this.afterSend = null;
+      this.lastScreenCall = null;
+    }
     this.emitInputState(this.activityOpen);
     if (!this.activityOpen) this.flushInjections();
   }
@@ -559,27 +582,33 @@ export class LiveVoiceSession {
    */
   private onContent(event: VoiceModelEvent): void {
     if (event.audioChunks.length > 0 || event.outputTranscription) this.modelTurnOpen = true;
-    if (this.modeValue === "assistant") {
-      for (const chunk of event.audioChunks) this.emitAudioChunk(chunk);
-    }
     if (event.inputTranscription) {
       this.inputText = joinWords(this.inputText, event.inputTranscription, this.wordsAfterTurn);
       this.wordsAfterTurn = false;
       if (!this.heardSinceTurnEnd) this.actedOnWords = false;
       this.heardSinceTurnEnd = true;
     }
-    if (event.outputTranscription) {
-      // A sentence that starts after a tool call comes without the space before it.
-      const startsSentence =
-        /[.!?…]$/.test(this.outputText) && /^\p{Lu}/u.test(event.outputTranscription);
-      this.outputText += startsSentence
-        ? ` ${event.outputTranscription}`
-        : event.outputTranscription;
+    const speech = { audioChunks: event.audioChunks, text: event.outputTranscription ?? "" };
+    this.speak(this.afterSend?.take(speech) ?? speech);
+  }
+
+  private speak({ audioChunks, text }: Speech): void {
+    if (this.modeValue === "assistant") {
+      for (const chunk of audioChunks) this.emitAudioChunk(chunk);
     }
+    // A sentence that starts after a tool call comes without the space before it.
+    const startsSentence = /[.!?…]$/.test(this.outputText) && /^\p{Lu}/u.test(text);
+    this.outputText += startsSentence ? ` ${text}` : text;
+  }
+
+  private speakHeld(): void {
+    const held = this.afterSend?.endTurn();
+    if (held) this.speak(held);
   }
 
   /** `complete`: the voice model finished its turn rather than being interrupted. */
   private endModelTurn(complete: boolean): void {
+    this.afterSend?.endTurn();
     this.modelTurnOpen = false;
     this.wordsAfterTurn = true;
     if (complete) this.heardSinceTurnEnd = false;
@@ -891,7 +920,7 @@ export class LiveVoiceSession {
     epoch: number,
     call: VoiceFunctionCall,
     output: Record<string, unknown>,
-    options: { nonBlocking: boolean } = { nonBlocking: false },
+    options: ToolAnswerOptions = { nonBlocking: false },
   ): boolean {
     if (epoch !== this.epoch) return false;
     return this.connection?.answerTool(call, output, options) ?? false;
@@ -922,8 +951,12 @@ export class LiveVoiceSession {
       return;
     }
     if (call.name === READ_SCREEN_TOOL) {
-      const screen = await readScreen(this.deps.agentManager, shownPages, agentId, this.view);
-      this.respond(epoch, call, { ...screen, agentStatus: this.agentStatus(agentId) });
+      const [screen, open] = await Promise.all([
+        readScreen(this.deps.agentManager, shownPages, agentId, this.view),
+        this.deps.askScreen?.(agentId, { kind: "list_tabs" }),
+      ]);
+      const { status: _status, ...tabs } = open ?? { status: "" };
+      this.respond(epoch, call, { ...screen, ...tabs, agentStatus: this.agentStatus(agentId) });
       return;
     }
     if (call.name === SEARCH_CONVERSATIONS_TOOL) {
@@ -939,11 +972,39 @@ export class LiveVoiceSession {
       this.respond(epoch, call, { ...found });
       return;
     }
+    if (call.name === OPEN_AGENT_TOOL || call.name === SELECT_TAB_TOOL) {
+      await this.handleScreenCall(epoch, call);
+      return;
+    }
     if (call.name === END_CALL_TOOL) {
       this.handleEndCall(epoch, call);
       return;
     }
     this.respond(epoch, call, { error: `Unknown tool ${call.name}` });
+  }
+
+  private async handleScreenCall(epoch: number, call: VoiceFunctionCall): Promise<void> {
+    const kind = call.name === OPEN_AGENT_TOOL ? "open_agent" : "select_tab";
+    const action = VoiceLiveScreenActionSchema.safeParse({ ...call.args, kind });
+    if (!action.success || !this.deps.askScreen) {
+      this.respond(epoch, call, { error: `${call.name} cannot do this` });
+      return;
+    }
+    // A repeated "next tab" would skip one, and a late one would undo what the user did since.
+    const key = JSON.stringify(action.data);
+    if (this.lastScreenCall === key) {
+      this.deps.logger.info({ kind }, "live_voice.screen_repeat");
+      this.respond(epoch, call, { ...REPEATED_SCREEN_OUTPUT }, { nonBlocking: true, silent: true });
+      return;
+    }
+    this.lastScreenCall = key;
+    const answer = await this.deps.askScreen(this.agentIdValue!, action.data);
+    this.deps.logger.info({ kind, status: answer.status }, "live_voice.screen");
+    // The call moves to the agent now on screen, and the note about that has the voice name it.
+    this.respond(epoch, call, screenOutput(answer), {
+      nonBlocking: true,
+      silent: answer.callFollows === true,
+    });
   }
 
   private agentStatus(agentId: string): AgentHeaderInfo["status"] {
@@ -965,9 +1026,13 @@ export class LiveVoiceSession {
   /** The model sometimes repeats a call; a repeat within a few seconds is not sent twice. */
   private isRepeatedTask(request: string): boolean {
     const key = request.replace(/\s+/g, " ").toLowerCase();
+    const opening = /^[^.!?]*[.!?]?/.exec(key)![0];
     const now = Date.now();
-    const repeated = this.lastTask?.key === key && now - this.lastTask.at < RELAY_DEDUPE_MS;
-    this.lastTask = { key, at: now };
+    const last = this.lastTask;
+    // Before the user says more, the repeat may come with other words after the same first sentence.
+    const isSame = last && (last.key === key || (this.afterSend && last.opening === opening));
+    const repeated = Boolean(isSame) && now - last!.at < RELAY_DEDUPE_MS;
+    this.lastTask = { key, opening, at: now };
     return repeated;
   }
 
@@ -980,7 +1045,7 @@ export class LiveVoiceSession {
     }
     this.actedOnWords = true;
     if (this.isRepeatedTask(request)) {
-      this.respond(epoch, call, { ...DUPLICATE_TASK_OUTPUT }, { nonBlocking: true });
+      this.respond(epoch, call, { ...DUPLICATE_TASK_OUTPUT }, { nonBlocking: true, silent: true });
       return;
     }
     // The agent gets the conversation with the task, so the user's words go into its chat first.
@@ -1003,7 +1068,11 @@ export class LiveVoiceSession {
       );
       return;
     }
-    this.respond(epoch, call, taskDeliveryOutput(task.id, delivery), { nonBlocking: true });
+    this.afterSend ??= new AfterSend();
+    this.respond(epoch, call, taskDeliveryOutput(task.id, delivery), {
+      nonBlocking: true,
+      silent: true,
+    });
   }
 
   /**
@@ -1136,7 +1205,10 @@ export class LiveVoiceSession {
     this.injectionTimer = undefined;
     // One message: a second one would interrupt the model as it speaks the first.
     const text = this.pendingInjections.join("\n\n");
-    if (this.connection?.say(text)) this.pendingInjections = [];
+    if (this.connection?.say(text)) {
+      this.pendingInjections = [];
+      this.afterSend = null;
+    }
   }
 
   // ---- end of session -------------------------------------------------------------------

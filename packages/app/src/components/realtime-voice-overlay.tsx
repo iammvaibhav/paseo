@@ -153,9 +153,14 @@ export function RealtimeVoiceOverlay({
         </Text>
         {liveStartedAt === null ? null : <CallTimer startedAt={liveStartedAt} />}
       </View>
-      <Text style={styles.liveState} numberOfLines={1}>
-        {liveStateLabel}
-      </Text>
+      <View style={styles.liveStateRow}>
+        {liveStatus === "asking_agent" ? (
+          <LoadingSpinner size={12} color={theme.colors.foregroundMuted} />
+        ) : null}
+        <Text style={styles.liveState} numberOfLines={1}>
+          {liveStateLabel}
+        </Text>
+      </View>
     </View>
   ) : null;
 
@@ -307,7 +312,13 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.normal,
   },
+  liveStateRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+  },
   liveState: {
+    flexShrink: 1,
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
   },

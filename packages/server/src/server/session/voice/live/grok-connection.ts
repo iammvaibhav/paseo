@@ -6,6 +6,7 @@ import {
 } from "./grok-protocol.js";
 import {
   EMPTY_VOICE_EVENT,
+  type ToolAnswerOptions,
   type VoiceCloseInfo,
   type VoiceFunctionCall,
   type VoiceModelConnection,
@@ -114,7 +115,7 @@ export class GrokLiveConnection implements VoiceModelConnection {
   answerTool(
     call: VoiceFunctionCall,
     output: Record<string, unknown>,
-    options: { nonBlocking: boolean },
+    options: ToolAnswerOptions,
   ): boolean {
     const responseId = this.openCalls.get(call.id);
     this.openCalls.delete(call.id);
@@ -122,7 +123,13 @@ export class GrokLiveConnection implements VoiceModelConnection {
       type: "conversation.item.create",
       item: { type: "function_call_output", call_id: call.id, output: JSON.stringify(output) },
     });
-    // Grok says "I'm asking" with the call. Once is enough, unless something went wrong.
+    if (options.silent) {
+      // Nothing more is said, so the turn that made the call can be over now.
+      if (this.responseOwed) this.requestResponse();
+      this.scheduleTurnEnd();
+      return sent;
+    }
+    // What Grok said with the call is enough, unless something went wrong.
     const saidEnough =
       options.nonBlocking &&
       !("error" in output) &&
