@@ -11,6 +11,7 @@ import {
 describe("itsaplan-webview navigation and prefetching", () => {
   const mockExecute = vi.fn().mockResolvedValue("bridge");
   const mockWebview = {
+    getWebContentsId: () => 1,
     executeJavaScript: mockExecute,
     addEventListener: vi.fn(),
   } as unknown as HTMLElement;

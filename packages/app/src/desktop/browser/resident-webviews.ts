@@ -1000,6 +1000,14 @@ function attachedGuestId(webview: BrowserWebviewElement): number | null {
   }
 }
 
+/**
+ * Whether the webview has its page process. Until then Electron's methods on the element throw at
+ * once instead of rejecting, so an element that exists cannot necessarily take a script.
+ */
+export function isBrowserWebviewAttached(webview: HTMLElement): boolean {
+  return hasGuestApi(webview) && attachedGuestId(webview) !== null;
+}
+
 async function guestViewportMatches(browserId: string, matches: string): Promise<boolean> {
   const webview = getResidentBrowserWebview(browserId);
   if (!webview || !hasGuestApi(webview)) return false;
