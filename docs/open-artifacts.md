@@ -80,14 +80,14 @@ runs. The button shows only when the app can reach the site; pages shown by URL 
 `scripts/open-artifacts/deploy/patches/`, applied by `build.sh`. A patch that no longer fits stops
 the build.
 
-| Patch                               | Why                                                                                                                             |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `1-pages-on-one-domain`             | Upstream turns HTML pages off when the app and the pages share a domain. There is no setting for it.                            |
-| `2-send-comments-to-the-agent`      | Upstream leaves "Send to agent" unticked, and an agent may not answer a comment that was not sent.                              |
-| `3-answers-in-the-ask-panel`        | The panel can show answers, but a hosted site neither takes nor keeps them.                                                     |
-| `4-only-paseo-hears-what-you-write` | An acknowledgement counts for every linked computer, so a linked Mac could swallow a comment.                                   |
-| `5-thin-scrollbars`                 | A page without `color-scheme` had a thick white scrollbar on a dark background. What a page says about its own scrollbars wins. |
-| `6-never-a-blank-editor`            | An editor that did not load left a blank area. Also tells the Mac app that the page is there, not only https origins.           |
+| Patch                               | Why                                                                                                                                                                                               |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `1-pages-on-one-domain`             | Upstream turns HTML pages off when the app and the pages share a domain. There is no setting for it.                                                                                              |
+| `2-send-comments-to-the-agent`      | Upstream leaves "Send to agent" unticked, and an agent may not answer a comment that was not sent.                                                                                                |
+| `3-answers-in-the-ask-panel`        | The panel can show answers, but a hosted site neither takes nor keeps them.                                                                                                                       |
+| `4-only-paseo-hears-what-you-write` | An acknowledgement counts for every linked computer, so a linked Mac could swallow a comment.                                                                                                     |
+| `5-thin-scrollbars`                 | A page without `color-scheme` had a thick white scrollbar on a dark background. What a page says about its own scrollbars wins.                                                                   |
+| `6-never-a-blank-editor`            | An editor that did not load or broke down left a blank area. Also tells the Mac app that the page is there, not only https origins, and lets sheets run inside a daemon's own `http://` web page. |
 
 ## Run it on prod
 

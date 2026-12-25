@@ -15,6 +15,6 @@ for patch in patches/*.patch; do git -C source apply --verbose "../$patch"; done
 docker buildx inspect open-artifacts >/dev/null 2>&1 ||
   docker buildx create --name open-artifacts --driver docker-container \
     --driver-opt cpuset-cpus=0-1 --driver-opt memory=5g >/dev/null
-docker buildx build --builder open-artifacts --load --tag "open-artifacts-host:$VERSION-paseo.4" source
+docker buildx build --builder open-artifacts --load --tag "open-artifacts-host:$VERSION-paseo.5" source
 docker buildx rm open-artifacts
 rm -rf source
