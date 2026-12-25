@@ -226,7 +226,7 @@ async function commentInVsCode(ctx, { lineText, body, agent, shot, scope = ".edi
   if (shot) await shotVsCode(ctx, `${shot}-new`);
   await vscode
     .locator(".review-widget:visible")
-    .getByRole("button", { name: /^Comment\b/ })
+    .getByRole("button", { name: /^Send\b/ })
     .last()
     .click();
   const choice = vscode.locator(".quick-input-list .monaco-list-row").filter({ hasText: agent });
@@ -240,7 +240,7 @@ async function replyInVsCode(thread, body) {
   await thread.locator(".review-thread-reply-button").click();
   await vscode.waitForTimeout(400);
   await vscode.keyboard.type(body);
-  await thread.getByRole("button", { name: /^Comment\b/ }).click();
+  await thread.getByRole("button", { name: /^Send\b/ }).click();
 }
 
 async function shotVsCode(ctx, label) {
@@ -281,29 +281,18 @@ const selectText = (frame, wanted) =>
     throw new Error(`"${text}" is not shown`);
   }, wanted);
 
-/** The document inside VS Code's Markdown preview, two frames deep. */
+/** The page of the extension's Markdown preview, two frames deep. */
 const vscodePreview = () =>
   poll(
     async () => {
       for (const frame of state.vscode.frames()) {
-        if (await frame.locator("[data-paseo-file]").count()) return frame;
+        if (await frame.locator(".paseo-start").count()) return frame;
       }
       return null;
     },
     (frame) => frame !== null && typeof frame !== "string",
     "VS Code's Markdown preview did not open",
   );
-
-/** Right-clicks in the preview and picks an entry of VS Code's own menu. */
-async function pickInPreview(ctx, target, entry, shot) {
-  await target.click({ button: "right" });
-  const item = state.vscode.locator(".monaco-menu .action-label").filter({ hasText: entry });
-  await item.waitFor({ timeout: UI_TIMEOUT_MS });
-  // VS Code ignores a press while the menu is still opening.
-  await state.vscode.waitForTimeout(500);
-  if (shot) await shotVsCode(ctx, shot);
-  await item.click();
-}
 
 async function openInPaseo(ctx, file) {
   await ctx.page.goto(
@@ -575,7 +564,7 @@ export const steps = [
     async run(ctx) {
       const { page } = ctx;
       const view = vscodeThread("Why 1 + TAX?");
-      await view.getByRole("button", { name: "Resolve" }).first().click();
+      await view.getByRole("button", { name: "Close Thread" }).first().click();
       await poll(
         async () => (await threads(ctx)).find((item) => item.messages[0].body === state.first),
         (thread) => thread?.status === "resolved",
@@ -613,7 +602,7 @@ export const steps = [
   {
     id: "paseo-preview",
     label: "Selected text in Paseo's Markdown preview starts a thread on its source lines",
-    narrate: "Selecting text in the rendered document offers a comment; the thread is on its line.",
+    narrate: "Selecting text in the rendered document offers a thread, on its source line.",
     async run(ctx) {
       const { page } = ctx;
       await page.bringToFront();
@@ -655,66 +644,112 @@ export const steps = [
   },
   {
     id: "vscode-preview",
-    label: "VS Code's Markdown preview shows the thread and starts one from its context menu",
-    narrate:
-      "The same thread is in VS Code's preview; a right-click on a selection starts another.",
+    label: "Threads are written, answered and closed in VS Code's Markdown preview",
+    narrate: "Selecting text offers a thread; the reply field is in the box; nothing reloads.",
     async run(ctx) {
       const { page } = ctx;
       const { vscode } = state;
       await vscode.bringToFront();
       await openInVsCode(path.join(state.root, "plan.md"));
-      await vscode.keyboard.press("F1");
-      await vscode.keyboard.type("Markdown: Open Preview");
-      await vscode.waitForTimeout(600);
-      await vscode.keyboard.press("Enter");
+      await vscode.locator('.editor-actions [aria-label^="Open Preview"]').first().click();
       const preview = await vscodePreview();
-      await preview.getByText("When do these ship?").waitFor({ timeout: UI_TIMEOUT_MS });
+      await preview
+        .locator(".paseo-bubble")
+        .filter({ hasText: "When do these ship?" })
+        .waitFor({ timeout: UI_TIMEOUT_MS });
       ctx.expect(
         (await preview.locator(".paseo-commented").first().textContent()).includes("the rest of"),
         "The commented paragraph is marked",
       );
+      let loads = 0;
+      vscode.on("framenavigated", () => (loads += 1));
       await selectText(preview, "Tell support");
-      await pickInPreview(
-        ctx,
-        preview.getByText("Tell support"),
-        "Comment for Paseo Agent",
-        "vscode-preview-menu",
-      );
+      const start = preview.locator(".paseo-start");
+      await start.scrollIntoViewIfNeeded();
+      await shotVsCode(ctx, "vscode-preview-select");
+      await start.click();
       const body = `Who is told here? ${JUST_ANSWER}`;
-      await vscode.locator(".quick-input-widget input").waitFor({ timeout: UI_TIMEOUT_MS });
-      await vscode.keyboard.type(body);
-      await vscode.keyboard.press("Enter");
-      await vscode
-        .locator(".quick-input-list .monaco-list-row")
-        .filter({ hasText: "Pricing agent" })
-        .click();
+      const written = preview.locator('[data-thread="new"]');
+      await written.locator("select").selectOption({ label: "To Pricing agent" });
+      await written.locator("textarea").fill(body);
+      await written.locator("textarea").press("Enter");
       const thread = await answered(ctx, body);
       ctx.expect(
         thread.anchor.startLine === SUPPORT_LINE && thread.anchor.endLine === SUPPORT_LINE,
         `Anchored to ${JSON.stringify(thread.anchor)}`,
       );
-      // Each change renders the preview again, in a new frame.
-      const shownThread = async () =>
-        (await vscodePreview()).locator(".paseo-thread").filter({ hasText: body });
+      const box = preview.locator(`[data-thread="${thread.id}"]`);
+      await box.locator(".paseo-answer").waitFor({ timeout: UI_TIMEOUT_MS });
+      const followUp = `Before or after the rollout? ${JUST_ANSWER}`;
+      await box.locator("textarea").fill(followUp);
+      await box.locator("textarea").press("Enter");
+      await answered(ctx, body, 4);
       await poll(
-        async () => (await shownThread()).locator(".paseo-thread-message").count(),
+        () => box.locator(".paseo-answer").count(),
         (count) => count === 2,
-        "The preview does not show the answer",
+        "The preview does not show the second answer",
       );
-      await vscode.waitForTimeout(800);
-      const scrolled = await (await vscodePreview()).evaluate(() => window.scrollY);
-      ctx.expect(scrolled > 200, `The preview kept its place: ${scrolled}`);
       await shotVsCode(ctx, "vscode-preview-answer");
-      await pickInPreview(ctx, await shownThread(), "Resolve");
-      await poll(
-        async () => (await vscodePreview()).locator(".paseo-thread").count(),
-        (count) => count === 1,
-        "The resolved thread is still in the preview",
-      );
+      await box.locator("textarea").press("Escape");
+      const folded = await box.locator(".paseo-folded").innerText();
+      ctx.expect(/Who is told here\?[^]*Answered/.test(folded), `Folded: ${folded}`);
+      await shotVsCode(ctx, "vscode-preview-folded");
+      await box.locator(".paseo-folded").click();
+      await box.getByRole("button", { name: "Close thread" }).click();
+      await box.waitFor({ state: "detached", timeout: UI_TIMEOUT_MS });
+      ctx.expect(loads === 0, `The preview loaded ${loads} pages again`);
       await page.bringToFront();
       await page.getByTestId("file-thread-menu").click();
       await page.getByText("Who is told here?").first().waitFor({ timeout: UI_TIMEOUT_MS });
       await page.keyboard.press("Escape");
+      return thread.messages[1].body;
+    },
+  },
+  {
+    id: "vscode-keys",
+    label:
+      "In a raw file: Start thread on a selection, Enter sends, Escape closes, a link opens it",
+    narrate: "The same words and keys as a thread in the chat.",
+    async run(ctx) {
+      const { vscode } = state;
+      const file = path.join(state.root, "pricing.py");
+      await vscode.bringToFront();
+      await openInVsCode(file);
+      const open = () => vscode.locator(".review-widget:visible");
+      const line = vscode.locator(".view-line").filter({ hasText: "subtotal = sum" }).first();
+      await line.waitFor({ timeout: UI_TIMEOUT_MS });
+      const at = await line.boundingBox();
+      await vscode.mouse.move(at.x + 40, at.y + 9);
+      await vscode.mouse.down();
+      await vscode.mouse.move(at.x + 120, at.y + 9, { steps: 4 });
+      await vscode.mouse.up();
+      const lens = vscode.locator(".codelens-decoration a").filter({ hasText: "Start thread" });
+      await lens.waitFor({ timeout: UI_TIMEOUT_MS });
+      await shotVsCode(ctx, "vscode-lens");
+      await lens.click();
+      await open().locator(".comment-form").waitFor({ timeout: UI_TIMEOUT_MS });
+      await vscode.waitForTimeout(500);
+      await vscode.keyboard.type("What does this add up?");
+      await vscode.keyboard.press("Shift+Enter");
+      await vscode.keyboard.type(JUST_ANSWER);
+      await shotVsCode(ctx, "vscode-lens-new");
+      await vscode.keyboard.press("Enter");
+      await vscode
+        .locator(".quick-input-list .monaco-list-row")
+        .filter({ hasText: "Pricing agent" })
+        .click();
+      const thread = await answered(ctx, `What does this add up?\n${JUST_ANSWER}`);
+      await vscodeThread(thread.messages[1].body.slice(0, 12)).waitFor({ timeout: UI_TIMEOUT_MS });
+      await vscode.keyboard.press("Escape");
+      await poll(
+        () => open().count(),
+        (count) => count === 0,
+        "Escape did not close the thread",
+      );
+      await openInVsCode(file, { line: 5, thread: thread.id });
+      await vscodeThread("What does this add up?").waitFor({ timeout: UI_TIMEOUT_MS });
+      await shotVsCode(ctx, "vscode-link");
+      await vscode.keyboard.press("Escape");
       return thread.messages[1].body;
     },
   },

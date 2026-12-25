@@ -65,6 +65,7 @@ test("parseOpenPayload normalizes fields", () => {
     parseOpenPayload(JSON.stringify({ path: "/a", mode: "diff", baseRef: " master " })),
     { path: "/a", line: null, column: null, mode: "diff", baseRef: "master" },
   );
+  assert.equal(parseOpenPayload(JSON.stringify({ path: "/a", thread: "dth_1" })).thread, "dth_1");
 });
 
 test("parseOpenPayload expands ~ to the host home, and only a leading ~/", () => {

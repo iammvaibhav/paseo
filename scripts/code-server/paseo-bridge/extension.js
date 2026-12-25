@@ -4,6 +4,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { execFile } = require("node:child_process");
 const { PaseoComments } = require("./comments");
+const { PaseoMarkdownPreviews, sourceLinesPlugin } = require("./markdown-preview");
 
 const HOST = "127.0.0.1";
 // The trial instance in multiroot-trial.sh sets its own so it never registers
@@ -36,6 +37,8 @@ let sessionSavePromise = Promise.resolve();
 let sessionSaveRequested = false;
 let restoringSession = false;
 let sessionPersistenceReady = false;
+let comments = null;
+let previews = null;
 let workerPort = null;
 let workerId = null;
 let workerStartedAt = null;
@@ -139,7 +142,15 @@ function parseOpenPayload(body) {
     mode: parsed.mode === "diff" ? "diff" : "file",
     ...parsePageIdentity(parsed),
   };
-  for (const field of ["baseRef", "baseLabel", "comparison", "repo", "oldPath", "folder"]) {
+  for (const field of [
+    "baseRef",
+    "baseLabel",
+    "comparison",
+    "repo",
+    "oldPath",
+    "folder",
+    "thread",
+  ]) {
     const value = typeof parsed[field] === "string" ? parsed[field].trim() : "";
     if (value) {
       payload[field] = value;
@@ -245,8 +256,16 @@ async function withTimeout(promise, message, timeoutMs) {
  * when the user's `workbench.editorAssociations` sends the file type to a custom
  * editor (Markdown preview has no lines to go to).
  */
-async function openFileInEditor(filePath, line, column) {
+async function openFileInEditor(filePath, line, column, thread) {
   const vscode = require("vscode");
+  if (thread) {
+    // Not waited for: the thread may still have to be listed, and the file is what was asked for.
+    void showThread(thread);
+    if (previews?.opensInPreview(filePath)) {
+      await previews.show(filePath, { thread });
+      return;
+    }
+  }
   const uri = vscode.Uri.file(filePath);
   const options = { preview: false };
   if (!line) {
@@ -256,6 +275,15 @@ async function openFileInEditor(filePath, line, column) {
   const position = new vscode.Position(line - 1, (column ?? 1) - 1);
   options.selection = new vscode.Range(position, position);
   await vscode.commands.executeCommand("vscode.openWith", uri, "default", options);
+}
+
+/** Opens a file thread where its file shows: in the text editor, or in the Markdown preview. */
+async function showThread(threadId) {
+  try {
+    await comments?.reveal(threadId, async (thread) => previews.opensInPreview(thread.filePath));
+  } catch (error) {
+    writeLog(`thread ${threadId} not shown: ${String(error?.message ?? error)}`);
+  }
 }
 
 /**
@@ -939,7 +967,7 @@ async function handleWorkerOpen({ res, parsed, deps, log }) {
     } else if (deps.isDirectory(parsed.path)) {
       await deps.revealFolder(parsed.path);
     } else {
-      await deps.openFile(parsed.path, parsed.line, parsed.column);
+      await deps.openFile(parsed.path, parsed.line, parsed.column, parsed.thread);
     }
     log(`worker ${parsed.mode} OK path=${parsed.path} ms=${Date.now() - started}`);
     sendJson(res, 200, { ok: true });
@@ -1518,13 +1546,22 @@ function activate(context) {
   context.subscriptions.push(
     vscode.commands.registerCommand("paseo.downloadFile", downloadFileToBrowser),
   );
-  const comments = new PaseoComments({
+  comments = new PaseoComments({
     vscode,
     projectFolder: currentWorkspaceFolder,
     log: writeLog,
   });
   comments.activate();
-  context.subscriptions.push(comments);
+  previews = new PaseoMarkdownPreviews({
+    vscode,
+    extensionUri: context.extensionUri,
+    state: context.globalState,
+    threads: comments,
+    projectFolder: currentWorkspaceFolder,
+    log: writeLog,
+  });
+  previews.activate();
+  context.subscriptions.push(comments, previews);
   if (vscode.workspace.workspaceFile) {
     const project = currentWorkspaceFolder();
     if (project && (vscode.workspace.workspaceFolders?.length ?? 0) > 1) {
@@ -1544,8 +1581,8 @@ function activate(context) {
       watcher.onDidDelete(remirror),
     );
   }
-  // VS Code's Markdown preview takes its plugins from here.
-  return { extendMarkdownIt: comments.extendMarkdownIt };
+  // VS Code's Markdown engine takes its plugins from here.
+  return { extendMarkdownIt: sourceLinesPlugin };
 }
 
 /**
@@ -1586,6 +1623,8 @@ function deactivate() {
   workspaceFoldersDisposable = null;
   gitRevisionDisposable = null;
   extensionContext = null;
+  comments = null;
+  previews = null;
   sessionSavePromise = Promise.resolve();
   sessionSaveRequested = false;
   restoringSession = false;
