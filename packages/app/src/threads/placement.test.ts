@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  marginBoxTop,
   MARGIN_BOX_WIDTH,
   MARK_LANE,
   placeStartButton,
@@ -43,15 +42,6 @@ describe("resolveBoxPlacement", () => {
   });
 });
 
-describe("marginBoxTop", () => {
-  const chat = { top: 100, bottom: 700 };
-  it("stays inside the chat when the selection scrolls out", () => {
-    expect(marginBoxTop({ selectionTop: 300, height: 200, chat })).toBe(288);
-    expect(marginBoxTop({ selectionTop: -900, height: 200, chat })).toBe(108);
-    expect(marginBoxTop({ selectionTop: 5000, height: 200, chat })).toBe(492);
-  });
-});
-
 describe("placeStartButton", () => {
   const chat: Box = { left: 0, top: 100, right: 1000, bottom: 700 };
   const size = { width: 110, height: 28 };
@@ -74,7 +64,7 @@ describe("placeStartButton", () => {
     ["at the bottom of the chat", [line(675)], { x: 600, y: 690 }],
     ["at the right edge", [line(300, 800, 995)], { x: 995, y: 325 }],
   ])("covers neither the selection nor the pointer: %s", (_name, selection, pointer) => {
-    const at = placeStartButton({ selection, size, pointer, chat });
+    const at = placeStartButton({ selection, size, pointer, boxes: [], chat });
     expect(at).not.toBeNull();
     for (const box of selection) expect(overlaps(at!, box)).toBe(false);
     expect(
@@ -84,8 +74,27 @@ describe("placeStartButton", () => {
   });
 
   it("is gone when the selection is out of view", () => {
-    expect(placeStartButton({ selection: [line(20)], size, pointer: null, chat })).toBeNull();
-    expect(placeStartButton({ selection: [line(900)], size, pointer: null, chat })).toBeNull();
+    const at = (top: number) =>
+      placeStartButton({ selection: [line(top)], size, pointer: null, boxes: [], chat });
+    expect(at(20)).toBeNull();
+    expect(at(900)).toBeNull();
+  });
+
+  it.each([
+    ["beside the text", { left: 632, top: 200, right: 972, bottom: 500 }],
+    ["over the text, under its end", { left: 300, top: 330, right: 720, bottom: 600 }],
+    ["over the text, above and under it", { left: 300, top: 110, right: 720, bottom: 298 }],
+  ])("does not stand on an open thread %s", (_name, box) => {
+    const selection = [line(300)];
+    const at = placeStartButton({
+      selection,
+      size,
+      pointer: { x: 598, y: 310 },
+      boxes: [box],
+      chat,
+    });
+    expect(at).not.toBeNull();
+    expect(overlaps(at!, box)).toBe(false);
   });
 });
 

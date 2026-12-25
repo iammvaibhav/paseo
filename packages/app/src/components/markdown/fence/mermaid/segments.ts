@@ -5,11 +5,14 @@ interface Segment {
   kind: "markdown" | "mermaid";
   id: string;
   source: string;
+  /** Where the segment starts in the Markdown. */
+  start: number;
 }
 
 /** Native enriched-markdown has no fenced-block override. Only diagrams leave its engine. */
 export function splitMermaidFences(markdown: string): Segment[] {
-  if (!/mermaid/i.test(markdown)) return [{ kind: "markdown", id: "0", source: markdown }];
+  if (!/mermaid/i.test(markdown))
+    return [{ kind: "markdown", id: "0", source: markdown, start: 0 }];
   const segments: Segment[] = [];
   const definitions = new Map<string, Definition>();
   let cursor = 0;
@@ -24,8 +27,9 @@ export function splitMermaidFences(markdown: string): Segment[] {
           kind: "markdown",
           id: String(segments.length),
           source: markdown.slice(cursor, start),
+          start: cursor,
         });
-      segments.push({ kind: "mermaid", id: String(segments.length), source: node.value });
+      segments.push({ kind: "mermaid", id: String(segments.length), source: node.value, start });
       cursor = end;
     } else if ("children" in node) node.children.forEach(visit);
   }
@@ -36,6 +40,7 @@ export function splitMermaidFences(markdown: string): Segment[] {
       kind: "markdown",
       id: String(segments.length),
       source: markdown.slice(cursor),
+      start: cursor,
     });
   // Prepend the document's first definitions after splitting, so fragment-local
   // duplicates cannot override them. Original source slices and fence offsets stay intact.

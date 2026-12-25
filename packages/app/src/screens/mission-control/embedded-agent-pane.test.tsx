@@ -54,8 +54,10 @@ vi.mock("@/composer", () => ({
   Composer: () => null,
 }));
 
-vi.mock("@/threads/context", () => ({
-  ChatThreadsProvider: ({ children }: { children: React.ReactNode }) => children,
+// Only the host's threads: the provider itself has to work without a workspace pane.
+vi.mock("@/threads/use-agent-threads", () => ({ useAgentThreads: () => null }));
+vi.mock("@react-native-async-storage/async-storage", () => ({
+  default: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} },
 }));
 
 vi.mock("@/composer/draft/input-draft", () => ({
@@ -134,6 +136,7 @@ function renderPane(isFocused: boolean): void {
         serverId="server-1"
         agentId="agent-1"
         isFocused={isFocused}
+        isScreenFocused
         viewedTimelineSourceId="mission-control-inspector"
         reportsFocusedAgent={false}
       />,
@@ -190,6 +193,7 @@ describe("EmbeddedAgentPane pane focus", () => {
             serverId="server-1"
             agentId="agent-1"
             isFocused={true}
+            isScreenFocused
             viewedTimelineSourceId="mission-control-agent-grid:server-1:agent-1"
             reportsFocusedAgent={false}
             timelineSyncDebounceMs={150}
@@ -229,6 +233,7 @@ describe("EmbeddedAgentPane pane focus", () => {
             serverId="server-1"
             agentId="agent-1"
             isFocused={true}
+            isScreenFocused
             viewedTimelineSourceId="mission-control-agent-grid:server-1:agent-1"
             reportsFocusedAgent={false}
             timelineSyncDebounceMs={150}

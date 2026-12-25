@@ -5,6 +5,7 @@ import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import type { WorkspaceFileOpenRequest } from "@/workspace/file-open";
 import type { OpenInSidePaneSource } from "@/workspace-tabs/open-beside";
 import type { PaneHost } from "@/panels/panel-manifest";
+import type { BrowserEditorPaneOpeners } from "@/workspace/browser-editor-pane-openers";
 import type { BrowserEditorDiff } from "@/workspace/preload-browser-editor";
 import type { WorkspaceRef } from "@/workspace/ref";
 
@@ -19,7 +20,7 @@ export interface PaneCommands {
   openFileInWorkspace: (request: WorkspaceFileOpenRequest) => void;
   /** VS Code Web's diff editor and file editor, whatever the default file opener; absent without VS Code Web. */
   openDiffInBrowserEditor?: (path: string, diff: BrowserEditorDiff) => void;
-  openFileInBrowserEditor?: (path: string) => void;
+  openFileInBrowserEditor?: BrowserEditorPaneOpeners["openFile"];
   openImportSheet: () => void;
 }
 
@@ -121,6 +122,11 @@ export function usePaneTabState(): JsonValue | undefined {
 /** Counts the requests to show the tab's target again, including an unchanged one. */
 export function usePanelRevision(): number {
   return useContext(PanelRevisionContext);
+}
+
+/** The pane around this component, or null on a screen with no panes. */
+export function useEnclosingPane(): PaneContextValue | null {
+  return useContext(PaneContext);
 }
 
 /** The host of the pane around this component, or null on a screen with no panes. */

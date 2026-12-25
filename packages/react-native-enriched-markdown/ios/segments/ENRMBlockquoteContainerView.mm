@@ -574,6 +574,13 @@ static UIEdgeInsets ENRMBlockquoteContentInsets(StyleConfig *config)
 }
 
 #if !TARGET_OS_OSX
+- (UIMenu *)textView:(UITextView *)textView
+    editMenuForTextInRange:(NSRange)range
+          suggestedActions:(NSArray<UIMenuElement *> *)suggestedActions API_AVAILABLE(ios(16.0))
+{
+  return self.dynamicProps.textEditMenu ? self.dynamicProps.textEditMenu(textView, range, suggestedActions) : nil;
+}
+
 - (UITextItemMenuConfiguration *)textView:(UITextView *)textView
              menuConfigurationForTextItem:(UITextItem *)textItem
                               defaultMenu:(UIMenu *)defaultMenu API_AVAILABLE(ios(17.0))

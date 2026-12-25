@@ -17,6 +17,18 @@ export function wordsOf(text: string): string[] {
   return text.match(WORD) ?? [];
 }
 
+/** Which words of `text` lie in the passage, the ones it cuts through included. */
+export function wordsBetween(
+  text: string,
+  start: number,
+  end: number,
+): { first: number; last: number } | null {
+  const words = [...text.matchAll(WORD)];
+  const first = words.findIndex((word) => word.index + word[0].length > start);
+  const last = words.findLastIndex((word) => word.index < end);
+  return first >= 0 && first <= last ? { first, last } : null;
+}
+
 export function sourceWords(source: string): SourceWord[] {
   return source
     .split("\n")
@@ -77,8 +89,8 @@ export function wordsOfLines(
 }
 
 /**
- * The source lines of a selection known only by its text, as the native preview reports it. Of
- * several equal passages, the one nearest to `position` (0 to 1) in the document.
+ * The source lines of a selection known only by its text. Of several equal passages, the one
+ * nearest to `position` (0 to 1) in the document.
  */
 export function findSelection(
   source: readonly SourceWord[],

@@ -15,7 +15,7 @@ A question beside a piece of text that the agent answers in place, without the q
 | VS Code Web                                     | The bridge extension (`scripts/code-server/paseo-bridge/comments.js`) |
 | What the agent calls                            | `reply_to_thread`, `list_threads`, `comment_on_file`                  |
 
-Clients keep no thread state except unsent text (`drafts.ts`). They list, send, and list again when `doc_threads.changed` arrives, so a thread started in one shows in the other. `doc_threads.answering` carries the pieces of an answer while the agent writes it.
+Clients keep no thread state except unsent text (`drafts.ts`) and which threads stand open (`open-threads.ts`); both survive a restart of the app. They list, send, and list again when `doc_threads.changed` arrives, so a thread started in one shows in the other. `doc_threads.answering` carries the pieces of an answer while the agent writes it.
 
 ## Who answers
 
@@ -35,19 +35,33 @@ Only omp reports a tool's arguments while the model writes them, so only there t
 
 ## In the chat
 
-A thread is one row like a tool call's ("Answered in thread" and the question), grouped with its neighbours. The daemon stores that row instead of the prompt (`agent-messages/envelope.ts`), so search, live voice, transcripts and notifications never see the prompt. The app does the rest in `agent-stream/presentation.ts`: it hides the `reply_to_thread` call, folds follow-ups into the first row, and, in a turn that a thread started, leaves out what the agent writes up to each reply and one short closing line after it. Anything else the agent says or does in that turn shows.
+A thread is one row like a tool call's ("Answered in thread" and the question), grouped with its neighbours. The daemon stores that row instead of the prompt (`agent-messages/envelope.ts`), so search, live voice, transcripts and notifications never see the prompt. The app does the rest in `agent-stream/presentation.ts`: it hides the `reply_to_thread` call, folds follow-ups into the first row, and, in a turn that a thread started, leaves out what the agent writes up to each reply and one short closing line after it. Anything else the agent says or does in that turn shows. The same rule keeps such a turn from the agent's standing notify targets (`thread-turn.ts`). The prompt asks for "Done" at the end because omp retries a turn that ends without text. That word is never the agent's last message (`doc-threads/closing.ts` in the protocol): a question that arrives at the end of its work would otherwise hide the result.
 
 A comment on an [artifact](open-artifacts.md) is such a row too, with the same message kind. Its thread lives on the artifact, so the row opens the artifact there, and the row keeps the newest question itself. In such a turn the agent often reads or changes the artifact first. Those calls show, and what the agent says still stays out of the chat (`threads/artifact-thread.ts`).
 
-The box stands in the right margin beside its text. The chat moves left as far as the box needs, with CSS `translate`, so line breaks and the reading position stay. Without room for both, the box goes under the text, and on a phone it is a sheet. `placement.ts` holds those rules.
+### Open threads
+
+Open threads stand in the right margin like the comments of a Google Doc, any number of them, each beside its text. The chat moves left once, by what a box needs, with CSS `translate`, so line breaks and the reading position stay. Without room beside the text only the active thread shows, under its text; on a phone it is a sheet. `placement.ts` holds those rules, `margin.ts` the ones below.
+
+- **One is active.** It is exactly beside its text; nothing else marks it. The others keep their text's order and full size, and are pushed up or down only as far as they would cover each other. No position is remembered, so a box is back beside its text as soon as its neighbour is put away.
+- **The reader decides which.** Scrolling activates the thread nearest to the line two fifths of the way down the chat. A thread the user clicked or opened stays active until he has scrolled on a little, and one with text in its field until he sends or empties it.
+- **A box always fits the chat.** A long thread scrolls inside its box. Low in the window the active box stands higher than its text, so that the reply field stays in view.
+- **Put away is not done.** Escape and the minus put the active thread away: the mark at its text and the list open it again. The tick closes the thread. Escape works wherever the focus is, also in a page; a menu or dialog on top takes it first.
+- A thread on a file has no text in the chat. It opens where the reader is, and is not open again after a restart. Its file name opens the file at the line with the thread unfolded: in VS Code Web if the host has it, whatever the default file opener, else in Paseo's file view.
+
+The boxes are inside the chat's scrolling content (`margin-host.ts`), so the browser moves them with the text. A box placed from a scroll handler lags behind by a frame. Heights change while an answer streams; only a new active thread, or one that opens or goes, animates.
 
 An answer is unread until the thread is opened on any client; the daemon keeps that (`seen_messages`).
 
-Native iOS and Android show, open and answer threads. Starting one from selected text needs the web view's selection, so it is web and desktop only.
+Native iOS and Android start a thread from the selection menu of an agent message (`message-selection-menu.tsx`). A native view reports only the chosen text and where it starts in that view. A message has many views: each table, quote and code block has its own, and streaming, `<details>` and diagrams cut the message into parts. `message-quote.ts` finds the text in what the message shows and stores the surroundings the web would store. If the same words stand at the same offset in two views of one part, the first one gets the thread.
+
+iOS draws code blocks and tables, so nothing in them can be selected: a long press on one offers a thread on the whole block, beside Copy. On Android table cells take a selection and code blocks take nothing. Your own messages start no threads on a phone.
 
 ### On pages
 
 The app cannot look into a page's frame. The kit reports the selection, the shortcut, and where each thread's passage is; the app draws the button, the marks and the box over the frame. Both sides find a passage the same way (`quote-range.ts` and `findPassage` in the kit): without whitespace, choosing between equal passages by the text around them. What a page reports is untrusted, so positions are clamped to its frame. A page from a URL has no kit and takes no threads.
+
+On iPhone the entry is in the WebView's own selection menu. A patch to `react-native-webview` adds it there: the library's `menuItems` replaces the menu, Copy included. That is still so on Android, so a page there offers no entry. The page reports its selection only when the app asks after a press of the entry, and lights its threads; there is no room for marks beside it.
 
 ## Threads on files
 
@@ -61,7 +75,7 @@ A client whose text is not the file on disk (unsaved edits, a Git revision in a 
 
 A comment on rendered Markdown is stored on its source lines, so it is the same thread in Preview, Source and VS Code.
 
-**In Paseo** (`packages/app/src/file-threads/preview/`) the preview's DOM says nothing about source lines. The words it shows are lined up with the words of the source (`words.ts`), which gives every shown word its line, both to anchor a selection and to light an existing thread. The native text view cannot be drawn on: there a comment starts from the text selection menu, and a thread opens from the toolbar's list.
+**In Paseo** (`packages/app/src/file-threads/preview/`) the preview's DOM says nothing about source lines. The words it shows are lined up with the words of the source (`words.ts`), which gives every shown word its line, both to anchor a selection and to light an existing thread. The native text view cannot be drawn on: there a comment starts from the selection menu, as in the chat, and a thread opens from the toolbar's list.
 
 **In VS Code** a Markdown file opens in the extension's own preview (`paseo.markdownPreview`, `markdown-preview.js` and `media/`), because threads cannot live in VS Code's: a script there has no way to send anything out (command links and network access are off, and in code-server a `vscode:` link does not reach an extension), and VS Code loads that whole page again for every change that is not in the file, which would drop a half-written reply.
 
@@ -91,4 +105,4 @@ The extension runs on the daemon's host and uses its owner socket, which only th
 
 ## Checks
 
-`chat-threads` in [verification](verification.md) runs a busy agent, a fork, the summary, a page and the window sizes. `file-threads` runs Paseo and VS Code against one daemon. Both use real agents. The extension's own tests: `node --test scripts/code-server/paseo-bridge/*.test.js`.
+`chat-threads` in [verification](verification.md) runs a busy agent, several open threads, a fork, the summary, a page, a file and the window sizes. `file-threads` runs Paseo and VS Code against one daemon. Both use real agents. The extension's own tests: `node --test scripts/code-server/paseo-bridge/*.test.js`.

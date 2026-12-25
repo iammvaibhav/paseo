@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { StyleSheet as RNStyleSheet } from "react-native";
+import { useTranslation } from "react-i18next";
+import { Platform, StyleSheet as RNStyleSheet } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import type { ShouldStartLoadRequest } from "react-native-webview/lib/WebViewTypes";
 import {
@@ -7,7 +8,9 @@ import {
   buildPageKitTheme,
   PAGE_HOST_SOURCE,
   parsePageFrameMessage,
+  type PageHostStartThreadMessage,
   type PageHostThemeMessage,
+  type PageHostThreadsMessage,
 } from "@getpaseo/protocol/page/kit";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { framedPageSource, resolvePageFrameHeight, type PageFrameProps } from "./types";
@@ -34,7 +37,9 @@ export function PageFrame({
   onEscape,
   testID,
   stateKey,
+  threads,
 }: PageFrameProps) {
+  const { t } = useTranslation();
   const source = useMemo(() => framedPageSource(requestedSource), [requestedSource]);
   const webViewRef = useRef<WebView | null>(null);
   const kitTheme = useMemo(() => buildPageKitTheme(tokens), [tokens]);
@@ -71,16 +76,39 @@ export function PageFrame({
   const shownRef = useRef(panelActive);
   if (panelActive) shownRef.current = true;
 
-  const injectTheme = useCallback(() => {
-    const message: PageHostThemeMessage = {
-      source: PAGE_HOST_SOURCE,
-      type: "theme",
-      theme: kitThemeRef.current,
-    };
-    webViewRef.current?.injectJavaScript(
-      `window.__paseoPageReceive && window.__paseoPageReceive(${JSON.stringify(message)}); true;`,
-    );
-  }, []);
+  const send = useCallback(
+    (message: PageHostThemeMessage | PageHostThreadsMessage | PageHostStartThreadMessage) => {
+      webViewRef.current?.injectJavaScript(
+        `window.__paseoPageReceive && window.__paseoPageReceive(${JSON.stringify(message)}); true;`,
+      );
+    },
+    [],
+  );
+  const injectTheme = useCallback(
+    () => send({ source: PAGE_HOST_SOURCE, type: "theme", theme: kitThemeRef.current }),
+    [send],
+  );
+
+  const passages = threads?.passages;
+  const threadColors = threads?.colors;
+  const injectThreads = useCallback(() => {
+    if (!passages || !threadColors) return;
+    send({ source: PAGE_HOST_SOURCE, type: "threads", threads: passages, colors: threadColors });
+  }, [passages, send, threadColors]);
+  useEffect(injectThreads, [injectThreads]);
+  // Android would show these entries in place of its own, Copy among them.
+  const offersThreads =
+    threads !== undefined && source.kind === "html" && !fill && Platform.OS === "ios";
+  const menuItems = useMemo(
+    () => (offersThreads ? [{ key: "startThread", label: t("threads.start") }] : undefined),
+    [offersThreads, t],
+  );
+  // A page cannot open the box by itself: its selection counts once per press of the menu.
+  const startsThreadRef = useRef(false);
+  const startThread = useCallback(() => {
+    startsThreadRef.current = true;
+    send({ source: PAGE_HOST_SOURCE, type: "start-thread" });
+  }, [send]);
 
   useEffect(() => {
     if (source.kind === "html") injectTheme();
@@ -104,9 +132,15 @@ export function PageFrame({
       else if (message.type === "escape") onEscape?.();
       else if (message.type === "state") {
         if (stateKey) pageStateStore.set(stateKey, message.state);
-      } else if (message.type === "ready") injectTheme();
+      } else if (message.type === "ready") {
+        injectTheme();
+        injectThreads();
+      } else if (message.type === "selection" && startsThreadRef.current) {
+        startsThreadRef.current = false;
+        threads?.onSelection(message.selection);
+      }
     },
-    [injectTheme, onEscape, onOpenUrl, stateKey],
+    [injectTheme, injectThreads, onEscape, onOpenUrl, stateKey, threads],
   );
 
   const pageOrigin = source.kind === "url" ? originOf(source.url) : null;
@@ -144,6 +178,8 @@ export function PageFrame({
       style={style}
       containerStyle={styles.container}
       onMessage={handleMessage}
+      menuItems={menuItems}
+      onCustomMenuSelection={startThread}
       onShouldStartLoadWithRequest={handleShouldStartLoad}
       scrollEnabled={scrolls}
       nestedScrollEnabled={scrolls}

@@ -1,7 +1,23 @@
 import type { PageRect, PageSelection } from "@getpaseo/protocol/page/kit";
+import type { PageFrameThreads } from "@/components/page-frame/types";
+import type { Theme } from "@/styles/theme";
+import type { MessageThread } from "./context";
 
-/** A new thread has no id yet; its passage is reported under this one. */
-export const NEW_THREAD_PLACE = "new";
+/** The threads of a page as its frame takes them. */
+export function pagePassages(threads: readonly MessageThread[]): PageFrameThreads["passages"] {
+  return threads.map(({ anchor, id, isOpen }) => ({
+    id,
+    quote: anchor.quote,
+    before: anchor.before ?? "",
+    after: anchor.after ?? "",
+    isOpen,
+  }));
+}
+
+export const pageThreadColors = (theme: Theme) => ({
+  thread: theme.colors.threadHighlight,
+  open: theme.colors.threadHighlightOpen,
+});
 
 export interface OpenPage {
   itemId: string;
@@ -16,6 +32,7 @@ export interface OpenPage {
 export class PagePlaces {
   private readonly pages = new Map<string, OpenPage>();
   private readonly listeners = new Set<() => void>();
+  private readonly escapeListeners = new Set<() => void>();
 
   readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -23,6 +40,18 @@ export class PagePlaces {
       this.listeners.delete(listener);
     };
   };
+
+  /** Escape pressed inside a page, which keeps its keys from this document. */
+  onEscape(listener: () => void): () => void {
+    this.escapeListeners.add(listener);
+    return () => {
+      this.escapeListeners.delete(listener);
+    };
+  }
+
+  escape(): void {
+    for (const listener of this.escapeListeners) listener();
+  }
 
   private changed(): void {
     for (const listener of this.listeners) listener();

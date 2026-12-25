@@ -1131,7 +1131,7 @@ Class<RCTComponentViewProtocol> EnrichedMarkdownTextCls(void)
                                 selectionStart:selectionStart
                                   selectionEnd:selectionEnd];
       };
-  NSMutableArray<UIAction *> *customActions =
+  NSArray<UIAction *> *customActions =
       ENRMBuildContextMenuActions(_contextMenuItemTexts, _contextMenuItemIcons, textView, range, handler);
 
   return buildEditMenuForSelection(textView.attributedText, range, _cachedMarkdown, _config, suggestedActions,

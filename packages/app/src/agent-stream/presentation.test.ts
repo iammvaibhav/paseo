@@ -1292,6 +1292,15 @@ describe("thread rows", () => {
           inTurn("3", row("task", ["b"])),
           inTurn("3", work),
           inTurn("3", said("changed it")),
+          inTurn("3b", row("lookup", ["e"])),
+          inTurn("3b", { ...work, id: "read" }),
+          inTurn("3b", reply),
+          inTurn("3b", said("Done")),
+          // A question that reaches the agent at the end of its own work.
+          inTurn("3c", said("the result")),
+          inTurn("3c", row("late", ["f"])),
+          inTurn("3c", reply),
+          inTurn("3c", said("Done")),
           inTurn("4", row("follow-up", ["a"])),
         ],
         [inTurn("4", said("done")), inTurn("5", said("after"))],
@@ -1306,6 +1315,10 @@ describe("thread rows", () => {
       "task",
       "edit",
       "changed it",
+      "lookup",
+      "read",
+      "the result",
+      "late",
       "after",
     ]);
   });

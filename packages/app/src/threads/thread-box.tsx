@@ -39,6 +39,8 @@ export interface ThreadBoxMessage {
 export interface ThreadBoxProps {
   /** The selected text; null when the box already stands at it. */
   quote: string | null;
+  /** Opens what the quote names: the file of a thread on one. */
+  onPressQuote?(): void;
   /** Stands in place of the quote, such as the lines of a file. */
   title?: string;
   messages: readonly ThreadBoxMessage[];
@@ -68,6 +70,7 @@ export interface ThreadBoxProps {
  */
 export function ThreadBox({
   quote,
+  onPressQuote,
   title,
   messages,
   progress,
@@ -93,7 +96,13 @@ export function ThreadBox({
         {quote ? (
           <View style={styles.quote} testID="thread-quote">
             <View style={styles.quoteBar} />
-            <Text style={styles.quoteText} numberOfLines={isNew ? 3 : 1}>
+            <Text
+              accessibilityRole={onPressQuote ? "link" : undefined}
+              onPress={onPressQuote}
+              style={styles.quoteText}
+              numberOfLines={isNew ? 3 : 1}
+              testID={onPressQuote ? "thread-open-file" : undefined}
+            >
               {quote}
             </Text>
           </View>
@@ -156,7 +165,7 @@ export function ThreadBox({
           leading={composerLeading}
           onChangeText={onDraftChange}
           onSend={onSend}
-          onEscape={onDismiss}
+          onEscape={onDismiss ?? onMinimise}
         />
       )}
     </View>
@@ -278,8 +287,15 @@ const styles = StyleSheet.create((theme) => ({
   },
   forkMark: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1], height: 20 },
   muted: { flexShrink: 1, color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
-  scroller: { flexGrow: 0, flexShrink: 1 },
-  messages: { gap: theme.spacing[3], minWidth: 0 },
+  scroller: {
+    flexGrow: 0,
+    flexShrink: 1,
+    // Numbers of two digits stand left of a list's text, where the scroller would cut them off.
+    marginHorizontal: -theme.spacing[2],
+    // The end of a long answer must not move the chat behind it.
+    ...(isWeb ? ({ overscrollBehavior: "contain" } as object) : {}),
+  },
+  messages: { gap: theme.spacing[3], minWidth: 0, paddingHorizontal: theme.spacing[2] },
   bubble: {
     alignSelf: "flex-end",
     maxWidth: "85%",

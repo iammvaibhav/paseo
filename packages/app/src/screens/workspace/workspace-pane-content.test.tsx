@@ -219,12 +219,12 @@ describe("createPaneCommands with VS Code Web", () => {
     });
 
     commands.openDiffInBrowserEditor?.("/repo/src/a.ts", diff);
-    commands.openFileInBrowserEditor?.("/repo/src/a.ts");
+    commands.openFileInBrowserEditor?.({ path: "/repo/src/a.ts", lineStart: 3 }, "dth_1");
     commands.openFileInWorkspace({ location: { path: "src/a.ts" }, disposition: "preferred" });
     commands.openFileInWorkspace({ location: { path: "src/b.ts" }, disposition: "main" });
 
     expect(openDiff).toHaveBeenCalledWith("/repo/src/a.ts", diff);
-    expect(openFile).toHaveBeenCalledWith("/repo/src/a.ts");
+    expect(openFile).toHaveBeenCalledWith({ path: "/repo/src/a.ts", lineStart: 3 }, "dth_1");
     expect(tryOpenFile.mock.calls).toEqual([[{ path: "src/a.ts" }], [{ path: "src/b.ts" }]]);
     expect(openFromPane).not.toHaveBeenCalled();
 

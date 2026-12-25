@@ -229,6 +229,16 @@ static char kENRMSegmentFadeAnimatorKey;
       [weakMenuSelf emitLinkContextMenuItemPress:itemText pattern:pattern url:url];
     };
     _dynamicBlockProps.linkContextMenus = _linkContextMenus;
+#if !TARGET_OS_OSX
+    if (@available(iOS 16.0, *)) {
+      _dynamicBlockProps.textEditMenu =
+          ^UIMenu *(UITextView *textView, NSRange range, NSArray<UIMenuElement *> *suggestedActions) {
+            return [weakMenuSelf textView:textView editMenuForTextInRange:range suggestedActions:suggestedActions];
+          };
+    }
+    _dynamicBlockProps.blockMenuActions =
+        ^NSArray<UIAction *> *(UIView<ENRMMenuBlock> *block) { return [weakMenuSelf menuActionsForBlock:block]; };
+#endif
     _streamingAnimation = NO;
     _tableStreamingMode = ENRMTableStreamingModeProgressive;
     _codeBlockStreamingMode = ENRMCodeBlockStreamingModeProgressive;
@@ -1659,12 +1669,47 @@ Class<RCTComponentViewProtocol> EnrichedMarkdownCls(void)
                                 selectionStart:selectionStart
                                   selectionEnd:selectionEnd];
       };
-  NSMutableArray<UIAction *> *customActions =
+  NSArray<UIAction *> *customActions =
       ENRMBuildContextMenuActions(_contextMenuItemTexts, _contextMenuItemIcons, textView, range, handler);
 
   NSString *segmentMarkdown = extractMarkdownFromAttributedString(textView.attributedText, range);
   return buildEditMenuForSelection(textView.attributedText, range, segmentMarkdown, _config, suggestedActions,
                                    customActions, _selectionMenuConfig);
+}
+
+/// Reports a whole block as an empty selection at the number of equal blocks above it, which tells
+/// equal blocks apart.
+- (NSArray<UIAction *> *)menuActionsForBlock:(UIView<ENRMMenuBlock> *)block
+{
+  __weak EnrichedMarkdown *weakSelf = self;
+  return ENRMBuildMenuActions(_contextMenuItemTexts, _contextMenuItemIcons, ^(NSString *itemText) {
+    EnrichedMarkdown *strongSelf = weakSelf;
+    NSUInteger number = [strongSelf numberOfEqualBlocksAbove:block];
+    [strongSelf emitContextMenuItemPress:itemText
+                            selectedText:block.menuText
+                          selectionStart:number
+                            selectionEnd:number];
+  });
+}
+
+- (NSUInteger)numberOfEqualBlocksAbove:(UIView<ENRMMenuBlock> *)block
+{
+  NSString *text = block.menuText;
+  CGFloat top = [block convertPoint:CGPointZero toView:self].y;
+  NSUInteger number = 0;
+  NSMutableArray<UIView *> *views = [self.subviews mutableCopy];
+  while (views.count > 0) {
+    UIView *view = views.lastObject;
+    [views removeLastObject];
+    if ([view isKindOfClass:[ENRMBlockquoteContainerView class]]) {
+      [views addObjectsFromArray:view.subviews];
+    } else if (view != block && [view conformsToProtocol:@protocol(ENRMMenuBlock)] &&
+               [((UIView<ENRMMenuBlock> *)view).menuText isEqualToString:text] &&
+               [view convertPoint:CGPointZero toView:self].y < top) {
+      number++;
+    }
+  }
+  return number;
 }
 
 - (UITextItemMenuConfiguration *)textView:(UITextView *)textView

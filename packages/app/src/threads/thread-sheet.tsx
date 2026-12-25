@@ -4,21 +4,27 @@ import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { ChatThreadBox } from "./chat-thread-box";
 import { useChatThreads } from "./context";
 
-/** The open thread on a phone, where nothing floats beside the text. */
+/** The active thread on a phone, where nothing floats beside the text. */
 export function ThreadSheet() {
   const { t } = useTranslation();
   const chat = useChatThreads();
-  const setOpen = chat?.setOpen;
-  const close = useCallback(() => setOpen?.(null), [setOpen]);
+  const box = chat?.boxes.find(({ key }) => key === chat.activeKey);
+  const minimise = chat?.minimise;
+  const key = box?.key;
+  const close = useCallback(() => {
+    if (key) minimise?.(key);
+  }, [key, minimise]);
   const header = useMemo(() => ({ title: t("threads.one") }), [t]);
   return (
     <AdaptiveModalSheet
-      visible={Boolean(chat?.open)}
+      visible={box !== undefined}
       header={header}
       onClose={close}
       testID="thread-sheet"
     >
-      {chat ? <ChatThreadBox chat={chat} /> : null}
+      {chat && box ? (
+        <ChatThreadBox key={box.key} chat={chat} box={box} autoFocus closeSheet={close} />
+      ) : null}
     </AdaptiveModalSheet>
   );
 }

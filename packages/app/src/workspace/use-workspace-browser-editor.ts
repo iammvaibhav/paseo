@@ -127,29 +127,35 @@ export function useBrowserEditorPaneOpeners(): BrowserEditorPaneOpeners | null {
       onError: showError,
     });
   });
-  const openInVsCode = useStableEvent((filePath: string, diff?: BrowserEditorDiff) => {
-    const location = normalizeWorkspaceFileLocation({ path: filePath });
-    if (!location || !browserEditorUrl || !workspaceDirectory) {
-      return;
-    }
-    tryOpenFileInBrowserEditor({
-      browserEditorUrl,
-      workspaceDirectory,
-      workspaceFile,
-      location,
-      diff,
-      ...tabActions(),
-      onError: showError,
-    });
-  });
+  const openInVsCode = useStableEvent(
+    (
+      requested: WorkspaceFileLocation,
+      { diff, threadId }: { diff?: BrowserEditorDiff; threadId?: string } = {},
+    ) => {
+      const location = normalizeWorkspaceFileLocation(requested);
+      if (!location || !browserEditorUrl || !workspaceDirectory) {
+        return;
+      }
+      tryOpenFileInBrowserEditor({
+        browserEditorUrl,
+        workspaceDirectory,
+        workspaceFile,
+        location,
+        diff,
+        threadId,
+        ...tabActions(),
+        onError: showError,
+      });
+    },
+  );
   const enabled = getIsElectron() && Boolean(browserEditorUrl) && Boolean(workspaceDirectory);
   return useMemo(
     () =>
       enabled
         ? {
             tryOpenFile,
-            openFile: (filePath) => openInVsCode(filePath),
-            openDiff: (filePath, diff) => openInVsCode(filePath, diff),
+            openFile: (location, threadId) => openInVsCode(location, { threadId }),
+            openDiff: (filePath, diff) => openInVsCode({ path: filePath }, { diff }),
           }
         : null,
     [enabled, tryOpenFile, openInVsCode],

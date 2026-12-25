@@ -8,7 +8,7 @@ import { useStableEvent } from "@/hooks/use-stable-event";
 import { AssistantForkMenu, type AssistantForkTarget } from "@/components/assistant-fork-menu";
 import { TurnMetricsButton } from "@/components/turn-metrics";
 import { CompactMessageAttachments } from "@/components/message-attachments";
-import { MarkdownRenderer } from "@/components/markdown/renderer";
+import { MarkdownRenderer, type MarkdownRendererProps } from "@/components/markdown/renderer";
 import {
   isRewindableMessage,
   RewindMenu,
@@ -842,6 +842,7 @@ interface AssistantMessageProps {
   phase: MarkdownPhase;
   /** A reply spoken by the live voice model, not the agent: labelled so. */
   isVoice?: boolean;
+  selectionActions?: MarkdownRendererProps["selectionActions"];
 }
 
 export const assistantMessageStylesheet = StyleSheet.create((theme) => ({
@@ -1074,6 +1075,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   spacing = "default",
   phase,
   isVoice = false,
+  selectionActions,
 }: AssistantMessageProps) {
   const { t } = useTranslation();
   const renderedMessage = useMemo(
@@ -1137,6 +1139,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         serverId={serverId}
         occurrenceKey={occurrenceKey}
         itemTimestampMs={phase === "complete" ? timestamp : undefined}
+        selectionActions={selectionActions}
       />
       {fullMessageByteLength !== null ? (
         <Text

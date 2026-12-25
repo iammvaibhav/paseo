@@ -122,6 +122,10 @@ export function ChangesPanel() {
     },
     [isTree, openFileInWorkspace, openPreferredTarget, opensInVsCode],
   );
+  const openFileInVsCode = useMemo(
+    () => openFileInBrowserEditor && ((path: string) => openFileInBrowserEditor({ path })),
+    [openFileInBrowserEditor],
+  );
   // The Diff tab follows this pane's repository and comparison, so the path is enough. A new
   // request id scrolls an open tab to the file again.
   const handleSelectDiffFile = useCallback(
@@ -172,7 +176,7 @@ export function ChangesPanel() {
           onSelectDiffFile={isTree ? handleSelectDiffFile : undefined}
           onOpenDiff={isTree && !isCompact ? handleSelectDiffFile : undefined}
           onOpenDiffInVsCode={openDiffInBrowserEditor}
-          onOpenFileInVsCode={opensInVsCode ? undefined : openFileInBrowserEditor}
+          onOpenFileInVsCode={opensInVsCode ? undefined : openFileInVsCode}
           pressOpensVsCodeDiff={opensInVsCode}
           onOpenFile={handleOpenFile}
           onOpenToSide={isTree && openTargetToSide ? handleOpenDiffToSide : undefined}

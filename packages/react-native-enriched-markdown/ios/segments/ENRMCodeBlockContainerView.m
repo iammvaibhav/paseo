@@ -227,7 +227,7 @@ static BOOL ENRMColorIsDark(RCTUIColor *color)
 @end
 
 #if !TARGET_OS_OSX
-@interface ENRMCodeBlockContainerView () <UIContextMenuInteractionDelegate, UIGestureRecognizerDelegate>
+@interface ENRMCodeBlockContainerView () <UIContextMenuInteractionDelegate, UIGestureRecognizerDelegate, ENRMMenuBlock>
 @end
 #endif
 
@@ -640,27 +640,43 @@ static BOOL ENRMColorIsDark(RCTUIColor *color)
 - (UIContextMenuConfiguration *)contextMenuInteraction:(UIContextMenuInteraction *)interaction
                         configurationForMenuAtLocation:(CGPoint)location
 {
-  if (!self.dynamicProps.enableBlockContextMenu || _pending) {
+  if (_pending) {
     return nil;
   }
-  return [UIContextMenuConfiguration
-      configurationWithIdentifier:nil
-                  previewProvider:nil
-                   actionProvider:^UIMenu *(NSArray<UIMenuElement *> *suggestedActions) {
-                     UIAction *copyCode =
-                         [UIAction actionWithTitle:self.dynamicProps.menuCopyLabel
-                                             image:[RCTUIImage systemImageNamed:@"doc.on.doc"]
-                                        identifier:nil
-                                           handler:^(__kindof UIAction *action) { [self copyCodeToPasteboard]; }];
+  __weak ENRMCodeBlockContainerView *weakSelf = self;
+  return [self.dynamicProps menuForBlock:self
+                                    copy:^{ [weakSelf copyCodeToPasteboard]; }
+                          copyAsMarkdown:^{ [weakSelf copyMarkdownToPasteboard]; }];
+}
 
-                     UIAction *copyMarkdown =
-                         [UIAction actionWithTitle:self.dynamicProps.menuCopyAsMarkdownLabel
-                                             image:[RCTUIImage systemImageNamed:@"doc.text"]
-                                        identifier:nil
-                                           handler:^(__kindof UIAction *action) { [self copyMarkdownToPasteboard]; }];
+- (NSString *)menuText
+{
+  return _cachedCode;
+}
 
-                     return [UIMenu menuWithTitle:@"" children:@[ copyCode, copyMarkdown ]];
-                   }];
+// The code pane can be wider than the block and is scrolled inside it: lift what is on screen.
+- (UITargetedPreview *)blockPreview
+{
+  if (!self.window) {
+    return nil;
+  }
+  UIPreviewParameters *parameters = [[UIPreviewParameters alloc] init];
+  parameters.backgroundColor = [UIColor clearColor];
+  parameters.visiblePath = [UIBezierPath bezierPathWithRoundedRect:self.bounds
+                                                      cornerRadius:[_config codeBlockBorderRadius]];
+  return [[UITargetedPreview alloc] initWithView:self parameters:parameters];
+}
+
+- (UITargetedPreview *)contextMenuInteraction:(UIContextMenuInteraction *)interaction
+    previewForHighlightingMenuWithConfiguration:(UIContextMenuConfiguration *)configuration
+{
+  return [self blockPreview];
+}
+
+- (UITargetedPreview *)contextMenuInteraction:(UIContextMenuInteraction *)interaction
+    previewForDismissingMenuWithConfiguration:(UIContextMenuConfiguration *)configuration
+{
+  return [self blockPreview];
 }
 #endif
 

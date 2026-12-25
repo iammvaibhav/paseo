@@ -43,7 +43,10 @@ export type PageFrameMessage =
   | { source: typeof PAGE_FRAME_SOURCE; type: "scroll-up" }
   /** Escape pressed in the page and not handled by it. */
   | { source: typeof PAGE_FRAME_SOURCE; type: "escape" }
-  /** The reader finished selecting text, or null once nothing is selected. Iframes only. */
+  /**
+   * The reader finished selecting text, or null once nothing is selected. A WebView page tells
+   * only when it is asked with a `start-thread` message.
+   */
   | { source: typeof PAGE_FRAME_SOURCE; type: "selection"; selection: PageSelection | null }
   /** The shortcut that starts a thread was pressed in the page. */
   | { source: typeof PAGE_FRAME_SOURCE; type: "start-thread" }
@@ -69,6 +72,12 @@ export interface PageSelection extends PageQuote {
   rects: PageRect[];
   /** Where the reader let go of the mouse. */
   pointer: { x: number; y: number } | null;
+}
+
+/** Asks for the selection: the reader chose "Start thread" in the menu of a WebView. */
+export interface PageHostStartThreadMessage {
+  source: typeof PAGE_HOST_SOURCE;
+  type: "start-thread";
 }
 
 /** The passages with a thread: the page lights them up and reports where they are. */
@@ -700,6 +709,7 @@ const KIT_SCRIPT = `
     if (message.type === "theme" && message.theme) applyTheme(message.theme);
     if (message.type === "visibility") setVisible(message.visible === true);
     if (message.type === "threads") setThreads(message);
+    if (message.type === "start-thread") startThread();
   }
   window.__paseoPageReceive = receive;
   window.addEventListener("message", function(event){ receive(event.data); });
@@ -756,7 +766,7 @@ const KIT_SCRIPT = `
     setTimeout(function(){ if (!event.defaultPrevented) post({ type: "escape" }); }, 0);
   });
   // Threads on the page's text. The host draws the button and the marks; the page finds the text.
-  var threads = [], openThread, threadsTimer = 0, placesSent = "", selectionTimer = 0, selectionSent = false, pointerAt = null;
+  var threads = [], openPassages = [], threadsTimer = 0, placesSent = "", selectionTimer = 0, selectionSent = false, pointerAt = null;
   function squash(text){ return text.replace(/\\s+/g, ""); }
   function pageText(){
     var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), runs = [], text = "", node;
@@ -823,11 +833,11 @@ const KIT_SCRIPT = `
   }
   function scheduleThreads(){ if (threads.length && !threadsTimer) threadsTimer = setTimeout(placeThreads, 60); }
   function setThreads(message){
-    var opened = openThread;
+    var before = openPassages;
     threads = Array.isArray(message.threads) ? message.threads : [];
-    openThread = threads.filter(function(thread){ return thread.isOpen; }).map(function(thread){ return thread.id; })[0];
-    // The thread lights its passage from here on.
-    if (openThread && !opened) document.getSelection().removeAllRanges();
+    openPassages = threads.filter(function(thread){ return thread.isOpen; }).map(function(thread){ return JSON.stringify([thread.before, thread.quote, thread.after]); });
+    // The thread lights its passage from here on. The same one again is a new thread that got its id.
+    if (openPassages.some(function(passage){ return before.indexOf(passage) < 0; })) document.getSelection().removeAllRanges();
     placesSent = "";
     var style = document.getElementById("paseo-threads") || document.head.appendChild(document.createElement("style"));
     style.id = "paseo-threads";
@@ -853,6 +863,12 @@ const KIT_SCRIPT = `
     selectionSent = !!selection;
     post({ type: "selection", selection: selection });
   }
+  function startThread(){
+    if (!readSelection()) return false;
+    sendSelection();
+    post({ type: "start-thread" });
+    return true;
+  }
   if (BRIDGE === "iframe" && INLINE) {
     var selecting = false;
     // Not while dragging. A double click settles before a triple click selects the paragraph.
@@ -869,10 +885,7 @@ const KIT_SCRIPT = `
     window.addEventListener("scroll", scheduleThreads, true);
     window.addEventListener("keydown", function(event){
       if (event.defaultPrevented || !event.isTrusted || !event.shiftKey || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "m") return;
-      if (!readSelection()) return;
-      event.preventDefault();
-      sendSelection();
-      post({ type: "start-thread" });
+      if (startThread()) event.preventDefault();
     });
   }
   window.open = function(url){ if (url) post({ type: "open", url: String(url) }); return null; };

@@ -53,12 +53,19 @@ extern "C" {
 
 #if !TARGET_OS_OSX
 
+/// The entries of the app. Choosing one ends the selection: with it still set, the next long press would
+/// only clear it.
 // TODO: Remove API_AVAILABLE(ios(16.0)) guard when the minimum iOS deployment target in RN is bumped to 16.
-NSMutableArray<UIAction *> *_Nullable ENRMBuildContextMenuActions(NSArray<NSString *> *_Nonnull itemTexts,
-                                                                  NSArray<NSString *> *_Nullable iconNames,
-                                                                  UITextView *_Nonnull textView, NSRange selectedRange,
-                                                                  ENRMContextMenuPressHandler _Nonnull handler)
+NSArray<UIAction *> *_Nullable ENRMBuildContextMenuActions(NSArray<NSString *> *_Nonnull itemTexts,
+                                                           NSArray<NSString *> *_Nullable iconNames,
+                                                           UITextView *_Nonnull textView, NSRange selectedRange,
+                                                           ENRMContextMenuPressHandler _Nonnull handler)
     API_AVAILABLE(ios(16.0));
+
+/// The same entries for the menu of a whole block.
+NSArray<UIAction *> *_Nonnull ENRMBuildMenuActions(NSArray<NSString *> *_Nullable itemTexts,
+                                                        NSArray<NSString *> *_Nullable iconNames,
+                                                        void (^_Nonnull handler)(NSString *_Nonnull itemText));
 
 #else
 

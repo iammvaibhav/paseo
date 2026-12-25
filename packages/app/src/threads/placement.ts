@@ -36,19 +36,6 @@ export function resolveBoxPlacement(input: {
   return { kind: "margin", left: column.right + MARK_LANE - missing, shift: missing };
 }
 
-/** Level with the selection, and inside the chat when the selection is not. */
-export function marginBoxTop(input: {
-  selectionTop: number;
-  height: number;
-  chat: Pick<Box, "top" | "bottom">;
-}): number {
-  return clamp(
-    input.selectionTop - EDGE,
-    input.chat.top + GAP,
-    input.chat.bottom - GAP - input.height,
-  );
-}
-
 export function chooseTextSide(
   selection: Pick<Box, "top" | "bottom">,
   chat: Pick<Box, "top" | "bottom">,
@@ -73,33 +60,47 @@ export function textBoxPosition(input: {
 
 /**
  * Where the button that starts a thread goes: near the end of the selection, and never over the
- * selected text or the pointer. Null when the selection is out of view.
+ * selected text, the pointer or an open thread. Null when there is no such place in view.
  */
 export function placeStartButton(input: {
   /** The selection's rectangles in reading order. */
   selection: readonly Box[];
   size: { width: number; height: number };
   pointer: { x: number; y: number } | null;
+  /** The open threads. */
+  boxes: readonly Box[];
   chat: Box;
 }): { left: number; top: number } | null {
-  const { chat, pointer, size } = input;
-  const visible = input.selection.filter((box) => box.bottom > chat.top && box.top < chat.bottom);
+  const { boxes, chat, pointer, size } = input;
+  const visible = input.selection.filter(
+    (line) => line.bottom > chat.top && line.top < chat.bottom,
+  );
   const first = visible[0];
   const last = visible.at(-1);
   if (!first || !last) return null;
   const inside = (left: number) => clamp(left, chat.left + GAP, chat.right - GAP - size.width);
-  const below = Math.max(...visible.map((box) => box.bottom)) + GAP;
-  const above = Math.min(...visible.map((box) => box.top)) - GAP - size.height;
+  const below = Math.max(...visible.map((line) => line.bottom)) + GAP;
+  const above = Math.min(...visible.map((line) => line.top)) - GAP - size.height;
   const besidePointer = pointer ? pointer.x + POINTER_CLEARANCE : last.right;
   const candidates = [
     { left: inside(last.right - size.width), top: below },
     { left: inside(besidePointer), top: below },
     { left: inside(first.left), top: above },
     { left: inside(besidePointer), top: above },
+    ...boxes.flatMap(({ left }) =>
+      [below, above].map((top) => ({ left: inside(left - GAP - size.width), top })),
+    ),
   ];
   const fits = ({ left, top }: { left: number; top: number }) =>
     top >= chat.top &&
     top + size.height <= chat.bottom &&
+    !boxes.some(
+      (box) =>
+        left < box.right &&
+        left + size.width > box.left &&
+        top < box.bottom &&
+        top + size.height > box.top,
+    ) &&
     !(
       pointer &&
       pointer.x > left - POINTER_CLEARANCE &&

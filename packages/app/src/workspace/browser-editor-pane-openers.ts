@@ -9,8 +9,8 @@ export interface BrowserEditorPaneOpeners {
    * Paseo's own file tab.
    */
   tryOpenFile: (location: WorkspaceFileLocation) => boolean;
-  /** VS Code Web's editor for a changed file, whatever the default file opener. */
-  openFile: (filePath: string) => void;
+  /** VS Code Web's editor, whatever the default file opener. With a thread, that one is unfolded. */
+  openFile: (location: WorkspaceFileLocation, threadId?: string) => void;
   /** VS Code Web's diff editor for a changed file, whatever the default file opener. */
   openDiff: (filePath: string, diff: BrowserEditorDiff) => void;
 }

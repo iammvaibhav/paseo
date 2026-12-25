@@ -17,12 +17,9 @@ export function ChatThreadList() {
         .map(toItem),
     [threads],
   );
-  const setOpen = chat?.setOpen;
+  const openThread = chat?.openThread;
   const setClosed = chat?.setClosed;
-  const open = useCallback(
-    (threadId: string) => setOpen?.({ kind: "thread", threadId }),
-    [setOpen],
-  );
+  const open = useCallback((threadId: string) => openThread?.(threadId), [openThread]);
   const close = useCallback((threadId: string) => void setClosed?.(threadId, true), [setClosed]);
   return <ThreadList threads={items} onOpen={open} onClose={close} />;
 }

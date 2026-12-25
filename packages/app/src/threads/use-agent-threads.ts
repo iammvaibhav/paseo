@@ -9,18 +9,31 @@ import { useToast } from "@/contexts/toast-context";
 import { useFetchQuery } from "@/data/query";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
-import type { QuoteAnchor } from "./quote-range";
+import { getStreamItemMessageId, type StreamItem, type TimelinePosition } from "@/types/stream";
+import type { NewThread } from "./open-threads";
 import { withAnswerPiece } from "./state";
 
 const NO_THREADS: DocThread[] = [];
 
-export interface NewThread {
-  subject: DocThreadSubject;
-  anchor: QuoteAnchor;
+/** Where the chat finds a thread's item again once it is no longer loaded. */
+export function subjectCursor(
+  position: TimelinePosition | undefined,
+): Pick<DocThreadSubject, "cursor"> {
+  return position ? { cursor: { epoch: position.epoch, seq: position.seq } } : {};
+}
+
+export function cursorOfItem(
+  items: readonly StreamItem[],
+  itemId: string,
+): Pick<DocThreadSubject, "cursor"> {
+  return subjectCursor(
+    items.find((item) => getStreamItemMessageId(item) === itemId)?.timelineCursor,
+  );
 }
 
 export interface AgentThreads {
   threads: readonly DocThread[];
+  isLoaded: boolean;
   /** Null when the host refused, after saying why. */
   start(input: NewThread & { body: string; answeredBy: DocThreadAnswerer }): Promise<string | null>;
   reply(threadId: string, body: string): Promise<boolean>;
@@ -45,7 +58,7 @@ export function useAgentThreads(serverId: string, agentId: string | null): Agent
   const toast = useToast();
   const enabled = Boolean(client && connected && supported && agentId);
   const queryKey = useMemo(() => agentThreadsKey(serverId, agentId ?? ""), [agentId, serverId]);
-  const { data: threads = NO_THREADS } = useFetchQuery({
+  const { data } = useFetchQuery({
     queryKey,
     dataShape: "list",
     staleTimeMs: 30_000,
@@ -61,6 +74,9 @@ export function useAgentThreads(serverId: string, agentId: string | null): Agent
       return response.threads;
     },
   });
+
+  const threads = data ?? NO_THREADS;
+  const isLoaded = data !== undefined;
 
   useEffect(() => {
     if (!client || !enabled) return;
@@ -103,6 +119,7 @@ export function useAgentThreads(serverId: string, agentId: string | null): Agent
     if (!client || !supported || !agentId) return null;
     return {
       threads,
+      isLoaded,
       async start({ subject, anchor, body, answeredBy }) {
         const response = await run(() =>
           client.docThreadsRequest("doc_threads.create.request", {
@@ -159,7 +176,7 @@ export function useAgentThreads(serverId: string, agentId: string | null): Agent
         );
       },
     } satisfies AgentThreads;
-  }, [agentId, client, run, supported, threads]);
+  }, [agentId, client, isLoaded, run, supported, threads]);
 }
 
 /** The fork may have to start again before it can write. */

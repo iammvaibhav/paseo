@@ -387,6 +387,10 @@ export interface EnrichedMarkdownTextProps extends Omit<ViewProps, 'style'> {
    * Custom items to show in the text selection context menu.
    * Each item requires a `text` label and an `onPress` callback.
    * Items with `visible: false` are hidden from the menu.
+   *
+   * With `flavor="github"` on iOS they are also in the menu of a long-pressed code block or table,
+   * before Copy, whatever `enableBlockContextMenu` says. `onPress` then gets the text of the whole
+   * block and an empty selection, whose position is the number of equal blocks above it.
    * @platform ios, android
    */
   contextMenuItems?: ContextMenuItem[];

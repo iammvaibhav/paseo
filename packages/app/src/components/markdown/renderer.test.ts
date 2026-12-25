@@ -779,12 +779,12 @@ it("extracts only Mermaid fences for the native diagram host", async () => {
   const source =
     "First.\n\n```ts\nconst n = 1;\n```\n\n```mermaid\ngraph TD\nA-->B\n```\n\n> Last.";
   expect(splitMermaidFences(source)).toEqual([
-    { kind: "markdown", id: "0", source: "First.\n\n```ts\nconst n = 1;\n```\n\n" },
-    { kind: "mermaid", id: "1", source: "graph TD\nA-->B" },
-    { kind: "markdown", id: "2", source: "\n\n> Last." },
+    { kind: "markdown", id: "0", source: "First.\n\n```ts\nconst n = 1;\n```\n\n", start: 0 },
+    { kind: "mermaid", id: "1", source: "graph TD\nA-->B", start: 32 },
+    { kind: "markdown", id: "2", source: "\n\n> Last.", start: 61 },
   ]);
   expect(splitMermaidFences("```md\n```mermaid\n```")).toEqual([
-    { kind: "markdown", id: "0", source: "```md\n```mermaid\n```" },
+    { kind: "markdown", id: "0", source: "```md\n```mermaid\n```", start: 0 },
   ]);
 });
 
@@ -800,7 +800,7 @@ it("keeps reference links available across native Mermaid boundaries", async () 
 it("recognizes mixed-case Mermaid fence info and incomplete streaming fences", async () => {
   const { splitMermaidFences } = await import("./fence/mermaid/segments");
   expect(splitMermaidFences("```Mermaid title\ngraph TD\nA-->B")).toEqual([
-    { kind: "mermaid", id: "0", source: "graph TD\nA-->B" },
+    { kind: "mermaid", id: "0", source: "graph TD\nA-->B", start: 0 },
   ]);
 });
 
@@ -1533,7 +1533,12 @@ it("keeps the document's first reference definition across every native Mermaid 
   }
   expect(segments[0].source.endsWith(before)).toBe(true);
   expect(segments[2].source.endsWith(after)).toBe(true);
-  expect(segments[1]).toEqual({ kind: "mermaid", id: "1", source: "graph TD\nA-->B" });
+  expect(segments[1]).toEqual({
+    kind: "mermaid",
+    id: "1",
+    source: "graph TD\nA-->B",
+    start: before.length,
+  });
 });
 
 it("reserves pending image geometry until decode succeeds and collapses only confirmed failures", () => {

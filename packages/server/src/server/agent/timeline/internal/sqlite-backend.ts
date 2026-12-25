@@ -621,8 +621,6 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
             else break;
             continue;
           }
-          if (record.item_type !== "assistant_message" && record.item_type !== "notification")
-            break;
           yield parseRow(record);
         }
       }
