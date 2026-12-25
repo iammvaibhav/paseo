@@ -25,6 +25,8 @@ export interface PageFrameThreads {
   colors: PageHostThreadsMessage["colors"];
   onSelection(selection: PageSelection | null): void;
   onPlaces(places: Record<string, PageRect>): void;
+  /** Escape pressed in the page and not handled by it. */
+  onEscape(): void;
 }
 
 export interface PageFrameProps {

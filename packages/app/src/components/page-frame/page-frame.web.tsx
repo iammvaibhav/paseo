@@ -158,8 +158,10 @@ export function PageFrame({
           pageStateStore.setHeight(stateKeyRef.current, message.limited ? null : message.height);
         }
       } else if (message.type === "open") onOpenUrlRef.current(message.url);
-      else if (message.type === "escape") onEscapeRef.current?.();
-      else if (message.type === "state") {
+      else if (message.type === "escape") {
+        onEscapeRef.current?.();
+        threadsRef.current?.onEscape();
+      } else if (message.type === "state") {
         if (stateKeyRef.current) pageStateStore.set(stateKeyRef.current, message.state);
       } else if (message.type === "scroll-up") {
         // The browser scrolls the chat for a wheel over this frame, but the wheel event stays

@@ -2959,6 +2959,7 @@ export const zhCN: TranslationResources = {
     replyPlaceholder: "回复",
     send: "发送",
     close: "关闭讨论串",
+    minimise: "最小化",
     reopen: "重新打开讨论串",
     fork: "分支",
     forkAnswers: "由分支回答",

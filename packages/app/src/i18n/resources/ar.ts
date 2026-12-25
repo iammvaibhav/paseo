@@ -3020,6 +3020,7 @@ export const ar: TranslationResources = {
     replyPlaceholder: "رد",
     send: "إرسال",
     close: "إغلاق المناقشة",
+    minimise: "تصغير",
     reopen: "إعادة فتح المناقشة",
     fork: "نسخة متفرعة",
     forkAnswers: "تجيب نسخة متفرعة",

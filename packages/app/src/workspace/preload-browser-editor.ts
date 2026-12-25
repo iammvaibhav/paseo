@@ -531,6 +531,8 @@ export interface BrowserEditorOpenRequest {
   column: number | null;
   /** Set: open VS Code's diff editor for the file instead of the file. */
   diff: BrowserEditorDiff | null;
+  /** Set: unfold this thread once the file is open. */
+  threadId: string | null;
   /** The workspace directory the open came from. */
   folder: string;
 }
@@ -550,6 +552,7 @@ export function openInBrowserEditor(
     ...(request.line ? { line: request.line } : {}),
     ...(request.column ? { column: request.column } : {}),
     ...(request.diff ? { mode: "diff", ...request.diff } : {}),
+    ...(request.threadId ? { thread: request.threadId } : {}),
     folder: request.folder,
   };
   const requestedAt = Date.now();

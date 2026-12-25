@@ -3010,6 +3010,7 @@ export const ja: TranslationResources = {
     replyPlaceholder: "返信",
     send: "送信",
     close: "スレッドを閉じる",
+    minimise: "最小化",
     reopen: "スレッドを再開",
     fork: "フォーク",
     forkAnswers: "フォークが回答",

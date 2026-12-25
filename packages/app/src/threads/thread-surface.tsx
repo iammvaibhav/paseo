@@ -29,6 +29,9 @@ export function ThreadSurface({
 
 const styles = StyleSheet.create((theme) => ({
   surface: {
+    // A long thread scrolls inside the frame that limits its height.
+    flexShrink: 1,
+    minHeight: 0,
     backgroundColor: theme.colors.surface1,
     borderRadius: theme.borderRadius["2xl"],
     borderWidth: theme.borderWidth[1],

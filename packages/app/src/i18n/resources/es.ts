@@ -3053,6 +3053,7 @@ export const es: TranslationResources = {
     replyPlaceholder: "Responder",
     send: "Enviar",
     close: "Cerrar hilo",
+    minimise: "Minimizar",
     reopen: "Reabrir hilo",
     fork: "Bifurcación",
     forkAnswers: "Responde una bifurcación",

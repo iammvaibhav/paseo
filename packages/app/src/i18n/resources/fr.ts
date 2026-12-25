@@ -3072,6 +3072,7 @@ export const fr: TranslationResources = {
     replyPlaceholder: "Répondre",
     send: "Envoyer",
     close: "Fermer le fil",
+    minimise: "Réduire",
     reopen: "Rouvrir le fil",
     fork: "Fork",
     forkAnswers: "Un fork répond",

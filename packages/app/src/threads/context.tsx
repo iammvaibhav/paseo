@@ -2,40 +2,69 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
   type ReactNode,
 } from "react";
 import type { DocThread } from "@getpaseo/protocol/doc-threads/types";
+import { useStableEvent } from "@/hooks/use-stable-event";
+import { usePaneContext } from "@/panels/pane-context";
+import { useThreadDrafts } from "./drafts";
+import {
+  isBoxOf,
+  readBoxes,
+  useBoxesLoaded,
+  useChatBoxes,
+  useOpenBoxes,
+  type NewThread,
+  type OpenBox,
+} from "./open-threads";
 import { PagePlaces } from "./page-places";
 import type { QuoteAnchor } from "./quote-range";
-import { useAgentThreads, type AgentThreads, type NewThread } from "./use-agent-threads";
+import { useAgentThreads, type AgentThreads } from "./use-agent-threads";
 
-/** The thread box that is open in a chat: a thread, or one that has not been started. */
-export type OpenThread =
-  | {
-      kind: "thread";
-      threadId: string;
-      /** The box is already at its selection: the thread was started there a moment ago. */
-      isInPlace?: boolean;
-    }
-  | { kind: "new"; thread: NewThread };
+/** The box the user acted on last. The number changes with every such act. */
+export interface BoxFocus {
+  key: string;
+  revision: number;
+  /** Opened from elsewhere, so its text may have to be brought on screen first. */
+  reveals: boolean;
+  /** The question was just sent: the started thread takes the cursor only if its box had it. */
+  isTakeover?: boolean;
+}
 
 export interface ChatThreads extends AgentThreads {
   serverId: string;
   agentId: string;
   provider: string | null;
-  open: OpenThread | null;
-  setOpen(open: OpenThread | null): void;
+  /** The open boxes. A phone and a narrow window show the active one only. */
+  boxes: readonly OpenBox[];
+  activeKey: string | null;
+  focus: BoxFocus | null;
+  /** Opens a thread, or goes to the box it has. */
+  openThread(threadId: string): void;
+  /** Makes an open box the active one. The cursor stays where it is. */
+  activate(key: string): void;
+  /** Puts a box away. Its text keeps the mark, and what was typed is still there next time. */
+  minimise(key: string): void;
+  /** Shows the file of a thread at its lines, in VS Code where the host has it. */
+  openFile(thread: DocThread): void;
+  /** Null when the host refused the message. */
+  setSent(key: string, message: string | null): void;
+  /** The host started the new thread of a box, which stays where it is. */
+  showStarted(key: string, threadId: string): void;
 }
 
-/** A thread as its message draws it. `id` is null for one the user is still writing. */
+/** A thread as its message draws it. */
 export interface MessageThread {
-  id: string | null;
+  /** The thread, or the box of one the user is still writing. */
+  id: string;
   anchor: QuoteAnchor;
   isNew: boolean;
-  isOpen: boolean;
+  isActive: boolean;
+  hasMark: boolean;
 }
 
 const ChatThreadsContext = createContext<ChatThreads | null>(null);
@@ -44,9 +73,12 @@ const ChatThreadsContext = createContext<ChatThreads | null>(null);
 const NO_MESSAGES: ReadonlyMap<string, readonly MessageThread[]> = new Map();
 const MessageThreadsContext = createContext(NO_MESSAGES);
 const PagePlacesContext = createContext<PagePlaces | null>(null);
-const OpenThreadContext = createContext<{ toggleThread(threadId: string): void }>({
-  toggleThread: () => {},
-});
+const OpenThreadContext = createContext<{
+  /** Opens the thread at its mark, or puts it away when it is the active one. */
+  toggleThread(id: string): void;
+  /** Opens the box of a thread the user has yet to write. Null in a view that offers none. */
+  startThread: ((thread: NewThread) => void) | null;
+}>({ toggleThread: () => {}, startThread: null });
 
 /** The threads of the chat around this component; null in a view that offers none. */
 export function useChatThreads(): ChatThreads | null {
@@ -55,12 +87,12 @@ export function useChatThreads(): ChatThreads | null {
 
 const NO_THREADS: readonly MessageThread[] = [];
 
-/** The open threads on one message or page of the chat. */
+/** The threads to draw on one message or page of the chat. */
 export function useMessageThreads(messageId: string): readonly MessageThread[] {
   return useContext(MessageThreadsContext).get(messageId) ?? NO_THREADS;
 }
 
-/** Never changes, so a row of the chat can hold it. */
+/** Does not change with the threads, so a row of the chat can hold it. */
 export function useOpenThreadActions() {
   return useContext(OpenThreadContext);
 }
@@ -72,22 +104,34 @@ export function usePagePlaces(): PagePlaces | null {
 
 function messageThreads(
   threads: readonly DocThread[],
-  open: OpenThread | null,
+  boxes: readonly OpenBox[],
+  activeKey: string | null,
 ): ReadonlyMap<string, readonly MessageThread[]> {
   const byMessage = new Map<string, MessageThread[]>();
   const add = (messageId: string, thread: MessageThread) => {
     byMessage.set(messageId, [...(byMessage.get(messageId) ?? []), thread]);
   };
   for (const thread of threads) {
-    const isOpen = open?.kind === "thread" && open.threadId === thread.id;
-    if (!thread.subject || (thread.status === "resolved" && !isOpen)) continue;
+    const box = boxes.find((candidate) => isBoxOf(candidate, thread.id));
+    if (!thread.subject || (thread.status === "resolved" && !box)) continue;
     const { quote, before, after } = thread.anchor;
-    const anchor = { quote, before, after };
-    add(thread.subject.itemId, { id: thread.id, anchor, isNew: thread.unread === true, isOpen });
+    add(thread.subject.itemId, {
+      id: thread.id,
+      anchor: { quote, before, after },
+      isNew: thread.unread === true,
+      isActive: box !== undefined && box.key === activeKey,
+      hasMark: true,
+    });
   }
-  if (open?.kind === "new") {
-    const { anchor, subject } = open.thread;
-    add(subject.itemId, { id: null, anchor, isNew: false, isOpen: true });
+  for (const box of boxes) {
+    if (box.kind !== "new") continue;
+    add(box.thread.subject.itemId, {
+      id: box.key,
+      anchor: box.thread.anchor,
+      isNew: false,
+      isActive: box.key === activeKey,
+      hasMark: box.isMinimised === true,
+    });
   }
   return byMessage;
 }
@@ -112,36 +156,193 @@ export function ChatThreadsProvider({
   children: ReactNode;
 }) {
   const model = useAgentThreads(serverId, agentId);
-  const [opened, setOpened] = useState<{ agentId: string; open: OpenThread } | null>(null);
+  const { openFileInBrowserEditor, openFileInWorkspace } = usePaneContext().commands;
+  const chatKey = `${serverId}:${agentId ?? ""}`;
+  const allBoxes = useChatBoxes(chatKey);
+  const change = useOpenBoxes((state) => state.change);
+  const [acted, setActed] = useState<{
+    chatKey: string;
+    activeKey: string | null;
+    focus: BoxFocus | null;
+  } | null>(null);
+  const current = acted?.chatKey === chatKey ? acted : null;
+  usePruneBoxes(model, chatKey);
+
+  const act = useCallback(
+    (key: string, { reveals = false }: { reveals?: boolean } = {}) =>
+      setActed((last) => ({
+        chatKey,
+        activeKey: key,
+        focus: { key, reveals, revision: (last?.focus?.revision ?? 0) + 1 },
+      })),
+    [chatKey],
+  );
+  const activate = useCallback(
+    (key: string) => {
+      // A press on the button that puts a box away also reaches the box.
+      if (!readBoxes(chatKey).some((box) => box.key === key)) return;
+      setActed((last) => ({ chatKey, focus: last?.focus ?? null, activeKey: key }));
+    },
+    [chatKey],
+  );
+  const show = useCallback(
+    (threadId: string, reveals: boolean) => {
+      const box = readBoxes(chatKey).find((candidate) => isBoxOf(candidate, threadId));
+      if (!box) change(chatKey, (boxes) => [...boxes, { key: threadId, kind: "thread", threadId }]);
+      act(box?.key ?? threadId, { reveals });
+    },
+    [act, change, chatKey],
+  );
+  const openThread = useCallback((threadId: string) => show(threadId, true), [show]);
+  const startThread = useCallback(
+    (thread: NewThread) => {
+      const draftKey = newThreadDraftKey(chatKey, thread);
+      const boxes = readBoxes(chatKey);
+      const unsent = boxes.find(
+        (box) => box.kind === "new" && newThreadDraftKey(chatKey, box.thread) === draftKey,
+      );
+      // An earlier thread on the same text may still have the plain key.
+      const key = unsent?.key ?? unusedKey(boxes, draftKey);
+      change(chatKey, (previous) => [
+        ...previous.filter((box) => box.key !== key),
+        { key, kind: "new", thread },
+      ]);
+      act(key);
+    },
+    [act, change, chatKey],
+  );
+  const minimise = useCallback(
+    (key: string) => {
+      change(chatKey, (boxes) =>
+        boxes.flatMap((box) => {
+          if (box.key !== key) return [box];
+          if (box.kind === "thread") return [];
+          return isWritten(box, chatKey) ? [{ ...box, isMinimised: true }] : [];
+        }),
+      );
+      setActed((last) =>
+        last?.activeKey === key ? { chatKey, activeKey: null, focus: last.focus } : last,
+      );
+    },
+    [change, chatKey],
+  );
+  const setSent = useCallback(
+    (key: string, message: string | null) =>
+      change(chatKey, (boxes) =>
+        boxes.map((box) =>
+          box.key === key && box.kind === "new" ? { ...box, sent: message ?? undefined } : box,
+        ),
+      ),
+    [change, chatKey],
+  );
+  const showStarted = useCallback(
+    (key: string, threadId: string) => {
+      change(chatKey, (boxes) =>
+        boxes.flatMap((box): OpenBox[] => {
+          if (box.key !== key) return [box];
+          // Put away while it was sent.
+          const isMinimised = box.kind === "new" && box.isMinimised === true;
+          return isMinimised ? [] : [{ key, kind: "thread", threadId }];
+        }),
+      );
+      // The field of the started thread takes over the cursor.
+      setActed((last) =>
+        last?.activeKey === key
+          ? {
+              chatKey,
+              activeKey: key,
+              focus: {
+                key,
+                reveals: false,
+                isTakeover: true,
+                revision: (last.focus?.revision ?? 0) + 1,
+              },
+            }
+          : last,
+      );
+    },
+    [change, chatKey],
+  );
+  const openFile = useStableEvent((thread: DocThread) => {
+    const { endLine, startLine } = thread.placement ?? thread.anchor;
+    const path = thread.filePath ?? thread.path;
+    const location = { path, lineStart: startLine, lineEnd: endLine };
+    if (openFileInBrowserEditor) openFileInBrowserEditor(location, thread.id);
+    else openFileInWorkspace({ location, disposition: "preferred" });
+  });
+  const toggleThread = useStableEvent((id: string) => {
+    const box = readBoxes(chatKey).find((candidate) => isBoxOf(candidate, id));
+    if (box?.kind === "new" && box.isMinimised) startThread(box.thread);
+    else if (box && box.key === current?.activeKey) minimise(box.key);
+    else show(id, false);
+  });
+  const setModelClosed = model?.setClosed;
+  const setClosed = useCallback(
+    (threadId: string, closed: boolean) => {
+      const box = readBoxes(chatKey).find((candidate) => isBoxOf(candidate, threadId));
+      if (closed && box) minimise(box.key);
+      return setModelClosed?.(threadId, closed) ?? Promise.resolve(false);
+    },
+    [chatKey, minimise, setModelClosed],
+  );
+
+  const activeKey = current?.activeKey ?? null;
+  const focus = current?.focus ?? null;
+  const threads = model?.threads;
+  const boxes = useMemo(
+    () =>
+      allBoxes.filter((box) =>
+        box.kind === "new"
+          ? box.isMinimised !== true
+          : threads?.some((thread) => thread.id === box.threadId),
+      ),
+    [allBoxes, threads],
+  );
+  const heldBoxes = useSameContent(boxes, JSON.stringify(boxes));
   const value = useMemo((): ChatThreads | null => {
     if (!model || !agentId) return null;
     return {
       ...model,
+      setClosed,
       serverId,
       agentId,
       provider,
-      open: opened?.agentId === agentId ? opened.open : null,
-      setOpen: (open) => setOpened(open && { agentId, open }),
+      boxes: heldBoxes,
+      activeKey,
+      focus,
+      openThread,
+      activate,
+      minimise,
+      openFile,
+      setSent,
+      showStarted,
     };
-  }, [agentId, model, opened, provider, serverId]);
-  const open = value?.open ?? null;
-  const threads = value?.threads;
+  }, [
+    activate,
+    activeKey,
+    agentId,
+    focus,
+    heldBoxes,
+    minimise,
+    model,
+    openFile,
+    openThread,
+    provider,
+    serverId,
+    setClosed,
+    setSent,
+    showStarted,
+  ]);
   const messages = useMemo(
-    () => (threads ? messageThreads(threads, open) : NO_MESSAGES),
-    [open, threads],
+    () => (threads ? messageThreads(threads, allBoxes, activeKey) : NO_MESSAGES),
+    [activeKey, allBoxes, threads],
   );
   const heldMessages = useSameContent(messages, JSON.stringify([...messages]));
-  const toggleThread = useCallback(
-    (threadId: string) => {
-      if (!agentId) return;
-      setOpened((current) => {
-        const isOpen = current?.open.kind === "thread" && current.open.threadId === threadId;
-        return isOpen ? null : { agentId, open: { kind: "thread", threadId } };
-      });
-    },
-    [agentId],
+  const offersThreads = value !== null;
+  const actions = useMemo(
+    () => ({ toggleThread, startThread: offersThreads ? startThread : null }),
+    [offersThreads, startThread, toggleThread],
   );
-  const actions = useMemo(() => ({ toggleThread }), [toggleThread]);
   const [pages] = useState(() => new PagePlaces());
   return (
     <OpenThreadContext.Provider value={actions}>
@@ -154,14 +355,52 @@ export function ChatThreadsProvider({
   );
 }
 
+/** Drops the boxes of threads that are done or gone once the chat's threads are known. */
+function usePruneBoxes(model: AgentThreads | null, chatKey: string) {
+  const change = useOpenBoxes((state) => state.change);
+  const prunedRef = useRef<string | null>(null);
+  const areBoxesLoaded = useBoxesLoaded();
+  const threads = model?.isLoaded && areBoxesLoaded ? model.threads : null;
+  useEffect(() => {
+    if (!threads || prunedRef.current === chatKey) return;
+    prunedRef.current = chatKey;
+    // One on a file has no place in the chat to come back to.
+    const lasting = new Set(
+      threads.flatMap(({ id, status, subject }) => (status === "open" && subject ? [id] : [])),
+    );
+    const arrived = new Set(threads.map(({ messages }) => messages[0]?.body));
+    const restore = (box: OpenBox): OpenBox[] => {
+      if (box.kind === "thread") return lasting.has(box.threadId) ? [box] : [];
+      const { sent, ...unsent } = box;
+      if (sent === undefined) return isWritten(box, chatKey) ? [box] : [];
+      // The app closed while this was on its way to the host.
+      if (arrived.has(sent)) return [];
+      const draftKey = newThreadDraftKey(chatKey, box.thread);
+      useThreadDrafts.getState().update(draftKey, { text: sent });
+      return [unsent];
+    };
+    change(chatKey, (boxes) => boxes.flatMap(restore));
+  }, [change, chatKey, threads]);
+}
+
+function unusedKey(boxes: readonly OpenBox[], wanted: string): string {
+  let key = wanted;
+  while (boxes.some((box) => box.key === key)) key += "+";
+  return key;
+}
+
+/** Whether a new thread holds something of the user's. */
+export function isWritten(box: Extract<OpenBox, { kind: "new" }>, chat: string): boolean {
+  const { drafts } = useThreadDrafts.getState();
+  const text = box.sent ?? drafts[newThreadDraftKey(chat, box.thread)]?.text;
+  return Boolean(text?.trim());
+}
+
 const KEY_QUOTE_CHARS = 120;
 
-/** The same selection finds its unsent question again. */
-export function newThreadDraftKey(
-  { serverId, agentId }: Pick<ChatThreads, "serverId" | "agentId">,
-  { anchor, subject }: NewThread,
-): string {
+/** The same selection finds its unsent question again. `chat` names the host and the agent. */
+export function newThreadDraftKey(chat: string, { anchor, subject }: NewThread): string {
   const { before = "", quote } = anchor;
   const place = `${before.slice(-20)}|${quote.slice(0, KEY_QUOTE_CHARS)}|${quote.length}`;
-  return `${serverId}:${agentId}:${subject.itemId}:${place}`;
+  return `${chat}:${subject.itemId}:${place}`;
 }

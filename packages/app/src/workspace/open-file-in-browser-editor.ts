@@ -30,6 +30,8 @@ export interface OpenFileInBrowserEditorInput extends BrowserEditorTabActions, B
   location: WorkspaceFileLocation;
   /** Opens VS Code's diff editor for the file instead of the file. */
   diff?: BrowserEditorDiff;
+  /** Unfolds this thread at its lines. */
+  threadId?: string;
   /** Shows a failed open to the user. */
   onError: (message: string) => void;
 }
@@ -91,6 +93,7 @@ export function tryOpenFileInBrowserEditor(input: OpenFileInBrowserEditorInput):
       line: input.location.lineStart ?? null,
       column: 1,
       diff: input.diff ?? null,
+      threadId: input.threadId ?? null,
       folder: input.workspaceDirectory,
     },
     input.onError,

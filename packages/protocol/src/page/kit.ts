@@ -756,7 +756,7 @@ const KIT_SCRIPT = `
     setTimeout(function(){ if (!event.defaultPrevented) post({ type: "escape" }); }, 0);
   });
   // Threads on the page's text. The host draws the button and the marks; the page finds the text.
-  var threads = [], openThread, threadsTimer = 0, placesSent = "", selectionTimer = 0, selectionSent = false, pointerAt = null;
+  var threads = [], openPassage = "", threadsTimer = 0, placesSent = "", selectionTimer = 0, selectionSent = false, pointerAt = null;
   function squash(text){ return text.replace(/\\s+/g, ""); }
   function pageText(){
     var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), runs = [], text = "", node;
@@ -823,11 +823,11 @@ const KIT_SCRIPT = `
   }
   function scheduleThreads(){ if (threads.length && !threadsTimer) threadsTimer = setTimeout(placeThreads, 60); }
   function setThreads(message){
-    var opened = openThread;
+    var opened = openPassage;
     threads = Array.isArray(message.threads) ? message.threads : [];
-    openThread = threads.filter(function(thread){ return thread.isOpen; }).map(function(thread){ return thread.id; })[0];
-    // The thread lights its passage from here on.
-    if (openThread && !opened) document.getSelection().removeAllRanges();
+    openPassage = threads.filter(function(thread){ return thread.isOpen; }).map(function(thread){ return JSON.stringify([thread.before, thread.quote, thread.after]); })[0] || "";
+    // The thread lights its passage from here on. The same one again is a new thread that got its id.
+    if (openPassage && openPassage !== opened) document.getSelection().removeAllRanges();
     placesSent = "";
     var style = document.getElementById("paseo-threads") || document.head.appendChild(document.createElement("style"));
     style.id = "paseo-threads";

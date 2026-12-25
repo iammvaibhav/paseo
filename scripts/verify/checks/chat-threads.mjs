@@ -10,13 +10,16 @@ export const meta = {
   video: true,
   description:
     "A thread on selected chat text: the busy agent answers in it and goes on with its work, the " +
-    "chat shows one row and never the prompt, follow-ups, list and close; a fork answers without " +
+    "chat shows one row and never the prompt, follow-ups, list and close; several open threads stand beside " +
+    "their text and follow the reader; a long one and one on a file fit the window; a fork answers without " +
     "touching the agent or its files, and its summary reaches the agent once the user sends it.",
 };
 
 const UI_TIMEOUT_MS = 20_000;
 const ANSWER_TIMEOUT_MS = 180_000;
 const STEPS = 8;
+const ROOMS = 30;
+const room = (number) => `Room ${number} of the house`;
 // Also in the prompt that asks for it; the check means the agent's answer, which is the last.
 const PHRASE = "the blue lantern hangs above the north door";
 const PAGE_PHRASE = "The kitchen walls are painted sage green";
@@ -77,8 +80,145 @@ const progress = () => {
   return fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim().split("\n").length : 0;
 };
 
-/** Drags over the phrase with the mouse, which also takes the focus from the message box. */
-async function selectPhrase(page) {
+/** The active thread: in the margin, or under its text in a narrow window. */
+const openBox = (page) =>
+  page.locator('[data-thread-frame="active"], [data-testid="thread-popover"]');
+
+/** The boxes in the margin from top to bottom, each with the place of the text it is about. */
+const marginBoxes = (page) =>
+  page.evaluate(() => {
+    const texts = [...document.querySelectorAll('[data-message-text="true"]')].toReversed();
+    const topOf = (quote) => {
+      for (const content of texts) {
+        const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const start = node.data.indexOf(quote);
+          if (start < 0) continue;
+          const range = document.createRange();
+          range.setStart(node, start);
+          range.setEnd(node, start + quote.length);
+          return range.getBoundingClientRect().top;
+        }
+      }
+      return null;
+    };
+    return [...document.querySelectorAll("[data-thread-frame]")]
+      .filter((frame) => frame.style.opacity !== "0")
+      .map((frame) => {
+        const quote = frame.querySelector('[data-testid="thread-quote"]');
+        const { top, bottom } = frame.getBoundingClientRect();
+        return {
+          quote: quote.innerText.trim(),
+          isActive: frame.dataset.threadFrame === "active",
+          top,
+          bottom,
+          fromText: Math.round(
+            quote.getBoundingClientRect().top - (topOf(quote.innerText.trim()) ?? Number.NaN),
+          ),
+        };
+      })
+      .sort((a, b) => a.top - b.top);
+  });
+
+const BOX_GAP = 8;
+/** The quote's line and the text's line are not equally high. */
+const BESIDE = 6;
+
+/** Waits for the boxes to stop sliding, and checks the arrangement that always holds. */
+async function expectMargin(ctx, quotes, active) {
+  const { page } = ctx;
+  await poll(
+    () => marginBoxes(page),
+    (boxes) => boxes.find((box) => box.isActive)?.quote === active,
+    `"${active}" did not become the active thread`,
+    5_000,
+  );
+  await page.waitForTimeout(400);
+  const boxes = await marginBoxes(page);
+  const shown = JSON.stringify(boxes);
+  ctx.expect(
+    boxes.map((box) => box.quote).join("|") === quotes.join("|"),
+    `The open threads stand in the order of their text (${quotes.join(", ")}): ${shown}`,
+  );
+  const at = boxes.findIndex((box) => box.isActive);
+  boxes.forEach((box, index) => {
+    const isBeside = Math.abs(box.fromText) <= BESIDE;
+    if (index === at) {
+      ctx.expect(isBeside, `The active thread is exactly beside its text: ${shown}`);
+      return;
+    }
+    const isPushed =
+      index < at
+        ? Math.abs(boxes[index + 1].top - box.bottom - BOX_GAP) <= 1
+        : Math.abs(box.top - boxes[index - 1].bottom - BOX_GAP) <= 1;
+    ctx.expect(
+      isBeside || isPushed,
+      `"${box.quote}" is away from its text only where its neighbour needs the room: ${shown}`,
+    );
+  });
+  for (const [index, box] of boxes.slice(1).entries()) {
+    ctx.expect(box.top >= boxes[index].bottom, `No box covers another: ${shown}`);
+  }
+  return boxes;
+}
+
+/** How far the boxes and the chat move, frame by frame. */
+const watchMovement = (page, ms) =>
+  page.evaluate(async (duration) => {
+    const scroller = document.querySelector('[data-testid="agent-chat-scroll"]');
+    const read = () => ({
+      scrollTop: scroller.scrollTop,
+      tops: [...document.querySelectorAll("[data-thread-frame]")].map(
+        (frame) => frame.getBoundingClientRect().top,
+      ),
+      height: document.querySelector('[data-thread-frame="active"]').offsetHeight,
+    });
+    const first = read();
+    let last = first;
+    let mostChat = 0;
+    let mostActiveAndBefore = 0;
+    const at = [...document.querySelectorAll("[data-thread-frame]")].findIndex(
+      (frame) => frame.dataset.threadFrame === "active",
+    );
+    for (const end = performance.now() + duration; performance.now() < end; ) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      const now = read();
+      mostChat = Math.max(mostChat, Math.abs(now.scrollTop - first.scrollTop));
+      mostActiveAndBefore = Math.max(mostActiveAndBefore, Math.abs(now.tops[at] - first.tops[at]));
+      last = now;
+    }
+    return { mostChat, mostActiveAndBefore, grew: last.height - first.height };
+  }, ms);
+
+/** The box, header and reply field included, inside the visible chat. */
+async function expectFits(ctx, label) {
+  const { page } = ctx;
+  await page.waitForTimeout(500);
+  const chat = await page.getByTestId("agent-chat-scroll").first().boundingBox();
+  const header = await openBox(page).getByTestId("thread-quote").boundingBox();
+  const field = await openBox(page).getByTestId("thread-input").boundingBox();
+  const shown = JSON.stringify({ chat, header, field });
+  ctx.expect(header.y >= chat.y, `${label}: the header is in view: ${shown}`);
+  ctx.expect(
+    field.y + field.height <= chat.y + chat.height,
+    `${label}: the reply field is in view: ${shown}`,
+  );
+}
+
+/** A message of two lines: Shift+Enter breaks the line, Enter sends. */
+async function sendTwoLines(page, field, [first, second]) {
+  await field.click();
+  await page.keyboard.type(first);
+  await page.keyboard.press("Shift+Enter");
+  await page.keyboard.type(second);
+  await page.keyboard.press("Enter");
+}
+
+/**
+ * Drags over the phrase with the mouse, which also takes the focus from the message box. An open
+ * thread stays open where it stands beside the text.
+ */
+async function selectPhrase(page, phrase = PHRASE) {
   const rects = await page.evaluate((text) => {
     for (const content of [
       ...document.querySelectorAll('[data-message-text="true"]'),
@@ -94,8 +234,8 @@ async function selectPhrase(page) {
       }
     }
     return null;
-  }, PHRASE);
-  if (!rects?.length) throw new Error(`"${PHRASE}" is not in the chat`);
+  }, phrase);
+  if (!rects?.length) throw new Error(`"${phrase}" is not in the chat`);
   const [first, last] = [rects[0], rects.at(-1)];
   await page.mouse.move(first.left + 1, first.top + first.height / 2);
   await page.mouse.down();
@@ -107,10 +247,10 @@ async function selectPhrase(page) {
 }
 
 /** Scrolls up to it, as a reader does. The chat then stops following the agent. */
-async function scrollToPhrase(page) {
+async function scrollToPhrase(page, phrase = PHRASE) {
   await page.mouse.move(800, 400);
-  for (let turn = 0; turn < 40; turn += 1) {
-    const top = await phraseTop(page);
+  for (let turn = 0; turn < 80; turn += 1) {
+    const top = await phraseTop(page, phrase);
     if (top !== null && top > 100 && top < 500) return;
     await page.mouse.wheel(0, top !== null && top > 500 ? 150 : -150);
     await page.waitForTimeout(60);
@@ -120,7 +260,7 @@ async function scrollToPhrase(page) {
 
 /** The open box, the text column and the message box. */
 async function layout(page) {
-  const box = await page.getByTestId("thread-popover").boundingBox();
+  const box = await openBox(page).boundingBox();
   const composer = await page.getByTestId("message-input-root").first().boundingBox();
   const text = await page.evaluate((phrase) => {
     for (const content of [
@@ -135,15 +275,23 @@ async function layout(page) {
   return { box, text, composer };
 }
 
-const phraseTop = (page) =>
+const phraseTop = (page, phrase = PHRASE) =>
   page.evaluate((text) => {
     for (const content of [
       ...document.querySelectorAll('[data-message-text="true"]'),
     ].toReversed()) {
-      if (content.textContent.includes(text)) return content.getBoundingClientRect().top;
+      const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const start = node.data.indexOf(text);
+        if (start < 0) continue;
+        const range = document.createRange();
+        range.setStart(node, start);
+        range.setEnd(node, start + text.length);
+        return range.getBoundingClientRect().top;
+      }
     }
     return null;
-  }, PHRASE);
+  }, phrase);
 
 async function startThread(page, question, { fork = false, check } = {}) {
   // A box that has just closed lets the chat slide back.
@@ -153,7 +301,7 @@ async function startThread(page, question, { fork = false, check } = {}) {
   await page.getByTestId("thread-start").waitFor({ timeout: UI_TIMEOUT_MS });
   if (check) await check();
   await page.getByTestId("thread-start").click();
-  await page.getByTestId("thread-popover").waitFor({ timeout: UI_TIMEOUT_MS });
+  await openBox(page).waitFor({ timeout: UI_TIMEOUT_MS });
   if (fork) await page.getByTestId("thread-fork-toggle").click();
   await page.getByTestId("thread-input").fill(question);
   await page.keyboard.press("Enter");
@@ -205,12 +353,12 @@ export const steps = [
       await client.waitForFinish(agent.id, ANSWER_TIMEOUT_MS);
       await ctx.page.setViewportSize({ width: 1600, height: 900 });
       await ctx.page.goto(ctx.host().httpUrl);
-      const [{ serverId }] = JSON.parse(
-        await ctx.page.evaluate(() => localStorage.getItem("@paseo:daemon-registry")),
+      const registry = await ctx.page.waitForFunction(() =>
+        localStorage.getItem("@paseo:daemon-registry"),
       );
-      await ctx.page.goto(
-        `${ctx.host().httpUrl}/h/${serverId}/workspace/${state.workspaceId}?open=${encodeURIComponent(`agent:${state.agentId}`)}`,
-      );
+      const [{ serverId }] = JSON.parse(await registry.jsonValue());
+      state.url = `${ctx.host().httpUrl}/h/${serverId}/workspace/${state.workspaceId}?open=${encodeURIComponent(`agent:${state.agentId}`)}`;
+      await ctx.page.goto(state.url);
       await ctx.page.getByText(PHRASE).last().waitFor({ timeout: UI_TIMEOUT_MS });
       return state.agentId;
     },
@@ -291,9 +439,7 @@ export const steps = [
     async run(ctx) {
       const { page } = ctx;
       await page.keyboard.press("Escape");
-      await page
-        .getByTestId("thread-popover")
-        .waitFor({ state: "detached", timeout: UI_TIMEOUT_MS });
+      await openBox(page).waitFor({ state: "detached", timeout: UI_TIMEOUT_MS });
       await poll(progress, (count) => count === STEPS, "The work stopped", ANSWER_TIMEOUT_MS);
       await ctx.host().client.waitForFinish(state.agentId, ANSWER_TIMEOUT_MS);
       await page.getByText("ALL STEPS DONE").last().waitFor({ timeout: UI_TIMEOUT_MS });
@@ -316,7 +462,7 @@ export const steps = [
       const { id } = await threadOf(ctx, state.question)();
       await page.locator('[data-testid^="thread-list"]').first().click();
       await page.getByTestId(`thread-row-${id}`).click();
-      await page.getByTestId("thread-popover").waitFor({ timeout: UI_TIMEOUT_MS });
+      await openBox(page).waitFor({ timeout: UI_TIMEOUT_MS });
       await page.getByTestId("thread-input").fill("And where is the key? One short sentence.");
       await page.keyboard.press("Enter");
       const thread = await answered(ctx, state.question, 4);
@@ -336,7 +482,7 @@ export const steps = [
       ctx.expect((await row.count()) === 1, "Question and follow-up share one row in the chat");
       await ctx.shot("one-row");
       await row.click();
-      await page.getByTestId("thread-popover").waitFor({ timeout: UI_TIMEOUT_MS });
+      await openBox(page).waitFor({ timeout: UI_TIMEOUT_MS });
       await page.keyboard.press("Escape");
       return thread.messages[3].body;
     },
@@ -388,11 +534,340 @@ export const steps = [
       await page.mouse.wheel(0, -60);
       await page.waitForTimeout(200);
       const moved = (await phraseTop(page)) - before;
-      const box = await page.getByTestId("thread-popover").boundingBox();
+      const box = await openBox(page).boundingBox();
       ctx.expect(Math.abs(box.y - reopened.box.y - moved) < 3, "The box scrolls with its text");
       await input.fill("");
       await page.keyboard.press("Escape");
       return `text at ${top}`;
+    },
+  },
+  {
+    id: "several",
+    label: "Several threads stand open beside their text",
+    narrate: "Three threads on neighbouring lines are open at once, each beside its own text.",
+    async run(ctx) {
+      const { page } = ctx;
+      const { client } = ctx.host();
+      await client.sendAgentMessage(
+        state.agentId,
+        `Use no tools. Reply with exactly ${ROOMS} numbered paragraphs and nothing else. Paragraph N is: ` +
+          "**N.** Room N of the house has N windows, a wooden floor that was polished last spring, and a lamp " +
+          "beside the door that is switched on every evening at seven.",
+      );
+      await client.waitForFinish(state.agentId, ANSWER_TIMEOUT_MS);
+      await page.getByText(room(ROOMS)).last().waitFor({ timeout: UI_TIMEOUT_MS });
+      const begin = async (number, lines) => {
+        await selectPhrase(page, room(number));
+        const start = page.getByTestId("thread-start");
+        await start.waitFor({ timeout: UI_TIMEOUT_MS });
+        const button = await start.boundingBox();
+        for (const box of await marginBoxes(page)) {
+          const frame = await openBox(page).boundingBox();
+          ctx.expect(
+            button.x + button.width <= frame.x ||
+              button.y >= box.bottom ||
+              button.y + button.height <= box.top,
+            "The button is not on an open thread",
+          );
+        }
+        if (number === 5) await ctx.shot("another-start");
+        await start.click();
+        await openBox(page).waitFor({ timeout: UI_TIMEOUT_MS });
+        // Without a click in the field: a new thread has the cursor.
+        await page.waitForTimeout(200);
+        await page.keyboard.type(lines[0]);
+        await page.keyboard.press("Shift+Enter");
+        await page.keyboard.type(lines[1]);
+        await page.keyboard.press("Enter");
+        return lines.join("\n");
+      };
+      await scrollToPhrase(page, room(4));
+      const left = await textLeft(page);
+      const questions = {};
+      for (const number of [3, 5, 4]) {
+        // At once after the one before was sent, while the agent still answers it.
+        questions[number] = await begin(number, [`Reply with exactly: ok ${number}`, "No more."]);
+      }
+      const all = [room(3), room(4), room(5)];
+      await expectMargin(ctx, all, room(4));
+      ctx.expect(left !== (await textLeft(page)), "The chat moved aside for the boxes");
+      const aside = await textLeft(page);
+      for (const question of Object.values(questions)) await answered(ctx, question, 2);
+      state.roomThreads = {};
+      for (const [number, question] of Object.entries(questions)) {
+        state.roomThreads[number] = (await threadOf(ctx, question)()).id;
+      }
+      await expectMargin(ctx, all, room(4));
+      await ctx.shot("several");
+
+      // Another becomes active: the others make room.
+      await page
+        .locator("[data-thread-frame]", { hasText: room(5) })
+        .getByTestId("thread-quote")
+        .click();
+      await expectMargin(ctx, all, room(5));
+      // Put away: those it held off go back to their own text.
+      await page.keyboard.press("Escape");
+      const two = await expectMargin(ctx, [room(3), room(4)], room(4));
+      ctx.expect(two.length === 2, "Escape puts the active thread away");
+      await openBox(page).getByTestId("thread-minimise").click();
+      const [alone] = await expectMargin(ctx, [room(3)], room(3));
+      ctx.expect(Math.abs(alone.fromText) <= BESIDE, "The last one is back beside its text");
+      await ctx.shot("slid-back");
+
+      // The marks bring them back, and Escape works at once, wherever the cursor is.
+      const mark = (number) => page.getByTestId(`thread-mark-${state.roomThreads[number]}`);
+      await mark(5).click();
+      await expectMargin(ctx, [room(3), room(5)], room(5));
+      await page.evaluate(() => document.activeElement.blur());
+      await page.keyboard.press("Escape");
+      await expectMargin(ctx, [room(3)], room(3));
+      await mark(4).click();
+      await mark(5).click();
+      await expectMargin(ctx, all, room(5));
+      // Done is not put away: the mark goes with it.
+      const { id } = await client
+        .docThreadsRequest("doc_threads.create.request", {
+          cwd: "",
+          agentId: state.agentId,
+          subject: (await threads(ctx)).find((thread) => thread.id === state.roomThreads[5])
+            .subject,
+          anchor: { startLine: 1, endLine: 1, quote: room(6) },
+          body: "Never sent",
+          send: false,
+        })
+        .then(({ thread }) => thread);
+      await page.getByTestId(`thread-mark-${id}`).click();
+      await expectMargin(ctx, [...all, room(6)], room(6));
+      await openBox(page).getByTestId("thread-close").click();
+      await expectMargin(ctx, all, room(5));
+      ctx.expect((await page.getByTestId(`thread-mark-${id}`).count()) === 0, "Done has no mark");
+      ctx.expect((await textLeft(page)) === aside, "The chat moved aside once and stays there");
+      return Object.values(state.roomThreads).join(" ");
+    },
+  },
+  {
+    id: "scrolling",
+    label: "Threads scroll with the chat, and the one the reader is at is active",
+    narrate:
+      "Scrolling moves the boxes with their text. The thread nearest to the text being read is lit.",
+    async run(ctx) {
+      const { page } = ctx;
+      const all = [room(3), room(4), room(5)];
+      // A reply being typed keeps its thread active, however far the reader scrolls.
+      await openBox(page).getByTestId("thread-input").fill("half a reply");
+      const before = await marginBoxes(page);
+      const top = await phraseTop(page, room(3));
+      await page.mouse.move(800, 400);
+      await page.mouse.wheel(0, 150);
+      await page.waitForTimeout(400);
+      const by = (await phraseTop(page, room(3))) - top;
+      const after = await marginBoxes(page);
+      ctx.expect(by < -50, `The chat scrolled by ${by}`);
+      ctx.expect(
+        after.every((box, index) => Math.abs(box.top - before[index].top - by) <= 2),
+        `The boxes scroll with the chat: ${by} ${JSON.stringify([before, after])}`,
+      );
+      await page.mouse.wheel(0, 1500);
+      await page.waitForTimeout(400);
+      const away = await marginBoxes(page);
+      ctx.expect(
+        away.every((box) => box.bottom < 80) && away.length === 3,
+        `No box waits at the edge for a text that is gone: ${JSON.stringify(away)}`,
+      );
+      await scrollToPhrase(page, room(4));
+      await expectMargin(ctx, all, room(5));
+
+      // The reader scrolls down through the lines: each thread has its turn.
+      await openBox(page).getByTestId("thread-input").fill("");
+      await page.mouse.move(800, 400);
+      await page.mouse.wheel(0, -600);
+      await page.waitForTimeout(400);
+      const turns = [];
+      for (let step = 0; step < 60; step += 1) {
+        const active = (await marginBoxes(page)).find((box) => box.isActive)?.quote;
+        if (active !== turns.at(-1)) turns.push(active);
+        await page.mouse.wheel(0, 20);
+        await page.waitForTimeout(40);
+      }
+      ctx.expect(turns.join("|") === all.join("|"), `Each has its turn: ${turns.join(", ")}`);
+
+      // An answer that is being written moves nothing but what is under it.
+      await scrollToPhrase(page, room(4));
+      await page
+        .locator("[data-thread-frame]", { hasText: room(4) })
+        .getByTestId("thread-input")
+        .click();
+      await expectMargin(ctx, all, room(4));
+      const question = "Write 60 short numbered lines about lamps, using no tools.";
+      await page.keyboard.type(question);
+      await page.keyboard.press("Enter");
+      await openBox(page).getByTestId("thread-answering").waitFor({ timeout: ANSWER_TIMEOUT_MS });
+      const moved = await watchMovement(page, 5_000);
+      ctx.expect(moved.grew > 20, `The box grew while it was watched: ${JSON.stringify(moved)}`);
+      ctx.expect(
+        moved.mostChat <= 1 && moved.mostActiveAndBefore <= 1,
+        `Neither the chat nor the box jumps: ${JSON.stringify(moved)}`,
+      );
+      await ctx.host().client.waitForFinish(state.agentId, ANSWER_TIMEOUT_MS);
+      await expectMargin(ctx, all, room(4));
+      await ctx.shot("long-answer");
+      return `turns ${turns.join(", ")}; ${JSON.stringify(moved)}`;
+    },
+  },
+  {
+    id: "far",
+    label: "A long thread opened from the list fits the window; everything survives a restart",
+    narrate: "The list opens a long thread from far away. Its header and reply field stay in view.",
+    async run(ctx) {
+      const { page } = ctx;
+      const id = state.roomThreads[4];
+      const open = async () => {
+        await page.locator('[data-testid^="thread-list"]').first().click();
+        await page.getByTestId(`thread-row-${id}`).click();
+      };
+      await page.keyboard.press("Escape");
+      await expectMargin(
+        ctx,
+        [room(3), room(5)],
+        (await marginBoxes(page)).find((b) => b.isActive).quote,
+      );
+      await page.mouse.move(800, 400);
+      await page.mouse.wheel(0, 6_000);
+      await page.waitForTimeout(500);
+      await open();
+      await expectMargin(ctx, [room(3), room(4), room(5)], room(4));
+      await expectFits(ctx, "Opened from far away");
+      await ctx.shot("from-list");
+      const wide = page.viewportSize();
+      await page.setViewportSize({ width: wide.width, height: 480 });
+      await expectFits(ctx, "In a low window");
+      await ctx.shot("low-window");
+      await page.setViewportSize(wide);
+      await page.waitForTimeout(400);
+
+      // Opened from the list, with nothing clicked since.
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(400);
+      ctx.expect(
+        !(await marginBoxes(page)).some((box) => box.quote === room(4)),
+        "Escape puts it away at once",
+      );
+      await open();
+      await expectMargin(ctx, [room(3), room(4), room(5)], room(4));
+      await openBox(page).getByTestId("thread-input").fill("typed before the restart");
+      await page
+        .locator("[data-thread-frame]", { hasText: room(3) })
+        .getByTestId("thread-input")
+        .fill("another one");
+      await page.waitForTimeout(400);
+      await page.reload();
+      await page.getByText(room(ROOMS)).last().waitFor({ timeout: UI_TIMEOUT_MS });
+      await scrollToPhrase(page, room(4));
+      const boxes = await marginBoxes(page);
+      ctx.expect(boxes.length === 3, `The open threads are open again: ${JSON.stringify(boxes)}`);
+      for (const [number, text] of [
+        [4, "typed before the restart"],
+        [3, "another one"],
+      ]) {
+        const input = page
+          .locator("[data-thread-frame]", { hasText: room(number) })
+          .getByTestId("thread-input");
+        ctx.expect((await input.inputValue()) === text, `"${text}" is still there`);
+        await input.fill("");
+      }
+
+      // Text in a box is text of no message.
+      const answer = page
+        .locator("[data-thread-frame]", { hasText: room(4) })
+        .getByTestId("thread-message-agent")
+        .last();
+      await page
+        .locator("[data-thread-frame]", { hasText: room(4) })
+        .getByTestId("thread-quote")
+        .click();
+      await page.waitForTimeout(400);
+      const box = await openBox(page).boundingBox();
+      await answer.scrollIntoViewIfNeeded();
+      await page.mouse.move(box.x + 50, box.y + 100);
+      await page.mouse.down();
+      await page.mouse.move(box.x + 200, box.y + 130, { steps: 8 });
+      await page.mouse.up();
+      await page.waitForTimeout(500);
+      const selected = await page.evaluate(() => getSelection().toString());
+      ctx.expect(selected.length > 3, `Text in the box is selected: ${selected}`);
+      ctx.expect(!(await page.getByTestId("thread-start").isVisible()), "It offers no thread");
+      for (let count = 3; count > 0; count -= 1) {
+        await page.keyboard.press("Escape");
+        await page.waitForTimeout(400);
+      }
+      ctx.expect((await marginBoxes(page)).length === 0, "Escape put them all away, one by one");
+      return "fits at 900 and 480 pixels";
+    },
+  },
+  {
+    id: "file",
+    label: "A thread on a file opens in the chat and leads to its line",
+    narrate: "A thread on a file has no text in the chat. Its box still fits, and names the file.",
+    async run(ctx) {
+      const { page } = ctx;
+      const lines = Array.from({ length: 80 }, (_, index) => `const lamp${index + 1} = ${index};`);
+      fs.writeFileSync(path.join(state.root, "lamps.ts"), `${lines.join("\n")}\n`);
+      const body = "Write 60 short numbered lines about this line, using no tools.";
+      const { thread } = await ctx.host().client.docThreadsRequest("doc_threads.create.request", {
+        cwd: state.root,
+        agentId: state.agentId,
+        path: "lamps.ts",
+        anchor: { startLine: 60, endLine: 60, quote: lines[59] },
+        body,
+        send: true,
+      });
+      await ctx.host().client.waitForFinish(state.agentId, ANSWER_TIMEOUT_MS);
+      const wide = page.viewportSize();
+      for (const height of [900, 480]) {
+        await page.setViewportSize({ width: wide.width, height });
+        await page.waitForTimeout(400);
+        await page.locator('[data-testid^="thread-list"]').first().click();
+        await page.getByTestId(`thread-row-${thread.id}`).click();
+        await openBox(page).waitFor({ timeout: UI_TIMEOUT_MS });
+        await expectFits(ctx, `A thread on a file at ${height}`);
+        await ctx.shot(`file-${height}`);
+        await page.keyboard.press("Escape");
+        await openBox(page).waitFor({ state: "detached", timeout: UI_TIMEOUT_MS });
+      }
+      await page.setViewportSize(wide);
+      await page.locator('[data-testid^="thread-list"]').first().click();
+      await page.getByTestId(`thread-row-${thread.id}`).click();
+      const link = openBox(page).getByTestId("thread-open-file");
+      ctx.expect(
+        (await link.innerText()).includes("lamps.ts:60"),
+        "The header names file and line",
+      );
+      await link.click();
+      const card = page.getByTestId(`file-thread-${thread.id}`);
+      await card.waitFor({ timeout: UI_TIMEOUT_MS });
+      await page.waitForTimeout(500);
+      ctx.expect(await card.isVisible(), "The file is open at the thread");
+      await ctx.shot("file-opened");
+      const reply = ["Reply with exactly: ok file", "No more."];
+      await sendTwoLines(page, card.getByTestId("thread-input"), reply);
+      const { messages } = await poll(
+        async () =>
+          (
+            await ctx.host().client.docThreadsRequest("doc_threads.list.request", {
+              cwd: state.root,
+              path: "lamps.ts",
+            })
+          ).threads[0],
+        (current) => current.messages.length === 4,
+        "No answer to the reply on the file",
+        ANSWER_TIMEOUT_MS,
+      );
+      ctx.expect(messages[2].body === reply.join("\n"), `Two lines were sent: ${messages[2].body}`);
+      await ctx.host().client.waitForFinish(state.agentId, ANSWER_TIMEOUT_MS);
+      await page.goto(state.url);
+      await page.getByText(room(ROOMS)).last().waitFor({ timeout: UI_TIMEOUT_MS });
+      return "lamps.ts:60";
     },
   },
   {
@@ -440,9 +915,7 @@ export const steps = [
       await page.getByTestId("thread-summarize").click();
       ctx.expect((await input.inputValue()) === edited, "Going back keeps the edited summary");
       await page.keyboard.press("Escape");
-      await page
-        .getByTestId("thread-popover")
-        .waitFor({ state: "detached", timeout: UI_TIMEOUT_MS });
+      await openBox(page).waitFor({ state: "detached", timeout: UI_TIMEOUT_MS });
       const { id } = await threadOf(ctx, state.forkQuestion)();
       await page.locator('[data-testid^="thread-list"]').first().click();
       await page.getByTestId(`thread-row-${id}`).click();
@@ -515,9 +988,9 @@ export const steps = [
       );
       await ctx.shot("page-start");
       await start.click();
-      const question = "Which wall colour is that? One short sentence.";
-      await page.getByTestId("thread-input").fill(question);
-      await page.keyboard.press("Enter");
+      const lines = ["Which wall colour is that?", "One short sentence."];
+      const question = lines.join("\n");
+      await sendTwoLines(page, page.getByTestId("thread-input"), lines);
       const thread = await answered(ctx, question, 2);
       ctx.expect(
         thread.subject.kind === "page",
@@ -525,12 +998,24 @@ export const steps = [
       );
       ctx.expect(/green/i.test(thread.messages[1].body), "The answer is about the page");
       await page.getByTestId("thread-message-agent").waitFor({ timeout: UI_TIMEOUT_MS });
-      const box = await page.getByTestId("thread-popover").boundingBox();
+      const box = await openBox(page).boundingBox();
       const moved = await text.boundingBox();
       ctx.expect(Math.abs(box.y - moved.y) < 60, "The box stands at the sentence");
       ctx.expect(box.x > moved.x + 180, "And beside the page");
       await ctx.shot("page-thread");
+      const other = page
+        .frameLocator('[data-testid="show-page-frame"]')
+        .last()
+        .getByText("The attic holds");
+      const attic = await other.boundingBox();
+      await page.mouse.move(attic.x + 1, attic.y + attic.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(attic.x + 100, attic.y + attic.height / 2, { steps: 12 });
+      await page.mouse.up();
+      await start.waitFor({ timeout: UI_TIMEOUT_MS });
+      // The selection took the focus into the page, which keeps its keys from the app.
       await page.keyboard.press("Escape");
+      await openBox(page).waitFor({ state: "detached", timeout: UI_TIMEOUT_MS });
       await page.getByTestId(`thread-mark-${thread.id}`).waitFor({ timeout: UI_TIMEOUT_MS });
       return thread.messages[1].body;
     },

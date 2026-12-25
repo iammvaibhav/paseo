@@ -9,6 +9,8 @@ import type { ThreadLayerProps } from "./thread-layer-props";
 type Stream = Omit<ThreadLayerProps, "children">;
 
 const DEADLINE_MS = 5_000;
+/** The box beside the text starts a little above it. */
+const ROOM_ABOVE = 24;
 /** Enough words to find a message by, short enough to stay inside one line of its source. */
 const SEARCH_WORDS = 6;
 
@@ -66,7 +68,10 @@ export async function revealQuote({
       if (place) {
         viewport?.scrollToMessage?.(subject.itemId, {
           signal,
-          targetTop: () => find()?.top ?? null,
+          targetTop: () => {
+            const top = find()?.top;
+            return top === undefined ? null : top - ROOM_ABOVE;
+          },
         });
         await nextFrame();
         await nextFrame();

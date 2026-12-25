@@ -1,19 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { CHAT_ROWS_ATTRIBUTE, createChatRailShift } from "@/chat-rail/shift.web";
+import { CHAT_ROWS_ATTRIBUTE } from "@/chat-rail/shift.web";
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { getOverlayRoot, OVERLAY_Z, useGlobalOverlayLayer } from "@/lib/overlay-root";
 import { ChatThreadBox } from "./chat-thread-box";
-import { chatEdges, columnEdges } from "./chat-edges.web";
+import { chatEdges } from "./chat-edges.web";
 import { usePagePlaces, type ChatThreads } from "./context";
-import {
-  chooseTextSide,
-  marginBoxTop,
-  MARGIN_BOX_WIDTH,
-  resolveBoxPlacement,
-  textBoxPosition,
-  type Box,
-} from "./placement";
+import type { OpenBox } from "./open-threads";
+import { chooseTextSide, textBoxPosition, type Box } from "./placement";
 import { THREAD_SURFACE_WIDTH, ThreadSurface } from "./thread-surface";
 
 const GAP = 8;
@@ -26,26 +20,28 @@ export interface ThreadPlace {
 }
 
 /**
- * The thread box beside its selection, or under it where there is no room beside the text. It
- * follows the selection while the chat scrolls, and waits at the edge when the selection leaves.
+ * The active thread under its text, in a window with no room beside the chat. It follows the text
+ * while the chat scrolls, and waits at the edge when the text leaves.
  */
 export function ThreadPopover({
   chat,
+  box,
+  frameRef,
   getRoot,
   findPlace,
   closesOutside,
   onClose,
 }: {
   chat: ChatThreads;
+  box: OpenBox;
+  frameRef: RefObject<HTMLDivElement | null>;
   getRoot(): HTMLElement | null;
   /** Null when the selection is not mounted, or is not in this chat. */
   findPlace(): ThreadPlace | null;
-  /** Whether a press outside closes the box, which may stand beside the text or over it. */
-  closesOutside(isOverText: boolean): boolean;
+  /** Whether a press outside puts the box away. */
+  closesOutside(): boolean;
   onClose(): void;
 }) {
-  const frameRef = useRef<HTMLDivElement>(null);
-  const isOverTextRef = useRef(false);
   const pages = usePagePlaces();
   const layer = useGlobalOverlayLayer("floating", true);
   const handleKeyDown = useCallback(
@@ -58,6 +54,7 @@ export function ThreadPopover({
     },
     [onClose],
   );
+  useEffect(() => pages?.onEscape(onClose), [onClose, pages]);
   // The chat stays usable beside the box, so the box claims Escape and nothing else.
   const overlay = useOverlayRegistration({
     keys: ["Escape"],
@@ -74,14 +71,13 @@ export function ThreadPopover({
       if (!frame?.contains(document.activeElement)) return;
       if (before instanceof HTMLElement) before.focus({ preventScroll: true });
     };
-  }, []);
+  }, [frameRef]);
 
   useLayoutEffect(() => {
     const frame = frameRef.current;
     const rows = getRoot()?.querySelector<HTMLElement>(`[${CHAT_ROWS_ATTRIBUTE}]`);
     const scroller = rows?.parentElement;
     if (!frame || !rows || !scroller) return;
-    const rail = createChatRailShift(rows);
     let side: "below" | "above" | null = null;
     let last: ThreadPlace | null = null;
     const place = () => {
@@ -92,28 +88,10 @@ export function ThreadPopover({
       // A message that is partly unmounted must not pull the box to another of its rows.
       if (found && (found.isExact || !last?.isExact)) last = found;
       const at = last?.rect;
-      const placement = resolveBoxPlacement({
-        chat: edges,
-        column: columnEdges(rows, edges.left),
-        gutter: Number.parseFloat(getComputedStyle(rows).paddingLeft),
-      });
-      const isBeside = placement.kind === "margin";
-      const width = isBeside
-        ? MARGIN_BOX_WIDTH
-        : Math.min(THREAD_SURFACE_WIDTH, edges.right - edges.left - GAP * 2);
-      isOverTextRef.current = !isBeside;
+      const width = Math.min(THREAD_SURFACE_WIDTH, edges.right - edges.left - GAP * 2);
       frame.style.width = `${width}px`;
       frame.style.maxHeight = `${Math.min(MAX_HEIGHT, edges.bottom - edges.top - GAP * 2)}px`;
       const height = frame.offsetHeight;
-      if (placement.kind === "margin") {
-        side = null;
-        rail.set(placement.shift);
-        frame.style.left = `${placement.left}px`;
-        const selectionTop = at?.top ?? Number.POSITIVE_INFINITY;
-        frame.style.top = `${marginBoxTop({ selectionTop, height, chat: edges })}px`;
-        return;
-      }
-      rail.set(0);
       const selection = at ?? new DOMRect(edges.right, edges.bottom, 0, 0);
       // Chosen once: an answer that grows the box must not flip it.
       side ??= chooseTextSide(selection, edges);
@@ -142,9 +120,8 @@ export function ThreadPopover({
       window.removeEventListener("resize", schedule);
       unsubscribe?.();
       observer.disconnect();
-      rail.release();
     };
-  }, [findPlace, getRoot, pages]);
+  }, [findPlace, frameRef, getRoot, pages]);
 
   useEffect(() => {
     const closeOutside = (event: PointerEvent) => {
@@ -152,11 +129,11 @@ export function ThreadPopover({
       if (frameRef.current?.contains(event.target)) return;
       // A menu or tooltip of the box is in the overlay root, and handles its own presses.
       if (getOverlayRoot().contains(event.target)) return;
-      if (closesOutside(isOverTextRef.current)) onClose();
+      if (closesOutside()) onClose();
     };
     document.addEventListener("pointerdown", closeOutside, true);
     return () => document.removeEventListener("pointerdown", closeOutside, true);
-  }, [closesOutside, onClose]);
+  }, [closesOutside, frameRef, onClose]);
 
   const style = useMemo(
     () =>
@@ -172,7 +149,7 @@ export function ThreadPopover({
   return createPortal(
     <div ref={frameRef} style={style} data-testid="thread-popover">
       <ThreadSurface ref={overlay.ref}>
-        <ChatThreadBox chat={chat} />
+        <ChatThreadBox chat={chat} box={box} autoFocus />
       </ThreadSurface>
     </div>,
     getOverlayRoot(),

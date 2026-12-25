@@ -3034,6 +3034,7 @@ export const ptBR: TranslationResources = {
     replyPlaceholder: "Responder",
     send: "Enviar",
     close: "Fechar conversa",
+    minimise: "Minimizar",
     reopen: "Reabrir conversa",
     fork: "Fork",
     forkAnswers: "Um fork responde",

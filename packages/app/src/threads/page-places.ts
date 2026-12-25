@@ -1,8 +1,5 @@
 import type { PageRect, PageSelection } from "@getpaseo/protocol/page/kit";
 
-/** A new thread has no id yet; its passage is reported under this one. */
-export const NEW_THREAD_PLACE = "new";
-
 export interface OpenPage {
   itemId: string;
   title: string;
@@ -16,6 +13,7 @@ export interface OpenPage {
 export class PagePlaces {
   private readonly pages = new Map<string, OpenPage>();
   private readonly listeners = new Set<() => void>();
+  private readonly escapeListeners = new Set<() => void>();
 
   readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -23,6 +21,18 @@ export class PagePlaces {
       this.listeners.delete(listener);
     };
   };
+
+  /** Escape pressed inside a page, which keeps its keys from this document. */
+  onEscape(listener: () => void): () => void {
+    this.escapeListeners.add(listener);
+    return () => {
+      this.escapeListeners.delete(listener);
+    };
+  }
+
+  escape(): void {
+    for (const listener of this.escapeListeners) listener();
+  }
 
   private changed(): void {
     for (const listener of this.listeners) listener();

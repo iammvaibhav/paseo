@@ -3051,6 +3051,7 @@ export const ru: TranslationResources = {
     replyPlaceholder: "Ответить",
     send: "Отправить",
     close: "Закрыть обсуждение",
+    minimise: "Свернуть",
     reopen: "Открыть снова",
     fork: "Форк",
     forkAnswers: "Отвечает форк",

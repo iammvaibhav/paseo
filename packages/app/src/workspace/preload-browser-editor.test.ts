@@ -124,11 +124,15 @@ const DIFF: BrowserEditorDiff = {
 function open(
   instance: BrowserEditorInstance,
   path: string,
-  { diff = null, onError = vi.fn() }: { diff?: BrowserEditorDiff | null; onError?: Mock } = {},
+  {
+    diff = null,
+    threadId = null,
+    onError = vi.fn(),
+  }: { diff?: BrowserEditorDiff | null; threadId?: string | null; onError?: Mock } = {},
 ) {
   openInBrowserEditor(
     instance,
-    { path, line: null, column: 1, diff, folder: instance.folder },
+    { path, line: null, column: 1, diff, threadId, folder: instance.folder },
     onError,
   );
   return onError;

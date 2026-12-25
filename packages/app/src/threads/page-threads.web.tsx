@@ -4,7 +4,6 @@ import type { PageRect } from "@getpaseo/protocol/page/kit";
 import type { PageFrameThreads } from "@/components/page-frame/types";
 import type { Theme } from "@/styles/theme";
 import { usePagePlaces, useMessageThreads } from "./context";
-import { NEW_THREAD_PLACE } from "./page-places";
 import type { PageThreadsProps } from "./page-threads";
 import { MARK_SIZE, ThreadMark, useMarkLayer } from "./thread-marks.web";
 import { spreadMarks } from "./placement";
@@ -47,27 +46,29 @@ function PageThreadsImpl({
     },
     [itemId, pages],
   );
+  const handleEscape = useCallback(() => pages?.escape(), [pages]);
   const threads = useMemo(
     (): PageFrameThreads => ({
-      passages: marks.map(({ anchor, id, isOpen }) => ({
-        id: id ?? NEW_THREAD_PLACE,
+      passages: marks.map(({ anchor, id, isActive }) => ({
+        id,
         quote: anchor.quote,
         before: anchor.before ?? "",
         after: anchor.after ?? "",
-        isOpen,
+        isOpen: isActive,
       })),
       colors: { thread, open },
       onSelection: handleSelection,
       onPlaces: handlePlaces,
+      onEscape: handleEscape,
     }),
-    [handlePlaces, handleSelection, marks, open, thread],
+    [handleEscape, handlePlaces, handleSelection, marks, open, thread],
   );
   const tops = useMemo(() => {
-    const started = marks.flatMap(({ id }) => (id ? [id] : []));
+    const marked = marks.flatMap(({ hasMark, id }) => (hasMark ? [id] : []));
     // A passage the page no longer shows keeps its mark, at the top of the page.
     return spreadMarks(
       new Map(
-        started.map((id) => {
+        marked.map((id) => {
           const place = places[id];
           return [id, place ? (place.top + Math.min(place.bottom, place.top + 24)) / 2 : 0];
         }),
@@ -80,8 +81,10 @@ function PageThreadsImpl({
       {/* The frame stays mounted when the host starts to offer threads. */}
       {children(pages ? threads : undefined)}
       <div ref={layerRef} style={layerStyle}>
-        {marks.map(({ id, isNew }) =>
-          id ? <ThreadMark key={id} threadId={id} isNew={isNew} top={tops.get(id) ?? 0} /> : null,
+        {marks.map(({ hasMark, id, isNew }) =>
+          hasMark ? (
+            <ThreadMark key={id} threadId={id} isNew={isNew} top={tops.get(id) ?? 0} />
+          ) : null,
         )}
       </div>
     </div>

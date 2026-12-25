@@ -3495,6 +3495,7 @@ export const en = {
     replyPlaceholder: "Reply",
     send: "Send",
     close: "Close thread",
+    minimise: "Minimize",
     reopen: "Reopen thread",
     fork: "Fork",
     forkAnswers: "A fork answers",

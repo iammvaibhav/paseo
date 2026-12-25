@@ -23,14 +23,18 @@ const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const SETTLE_MS = 200;
 
 /**
- * Offers a thread on the text the user finished selecting. Most selections are made to copy, so
- * it never takes the focus or the selection, and covers neither the text nor the pointer.
+ * Offers a thread on the text the user finished selecting, also while another is open. Most
+ * selections are made to copy, so it never takes the focus or the selection, and covers neither
+ * the text nor the pointer.
  */
 export function StartButton({
   getRoot,
+  getBoxes,
   onStart,
 }: {
   getRoot(): HTMLElement | null;
+  /** The open threads, which the button must not stand on. */
+  getBoxes(): readonly Box[];
   onStart(): boolean;
 }) {
   const { t } = useTranslation();
@@ -116,7 +120,13 @@ export function StartButton({
       }
       if (!offset) {
         const size = { width: frame.offsetWidth, height: frame.offsetHeight };
-        const at = placeStartButton({ selection: rects, size, pointer: pointerRef.current, chat });
+        const at = placeStartButton({
+          selection: rects,
+          size,
+          pointer: pointerRef.current,
+          boxes: getBoxes(),
+          chat,
+        });
         if (!at) {
           frame.style.visibility = "hidden";
           return;
@@ -144,7 +154,7 @@ export function StartButton({
       document.removeEventListener("scroll", schedule, true);
       window.removeEventListener("resize", schedule);
     };
-  }, [getRoot, offer, readRects]);
+  }, [getBoxes, getRoot, offer, readRects]);
 
   const start = useCallback(() => {
     if (onStart()) setOffer(null);

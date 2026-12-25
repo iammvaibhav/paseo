@@ -3010,6 +3010,7 @@ export const ko: TranslationResources = {
     replyPlaceholder: "답장",
     send: "보내기",
     close: "스레드 닫기",
+    minimise: "최소화",
     reopen: "스레드 다시 열기",
     fork: "포크",
     forkAnswers: "포크가 답변",

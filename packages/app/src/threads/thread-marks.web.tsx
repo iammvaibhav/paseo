@@ -52,9 +52,9 @@ function Marks({ messageId, threads }: { messageId: string; threads: readonly Me
       for (const thread of threads) {
         const range = quoteRange(rows, thread.anchor);
         if (!range || !row.contains(range.startContainer)) continue;
-        unpaint.push(paintRange(thread.isOpen ? OPEN_THREAD_HIGHLIGHT : THREAD_HIGHLIGHT, range));
+        unpaint.push(paintRange(thread.isActive ? OPEN_THREAD_HIGHLIGHT : THREAD_HIGHLIGHT, range));
         const first = range.getClientRects()[0];
-        if (first && thread.id) next.set(thread.id, first.top - top + first.height / 2);
+        if (first && thread.hasMark) next.set(thread.id, first.top - top + first.height / 2);
       }
       const spread = spreadMarks(next, MARK_SIZE);
       setTops((current) => (sameTops(current, spread) ? current : spread));
@@ -71,8 +71,8 @@ function Marks({ messageId, threads }: { messageId: string; threads: readonly Me
   return (
     <div ref={layerRef} data-paseo-markdown-ignore="true" style={layerStyle}>
       {threads.map((thread) => {
-        const top = thread.id ? tops.get(thread.id) : undefined;
-        return thread.id && top !== undefined ? (
+        const top = tops.get(thread.id);
+        return thread.hasMark && top !== undefined ? (
           <ThreadMark key={thread.id} threadId={thread.id} isNew={thread.isNew} top={top} />
         ) : null;
       })}

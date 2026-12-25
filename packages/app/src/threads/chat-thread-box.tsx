@@ -12,27 +12,56 @@ import { isSummaryBehind, keepsSummary, useThreadDraft, useThreadDrafts } from "
 import { ForkToggle } from "./fork-toggle";
 import { isAnswering, progressOf, WAITING } from "./state";
 import { ThreadBox, type ThreadBoxMessage } from "./thread-box";
-import type { NewThread } from "./use-agent-threads";
+import type { OpenBox } from "./open-threads";
 
-/** The open thread of a chat, inside whatever frame the platform gives it. */
-export function ChatThreadBox({ chat }: { chat: ChatThreads }) {
-  const { open } = chat;
-  if (!open) return null;
-  if (open.kind === "new") {
-    return <NewThreadBox key={open.thread.anchor.quote} chat={chat} thread={open.thread} />;
-  }
-  const thread = chat.threads.find((candidate) => candidate.id === open.threadId);
-  return thread ? <StartedThreadBox key={thread.id} chat={chat} thread={thread} /> : null;
+interface ChatThreadBoxProps {
+  chat: ChatThreads;
+  box: OpenBox;
+  autoFocus: boolean;
+  /** The file of a thread opened. For a frame that would cover it. */
+  onOpenFile?(): void;
 }
 
-function NewThreadBox({ chat, thread }: { chat: ChatThreads; thread: NewThread }) {
-  const draftKey = newThreadDraftKey(chat, thread);
+/** An open thread of a chat, inside whatever frame the platform gives it. */
+export function ChatThreadBox({ chat, box, autoFocus, onOpenFile }: ChatThreadBoxProps) {
+  const { minimise } = chat;
+  const { key } = box;
+  const putAway = useCallback(() => minimise(key), [key, minimise]);
+  if (box.kind === "new") {
+    return <NewThreadBox chat={chat} box={box} autoFocus={autoFocus} onMinimise={putAway} />;
+  }
+  const thread = chat.threads.find((candidate) => candidate.id === box.threadId);
+  if (!thread) return null;
+  return (
+    <StartedThreadBox
+      chat={chat}
+      thread={thread}
+      autoFocus={autoFocus}
+      onMinimise={putAway}
+      onOpenFile={onOpenFile}
+    />
+  );
+}
+
+function NewThreadBox({
+  chat,
+  box,
+  autoFocus,
+  onMinimise,
+}: {
+  chat: ChatThreads;
+  box: Extract<OpenBox, { kind: "new" }>;
+  autoFocus: boolean;
+  onMinimise(): void;
+}) {
+  const { key, thread } = box;
+  const draftKey = newThreadDraftKey(`${chat.serverId}:${chat.agentId}`, thread);
   const draft = useThreadDraft(draftKey);
   const updateDraft = useThreadDrafts((state) => state.update);
   const byFork = draft.byFork ?? false;
   // Shown at once; the host's own copy replaces it a moment later.
-  const [sent, setSent] = useState<string | null>(null);
-  const { setOpen, start } = chat;
+  const sent = box.sent ?? null;
+  const { setSent, showStarted, start } = chat;
   const changeText = useCallback(
     (text: string) => updateDraft(draftKey, { text }),
     [draftKey, updateDraft],
@@ -43,17 +72,17 @@ function NewThreadBox({ chat, thread }: { chat: ChatThreads; thread: NewThread }
   );
   const send = useCallback(
     async (body: string) => {
-      setSent(body);
+      setSent(key, body);
       const threadId = await start({ ...thread, body, answeredBy: byFork ? "fork" : "agent" });
       if (threadId === null) {
-        setSent(null);
+        setSent(key, null);
         return false;
       }
       updateDraft(draftKey, { text: undefined, byFork: undefined });
-      setOpen({ kind: "thread", threadId, isInPlace: true });
+      showStarted(key, threadId);
       return true;
     },
-    [byFork, draftKey, setOpen, start, thread, updateDraft],
+    [byFork, draftKey, key, setSent, showStarted, start, thread, updateDraft],
   );
   const messages = useMemo(
     (): ThreadBoxMessage[] => (sent === null ? [] : [{ author: "user", body: sent, ts: SENDING }]),
@@ -71,13 +100,14 @@ function NewThreadBox({ chat, thread }: { chat: ChatThreads; thread: NewThread }
       progress={sent === null ? null : WAITING}
       answeredByFork={byFork}
       closed={false}
-      autoFocus
+      autoFocus={autoFocus}
       draft={draft.text}
       onDraftChange={changeText}
       composerLeading={forkToggle}
       onSend={send}
       onSendAgain={noop}
       onSetClosed={null}
+      onMinimise={onMinimise}
     />
   );
 }
@@ -86,9 +116,21 @@ function NewThreadBox({ chat, thread }: { chat: ChatThreads; thread: NewThread }
 const SENDING = "sending";
 const noop = () => {};
 
-function StartedThreadBox({ chat, thread }: { chat: ChatThreads; thread: DocThread }) {
+function StartedThreadBox({
+  chat,
+  thread,
+  autoFocus,
+  onMinimise,
+  onOpenFile,
+}: {
+  chat: ChatThreads;
+  thread: DocThread;
+  autoFocus: boolean;
+  onMinimise(): void;
+  onOpenFile?(): void;
+}) {
   const { t } = useTranslation();
-  const { markRead, reply, sendAgain, setClosed, setOpen } = chat;
+  const { markRead, openFile, reply, sendAgain, setClosed } = chat;
   const draftKey = `${chat.serverId}:${thread.id}`;
   const draft = useThreadDraft(draftKey);
   const updateDraft = useThreadDrafts((state) => state.update);
@@ -113,12 +155,13 @@ function StartedThreadBox({ chat, thread }: { chat: ChatThreads; thread: DocThre
   );
   const handleSendAgain = useCallback(() => void sendAgain(thread), [sendAgain, thread]);
   const handleSetClosed = useCallback(
-    (next: boolean) => {
-      if (next) setOpen(null);
-      void setClosed(thread.id, next);
-    },
-    [setClosed, setOpen, thread.id],
+    (next: boolean) => void setClosed(thread.id, next),
+    [setClosed, thread.id],
   );
+  const showFile = useCallback(() => {
+    openFile(thread);
+    onOpenFile?.();
+  }, [onOpenFile, openFile, thread]);
   const messages = useMemo(
     (): ThreadBoxMessage[] =>
       sending === null
@@ -156,11 +199,12 @@ function StartedThreadBox({ chat, thread }: { chat: ChatThreads; thread: DocThre
   return (
     <ThreadBox
       quote={thread.subject ? thread.anchor.quote : placeOf(thread)}
+      onPressQuote={thread.subject ? undefined : showFile}
       messages={messages}
       progress={sending === null ? progressOf(thread, t("threads.notAnswered")) : WAITING}
       answeredByFork={byFork}
       closed={closed}
-      autoFocus
+      autoFocus={autoFocus}
       draft={draft.text}
       onDraftChange={changeText}
       composerLeading={summarize}
@@ -168,6 +212,7 @@ function StartedThreadBox({ chat, thread }: { chat: ChatThreads; thread: DocThre
       onSend={send}
       onSendAgain={handleSendAgain}
       onSetClosed={handleSetClosed}
+      onMinimise={onMinimise}
     />
   );
 }

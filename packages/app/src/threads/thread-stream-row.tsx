@@ -37,11 +37,11 @@ export function ThreadStreamRow({
   const ids: readonly unknown[] = Array.isArray(metadata?.threadIds) ? metadata.threadIds : [];
   const threads = chat?.threads.filter((thread) => ids.includes(thread.id)) ?? [];
   const thread = threads.find(isAnswering) ?? threads[0];
-  const setOpen = chat?.setOpen;
+  const openThread = chat?.openThread;
   const threadId = thread?.id;
   const open = useCallback(() => {
-    if (threadId) setOpen?.({ kind: "thread", threadId });
-  }, [setOpen, threadId]);
+    if (threadId) openThread?.(threadId);
+  }, [openThread, threadId]);
   const label = detail.type === "plain_text" ? detail.label : undefined;
   const text = detail.type === "plain_text" ? (detail.text ?? "") : "";
   const renderSummary = useCallback(

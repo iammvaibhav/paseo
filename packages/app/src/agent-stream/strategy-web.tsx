@@ -41,6 +41,7 @@ import {
 import { useChatFindSelectedMessageId } from "@/agent-stream/chat-find";
 import { readStreamMessageId } from "./presentation";
 import { CHAT_COLUMN_BASE_GUTTER, resolveChatColumnGutters } from "@/chat-rail/gutters";
+import { useMarginHost } from "@/threads/margin-host";
 import { useScrollToMessage } from "./use-scroll-to-message.web";
 
 interface CreateWebStreamStrategyInput {
@@ -1647,7 +1648,8 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (!isUpwardViewportScrollKey(event)) {
+      // A key in the field of a thread moves the caret, not the chat.
+      if (event.target instanceof HTMLTextAreaElement || !isUpwardViewportScrollKey(event)) {
         return;
       }
       if (canNestedScrollerConsumeUpwardInput(event.target, scrollContainer)) {
@@ -1826,6 +1828,7 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
     viewportRef,
   ]);
 
+  const marginHost = useMarginHost();
   const contentContainerStyle = useMemo((): CSSProperties => {
     const gutter = isMobileBreakpoint ? 8 : CHAT_COLUMN_BASE_GUTTER;
     const { paddingLeft, paddingRight } = resolveChatColumnGutters({
@@ -1834,6 +1837,7 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
       contentMaxWidth,
     });
     return {
+      position: "relative",
       display: "flex",
       flexDirection: "column",
       minHeight: "100%",
@@ -2012,6 +2016,7 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
             {liveAuxiliary}
             <BottomOverlaySpacer height={bottomOverlayInset} />
           </div>
+          <div ref={marginHost} style={MARGIN_HOST_STYLE} data-thread-margin="" />
         </div>
       </div>
       {scrollEnabled && !isMobileBreakpoint ? (
@@ -2023,6 +2028,19 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
     </div>
   );
 }
+
+/**
+ * Open threads stand here, so that they scroll with the text. They must not make the chat longer:
+ * what sticks out at either end is cut off.
+ */
+const MARGIN_HOST_STYLE: CSSProperties = {
+  position: "absolute",
+  inset: 0,
+  zIndex: 1,
+  overflowX: "visible",
+  overflowY: "clip",
+  pointerEvents: "none",
+};
 
 export function createWebStreamStrategy(input: CreateWebStreamStrategyInput): StreamStrategy {
   return createStreamStrategy({

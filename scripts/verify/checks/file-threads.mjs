@@ -357,9 +357,10 @@ export const steps = [
       const { page } = ctx;
       await page.setViewportSize({ width: 1180, height: 760 });
       await page.goto(ctx.host().httpUrl);
-      const [{ serverId }] = JSON.parse(
-        await page.evaluate(() => localStorage.getItem("@paseo:daemon-registry")),
+      const registry = await page.waitForFunction(() =>
+        localStorage.getItem("@paseo:daemon-registry"),
       );
+      const [{ serverId }] = JSON.parse(await registry.jsonValue());
       state.workspaceUrl = `${ctx.host().httpUrl}/h/${serverId}/workspace/${state.workspaceId}`;
       state.editor = await startCodeServer(ctx.host().home, path.join(ctx.host().home, "code"));
       state.vscode = await page.context().newPage();
