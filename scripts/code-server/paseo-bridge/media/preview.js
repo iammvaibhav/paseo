@@ -171,20 +171,18 @@
     const submit = button("paseo-send", "Send", () => trySend(), icon("send"));
     const root = element("div", "paseo-composer", field, submit);
     let isSending = false;
-    const fit = () => {
+    const refresh = () => {
       submit.disabled = isSending || field.value.trim() === "";
-      field.style.height = "auto";
-      field.style.height = `${field.scrollHeight}px`;
     };
     const trySend = () => {
       const text = field.value.trim();
       if (text && !isSending && send(text)) {
         isSending = true;
         field.readOnly = true;
-        fit();
+        refresh();
       }
     };
-    field.addEventListener("input", fit);
+    field.addEventListener("input", refresh);
     field.addEventListener("focus", () => (active = id));
     field.addEventListener("keydown", (event) => {
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
@@ -193,11 +191,11 @@
         trySend();
       }
     });
-    fit();
+    refresh();
     return {
       root,
       field,
-      fit,
+      refresh,
       /** The extension's word on the last send. What was not sent stays in the field. */
       sent(isSent) {
         isSending = false;
@@ -205,7 +203,7 @@
         if (isSent) {
           field.value = "";
         }
-        fit();
+        refresh();
       },
     };
   }
@@ -262,7 +260,7 @@
           shown = next;
           messages.replaceChildren(...thread.messages.map(messageElement));
         }
-        reply.fit();
+        reply.refresh();
       },
     };
     boxes.set(id, box);
@@ -385,7 +383,7 @@
             ...(recipients ?? []).map(({ agentId, title }) => new Option(`To ${title}`, agentId)),
           );
         }
-        reply.fit();
+        reply.refresh();
       },
     };
     boxes.set(NEW_BOX, box);
