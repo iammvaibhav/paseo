@@ -144,6 +144,21 @@ function createCatalog(
   });
 }
 
+/** A session that takes the command, as the manager runs it: accepted first, then executed. */
+function acceptOutOfBand() {
+  return vi.fn(
+    async (
+      _agentId: string,
+      _prompt: unknown,
+      _options?: unknown,
+      onAccepted?: () => Promise<void>,
+    ) => {
+      await onAccepted?.();
+      return true;
+    },
+  );
+}
+
 describe("fleet_get_agent_activity tool", () => {
   test("proxies to the peer host via fetchAgentTimeline and curates the summary", async () => {
     const { client, peerManager } = createFakePeerHarness();
@@ -642,7 +657,7 @@ describe("fleet_send_prompt mode", () => {
   );
 
   test("steers a busy omp agent locally through the out-of-band path without cancelling", async () => {
-    const tryRunOutOfBand = vi.fn(() => true);
+    const tryRunOutOfBand = acceptOutOfBand();
     const streamAgent = vi.fn();
     const appendTimelineItem = vi.fn(async () => undefined);
     const agentManager = {
@@ -672,7 +687,12 @@ describe("fleet_send_prompt mode", () => {
       prompt: "focus on tests",
       mode: "steer",
     });
-    expect(tryRunOutOfBand).toHaveBeenCalledWith(SEND_AGENT_UUID, "/steer focus on tests");
+    expect(tryRunOutOfBand).toHaveBeenCalledWith(
+      SEND_AGENT_UUID,
+      "/steer focus on tests",
+      undefined,
+      expect.any(Function),
+    );
     expect(streamAgent).not.toHaveBeenCalled();
     expect(appendTimelineItem).toHaveBeenCalledWith(
       SEND_AGENT_UUID,
@@ -687,7 +707,7 @@ describe("fleet_send_prompt mode", () => {
   });
 
   test("an instruction steer records a visible user row so the agent's chat is never missing a direction", async () => {
-    const tryRunOutOfBand = vi.fn(() => true);
+    const tryRunOutOfBand = acceptOutOfBand();
     const appendTimelineItem = vi.fn(async () => undefined);
     const agentManager = {
       getAgent: vi.fn(() => ({ provider: "omp" })),
@@ -732,7 +752,7 @@ describe("fleet_send_prompt mode", () => {
   });
 
   test("a machinery steer records a machinery-classified row (status asks render as a placeholder)", async () => {
-    const tryRunOutOfBand = vi.fn(() => true);
+    const tryRunOutOfBand = acceptOutOfBand();
     const appendTimelineItem = vi.fn(async () => undefined);
     const agentManager = {
       getAgent: vi.fn(() => ({ provider: "omp" })),
@@ -882,8 +902,66 @@ describe("fleet_send_prompt mode", () => {
     expect(replaceAgentRun).not.toHaveBeenCalled();
   });
 
+  test("a steer the provider may have taken fails instead of going out a second time", async () => {
+    const replaceAgentRun = vi.fn(async function* () {});
+    const streamAgent = vi.fn(async function* () {});
+    const timeout = new Error("OMP RPC request timed out phase=steer");
+    const agentManager = {
+      getAgent: vi.fn(() => ({ provider: "claude" })),
+      hasInFlightRun: vi.fn(() => true),
+      canSteer: vi.fn(() => true),
+      steerAgentRun: vi.fn(async () => Promise.reject(timeout)),
+      tryRunOutOfBand: vi.fn(() => false),
+      replaceAgentRun,
+      streamAgent,
+    } as unknown as AgentManager;
+    await expect(
+      dispatchLocalPromptMode({
+        agentManager,
+        agentMessages: createAgentMessageDeliveryStub(),
+        agentStorage: asAgentStorage({
+          get: async () => null,
+          listAll: async () => [],
+        }) as unknown as AgentStorage,
+        agentId: "agent-1",
+        prompt: "also check the tests",
+        mode: "steer",
+        logger: createTestLogger(),
+      }),
+    ).rejects.toBe(timeout);
+    expect(replaceAgentRun).not.toHaveBeenCalled();
+    expect(streamAgent).not.toHaveBeenCalled();
+  });
+
+  test("an OMP steer the session refuses out of band goes through the provider's steer", async () => {
+    const appendTimelineItem = vi.fn(async () => undefined);
+    const steerAgentRun = vi.fn(async () => ({ status: "accepted" as const }));
+    const agentManager = {
+      getAgent: vi.fn(() => ({ provider: "omp" })),
+      hasInFlightRun: vi.fn(() => true),
+      canSteer: vi.fn(() => true),
+      tryRunOutOfBand: vi.fn(async () => false),
+      appendTimelineItem,
+      steerAgentRun,
+    } as unknown as AgentManager;
+    await dispatchLocalPromptMode({
+      agentManager,
+      agentMessages: createAgentMessageDeliveryStub(),
+      agentStorage: asAgentStorage({
+        get: async () => null,
+        listAll: async () => [],
+      }) as unknown as AgentStorage,
+      agentId: "agent-1",
+      prompt: "also check the tests",
+      mode: "steer",
+      logger: createTestLogger(),
+    });
+    expect(steerAgentRun).toHaveBeenCalledTimes(1);
+    expect(appendTimelineItem).not.toHaveBeenCalled();
+  });
+
   test("steer with native images live-steers a structured OMP /steer prompt", async () => {
-    const tryRunOutOfBand = vi.fn(() => true);
+    const tryRunOutOfBand = acceptOutOfBand();
     const replaceAgentRun = vi.fn(async function* () {});
     const appendTimelineItem = vi.fn(async () => undefined);
     const agentManager = {
@@ -910,10 +988,15 @@ describe("fleet_send_prompt mode", () => {
       logger: createTestLogger(),
     });
 
-    expect(tryRunOutOfBand).toHaveBeenCalledWith("agent-1", [
-      { type: "text", text: "/steer see this screenshot" },
-      { type: "image", data: "aaa", mimeType: "image/png" },
-    ]);
+    expect(tryRunOutOfBand).toHaveBeenCalledWith(
+      "agent-1",
+      [
+        { type: "text", text: "/steer see this screenshot" },
+        { type: "image", data: "aaa", mimeType: "image/png" },
+      ],
+      undefined,
+      expect.any(Function),
+    );
     expect(replaceAgentRun).not.toHaveBeenCalled();
     expect(appendTimelineItem).toHaveBeenCalledWith("agent-1", {
       type: "user_message",

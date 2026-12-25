@@ -148,6 +148,7 @@ import {
   sendPromptToAgent,
   resolveLocalSenderTitle,
   sendWhenIdle,
+  steerMissedTurn,
   waitForAgentRunStartWithTimeout,
 } from "../agent-prompt.js";
 import {
@@ -7349,22 +7350,23 @@ async function tryOmpLiveSteer(params: {
           })),
         ]
       : `/steer ${steerText}`;
-  const handled = agentManager.tryRunOutOfBand(agentId, steerPrompt);
-  if (!handled) {
-    return null;
-  }
   // OMP echoes the steered message as a native user message once it joins the
   // turn. Record the row as a submitted prompt (it always carries a
   // clientMessageId) so the manager reconciles that echo into this row by text
-  // instead of appending a second copy. appendTimelineItem records the row
-  // synchronously, before the runtime can echo it.
-  await agentManager.appendTimelineItem(agentId, {
-    type: "user_message",
-    text: steerText,
-    classification,
-    clientMessageId: messageId ?? randomUUID(),
-    ...(images && images.length > 0 ? { images } : {}),
+  // instead of appending a second copy. The manager runs the command after this
+  // callback, so the row is there before the runtime can echo it.
+  const handled = await agentManager.tryRunOutOfBand(agentId, steerPrompt, undefined, async () => {
+    await agentManager.appendTimelineItem(agentId, {
+      type: "user_message",
+      text: steerText,
+      classification,
+      clientMessageId: messageId ?? randomUUID(),
+      ...(images && images.length > 0 ? { images } : {}),
+    });
   });
+  if (!handled) {
+    return null;
+  }
   params.onOutOfBandSteer?.();
   return "steer";
 }
@@ -7512,7 +7514,7 @@ export async function dispatchLocalPromptMode(params: {
           steer.prompt,
           steer.messageId ? { clientMessageId: steer.messageId } : undefined,
         )
-        .catch(() => ({ status: "unavailable" as const }));
+        .catch(steerMissedTurn);
       if (steered.status === "accepted") return "steer";
     }
     // A steer never cancels the running turn: the prompt goes in once it ends.

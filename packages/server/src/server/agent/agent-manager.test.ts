@@ -43,6 +43,8 @@ import { CopilotACPAgentClient } from "./providers/copilot-acp-agent.js";
 import { OpenCodeRuntimeClient } from "./providers/opencode/runtime-client.js";
 import { PiRpcAgentClient } from "./providers/pi/agent.js";
 import { FakePi } from "./providers/pi/test-utils/fake-pi.js";
+import { OmpAgentClient } from "./providers/omp/agent.js";
+import { FakeOmp } from "./providers/omp/test-utils/fake-omp.js";
 import { limitAgentTimelineItemContent } from "./agent-timeline-content.js";
 import { toAgentPayload } from "./agent-projections.js";
 import { projectTestStoredAgent } from "./test-utils/agent-projector.js";
@@ -2002,6 +2004,156 @@ test("orders a concurrent replacement after a pending accepted steer", async () 
   } finally {
     release.resolve();
     if (agentId) await manager.closeAgent(agentId).catch(() => undefined);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test.each<{ name: string; prompt: AgentPromptInput }>([
+  { name: "text", prompt: "oh got it" },
+  {
+    name: "text with an attachment",
+    prompt: [
+      { type: "text", text: "oh got it" },
+      {
+        type: "uploaded_file",
+        id: "file-1",
+        fileName: "notes.txt",
+        mimeType: "text/plain",
+        size: 5,
+        path: "/tmp/notes.txt",
+      },
+    ],
+  },
+])("delivers $name once when OMP takes the steer as its turn ends", async ({ prompt }) => {
+  const runtime = new FakeOmp();
+  const manager = new AgentManager({
+    clients: {
+      omp: new OmpAgentClient({
+        runtime,
+        logger,
+        runtimeSettings: { command: { mode: "replace", argv: [process.execPath] } },
+      }),
+    },
+    logger,
+  });
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-omp-late-steer-"));
+  const { id } = await manager.createAgent({ provider: "omp", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    const send = (text: AgentPromptInput, clientMessageId: string) =>
+      startAgentRun(manager, id, text, logger, {
+        replaceRunning: true,
+        activeTurnBehavior: "steer",
+        runOptions: { clientMessageId },
+      });
+    const omp = runtime.latestSession();
+    await send("first", "client-first");
+    await vi.waitFor(() => expect(omp.prompts).toHaveLength(1));
+    omp.beginTurn();
+    omp.acceptPrompt("first", "native-first");
+    omp.streamAssistantText("First reply", "reply-1");
+    let taken = "";
+    omp.onSteer = async (message) => {
+      taken = message;
+      omp.finishTurn();
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+
+    await expect(send(prompt, "client-late")).resolves.toEqual({ disposition: "steered" });
+
+    // An idle OMP starts a turn with the message it took.
+    omp.beginTurn();
+    omp.acceptPrompt(taken, "native-late");
+    omp.streamAssistantText("Second reply", "reply-2");
+    omp.finishTurn();
+    await vi.waitFor(async () => {
+      const { rows } = await manager.fetchTimeline(id, { limit: 0 });
+      expect(
+        rows.flatMap(({ item }) => {
+          if (item.type === "user_message") return [item.clientMessageId];
+          return item.type === "assistant_message" ? [item.text] : [];
+        }),
+      ).toEqual(["client-first", "First reply", "client-late", "Second reply"]);
+    });
+    expect(omp.steerRequests).toHaveLength(1);
+    expect(omp.prompts).toHaveLength(1);
+  } finally {
+    await manager.closeAgent(id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  { name: "starts a turn when none follows", nextTurn: false },
+  { name: "steers the turn that follows", nextTurn: true },
+])("a steer refused because its turn ended $name", async ({ nextTurn }) => {
+  const entered = deferred<void>();
+  const release = deferred<void>();
+  class EndingSession extends SteeringTestSession {
+    override async steerActiveTurn(
+      prompt: AgentPromptInput,
+      options: import("./agent-sdk-types.js").SteerActiveTurnOptions,
+    ): Promise<import("./agent-sdk-types.js").SteerResult> {
+      if (options.expectedTurnId !== "active-turn-1") return super.steerActiveTurn(prompt, options);
+      entered.resolve();
+      await release.promise;
+      return { status: "unavailable" };
+    }
+  }
+  const session = new EndingSession({ provider: "codex", cwd: process.cwd() });
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-ended-steer-"));
+  const manager = new AgentManager({
+    clients: {
+      codex: new (class extends TestAgentClient {
+        override async createSession() {
+          return session;
+        }
+      })(),
+    },
+    logger,
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const start = async (prompt: string) => {
+    const run = manager.streamAgent(agent.id, prompt);
+    void (async () => {
+      for await (const _event of run) {
+      }
+    })();
+    await manager.waitForAgentRunStart(agent.id);
+  };
+  try {
+    await start("A");
+    const send = startAgentRun(manager, agent.id, "hello", logger, {
+      replaceRunning: true,
+      activeTurnBehavior: "steer",
+      runOptions: { clientMessageId: "hello-client" },
+    });
+    await entered.promise;
+    session.pushEvent({ type: "turn_completed", provider: "codex", turnId: "active-turn-1" });
+    if (nextTurn) {
+      // The provider moves on by itself: its next turn starts before it answers the steer.
+      session.startCount = 2;
+      session.pushEvent({ type: "turn_started", provider: "codex", turnId: "active-turn-2" });
+    }
+    release.resolve();
+
+    await expect(send).resolves.toMatchObject({
+      disposition: nextTurn ? "steered" : "turn_started",
+    });
+    await vi.waitFor(async () => {
+      const received = (await manager.getTimeline(agent.id)).filter(
+        (item) => item.type === "user_message" && item.clientMessageId === "hello-client",
+      );
+      expect(received).toHaveLength(1);
+    });
+    expect(session.interruptCount).toBe(0);
+    expect(session.startPrompts).toEqual(nextTurn ? ["A"] : ["A", "hello"]);
+  } finally {
+    release.resolve();
+    await manager.closeAgent(agent.id).catch(() => undefined);
     rmSync(workdir, { recursive: true, force: true });
   }
 });

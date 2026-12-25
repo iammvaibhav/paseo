@@ -3471,6 +3471,30 @@ describe("PiRpcAgentSession steering", () => {
     expect(fakeSession.steerCalls).toEqual([]);
   });
 
+  test.each([
+    { name: "takes back a steer an idle Pi would hold", pending: 1, missing: false },
+    { name: "leaves a held steer to the next prompt on an older Pi", pending: 1, missing: true },
+    { name: "keeps a steer Pi already ran", pending: 0, missing: false },
+  ])("$name when the turn ends before the reply", async ({ pending, missing }) => {
+    const { pi, session } = await createSession();
+    const fakeSession = pi.latestSession();
+    const { turnId } = await session.startTurn("run");
+    if (missing) fakeSession.clearQueueError = new Error("Unknown command: clear_queue");
+    const steer = fakeSession.steer.bind(fakeSession);
+    fakeSession.steer = async (message, images) => {
+      await steer(message, images);
+      fakeSession.finishTurn();
+      await flushTurnScheduling();
+      fakeSession.state = { ...fakeSession.state, pendingMessageCount: pending };
+    };
+
+    const result = await session.steerActiveTurn("late", { expectedTurnId: turnId });
+
+    const withdrawn = pending > 0 && !missing;
+    expect(result).toEqual({ status: withdrawn ? "unavailable" : "accepted" });
+    expect(fakeSession.controlRequests).toEqual(pending > 0 ? ["clear_queue"] : []);
+  });
+
   test("keeps slash-command steers on the interrupt fallback", async () => {
     const { pi, session } = await createSession();
     const fakeSession = pi.latestSession();

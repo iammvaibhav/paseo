@@ -1478,6 +1478,42 @@ test("a steer that misses the turn's end goes again with the messages it carries
   await delivery.close();
 });
 
+test("a direct steer that missed its turn waits for the turn that follows", async () => {
+  const recipient = createRecipient();
+  const attachment = {
+    type: "text" as const,
+    mimeType: "text/plain" as const,
+    title: "notes",
+    text: "the notes",
+  };
+  const result = await recipient.delivery.sendDirect(
+    {
+      recipientId: "recipient",
+      messageId: "typed",
+      prompt: [{ type: "text", text: "typed" }, attachment],
+      text: "typed",
+      attachments: [attachment],
+      activeTurnBehavior: "steer",
+    },
+    async () => {
+      throw new AgentTurnChangedError("Active turn changed before steering could be delivered");
+    },
+  );
+  const receipt = expectQueuedReceipt(result);
+  await recipient.settle();
+  expect(recipient.sent).toEqual([]);
+  expect((await recipient.delivery.list("recipient")).items).toMatchObject([
+    { id: "typed", text: "typed", attachments: [attachment] },
+  ]);
+
+  await recipient.endTurn();
+  await expect(receipt.dispatched).resolves.toBe("turn_started");
+  expect(recipient.sent.map(({ ids, idleOnly }) => ({ ids, idleOnly }))).toEqual([
+    { ids: ["typed"], idleOnly: true },
+  ]);
+  await recipient.delivery.close();
+});
+
 test("a queued message sent after a steer waits for the turn to end", async () => {
   const recipient = createRecipient();
   recipient.send("steer", "now");

@@ -284,6 +284,9 @@ export interface AgentSteerOptions extends AgentRunOptions {
   clearPendingPermissions?: boolean;
 }
 
+// "accepted" means the provider has the message and runs it, in the steered turn or, when that turn
+// ended meanwhile, in the next one. "unavailable" means the provider does not have it: the caller
+// sends it another way, so answering "unavailable" for a message the provider kept runs it twice.
 // providerMessageId names the steered message in the provider's own history, when the provider
 // mints one. Rewinding to the message needs it.
 export type SteerResult =
