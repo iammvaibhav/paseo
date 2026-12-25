@@ -102,6 +102,7 @@ export type StreamItem = { turnMetrics?: AgentMetric[] } & (
   | ProviderSwitchItem
   | PluginTimelineStreamItem
   | TurnSummaryItem
+  | VoiceCallItem
 );
 
 export interface ProviderSwitchItem {
@@ -1137,6 +1138,27 @@ export interface PluginTimelineStreamItem {
   data: JsonValue;
   /** Stays in the chat when its finished turn folds. */
   partOfReply?: boolean;
+}
+
+/**
+ * What was said in a voice call, as one row. Presentation folds the spoken lines into it; it is
+ * never stored.
+ */
+export interface VoiceCallItem {
+  kind: "voice_call";
+  /** The row's first line. */
+  id: string;
+  timelineCursor?: TimelinePosition;
+  turnId?: string;
+  timestamp: Date;
+  /** What the user and the voice said, and the tasks the voice sent to the agent. */
+  lines: readonly (UserMessageItem | AssistantMessageItem)[];
+  /** The call has a row further up; something was written in the chat since. */
+  isContinued: boolean;
+  /** From the call's first line to its last; 0 when unknown and on a continued row. */
+  durationMs: number;
+  /** What the host said about the call when it ended. */
+  notice: { length: string; detail: string } | null;
 }
 
 /**

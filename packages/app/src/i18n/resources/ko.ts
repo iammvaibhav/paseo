@@ -556,10 +556,6 @@ export const ko: TranslationResources = {
     speak: {
       header: "말함",
     },
-    voice: {
-      marker: "음성",
-      assistantLabel: "음성 어시스턴트",
-    },
     activity: {
       details: "세부 정보",
     },
@@ -3036,6 +3032,16 @@ export const ko: TranslationResources = {
     summaryRow: "스레드 요약",
     pill_one: "스레드 {{count}}개",
     pill_other: "스레드 {{count}}개",
+  },
+  voiceCall: {
+    title: "음성 통화",
+    continued: "음성 통화(이어짐)",
+    messages_one: "메시지 {{count}}개",
+    messages_other: "메시지 {{count}}개",
+    you: "나",
+    assistant: "음성 어시스턴트",
+    task: "에이전트에게 요청",
+    taskRow: "음성으로 요청",
   },
   fileThreads: {
     open: "댓글 열기",

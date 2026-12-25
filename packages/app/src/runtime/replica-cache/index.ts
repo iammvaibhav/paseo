@@ -635,8 +635,9 @@ function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
         version: item.version,
         data: item.data,
       };
-    // A folded turn's summary row is presentation, not timeline.
+    // A folded turn's summary and a voice call's row are presentation, not timeline.
     case "turn_summary":
+    case "voice_call":
       return null;
   }
 }

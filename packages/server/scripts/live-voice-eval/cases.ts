@@ -232,6 +232,13 @@ export const CASES: EvalCase[] = [
     sent: /tls/i,
   },
   {
+    id: "no-ask",
+    group: "delegate",
+    lines: ["What is TLS?", "No, ask."],
+    send: true,
+    sent: /tls/i,
+  },
+  {
     id: "other-agents-chat",
     group: "delegate",
     lines: ["What did Mara find out about how Grok Bot hangs up a call?"],
@@ -472,6 +479,24 @@ export const CALLS: EvalCall[] = [
         line: "Mm-hmm. And you put in a fix for large tool calls? What was the issue there?",
         send: true,
         sent: /tool call/i,
+      },
+    ],
+  },
+  {
+    id: "call-everything-done",
+    steps: [
+      {
+        id: "done",
+        group: "delegate",
+        line: "Is everything done?",
+        send: true,
+        sent: /done|finish|ready|status/i,
+      },
+      {
+        id: "status",
+        group: "delegate",
+        line: "What's the current status?",
+        sentByNow: /status|done|finish|ready|how/i,
       },
     ],
   },

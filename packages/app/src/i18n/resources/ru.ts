@@ -563,10 +563,6 @@ export const ru: TranslationResources = {
     speak: {
       header: "Сказал",
     },
-    voice: {
-      marker: "Голос",
-      assistantLabel: "Голосовой помощник",
-    },
     activity: {
       details: "Подробности",
     },
@@ -3078,6 +3074,18 @@ export const ru: TranslationResources = {
     pill_few: "Обсуждений: {{count}}",
     pill_many: "Обсуждений: {{count}}",
     pill_other: "Обсуждений: {{count}}",
+  },
+  voiceCall: {
+    title: "Голосовой звонок",
+    continued: "Голосовой звонок, продолжение",
+    messages_one: "Сообщений: {{count}}",
+    messages_few: "Сообщений: {{count}}",
+    messages_many: "Сообщений: {{count}}",
+    messages_other: "Сообщений: {{count}}",
+    you: "Вы",
+    assistant: "Голосовой ассистент",
+    task: "Передано агенту",
+    taskRow: "Запрос голосом",
   },
   fileThreads: {
     open: "Открыть комментарий",

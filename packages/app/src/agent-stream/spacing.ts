@@ -1,5 +1,6 @@
 import type { StreamItem } from "@/types/stream";
 import { SPACING } from "@/styles/theme";
+import { voiceTaskRequest } from "./voice-call/model";
 
 export function getAssistantMessageSpacing(params: {
   item: StreamItem;
@@ -10,13 +11,17 @@ export function getAssistantMessageSpacing(params: {
     : "default";
 }
 
-const isUserMessageItem = (item?: StreamItem | null) => item?.kind === "user_message";
-/** A row of the agent's work, including the summary row that stands in for a folded turn's. */
+const isVoiceTask = (item?: StreamItem | null) => Boolean(item && voiceTaskRequest(item) !== null);
+const isUserMessageItem = (item?: StreamItem | null) =>
+  item?.kind === "user_message" && !isVoiceTask(item);
+/** A one-line row: the agent's work, the summary of a folded turn, a voice call or its task. */
 const isWorkItem = (item?: StreamItem | null) =>
   item?.kind === "tool_call" ||
   item?.kind === "thought" ||
   item?.kind === "todo_list" ||
-  item?.kind === "turn_summary";
+  item?.kind === "turn_summary" ||
+  item?.kind === "voice_call" ||
+  isVoiceTask(item);
 
 export function getGapBetweenStreamItems(
   item: StreamItem | null,

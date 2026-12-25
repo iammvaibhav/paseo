@@ -25,6 +25,7 @@ import {
 import { artifactOfRow, isArtifactReply } from "@/threads/artifact-thread";
 import { collapseTurns, type TurnCollapse } from "./turn-collapse/model";
 import type { ReadingRowReplacements } from "./reading-anchor";
+import { createVoiceCallFold } from "./voice-call/model";
 
 interface PresentationInput {
   tail: StreamItem[];
@@ -72,6 +73,13 @@ export function readStreamMessageId(item: unknown): string | undefined {
     return item.id;
   }
   return getStreamItemMessageId(item as StreamItem);
+}
+
+/** Whether the message is this row, or one of the lines in this voice call. */
+export function rowHoldsMessage(item: unknown, messageId: string): boolean {
+  if (readStreamMessageId(item) === messageId) return true;
+  const row = item as Partial<StreamItem> | null;
+  return row?.kind === "voice_call" && row.lines!.some((line) => line.id === messageId);
 }
 const NO_HOSTS: ReadonlySet<string> = new Set();
 
@@ -264,6 +272,7 @@ export function createStreamPresentation() {
   let historyTransform: TimelineItemTransform | undefined;
   let historyRows: StreamItem[] = [];
   let historyThreads = newThreadFold();
+  const foldVoiceCalls = createVoiceCallFold();
   let preparedTail: StreamItem[] | undefined;
   let preparedAutoExpandReasoning: boolean | undefined;
   let preparedLevel: ToolCallDetailLevel | undefined;
@@ -373,34 +382,39 @@ export function createStreamPresentation() {
       const blocks = presentRows(item);
       head.push(...blocks);
     }
-    const headRows = foldThreads(head, {
-      ...historyThreads,
-      shown: new Set(historyThreads.shown),
-      newest: new Map(),
-    });
+    const voiceFold = foldVoiceCalls(
+      historyRows,
+      foldThreads(head, {
+        ...historyThreads,
+        shown: new Set(historyThreads.shown),
+        newest: new Map(),
+      }),
+    );
+    const headRows = voiceFold.head;
+    const tailRows = voiceFold.tail;
     if (
-      preparedTail !== historyRows ||
+      preparedTail !== tailRows ||
       preparedLevel !== level ||
       preparedAutoExpandReasoning !== input.autoExpandReasoning ||
       preparedGaps !== input.gaps
     ) {
       preparedHistory = prepareToolCallHistory(
         level,
-        historyRows,
+        tailRows,
         input.autoExpandReasoning,
-        input.gaps?.length ? new Set(anchorHistoryGaps(historyRows, input.gaps).keys()) : undefined,
+        input.gaps?.length ? new Set(anchorHistoryGaps(tailRows, input.gaps).keys()) : undefined,
       );
       historyGroupHosts = preparedHistory
         ? groupedRowHosts(preparedHistory.grouped.tail, preparedHistory.grouped.groupsByHostId)
         : new Map();
-      preparedTail = historyRows;
+      preparedTail = tailRows;
       preparedLevel = level;
       preparedAutoExpandReasoning = input.autoExpandReasoning;
       preparedGaps = input.gaps;
     }
     const projection = projectToolCallDetailLevel({
       level,
-      tail: historyRows,
+      tail: tailRows,
       head: headRows,
       preparedHistory,
       isTurnActive: active,

@@ -560,10 +560,6 @@ export const ptBR: TranslationResources = {
     speak: {
       header: "Falou",
     },
-    voice: {
-      marker: "Voz",
-      assistantLabel: "Assistente de voz",
-    },
     activity: {
       details: "Detalhes",
     },
@@ -3060,6 +3056,16 @@ export const ptBR: TranslationResources = {
     summaryRow: "Resumo da conversa paralela",
     pill_one: "{{count}} conversa paralela",
     pill_other: "{{count}} conversas paralelas",
+  },
+  voiceCall: {
+    title: "Chamada de voz",
+    continued: "Chamada de voz, continuação",
+    messages_one: "{{count}} mensagem",
+    messages_other: "{{count}} mensagens",
+    you: "Você",
+    assistant: "Assistente de voz",
+    task: "Pedido ao agente",
+    taskRow: "Pedido por voz",
   },
   fileThreads: {
     open: "Abrir comentário",

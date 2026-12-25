@@ -68,6 +68,7 @@ export function belongsToTurn(item: StreamItem, turnId: string | null): boolean 
 
 /** A transcript row of a live voice conversation, not part of any agent turn. */
 export function isVoiceRow(item: StreamItem): boolean {
+  if (item.kind === "voice_call") return true;
   return (
     (item.kind === "user_message" || item.kind === "assistant_message") &&
     item.voiceMirrorKind !== undefined
@@ -92,7 +93,7 @@ export function isTurnTrigger(item: StreamItem): boolean {
   if (source.kind === "user_message" || source.kind === "assistant_message") {
     return isTimelineTurnTrigger({ type: source.kind, voiceMirrorKind: source.voiceMirrorKind });
   }
-  return isTimelineTurnTrigger({ type: source.kind });
+  return source.kind === "voice_call" || isTimelineTurnTrigger({ type: source.kind });
 }
 
 /** Consecutive replacement rows for one prompt represent a single trigger. */

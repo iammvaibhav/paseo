@@ -554,10 +554,6 @@ export const en = {
     speak: {
       header: "Spoke",
     },
-    voice: {
-      marker: "Voice",
-      assistantLabel: "Voice assistant",
-    },
     activity: {
       details: "Details",
     },
@@ -3522,6 +3518,16 @@ export const en = {
     pill_one: "{{count}} thread",
     pill_other: "{{count}} threads",
   },
+  voiceCall: {
+    title: "Voice call",
+    continued: "Voice call, continued",
+    messages_one: "{{count}} message",
+    messages_other: "{{count}} messages",
+    you: "You",
+    assistant: "Voice assistant",
+    task: "Asked the agent",
+    taskRow: "Asked by voice",
+  },
   fileThreads: {
     open: "Open comment",
     resolved: "Resolved",
@@ -5409,6 +5415,7 @@ type DeviceCountPluralKey = `deviceCount_${PluralCategory}`;
 type LabelDeletePluralKey = `deleteMessage_${PluralCategory}`;
 type ThreadCountPluralKey = `pill_${PluralCategory}`;
 type ProjectSuggestionsPluralKey = `addSelected_${PluralCategory}`;
+type VoiceCallPluralKey = `messages_${PluralCategory}`;
 type FileThreadCountPluralKey = `count_${PluralCategory}`;
 type RepositoriesPluralKey = `${"othersChanged" | "commitsAhead"}_${PluralCategory}`;
 
@@ -5416,6 +5423,7 @@ type RepositoriesPluralKey = `${"othersChanged" | "commitsAhead"}_${PluralCatego
 // explicit v4 suffixes they need while retaining the canonical fallback keys.
 export type TranslationResources = TranslationResourcesBase & {
   threads: TranslationResourcesBase["threads"] & Partial<Record<ThreadCountPluralKey, string>>;
+  voiceCall: TranslationResourcesBase["voiceCall"] & Partial<Record<VoiceCallPluralKey, string>>;
   fileThreads: TranslationResourcesBase["fileThreads"] &
     Partial<Record<FileThreadCountPluralKey, string>>;
   composer: TranslationResourcesBase["composer"] & {

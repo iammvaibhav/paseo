@@ -86,6 +86,7 @@ export function estimateInitialStreamItemHeight(
         USER_CHROME_HEIGHT + estimateUserBodyHeight(item.text, textWidth - USER_BUBBLE_PADDING)
       );
     case "turn_summary":
+    case "voice_call":
     case "tool_call":
     case "thought":
       return COMPACT_ROW_HEIGHT;

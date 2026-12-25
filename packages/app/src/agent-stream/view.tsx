@@ -159,6 +159,13 @@ import type { WorkspaceDraftForkSource } from "@/workspace-tabs/model";
 import { ThreadLayer } from "@/threads/thread-layer";
 import { MessageSelectionMenu } from "@/threads/message-selection-menu";
 import { ThreadMarks } from "@/threads/thread-marks";
+import { voiceTaskRequest } from "./voice-call/model";
+import {
+  useVoiceRowDisclosure,
+  VoiceCallRow,
+  VoiceRowDisclosureProvider,
+  VoiceTaskRow,
+} from "./voice-call/row";
 import { isThreadRow, ThreadStreamRow } from "@/threads/thread-stream-row";
 import type { ReadingRowReplacements } from "./reading-anchor";
 import { readingPlaceStore } from "./reading-place-store";
@@ -527,16 +534,18 @@ function resolveStreamWorkspaceRoot(context: AgentStreamViewProps["context"]): s
 function ExpansionProviders({
   toolCalls,
   userMessages,
+  voiceRows,
   children,
 }: {
   toolCalls: ContextType<typeof ToolCallExpansionContext>;
   userMessages: ContextType<typeof UserMessageExpansionContext>;
+  voiceRows: ReturnType<typeof useVoiceRowDisclosure>;
   children: ReactNode;
 }) {
   return (
     <ToolCallExpansionContext.Provider value={toolCalls}>
       <UserMessageExpansionContext.Provider value={userMessages}>
-        {children}
+        <VoiceRowDisclosureProvider value={voiceRows}>{children}</VoiceRowDisclosureProvider>
       </UserMessageExpansionContext.Provider>
     </ToolCallExpansionContext.Provider>
   );
@@ -924,6 +933,28 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           mountedHistoryMessageIds.has(messageId) || liveHeadMessageIds.has(messageId),
       };
     }, [baseRenderModel.segments.liveHead, mountedHistoryMessageIds]);
+    const voiceRows = useVoiceRowDisclosure();
+    // The voice row that holds a message, which shows its text only while it is open.
+    const voiceRowByMessageId = useMemo(() => {
+      const rows = new Map<string, string>();
+      for (const item of [...presentation.tail, ...presentation.head]) {
+        if (item.kind === "voice_call") {
+          for (const line of item.lines) if (line.voiceMirrorKind) rows.set(line.id, item.id);
+        } else if (voiceTaskRequest(item) !== null) rows.set(item.id, item.id);
+      }
+      return rows;
+    }, [presentation.head, presentation.tail]);
+    const visibleMessageIds = useMemo(
+      () => ({
+        has: (messageId: string) => {
+          const voiceRow = voiceRowByMessageId.get(messageId);
+          return voiceRow === undefined
+            ? mountedMessageIds.has(messageId)
+            : mountedMessageIds.has(voiceRow) && voiceRows.isOpen(voiceRow);
+        },
+      }),
+      [mountedMessageIds, voiceRowByMessageId, voiceRows],
+    );
     const outlineRail = useChatOutlineRail();
     const outlineInset = outlineRail.inset;
     const chatOutline = useChatOutline({
@@ -996,6 +1027,12 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const { setTurnExpanded } = turnCollapse;
     // Chat find reveals a match inside a collapsed turn by opening the turn first.
     const revealLoadedMessage = useStableEvent((messageId: string): boolean => {
+      const voiceRow = voiceRowByMessageId.get(messageId);
+      if (voiceRow !== undefined) {
+        const isClosed = !voiceRows.isOpen(voiceRow);
+        voiceRows.setOpen(voiceRow, true);
+        return isClosed || revealLoadedHistory(voiceRow);
+      }
       const hostId = presentation.turns.hostIdByFoldedMessageId.get(messageId);
       if (hostId && !expandedTurnHostIds.has(hostId)) {
         setTurnExpanded(hostId, true);
@@ -1041,8 +1078,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         if (item.classification === "machinery") {
           return verbose ? <MachineryMessageRow timestamp={item.timestamp.getTime()} /> : null;
         }
-        // Spoken utterances from a live voice session render as user bubbles marked "Voice".
-        const isVoice = item.voiceMirrorKind === "qa";
+        const request = voiceTaskRequest(item);
+        if (request !== null) return <VoiceTaskRow item={item} request={request} />;
         // `<paseo-system>` envelopes (fleet digests, schedule fires, notify-on-
         // finish) are system-injected context, not user prose: render them as
         // the same collapsed divider the Mission Control thread uses so the
@@ -1070,8 +1107,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
               images={item.images}
               attachments={item.attachments}
               timestamp={item.timestamp.getTime()}
-              capabilities={canRewindPrompt && !isVoice ? context.capabilities : undefined}
-              isVoice={isVoice}
+              capabilities={canRewindPrompt ? context.capabilities : undefined}
               client={client}
               isFirstInGroup={layoutItem.isFirstInUserGroup || attribution.startsRun}
               isLastInGroup={layoutItem.isLastInUserGroup || attribution.endsRun}
@@ -1124,7 +1160,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                       client={client}
                       spacing={layoutItem.assistantSpacing}
                       phase={layoutItem.phase}
-                      isVoice={item.voiceMirrorKind === "qa"}
                       selectionActions={selectionActions}
                     />
                   )}
@@ -1355,6 +1390,9 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
 
           case "turn_summary":
             return <TurnSummaryLine item={item} onExpandedChange={setTurnExpanded} />;
+
+          case "voice_call":
+            return <VoiceCallRow item={item} />;
 
           case "notification":
             return <Notification level={item.level} message={item.message} />;
@@ -1680,7 +1718,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       [effectiveStreamItems, effectiveStreamHead],
     );
     const streamRows = (
-      <ExpansionProviders toolCalls={toolCallExpansion} userMessages={userMessageExpansion}>
+      <ExpansionProviders
+        toolCalls={toolCallExpansion}
+        userMessages={userMessageExpansion}
+        voiceRows={voiceRows}
+      >
         {streamRenderStrategy.render({
           readingRowReplacements: presentation.readingRowReplacements,
           agentId,
@@ -1735,14 +1777,14 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         items={findItems}
         viewportRef={viewportRef}
         revealLoadedMessage={revealLoadedMessage}
-        visibleMessageIds={mountedMessageIds}
+        visibleMessageIds={visibleMessageIds}
       >
         <ThreadLayer
           epoch={timelineEpoch}
           items={findItems}
           viewportRef={viewportRef}
           revealLoadedMessage={revealLoadedMessage}
-          visibleMessageIds={mountedMessageIds}
+          visibleMessageIds={visibleMessageIds}
         >
           <ToolCallImageSourceProvider value={toolCallImageSource}>
             <ToolCallSheetProvider>

@@ -77,7 +77,7 @@ const SUMMARIZE_REPLY =
 const TRANSCRIPT_NOTE =
   "This is what was written, not how things are now. If the user asks how something is going now, or for a fact or reason that is not in here, call send_task instead of answering from this.";
 const NOTHING_SENT =
-  "[Paseo] You said that you are asking or telling the agent, but nothing was sent. If the user's last words still need the agent, call send_task with them now, and say nothing before the call.";
+  "[Paseo] You said that you are asking the agent, checking something or will report back, but nothing was sent, so no answer will come. If the user's last words still need the agent, call send_task with them now, and say nothing before the call.";
 const WORDS_LOST =
   "[Paseo] The user's last words were lost: all that arrived was your own previous sentence. Say in one short sentence that you missed what they said, and ask them to say it again.";
 const PASS_ON_UPDATE =
@@ -167,6 +167,7 @@ export class LiveVoiceSession {
   /** The connection is being replaced for another mode: its close is expected. */
   private switching = false;
 
+  private readonly callId = randomUUID().slice(0, 8);
   private startedAt = 0;
   /** What was said lately, for a provider that takes over in the middle of the call. */
   private recentLines: string[] = [];
@@ -567,7 +568,14 @@ export class LiveVoiceSession {
       if (!this.heardSinceTurnEnd) this.actedOnWords = false;
       this.heardSinceTurnEnd = true;
     }
-    if (event.outputTranscription) this.outputText += event.outputTranscription;
+    if (event.outputTranscription) {
+      // A sentence that starts after a tool call comes without the space before it.
+      const startsSentence =
+        /[.!?…]$/.test(this.outputText) && /^\p{Lu}/u.test(event.outputTranscription);
+      this.outputText += startsSentence
+        ? ` ${event.outputTranscription}`
+        : event.outputTranscription;
+    }
   }
 
   /** `complete`: the voice model finished its turn rather than being interrupted. */
@@ -596,14 +604,14 @@ export class LiveVoiceSession {
   }
 
   /**
-   * The model says "I'm asking the agent" or "I've told it" without calling send_task, most of
-   * all late in a call. Then it is told so, once for each thing the user says. With a task open,
+   * The model says "I'm asking the agent", "I've told it" or "I'll tell you when it is done"
+   * without calling send_task, most of all late in a call. Then it is told so, once for each thing the user says. With a task open,
    * "I've asked" may well be about that one.
    */
   private checkSendClaim(said: string): void {
     if (this.actedOnWords) return;
     const claim = sendClaimOf(said);
-    if (claim === null || (claim === "sent" && this.batches.size > 0)) return;
+    if (claim === null || (claim !== "sending" && this.batches.size > 0)) return;
     this.actedOnWords = true;
     this.deps.logger.info({ agentId: this.agentIdValue, claim }, "live_voice.claim_corrected");
     this.inject(NOTHING_SENT);
@@ -818,11 +826,11 @@ export class LiveVoiceSession {
       this.wordsLost = true;
       this.deps.logger.warn({ agentId }, "live_voice.words_lost");
     } else if (user) {
-      rows.push(createVoiceMirrorItem("user", user));
+      rows.push(createVoiceMirrorItem("user", user, this.callId));
       this.recentLines.push(`User: ${user}`);
     }
     if (model) {
-      rows.push(createVoiceMirrorItem("assistant", model));
+      rows.push(createVoiceMirrorItem("assistant", model, this.callId));
       this.recentLines.push(`You: ${model}`);
     }
     this.recentLines = this.recentLines.slice(-RECENT_LINES);
@@ -892,6 +900,7 @@ export class LiveVoiceSession {
   private async handleToolCall(epoch: number, call: VoiceFunctionCall): Promise<void> {
     const agentId = this.agentIdValue!;
     const shownPages = this.deps.pages ?? null;
+    this.deps.logger.info({ agentId, tool: call.name }, "live_voice.tool_call");
     if (call.name === SEND_TASK_TOOL) {
       await this.handleSendTask(epoch, call);
       return;

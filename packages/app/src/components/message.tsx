@@ -58,7 +58,6 @@ import CircleDot from "lucide-react-native/icons/circle-dot";
 import Copy from "lucide-react-native/icons/copy";
 import FileSymlink from "lucide-react-native/icons/file-symlink";
 import Info from "lucide-react-native/icons/info";
-import Mic from "lucide-react-native/icons/mic";
 import MicVocal from "lucide-react-native/icons/mic-vocal";
 import Plus from "lucide-react-native/icons/plus";
 import Scissors from "lucide-react-native/icons/scissors";
@@ -120,7 +119,6 @@ interface UserMessageProps {
   isPending?: boolean;
   disableOuterSpacing?: boolean;
   /** A spoken utterance from a live voice session, marked "Voice". Pass no `capabilities`: it is never rewindable. */
-  isVoice?: boolean;
 }
 
 const MessageOuterSpacingContext = createContext(false);
@@ -145,7 +143,6 @@ function useDisableOuterSpacing(disableOuterSpacing: boolean | undefined) {
 }
 
 const ThemedMicVocal = withUnistyles(MicVocal);
-const ThemedMic = withUnistyles(Mic);
 const ThemedFileSymlinkIcon = withUnistyles(FileSymlink);
 const ThemedTriangleAlertIcon = withUnistyles(TriangleAlertIcon);
 const ThemedChevronRightIcon = withUnistyles(ChevronRight);
@@ -365,17 +362,6 @@ const userMessageStylesheet = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: STREAM_METADATA_FONT_SIZE,
   },
-  voiceMarker: {
-    alignSelf: "flex-end",
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[1],
-    marginBottom: theme.spacing[1],
-  },
-  voiceMarkerText: {
-    color: theme.colors.foregroundMuted,
-    fontSize: STREAM_METADATA_FONT_SIZE,
-  },
 }));
 
 const MESSAGE_TEXT_DATASET = { messageText: "true" };
@@ -425,17 +411,6 @@ function useAttachmentPreviewStyle(hasText: boolean) {
   );
 }
 
-function UserMessageVoiceMarker({ visible }: { visible: boolean | undefined }) {
-  const { t } = useTranslation();
-  if (!visible) return null;
-  return (
-    <View style={userMessageStylesheet.voiceMarker} testID="user-message-voice-marker">
-      <ThemedMic size={12} uniProps={foregroundMutedColorMapping} />
-      <Text style={userMessageStylesheet.voiceMarkerText}>{t("message.voice.marker")}</Text>
-    </View>
-  );
-}
-
 export const UserMessage = memo(function UserMessage({
   itemId,
   sender,
@@ -453,7 +428,6 @@ export const UserMessage = memo(function UserMessage({
   isLastInGroup = true,
   isPending = false,
   disableOuterSpacing,
-  isVoice,
 }: UserMessageProps) {
   const revealsWithoutHover = useRevealsWithoutHover();
   const { t } = useTranslation();
@@ -520,7 +494,6 @@ export const UserMessage = memo(function UserMessage({
         onPointerLeave={handlePointerLeave}
       >
         {sender ? <MessageSender sender={sender} serverId={serverId} /> : null}
-        <UserMessageVoiceMarker visible={isVoice} />
         <MessageAuthor serverId={serverId} author={author} />
         <View style={userMessageStylesheet.bubbleRow}>
           <View style={userMessageStylesheet.bubble}>
@@ -841,7 +814,6 @@ interface AssistantMessageProps {
   spacing?: "default" | "compactTop" | "compactBottom" | "compactBoth";
   phase: MarkdownPhase;
   /** A reply spoken by the live voice model, not the agent: labelled so. */
-  isVoice?: boolean;
   selectionActions?: MarkdownRendererProps["selectionActions"];
 }
 
@@ -855,16 +827,6 @@ export const assistantMessageStylesheet = StyleSheet.create((theme) => ({
   },
   containerCompactBottom: {
     paddingBottom: 0,
-  },
-  voiceLabel: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[1],
-    marginBottom: theme.spacing[1],
-  },
-  voiceLabelText: {
-    color: theme.colors.foregroundMuted,
-    fontSize: STREAM_METADATA_FONT_SIZE,
   },
   cappedNotice: {
     marginTop: theme.spacing[3],
@@ -1074,7 +1036,6 @@ export const AssistantMessage = memo(function AssistantMessage({
   client,
   spacing = "default",
   phase,
-  isVoice = false,
   selectionActions,
 }: AssistantMessageProps) {
   const { t } = useTranslation();
@@ -1122,14 +1083,6 @@ export const AssistantMessage = memo(function AssistantMessage({
       style={assistantContainerStyle}
       onLayout={measureMessage}
     >
-      {isVoice ? (
-        <View style={assistantMessageStylesheet.voiceLabel} testID="assistant-message-voice-label">
-          <ThemedMicVocal size={12} uniProps={foregroundMutedColorMapping} />
-          <Text style={assistantMessageStylesheet.voiceLabelText}>
-            {t("message.voice.assistantLabel")}
-          </Text>
-        </View>
-      ) : null}
       <MarkdownRenderer
         text={revealedMessage}
         agentCommands

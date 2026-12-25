@@ -73,9 +73,8 @@ function sourceTimelineItem(item: StreamItem): AgentTimelineItem | null {
         reason: item.reason,
         ...(item.toolName ? { toolName: item.toolName } : {}),
       };
-    case "plugin":
-    case "provider_switch":
-    case "turn_summary":
+    // Plugin rows, and rows that only the presentation makes.
+    default:
       return null;
   }
 }

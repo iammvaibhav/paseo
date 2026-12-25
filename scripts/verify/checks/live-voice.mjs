@@ -830,6 +830,53 @@ export const steps = [
     },
   },
   {
+    id: "voice-rows",
+    label: "The call and its task are one quiet row each, which open, and find reaches into them",
+    narrate:
+      "The spoken conversation is one folded row and the task sent by voice another. Both open to the full text.",
+    async run(ctx) {
+      const page = ctx.page;
+      const shown = (testId) => page.locator(`[data-testid="${testId}"]`).filter({ visible: true });
+      const call = shown("voice-call-row").first();
+      const task = shown("voice-task-row").first();
+      // Only the row's text is a button; the middle of the row can lie beside it.
+      const toggle = (row) => row.click({ position: { x: 40, y: 12 } });
+      // The wheel, as a user would: a chat at its end takes back a scroll that nobody made.
+      await page.mouse.move(800, 300);
+      for (let turn = 0; turn < 20 && ((await call.boundingBox())?.y ?? 0) < 110; turn += 1) {
+        await page.mouse.wheel(0, -120);
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+      await task.waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
+      const folded = `${await call.innerText()} | ${await task.innerText()}`.replace(/\s+/g, " ");
+      ctx.expect(/Voice call/.test(folded), `the call is a row (got ${folded})`);
+      ctx.expect(/Asked by voice/.test(folded), `the task is a row (got ${folded})`);
+      ctx.expect(
+        (await page
+          .getByText(/read aloud by/)
+          .filter({ visible: true })
+          .count()) === 0,
+        "the instruction to the agent is not visible while folded",
+      );
+      await ctx.shot("folded");
+      await toggle(call);
+      await toggle(task);
+      await shown("voice-call-lines").first().waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
+      const sent = await shown("voice-task-text").first().innerText();
+      ctx.expect(/read aloud by/.test(sent), "opened, the task shows all the agent got");
+      await ctx.shot("opened");
+      await toggle(call);
+      await toggle(task);
+      await shown("voice-call-lines").first().waitFor({ state: "hidden", timeout: UI_TIMEOUT_MS });
+      await page.keyboard.press("ControlOrMeta+f");
+      await page.keyboard.type("release notes in French");
+      await shown("voice-call-lines").first().waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
+      await ctx.shot("found");
+      await page.keyboard.press("Escape");
+      return folded;
+    },
+  },
+  {
     id: "agent-knows",
     label: "The agent's next typed turn knows what was said by voice",
     narrate:
