@@ -3044,7 +3044,7 @@ export const ru: TranslationResources = {
     open: "Открыть обсуждение",
     start: "Начать обсуждение",
     startHint: "Спросить о выделенном тексте",
-    startOffered: "Начать обсуждение, пока видна его кнопка",
+    startOffered: "Начать обсуждение, пока выделен текст",
     newPlaceholder: "Спросите об этом",
     replyPlaceholder: "Ответить",
     send: "Отправить",

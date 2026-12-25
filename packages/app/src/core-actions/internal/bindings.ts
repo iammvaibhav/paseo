@@ -109,13 +109,13 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
   {
     id: "thread-start-cmd-shift-m-mac",
     actionId: "paseo/thread.start",
-    combo: "Cmd+Alt+M",
+    combo: "Cmd+Shift+M",
     when: { mac: true, commandCenter: false, terminal: false },
   },
   {
     id: "thread-start-ctrl-shift-m-non-mac",
     actionId: "paseo/thread.start",
-    combo: "Ctrl+Alt+M",
+    combo: "Ctrl+Shift+M",
     when: { mac: false, commandCenter: false, terminal: false },
   },
   {

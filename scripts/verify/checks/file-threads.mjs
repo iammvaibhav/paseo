@@ -755,6 +755,78 @@ export const steps = [
     },
   },
   {
+    id: "at-once",
+    label: "The shortcuts start a thread the moment text is selected",
+    narrate:
+      "The user selects a word and presses the key at once, in the previews and in raw files.",
+    async run(ctx) {
+      const { page } = ctx;
+      const { vscode } = state;
+      await page.bringToFront();
+      await openInPaseo(ctx, "plan.md");
+      await page.getByText("Rollout plan").waitFor({ timeout: UI_TIMEOUT_MS });
+      await page.waitForTimeout(1_000);
+      await page.getByText("Host group 1 follows.").dblclick({ position: { x: 10, y: 8 } });
+      await page.keyboard.press("Tab");
+      const input = page.getByTestId("file-thread-new").getByTestId("thread-input");
+      await input.waitFor({ timeout: 2_000 });
+      await page.keyboard.press("Escape");
+      await input.waitFor({ state: "detached", timeout: UI_TIMEOUT_MS });
+      await page.getByTestId("file-mode-source").click();
+      const source = await editorLine(page, "Host group 1 follows.").boundingBox();
+      await page.mouse.dblclick(source.x + 15, source.y + source.height / 2);
+      await page.keyboard.press("Control+Shift+m");
+      // The preview keeps its place behind the source, with the same box.
+      const inSource = page.getByTestId("file-source-editor").getByTestId("thread-input");
+      await inSource.waitFor({ timeout: 2_000 });
+      await poll(
+        () => inSource.evaluate((element) => element === document.activeElement),
+        Boolean,
+        "The cursor is not in the field of the source editor",
+        2_000,
+      );
+      await page.keyboard.press("Escape");
+      await vscode.bringToFront();
+      await openInVsCode(path.join(state.root, "pricing.py"));
+      const line = vscode.locator(".view-line").filter({ hasText: "subtotal = sum" }).first();
+      await line.waitFor({ timeout: UI_TIMEOUT_MS });
+      const at = await line.boundingBox();
+      await vscode.mouse.dblclick(at.x + 60, at.y + 9);
+      await vscode.keyboard.press("Control+Shift+m");
+      await vscode
+        .locator(".review-widget:visible .comment-form")
+        .last()
+        .waitFor({ timeout: 3_000 });
+      await vscode.waitForTimeout(500);
+      const problems = vscode.locator(".markers-panel:visible");
+      await vscode.keyboard.press("Control+Shift+m");
+      await vscode.waitForTimeout(500);
+      ctx.expect((await problems.count()) === 0, "In a thread's field the shortcut does nothing");
+      await vscode.keyboard.press("Escape");
+      await vscode.mouse.click(at.x + 60, at.y + 9);
+      await vscode.keyboard.press("Control+Shift+m");
+      await problems.first().waitFor({ timeout: 5_000 });
+      await vscode.keyboard.press("Control+Shift+m");
+      await problems.first().waitFor({ state: "hidden", timeout: 5_000 });
+      await openInVsCode(path.join(state.root, "plan.md"));
+      const open = vscode.locator('.editor-actions [aria-label^="Open Preview"]').first();
+      if (await open.isVisible()) await open.click();
+      const preview = await vscodePreview();
+      await vscode.waitForTimeout(800);
+      const word = await preview.getByText("Host group 1 follows.").boundingBox();
+      await vscode.mouse.dblclick(word.x + 10, word.y + 8);
+      await vscode.keyboard.press("Tab");
+      const field = preview.locator('[data-thread="new"] textarea');
+      await field.waitFor({ timeout: 2_000 });
+      ctx.expect(
+        await field.evaluate((element) => element === document.activeElement),
+        "The cursor is in the field of VS Code's preview",
+      );
+      await vscode.keyboard.press("Escape");
+      return "Tab in both previews, Ctrl+Shift+M in both editors";
+    },
+  },
+  {
     id: "chat",
     label: "The agent's chat shows each comment as one row",
     narrate: "The comment is a collapsed row in the chat, not a wall of prompt text.",

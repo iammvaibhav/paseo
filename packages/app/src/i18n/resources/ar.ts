@@ -3013,7 +3013,7 @@ export const ar: TranslationResources = {
     open: "فتح المناقشة",
     start: "بدء مناقشة",
     startHint: "اسأل عن النص المحدد",
-    startOffered: "بدء مناقشة أثناء ظهور زرها",
+    startOffered: "بدء مناقشة أثناء تحديد نص",
     newPlaceholder: "اسأل عن هذا",
     replyPlaceholder: "رد",
     send: "إرسال",

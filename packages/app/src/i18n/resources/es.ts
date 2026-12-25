@@ -3046,7 +3046,7 @@ export const es: TranslationResources = {
     open: "Abrir hilo",
     start: "Iniciar hilo",
     startHint: "Pregunta sobre el texto seleccionado",
-    startOffered: "Iniciar hilo mientras se muestra su botón",
+    startOffered: "Iniciar hilo mientras hay texto seleccionado",
     newPlaceholder: "Pregunta sobre esto",
     replyPlaceholder: "Responder",
     send: "Enviar",
