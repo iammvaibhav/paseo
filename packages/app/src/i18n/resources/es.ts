@@ -3072,6 +3072,7 @@ export const es: TranslationResources = {
     sendSummary: "Enviar al agente",
     closed: "Cerrado",
     answeredRow: "Respondido en hilo",
+    answeredArtifactRow: "Respondido en el artefacto",
     answeringRow: "Respondiendo en hilo",
     summaryRow: "Resumen del hilo",
     pill_one: "{{count}} hilo",

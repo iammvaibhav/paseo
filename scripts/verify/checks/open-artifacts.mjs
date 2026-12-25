@@ -335,6 +335,40 @@ export const steps = [
     },
   },
   {
+    id: "chat-row",
+    label: "The chat shows one row for the comment, and the row opens the artifact there",
+    narrate: "In the chat the comment is one quiet row. A click on it opens the artifact there.",
+    async run(ctx) {
+      const { page } = ctx;
+      await page.locator('[data-testid^="workspace-tab-agent"]').first().click();
+      const row = page.getByTestId("thread-stream-artifact");
+      await row.waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
+      const says = (await row.innerText()).replace(/\s+/g, " ").trim();
+      ctx.expect(says === `Answered on artifact ${TITLE}: Why not Thursday?`, `it says ${says}`);
+      for (const text of ["Vaibhav wrote on an artifact", ANSWER]) {
+        const count = await page.getByText(text).count();
+        ctx.expect(count === 0, `the chat shows "${text}"`);
+      }
+      await row.scrollIntoViewIfNeeded();
+      await page.waitForTimeout(500);
+      await ctx.shot("row");
+      await row.click();
+      const tab = page.locator(`iframe[src*="/a/${state.artifactId}?comment="]`);
+      await tab.waitFor({ timeout: UI_TIMEOUT_MS });
+      const shell = await waitFor(
+        async () => (await (await tab.elementHandle()).contentFrame()).childFrames()[0],
+        "the artifact did not open",
+      );
+      await waitFor(
+        () => shell.getByText("Why not Thursday?").isVisible(),
+        "the comment is not open on the artifact",
+      );
+      await page.waitForTimeout(500);
+      await ctx.shot("opened");
+      return says;
+    },
+  },
+  {
     id: "save-page",
     label: "A shown page becomes an artifact with one tap, once, and takes its newer version",
     narrate: "Any page an agent shows can be saved as an artifact with one tap.",
@@ -399,6 +433,60 @@ export const steps = [
         "the saved page does not scroll",
       );
       return "saved once, updated, opened with its chart, scrolls";
+    },
+  },
+  {
+    id: "editor",
+    label: "An editor opens in the tab, and one that is refused says so",
+    narrate: "Editors open in Paseo too. If one cannot load, the tab says so.",
+    async run(ctx) {
+      const { page } = ctx;
+      const board = await tool("Artifact", {
+        action: "publish",
+        title: "Board",
+        type_url: "open-artifacts://type/whiteboard",
+      });
+      const id = board.url.split("/").at(-1);
+      await fetch(`${state.origin}/paseo/artifacts/${id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ answererId: state.agentId }),
+      });
+      const refuse = (route) => route.fulfill({ contentType: "text/html", body: "" });
+      const tab = page.locator(`iframe[src$="${id}"]`);
+      const siteFrame = async () => (await tab.elementHandle()).contentFrame();
+
+      // The site refused or out of reach: Paseo says it.
+      const address = `${state.origin}/a/${id}`;
+      await page.route(address, refuse);
+      const row = page.getByTestId(`artifact-row-${id}`);
+      await row.getByText("Board", { exact: true }).click({ timeout: UI_TIMEOUT_MS });
+      const failed = page.getByTestId("artifact-failed");
+      await failed.waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
+      await failed.getByRole("button", { name: "Open in browser" }).waitFor();
+      await ctx.shot("site-refused");
+      await page.unroute(address);
+
+      await failed.getByRole("button", { name: "Try again" }).click();
+      await waitFor(async () => {
+        const editor = (await siteFrame())?.childFrames()[0];
+        return editor && (await editor.getByRole("button").count()) > 5;
+      }, "the whiteboard's toolbar did not show");
+      // Past the time after which Paseo would give up on it.
+      await page.waitForTimeout(5_000);
+      ctx.expect((await failed.count()) === 0, "a working tab says that it failed");
+      await ctx.shot("board");
+
+      // What an origin missing in the editor's frame-ancestors does: the site shows, its editor not.
+      await page.route(/\/whiteboard\/v1\./, refuse);
+      await (await siteFrame()).evaluate(() => window.location.reload());
+      await waitFor(async () => {
+        const site = await siteFrame();
+        return site?.getByRole("button", { name: "Open in browser" }).isVisible();
+      }, "the site left a refused editor blank");
+      await ctx.shot("editor-refused");
+      await page.unroute(/\/whiteboard\/v1\./);
+      return "opens, and says when it cannot";
     },
   },
   {

@@ -478,6 +478,22 @@ describe("notifyTargets for MCP clients", () => {
     await close();
   });
 
+  test("a client that names a thread on an artifact sends the user's words, not its own", async () => {
+    const { senders, toolCalls, server } = setup();
+    const { client, close } = await connect(server);
+    const thread = {
+      ids: ["art_1/c_1"],
+      label: "Whiteboard: how did you draw it?",
+      artifact: { id: "art_1", comment: "c_1" },
+    };
+    const send = { name: "fleet_send_prompt", arguments: { agentId: "agent-9" } };
+    await client.callTool({ ...send, _meta: { "paseo/thread": thread } });
+    await client.callTool({ ...send, _meta: { "paseo/thread": { ids: ["a b"] } } });
+    expect(senders).toEqual([{ kind: "client", name: expect.any(String), thread }, null]);
+    expect(toolCalls[0]).toEqual({ agentId: "agent-9" });
+    await close();
+  });
+
   test("a later send without notifyTargets calls back no one", async () => {
     const { armed, server } = setup();
     const { client, close } = await connect(server);

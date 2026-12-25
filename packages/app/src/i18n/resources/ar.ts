@@ -3038,6 +3038,7 @@ export const ar: TranslationResources = {
     sendSummary: "إرسال إلى الوكيل",
     closed: "مغلقة",
     answeredRow: "تمت الإجابة في المناقشة",
+    answeredArtifactRow: "تمت الإجابة على العمل",
     answeringRow: "جارٍ الرد في المناقشة",
     summaryRow: "ملخص من المناقشة",
     pill_zero: "المناقشات: {{count}}",

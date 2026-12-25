@@ -5,6 +5,7 @@ import { buildToolCallDisplayModel } from "@getpaseo/protocol/tool-call-display"
 import { describe, expect, test } from "vitest";
 import type { AgentTimelineItem } from "../agent-sdk-types.js";
 import {
+  envelopeMessage,
   formatAgentMessage,
   formatSystemNotificationPrompt,
   isNotificationOnlyPrompt,
@@ -12,6 +13,7 @@ import {
   parseAgentMessages,
   prepareAgentMessage,
   projectAgentMessages,
+  promptSourceFromSender,
   type AgentPromptSource,
 } from "./envelope.js";
 
@@ -402,6 +404,26 @@ describe("thread sources", () => {
       metadata: { threadIds: ["dth_1", "dth_2"] },
     });
     expect(JSON.stringify(row)).not.toContain("reply_to_thread");
+  });
+
+  test("a comment on an artifact is the same row, and it knows where to go", () => {
+    const thread = {
+      ids: ["art_1/c_1"],
+      label: 'Board "A": why <b>?',
+      artifact: { id: "art_1", comment: "c_1" },
+    };
+    const { prompt } = envelopeMessage(
+      "Answer with ArtifactComments",
+      promptSourceFromSender({ kind: "client", name: "open-artifacts", thread })!,
+    );
+    const [row] = project(prompt as string);
+    expect(row).toMatchObject({
+      type: "tool_call",
+      name: "answered_in_thread",
+      detail: { type: "plain_text", label: 'Board "A": why <b>?' },
+      metadata: { threadIds: ["art_1/c_1"], artifact: { id: "art_1", comment: "c_1" } },
+    });
+    expect(JSON.stringify(row)).not.toContain("ArtifactComments");
   });
 
   test("a file comment from before chat threads is still a row", () => {

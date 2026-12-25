@@ -1,7 +1,7 @@
 import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { PromptSender } from "@getpaseo/protocol/messages";
+import { PromptThreadSchema, type PromptSender } from "@getpaseo/protocol/messages";
 import type { UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import type {
   AgentPromptContentBlock,
@@ -32,11 +32,13 @@ const clientMessageSourceSchema = z.object({
   kind: z.literal("client-message"),
   name: z.string().min(1),
 });
-// The user's message in a side thread (doc threads). `label` is the start of it.
+// The user's message in a side thread (doc threads) or in a comment thread on an artifact.
+// `label` is the start of it.
 const threadSourceSchema = z.object({
   kind: z.literal("thread"),
   threadIds: z.array(z.string().min(1)).min(1),
   label: z.string().min(1),
+  artifact: PromptThreadSchema.shape.artifact.optional(),
 });
 // What a thread's fork and the user decided. `label` is what the thread was about.
 const threadSummarySourceSchema = z.object({
@@ -78,7 +80,11 @@ export function promptSourceFromSender(
   sender: PromptSender | undefined,
 ): AgentPromptSource | undefined {
   if (!sender) return undefined;
-  if (sender.kind === "client") return { kind: "client-message", name: sender.name };
+  if (sender.kind === "client") {
+    if (!sender.thread) return { kind: "client-message", name: sender.name };
+    const { ids, label, artifact } = sender.thread;
+    return { kind: "thread", threadIds: ids, label, artifact };
+  }
   return {
     kind: "agent-message",
     agentId: sender.agentId,
@@ -147,13 +153,27 @@ function unescapeXml(value: string): string | null {
   });
 }
 
+function threadAttributes(
+  source: Extract<MarkedSource, { kind: "thread" | "thread-summary" }>,
+): Array<[string, string]> {
+  const ids = source.kind === "thread" ? source.threadIds : [source.threadId];
+  const attributes: Array<[string, string]> = [
+    ["source-thread-id", ids.join(" ")],
+    ["source-label", source.label],
+  ];
+  if (source.kind === "thread" && source.artifact) {
+    const { id, comment } = source.artifact;
+    attributes.push(["source-artifact", comment ? `${id} ${comment}` : id]);
+  }
+  return attributes;
+}
+
 function markerAttributes(message: AgentMessage): Array<[string, string]> {
   const { source } = message;
   const attributes: Array<[string, string]> = [["kind", source?.kind ?? "user-message"]];
   if (source?.kind === "client-message") attributes.push(["source-name", source.name]);
   if (source?.kind === "thread" || source?.kind === "thread-summary") {
-    const ids = source.kind === "thread" ? source.threadIds : [source.threadId];
-    attributes.push(["source-thread-id", ids.join(" ")], ["source-label", source.label]);
+    attributes.push(...threadAttributes(source));
   }
   attributes.push(["message-id", message.id]);
   if (source?.kind === "agent-message" || source?.kind === "agent-notification") {
@@ -194,6 +214,7 @@ function toMessage(attributes: Map<string, string>, text: string): AgentMessage 
     if (attributes.has("source-agent-id") || attributes.has("event")) return null;
     return { id, source: null, text };
   }
+  const [artifactId, comment] = attributes.get("source-artifact")?.split(" ") ?? [];
   const source = markedSourceSchema.safeParse({
     kind: attributes.get("kind"),
     agentId: attributes.get("source-agent-id"),
@@ -205,6 +226,7 @@ function toMessage(attributes: Map<string, string>, text: string): AgentMessage 
     label: attributes.get("source-label"),
     threadId: attributes.get("source-thread-id"),
     threadIds: attributes.get("source-thread-id")?.split(" "),
+    artifact: artifactId ? { id: artifactId, comment } : undefined,
   });
   return source.success ? { id, source: source.data, text } : null;
 }
@@ -455,7 +477,10 @@ function projectAgentMessage(
         status: "completed",
         error: null,
         detail: { type: "plain_text", label: source.label, text: source.label },
-        metadata: { threadIds: source.threadIds },
+        metadata: {
+          threadIds: source.threadIds,
+          ...(source.artifact ? { artifact: source.artifact } : {}),
+        },
       };
     case "thread-summary":
       return {

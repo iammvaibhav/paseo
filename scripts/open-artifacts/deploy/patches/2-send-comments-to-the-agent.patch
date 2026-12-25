@@ -1,8 +1,8 @@
 diff --git a/packages/editor-kit/src/collab/CommentViews.tsx b/packages/editor-kit/src/collab/CommentViews.tsx
-index 19af15da8..bcd9117d8 100644
+index 8b55ade..cc96639 100644
 --- a/packages/editor-kit/src/collab/CommentViews.tsx
 +++ b/packages/editor-kit/src/collab/CommentViews.tsx
-@@ -1199,7 +1199,7 @@ function ThreadCardBody<A>({ comments, agent, thread, state, maxHeight, onClose
+@@ -1242,7 +1242,7 @@ function ThreadCardBody<A>({ comments, agent, thread, state, maxHeight, onClose
    const nameId = useId();
    const region = useRef<HTMLDivElement>(null);
    const follow = useFollowReplies(region, thread);
@@ -12,10 +12,10 @@ index 19af15da8..bcd9117d8 100644
    const commenting = comments.canComment();
    const canResolve = comments.canResolve(thread);
 diff --git a/packages/editor-kit/src/collab/comments.ts b/packages/editor-kit/src/collab/comments.ts
-index fc95b7434..2cc52ae3a 100644
+index 3ad8d1d..a07dfa2 100644
 --- a/packages/editor-kit/src/collab/comments.ts
 +++ b/packages/editor-kit/src/collab/comments.ts
-@@ -368,7 +368,7 @@ export function createComments<A>(adapter: CommentsAdapter<A>): CommentsControll
+@@ -376,7 +376,7 @@ export function createComments<A>(adapter: CommentsAdapter<A>): CommentsControll
      active: null,
      draft: null,
      showResolved: false,
@@ -24,7 +24,7 @@ index fc95b7434..2cc52ae3a 100644
      draftText: '',
      replies: {},
      parked: null,
-@@ -380,7 +380,7 @@ export function createComments<A>(adapter: CommentsAdapter<A>): CommentsControll
+@@ -388,7 +388,7 @@ export function createComments<A>(adapter: CommentsAdapter<A>): CommentsControll
      setOn(on) {
        // Leaving comment mode closes the composer, and its words go with it: they were written for that spot, and the
        // next comment, begun anywhere, starts empty. A comment set aside (`parked`) keeps its words on its pin.
@@ -33,7 +33,7 @@ index fc95b7434..2cc52ae3a 100644
        adapter.onModeChange?.(on);
      },
      setListOpen(listOpen) {
-@@ -402,13 +402,13 @@ export function createComments<A>(adapter: CommentsAdapter<A>): CommentsControll
+@@ -410,13 +410,13 @@ export function createComments<A>(adapter: CommentsAdapter<A>): CommentsControll
          draft: null,
          ...(state.editing && state.editing.thread !== active ? { editing: null } : {}),
          ...(parks ? { parked: { anchor: page, text: state.draftText, send: state.sendNew } } : {}),
@@ -49,7 +49,7 @@ index fc95b7434..2cc52ae3a 100644
        const panel = state.draft !== null && isWholeAnchor(state.draft);
        if (isWholeAnchor(draft)) {
          // The panel's composer: a comment begun on the page is set aside when it has words in it.
-@@ -420,7 +420,7 @@ export function createComments<A>(adapter: CommentsAdapter<A>): CommentsControll
+@@ -428,7 +428,7 @@ export function createComments<A>(adapter: CommentsAdapter<A>): CommentsControll
            draft,
            active: null,
            editing: null,
@@ -58,7 +58,7 @@ index fc95b7434..2cc52ae3a 100644
            ...(parks ? { parked: { anchor: page, text: state.draftText, send: state.sendNew } } : {}),
          });
        }
-@@ -434,7 +434,7 @@ export function createComments<A>(adapter: CommentsAdapter<A>): CommentsControll
+@@ -442,7 +442,7 @@ export function createComments<A>(adapter: CommentsAdapter<A>): CommentsControll
          return set({ draft: parked.anchor, active: null, editing: null, parked: null, draftText: parked.text, sendNew: parked.send });
        }
        // Moved to another spot: its text and box stay. From the panel's empty composer: a fresh one.
@@ -67,7 +67,7 @@ index fc95b7434..2cc52ae3a 100644
      },
      setShowResolved(showResolved) {
        set({ showResolved });
-@@ -633,7 +633,7 @@ export function createComments<A>(adapter: CommentsAdapter<A>): CommentsControll
+@@ -641,7 +641,7 @@ export function createComments<A>(adapter: CommentsAdapter<A>): CommentsControll
          keep(threads, submitted === composerRevision ? {
            draft: null,
            draftText: '',

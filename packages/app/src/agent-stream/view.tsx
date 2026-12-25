@@ -1155,7 +1155,14 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           }
 
           if (isAgentToolCallItem(item) && isThreadRow(item)) {
-            return <ThreadStreamRow item={item} isLastInSequence={isLastInSequence} />;
+            return (
+              <ThreadStreamRow
+                item={item}
+                serverId={resolvedServerId}
+                workspaceId={context.workspaceId ?? null}
+                isLastInSequence={isLastInSequence}
+              />
+            );
           }
 
           if (isSecretCardToolCall(item)) {
@@ -1218,7 +1225,14 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           />
         );
       },
-      [agentId, context.cwd, resolvedServerId, setInlineDetailsExpanded, handleToolCallOpenFile],
+      [
+        agentId,
+        context.cwd,
+        context.workspaceId,
+        resolvedServerId,
+        setInlineDetailsExpanded,
+        handleToolCallOpenFile,
+      ],
     );
 
     // Read through a stable event so live group updates do not change the renderer identity

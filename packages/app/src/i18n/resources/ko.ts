@@ -3029,6 +3029,7 @@ export const ko: TranslationResources = {
     sendSummary: "에이전트에게 보내기",
     closed: "닫힘",
     answeredRow: "스레드에서 답변함",
+    answeredArtifactRow: "아티팩트에서 답변함",
     answeringRow: "스레드에서 답변 중",
     summaryRow: "스레드 요약",
     pill_one: "스레드 {{count}}개",

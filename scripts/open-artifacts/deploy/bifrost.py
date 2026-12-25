@@ -2,14 +2,15 @@
 """Puts the artifacts tools into Bifrost, for ToolHive only. Run on prod, in ~/open-artifacts:
 
     aside-vault exec xT7FrMlZjpfpPUh8 --account iammvaibhav@gmail.com \
-      --env BU=username --env BP=password -- python3 bifrost.py check|add|remove
+      --env BU=username --env BP=password -- python3 bifrost.py check|add|grant|remove
 
 check   changes nothing: shows what `add` would send, and that the bridge answers
-add     backs up Bifrost's database, adds the server, lists the tools Bifrost found
+add     backs up Bifrost's database, adds the server for ToolHive's key, lists the tools found
+grant   repeats only the last step of `add`: ToolHive's key gets the tools
 remove  takes the server out again
 
-ToolHive lists a new server's tools only after `systemctl --user restart toolhive-vmcp`. That cuts
-every agent off from ToolHive for about two minutes, so pick the moment.
+ToolHive lists a new server's tools only after `systemctl --user restart toolhive-vmcp`. That cut
+every agent off from ToolHive for 8 seconds on 2026-12-25; a call made meanwhile answers 502.
 """
 import base64
 import json
@@ -92,9 +93,20 @@ def add():
     copy.chmod(0o600)
     print("backup:", copy)
     bifrost("POST", "/api/mcp/client", definition())
+    grant()
+
+
+def grant():
+    """Bifrost ignores `vk_configs` when it creates a server and takes them on an update."""
+    body = definition()
+    bifrost("PUT", f"/api/mcp/client/{existing()['config']['client_id']}", body)
     time.sleep(3)
     added = existing()
     print("state:", added.get("state"), "tools:", [tool["name"] for tool in added.get("tools") or []])
+    keys = {row["virtual_key_id"] for row in added.get("vk_configs") or []}
+    if keys != {row["virtual_key_id"] for row in body["vk_configs"]}:
+        raise SystemExit("ToolHive's key did not get the tools")
+    print("granted to ToolHive's key only")
 
 
 def remove():
@@ -105,4 +117,4 @@ def remove():
     print("removed:", existing() is None)
 
 
-{"check": check, "add": add, "remove": remove}[sys.argv[1]]()
+{"check": check, "add": add, "grant": grant, "remove": remove}[sys.argv[1]]()

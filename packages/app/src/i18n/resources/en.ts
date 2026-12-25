@@ -3514,6 +3514,7 @@ export const en = {
     sendSummary: "Send to agent",
     closed: "Closed",
     answeredRow: "Answered in thread",
+    answeredArtifactRow: "Answered on artifact",
     answeringRow: "Answering in thread",
     summaryRow: "Summary from thread",
     pill_one: "{{count}} thread",
