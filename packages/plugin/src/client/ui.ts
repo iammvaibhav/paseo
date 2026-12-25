@@ -348,6 +348,14 @@ export interface UrlFrameProps {
   /** What the page is, for screen readers. */
   title: string;
   testID?: string;
+  /**
+   * Says whether a message the page posted to its parent means that it is showing. A browser does
+   * not tell an app that a page it frames was refused or did not load, so without this the frame
+   * stays blank. Browsers and desktop only: a phone reports a page that did not load by itself.
+   */
+  isReady?(message: unknown): boolean;
+  /** Shown instead of a page that did not load. Goes away when the page shows after all. */
+  fallback?: ReactElement;
 }
 
 /**

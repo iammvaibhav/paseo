@@ -4,7 +4,7 @@
 # scripts/deploy/main.ts on each builder.
 #
 # Env: EXPECT  commit the checkout must end up at
-#      BRANCH  branch to fast-forward from origin
+#      BRANCH  branch to fast-forward to EXPECT
 #      FETCH   1 = fetch + fast-forward (remote builders); 0 = this checkout
 #              is the one deploy runs from, already at EXPECT
 #
@@ -17,15 +17,16 @@ if [[ "$FETCH" == "1" ]]; then
     echo "checkout $PWD has uncommitted changes; commit or discard them, then redeploy" >&2
     exit 1
   fi
-  git checkout -q "$BRANCH" 2>/dev/null || git checkout -q -b "$BRANCH" "origin/$BRANCH"
-  if ! git merge -q --ff-only "origin/$BRANCH"; then
+  # To EXPECT, not to origin's tip: the branch may move on while a deploy runs or is pending.
+  git checkout -q "$BRANCH" 2>/dev/null || git checkout -q -b "$BRANCH" "$EXPECT"
+  if ! git merge -q --ff-only "$EXPECT"; then
     echo "checkout $PWD diverged from origin/$BRANCH; run: git merge origin/$BRANCH" >&2
     exit 1
   fi
 fi
 head="$(git rev-parse HEAD)"
 if [[ "$head" != "$EXPECT"* ]]; then
-  echo "checkout is at ${head:0:9}, deploy ships ${EXPECT:0:9} (origin moved during the deploy?)" >&2
+  echo "checkout is at ${head:0:9}, deploy ships ${EXPECT:0:9} and never goes back" >&2
   exit 1
 fi
 

@@ -556,7 +556,7 @@ export const en = {
     },
     voice: {
       marker: "Voice",
-      assistantLabel: "Gemini Live",
+      assistantLabel: "Voice assistant",
     },
     activity: {
       details: "Details",
@@ -2882,6 +2882,7 @@ export const en = {
   realtimeVoice: {
     live: {
       title: "Gemini Live",
+      titleGrok: "Grok",
       listening: "Listening",
       speaking: "Speaking",
       waitingForAgent: "Waiting for the agent…",
@@ -3515,6 +3516,7 @@ export const en = {
     sendSummary: "Send to agent",
     closed: "Closed",
     answeredRow: "Answered in thread",
+    answeredArtifactRow: "Answered on artifact",
     answeringRow: "Answering in thread",
     summaryRow: "Summary from thread",
     pill_one: "{{count}} thread",
@@ -3523,6 +3525,7 @@ export const en = {
   fileThreads: {
     open: "Open comment",
     resolved: "Resolved",
+    answered: "Answered",
     outdated: "Outdated",
     outdatedHint: "These lines have changed since. The comment was about:",
     noAgent: "No agent in this workspace can answer. Start one, then comment.",
@@ -4206,6 +4209,15 @@ export const en = {
         info: "Voice mode transcribes what you say and reads agent replies aloud.",
         enabled: "Voice mode",
         enabledHint: "Talk with your agents hands-free",
+      },
+      liveVoice: {
+        title: "Live voice",
+        info: "A voice model talks with you about the agent and hands work over to it.",
+        provider: "Voice model",
+        grokHint:
+          "Uses your own Grok login: what you say and the agent's chat go to xAI. The chat says how long each call lasted. Gemini takes over when Grok refuses.",
+        geminiHint: "Uses the Gemini API key from Mission Control settings.",
+        voiceHint: "Used from the next call on",
       },
       openai: {
         apiKey: "API key",

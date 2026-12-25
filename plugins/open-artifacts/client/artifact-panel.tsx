@@ -1,12 +1,22 @@
 import { openExternalUrl, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
-import { copyText, Icon, Loading, UrlFrame, useToast } from "@getpaseo/plugin/client/ui";
+import { copyText, Icon, Loading, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo } from "react";
 import { Pressable, Text, View } from "react-native";
 import { z } from "zod";
+import { ArtifactFrame } from "./artifact-frame.js";
 import { useArtifacts, useSiteOrigin, useUpdateArtifact } from "./artifacts.js";
 import { IconButton } from "./icon-button.js";
 
-export const artifactParams = z.object({ id: z.string() });
+export const artifactParams = z.object({
+  id: z.string(),
+  /** Opens at this comment; a message from the Ask panel is an `ask_` id. */
+  comment: z.string().optional(),
+});
+
+function placeOf(comment: string | undefined): string {
+  if (!comment) return "";
+  return comment.startsWith("ask_") ? "?ask=1" : `?comment=${encodeURIComponent(comment)}`;
+}
 
 /** One artifact as a workspace tab: the site's own editor, with Paseo's links around it. */
 export function ArtifactPanel(props: PluginWorkspacePanelProps<z.output<typeof artifactParams>>) {
@@ -91,7 +101,13 @@ export function ArtifactPanel(props: PluginWorkspacePanelProps<z.output<typeof a
           onPress={() => void openExternalUrl(url)}
         />
       </View>
-      <UrlFrame url={url} title={title} testID="artifact-frame" />
+      <ArtifactFrame
+        url={`${url}${placeOf(params.comment)}`}
+        browserUrl={url}
+        title={title}
+        theme={theme}
+        testID="artifact-frame"
+      />
     </View>
   );
 }

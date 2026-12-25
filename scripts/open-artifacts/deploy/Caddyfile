@@ -45,6 +45,8 @@ artifacts.thevm.space {
 		reverse_proxy 172.28.30.2:4900 {
 			header_up -X-Forwarded-Email
 			header_up -X-Proxy-Secret
+			# An editor's frame names who may show it too, and every page around it must be on its list.
+			header_down Content-Security-Policy "https://paseo-web.vercel.app" "https://paseo-web.vercel.app paseo://app http://100.123.97.105:6767 http://100.123.178.38:6767 http://100.123.252.157:6767 http://100.123.36.124:6767 http://100.123.88.247:6767"
 			flush_interval -1
 			transport http {
 				keepalive 90s

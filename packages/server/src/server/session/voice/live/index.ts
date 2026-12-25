@@ -14,7 +14,9 @@ import { resolveVaultSecret, type ResolveSecret } from "../../../secrets/vault-s
 import { RELAY_REPLY_TIMEOUT_MS, type RelayDelivery } from "./agent-relay.js";
 import type { LiveVoiceConfig } from "./config.js";
 import type { PageReader } from "./context.js";
+import { readGrokAccessToken } from "./grok-login.js";
 import type { LiveVoiceDeps } from "./session.js";
+import { recordGrokVoiceCall } from "./voice-usage.js";
 
 export { LiveVoiceSession, type LiveVoiceDeps } from "./session.js";
 export {
@@ -24,7 +26,7 @@ export {
   type LiveVoiceConfig,
 } from "./config.js";
 
-/** What VoiceSessions needs from the session to run Gemini Live; the socket supplies emit/onEnded. */
+/** What VoiceSessions needs from the session to run live voice; the socket supplies emit/onEnded. */
 export type LiveVoiceHostDeps = Omit<LiveVoiceDeps, "emit" | "onEnded">;
 
 const IDLE_POLL_MS = 500;
@@ -81,6 +83,7 @@ export function createLiveVoiceHostDeps(input: {
   agentMessages: AgentMessageDelivery;
   pages: PageReader | null;
   logger: pino.Logger;
+  paseoHome: string;
   getConfig: () => LiveVoiceConfig;
   resolveSecret?: ResolveSecret;
 }): LiveVoiceHostDeps {
@@ -103,5 +106,7 @@ export function createLiveVoiceHostDeps(input: {
     logger,
     getConfig: input.getConfig,
     resolveSecret: input.resolveSecret ?? resolveVaultSecret,
+    readGrokToken: () => readGrokAccessToken(),
+    recordGrokCall: (seconds) => recordGrokVoiceCall(input.paseoHome, seconds),
   };
 }

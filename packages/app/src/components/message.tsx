@@ -840,7 +840,7 @@ interface AssistantMessageProps {
   client?: DaemonClient | null;
   spacing?: "default" | "compactTop" | "compactBottom" | "compactBoth";
   phase: MarkdownPhase;
-  /** A reply spoken by the live voice model, not the agent: labelled "Gemini Live". */
+  /** A reply spoken by the live voice model, not the agent: labelled so. */
   isVoice?: boolean;
 }
 

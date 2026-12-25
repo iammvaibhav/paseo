@@ -1,15 +1,18 @@
-import { useEffect, useMemo, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { EditorView } from "@codemirror/view";
 import { rangeOf } from "../lines";
+import { FoldedThread } from "../folded-thread";
+import { StartThreadChip } from "../start-chip.web";
 import { ThreadView } from "../thread-view";
 import { NewFileThread } from "../new-thread";
 import type { FileComments } from "../use-file-comments";
-import type { EditorBlock, EditorCommentsModel } from "./model.web";
+import { selectedLines, type EditorBlock, type EditorCommentsModel } from "./model.web";
 
 export { EditorCommentsModel } from "./model.web";
 
 const NEW_COMMENT = "new";
+const NONE: ReadonlySet<string> = new Set();
 
 /** Shows a file's comments under their lines in the editor, through the nodes of `model`. */
 export function EditorComments({
@@ -51,12 +54,40 @@ export function EditorComments({
     view.dispatch({ effects: EditorView.scrollIntoView(line.from, { y: "center" }) });
   }, [editor, target]);
 
+  const [folded, setFolded] = useState<ReadonlySet<string>>(NONE);
+  const fold = useCallback((threadId: string) => {
+    setFolded((current) => new Set(current).add(threadId));
+  }, []);
+  const unfold = useCallback((threadId: string) => {
+    setFolded((current) => new Set([...current].filter((id) => id !== threadId)));
+  }, []);
+  // Picked from the list, a thread is there to be read.
+  useEffect(() => {
+    if (target) unfold(target.threadId);
+  }, [target, unfold]);
+  const getRoot = useCallback(() => editor.current?.dom ?? null, [editor]);
+  const getContent = useCallback(() => editor.current?.contentDOM ?? null, [editor]);
+  const start = useCallback(() => {
+    if (editor.current) compose?.(selectedLines(editor.current.state));
+  }, [compose, editor]);
+
   if (!comments) return null;
+  const frame = getRoot();
   return (
     <>
+      {frame
+        ? createPortal(
+            <StartThreadChip getRoot={getRoot} getContent={getContent} onPress={start} />,
+            frame,
+          )
+        : null}
       {comments.visible.map((thread) =>
         createPortal(
-          <ThreadView thread={thread} actions={comments.model} />,
+          folded.has(thread.id) ? (
+            <FoldedThread thread={thread} onOpen={unfold} />
+          ) : (
+            <ThreadView thread={thread} actions={comments.model} onMinimise={fold} />
+          ),
           model.nodeFor(thread.id),
           thread.id,
         ),

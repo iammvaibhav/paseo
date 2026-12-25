@@ -56,6 +56,9 @@ himself, with the button on the page; you do nothing for that.
 A page may load scripts, styles and fonts from cdn.jsdelivr.net, esm.sh, cdnjs.cloudflare.com and
 unpkg.com. It cannot call other sites or APIs: put the data in the page.
 
+Declare the page's theme on `:root`: `color-scheme: light dark` if it follows the system, else
+`color-scheme: dark` or `light`, so scrollbars and form fields match it.
+
 ## Change one
 
 From a link `https://artifacts.thevm.space/a/art_123`, the url is `open-artifacts://artifact/art_123`.

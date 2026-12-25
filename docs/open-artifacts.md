@@ -27,9 +27,15 @@ plugins need a server entry.
 3. The bridge prompts the agent through `/mcp/fleet`: the one you picked, else the maker, else the
    agent last active in the artifact's workspace. With nobody left, the thread says so. A busy agent
    gets it in its running turn. An offline host is tried again until it is back.
+   What is sent about one artifact within 0.4 seconds ("Send all") goes out as one prompt.
 4. The agent replies in the thread with its own `ArtifactComments` tool. If its turn ends without a
    reply, the bridge posts the turn's last message. If that turn was already running when the
    comment came, its last message is about other work, so the bridge asks once more instead.
+
+The agent's chat shows one row for all of this, "Answered on artifact" with the title and the question.
+The row opens the artifact at the comment. It is a [thread's row](threads.md#in-the-chat): the bridge
+names the thread in `_meta["paseo/thread"]` of its `fleet_send_prompt` call. A daemon that does not know
+it shows the prompt as a message instead.
 
 Two things about the site's queue that its types do not tell you:
 
@@ -74,11 +80,14 @@ runs. The button shows only when the app can reach the site; pages shown by URL 
 `scripts/open-artifacts/deploy/patches/`, applied by `build.sh`. A patch that no longer fits stops
 the build.
 
-| Patch                          | Why                                                                                                  |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------- |
-| `1-pages-on-one-domain`        | Upstream turns HTML pages off when the app and the pages share a domain. There is no setting for it. |
-| `2-send-comments-to-the-agent` | Upstream leaves "Send to agent" unticked, and an agent may not answer a comment that was not sent.   |
-| `3-answers-in-the-ask-panel`   | The panel can show answers, but a hosted site neither takes nor keeps them.                          |
+| Patch                               | Why                                                                                                                                                                                               |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `1-pages-on-one-domain`             | Upstream turns HTML pages off when the app and the pages share a domain. There is no setting for it.                                                                                              |
+| `2-send-comments-to-the-agent`      | Upstream leaves "Send to agent" unticked, and an agent may not answer a comment that was not sent.                                                                                                |
+| `3-answers-in-the-ask-panel`        | The panel can show answers, but a hosted site neither takes nor keeps them.                                                                                                                       |
+| `4-only-paseo-hears-what-you-write` | An acknowledgement counts for every linked computer, so a linked Mac could swallow a comment.                                                                                                     |
+| `5-thin-scrollbars`                 | A page without `color-scheme` had a thick white scrollbar on a dark background. What a page says about its own scrollbars wins.                                                                   |
+| `6-never-a-blank-editor`            | An editor that did not load or broke down left a blank area. Also tells the Mac app that the page is there, not only https origins, and lets sheets run inside a daemon's own `http://` web page. |
 
 ## Run it on prod
 
@@ -90,10 +99,37 @@ the build.
 - **Bridge change:** `rsync -a --delete scripts/open-artifacts/bridge prod:open-artifacts/`, then
   `docker compose up -d --force-recreate bridge`.
 - **Backup:** `backup.sh` runs daily from cron, keeps 14 days in `~/open-artifacts-backups` on prod.
-  To restore, stop the stack, unpack a file into `~/open-artifacts`, start it.
+  To restore, stop the stack, unpack a file into `~/open-artifacts`, start it. `PROXY_SECRET` in `.env`
+  must equal `/etc/caddy/open-artifacts-proxy-secret`, which is not in the backup.
 - **Caddy:** `Caddyfile` here is the block in `/etc/caddy/Caddyfile`. It also adds the desktop app and
-  the daemons' web UI to the site's `frame-ancestors`, which upstream limits to https origins.
+  the daemons' web UI to `frame-ancestors`, which upstream limits to https origins. Both hosts need the
+  list: an editor's frame on `*.artifact-pages` has its own, and a page has none, so a page that works
+  proves nothing about the editors. `caddy reload` lets running requests finish.
 - **Tools for agents:** `bifrost.py check|add|remove`, then a ToolHive restart.
+- **Go back:** the version before stays as an image. Set its tag in `compose.yaml` and run
+  `docker compose up -d --no-deps site`. Without patch 6 the Mac app says that every artifact did not
+  load, because it waits for the page's greeting. An older version runs on a newer database as long as the
+  migrations in between only add; try it on a copy first.
+
+## Link the Open Artifacts app on a Mac
+
+The app has a library of its own, on the Mac. The site is a place it can open and share to; what
+agents made in Paseo does not appear in the Mac's library.
+
+1. **File → Add Site…**, address `https://artifacts.thevm.space`, make it the default site, and approve
+   the Mac on the page that opens (NetBird on). The CLI refuses this step inside an agent session.
+2. **Settings → Statistics**: off. From 0.34.2 on, the app reports anonymous counts to
+   open-artifacts.ai unless you do.
+3. **Settings → Sharing**: turn the official site off, so nothing can be shared to open-artifacts.ai.
+4. **Settings → About**: automatic updates off, or releases younger than 7 days install themselves.
+
+With patch 4 the Mac gets file changes only. Everything you write to an agent goes to Paseo's bridge
+and waits there while the bridge is off, also on artifacts shared from the Mac. Those have no Paseo
+agent until you pick one in the artifact's tab.
+
+To test with a second computer, issue a token in the site's container
+(`node packages/host/src/node/main.ts link-token --user <email>`, `--revoke <id>` afterwards) and read
+`link.events`. Never acknowledge an event there: that takes it away from the real Mac.
 
 ## Develop
 

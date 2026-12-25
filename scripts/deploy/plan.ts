@@ -83,8 +83,10 @@ const TRACKED_SERVICES: Partial<Record<Service, Component>> = {
   "omp-proxy": "omp-proxy",
 };
 
-/** Per-host record of what it last received: component → commit. */
-export type HostState = Partial<Record<Component | "omp-proxy-omp" | "address", string>>;
+/** Per-host record of what it last received: component → commit. `complete`: the last commit whose whole deploy finished. */
+export type HostState = Partial<
+  Record<Component | "omp-proxy-omp" | "address" | "complete", string>
+>;
 
 export interface PlanInput {
   hosts: Host[];

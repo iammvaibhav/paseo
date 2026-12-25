@@ -7,6 +7,9 @@ import { StyleSheet } from "react-native-unistyles";
 import type { DocThread } from "@getpaseo/protocol/doc-threads/types";
 import { ExpandableBadge } from "@/components/message";
 import type { AgentToolCallItem } from "@/types/stream";
+import { useInstalledPlugin } from "@/plugins/registry";
+import { pluginWorkspaceLayoutSource } from "@/plugins/workspace-layout";
+import { artifactOfRow, type ThreadArtifact } from "./artifact-thread";
 import { useChatThreads } from "./context";
 import { isAnswering } from "./state";
 
@@ -24,9 +27,13 @@ export function isThreadRow(item: AgentToolCallItem): boolean {
  */
 export function ThreadStreamRow({
   item,
+  serverId,
+  workspaceId,
   isLastInSequence,
 }: {
   item: AgentToolCallItem;
+  serverId: string;
+  workspaceId: string | null;
   isLastInSequence: boolean;
 }) {
   const { t } = useTranslation();
@@ -66,6 +73,18 @@ export function ThreadStreamRow({
       />
     );
   }
+  const artifact = artifactOfRow(item);
+  if (artifact) {
+    return (
+      <ArtifactThreadRow
+        artifact={artifact}
+        label={label}
+        serverId={serverId}
+        workspaceId={workspaceId}
+        isLastInSequence={isLastInSequence}
+      />
+    );
+  }
   const isRunning = threads.some(isAnswering);
   // Follow-ups have no row of their own, so this one shows the newest question.
   const question = threads.length === 1 ? newestQuestion(threads[0]) : undefined;
@@ -78,6 +97,38 @@ export function ThreadStreamRow({
       isExpanded={false}
       onToggle={threadId ? open : undefined}
       isLoading={isRunning}
+      isLastInSequence={isLastInSequence}
+    />
+  );
+}
+
+const ARTIFACTS_PLUGIN = "open-artifacts";
+
+/** A comment on an artifact: the answer is there, so the row opens the artifact at the comment. */
+function ArtifactThreadRow(props: {
+  artifact: ThreadArtifact;
+  label: string | undefined;
+  serverId: string;
+  workspaceId: string | null;
+  isLastInSequence: boolean;
+}) {
+  const { artifact, label, serverId, workspaceId, isLastInSequence } = props;
+  const { t } = useTranslation();
+  const plugin = useInstalledPlugin(serverId, ARTIFACTS_PLUGIN);
+  const { id, comment } = artifact;
+  const open = useCallback(() => {
+    if (!plugin || !workspaceId) return;
+    const layout = pluginWorkspaceLayoutSource(plugin).layout(workspaceId);
+    layout.open({ panelId: "artifact", params: comment ? { id, comment } : { id } });
+  }, [plugin, workspaceId, id, comment]);
+  return (
+    <ExpandableBadge
+      testID="thread-stream-artifact"
+      icon={MessageSquare}
+      label={t("threads.answeredArtifactRow")}
+      secondaryLabel={label}
+      isExpanded={false}
+      onToggle={plugin && workspaceId ? open : undefined}
       isLastInSequence={isLastInSequence}
     />
   );

@@ -24,6 +24,17 @@ export class Log {
   }
 }
 
+/** A command on a host did not end with 0. */
+class CommandError extends Error {
+  /** ssh itself ends with 255 when it cannot reach the host or loses it. */
+  readonly lostHost: boolean;
+
+  constructor(label: string, code: number | null) {
+    super(`${label} exited ${code}`);
+    this.lostHost = code === 255;
+  }
+}
+
 /** Spawn, stream stdout+stderr into `log`, resolve with stdout on exit 0. */
 function collect(
   command: string,
@@ -44,8 +55,10 @@ function collect(
   child.on("error", reject);
   child.on("close", (code) => {
     if (code === 0) resolve(stdout);
-    else reject(new Error(`${label} exited ${code}`));
+    else reject(new CommandError(label, code));
   });
+  // ssh to a host that is gone ends without reading its input. The exit code says so.
+  child.stdin.on("error", () => {});
   child.stdin.end(input ?? "");
   return promise;
 }
@@ -125,12 +138,17 @@ export interface Job {
 /**
  * Run jobs in parallel, each as soon as its `after` jobs finished. A failed
  * job skips its dependents. Each job logs to <runDir>/job-<name>.log; the main
- * log gets one start and one ✓/✗ line per job (the MacBook redeploy watch
- * parses those for job "macbook").
+ * log gets one start and one ✓/✗ line per job. `lost` names the failed jobs
+ * whose host went offline.
  */
-export async function runJobs(jobs: Job[], main: Log, runDir: string): Promise<string[]> {
+export async function runJobs(
+  jobs: Job[],
+  main: Log,
+  runDir: string,
+): Promise<{ failed: string[]; lost: string[] }> {
   const done = new Map<string, Promise<boolean>>();
   const failed: string[] = [];
+  const lost: string[] = [];
   const finished = new Set<string>();
   const start = (job: Job): Promise<boolean> => {
     const existing = done.get(job.name);
@@ -156,6 +174,7 @@ export async function runJobs(jobs: Job[], main: Log, runDir: string): Promise<s
       } catch (error) {
         main.line(`✗ job '${job.name}' failed: ${(error as Error).message} (see ${file})`);
         failed.push(job.name);
+        if (error instanceof CommandError && error.lostHost) lost.push(job.name);
         return false;
       }
     })();
@@ -169,5 +188,5 @@ export async function runJobs(jobs: Job[], main: Log, runDir: string): Promise<s
   }, 120_000);
   await Promise.all(jobs.map(start));
   clearInterval(heartbeat);
-  return failed;
+  return { failed, lost };
 }

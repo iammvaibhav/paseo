@@ -62,7 +62,7 @@ mkdir -p "$unit_dir"
 # "$(...)" and ';' literal for bash -c.
 cat >"$unit_dir/paseo-macbook-redeploy-watch.service" <<EOF
 [Unit]
-Description=Paseo MacBook redeploy watch (deploys to the MacBook when it returns with a stale checkout)
+Description=Paseo MacBook redeploy watch (delivers what a deploy could not, once the MacBook is back)
 
 [Service]
 Type=oneshot

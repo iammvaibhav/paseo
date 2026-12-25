@@ -563,7 +563,7 @@ export const ja: TranslationResources = {
     },
     voice: {
       marker: "音声",
-      assistantLabel: "Gemini Live",
+      assistantLabel: "音声アシスタント",
     },
     activity: {
       details: "詳細",
@@ -2870,6 +2870,7 @@ export const ja: TranslationResources = {
   realtimeVoice: {
     live: {
       title: "Gemini Live",
+      titleGrok: "Grok",
       listening: "聞いています",
       speaking: "話しています",
       waitingForAgent: "エージェントを待っています…",
@@ -3030,6 +3031,7 @@ export const ja: TranslationResources = {
     sendSummary: "エージェントに送信",
     closed: "終了",
     answeredRow: "スレッドで回答済み",
+    answeredArtifactRow: "アーティファクトで回答済み",
     answeringRow: "スレッドで回答中",
     summaryRow: "スレッドの要約",
     pill_one: "{{count}} 件のスレッド",
@@ -3038,6 +3040,7 @@ export const ja: TranslationResources = {
   fileThreads: {
     open: "コメントを開く",
     resolved: "解決済み",
+    answered: "回答済み",
     outdated: "古い内容",
     outdatedHint: "この行はその後変更されました。コメントの対象:",
     noAgent:
@@ -3588,6 +3591,15 @@ export const ja: TranslationResources = {
         info: "ボイスモードは話した内容を文字起こしし、エージェントの返答を読み上げます。",
         enabled: "ボイスモード",
         enabledHint: "ハンズフリーでエージェントと会話します",
+      },
+      liveVoice: {
+        title: "ライブ音声",
+        info: "音声モデルがエージェントについて会話し、作業をエージェントに渡します。",
+        provider: "音声モデル",
+        grokHint:
+          "ご自身の Grok ログインを使います。話した内容とエージェントのチャットは xAI に送られます。各通話の長さはチャットに表示されます。Grok が拒否した場合は Gemini が引き継ぎます。",
+        geminiHint: "Mission Control 設定の Gemini API キーを使います。",
+        voiceHint: "次の通話から使われます",
       },
       openai: {
         apiKey: "API キー",

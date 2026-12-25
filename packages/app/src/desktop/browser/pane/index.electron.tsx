@@ -1163,7 +1163,9 @@ export function BrowserPane({
 
     const handleStartLoading = () => {
       selectorControllerRef.current?.stopForWebview(webview);
-      updateBrowser(browserId, { isLoading: true, lastError: null });
+      // VS Code loads a frame of its own for each Markdown preview; its tab must not look as if VS
+      // Code itself were loading again. Its page load is taken from `did-start-navigation`.
+      if (!usePersistentWebview) updateBrowser(browserId, { isLoading: true, lastError: null });
       syncNavigationState({ syncUrl: false });
     };
     const handleStartNavigation = (event: Event) => {
@@ -1171,6 +1173,7 @@ export function BrowserPane({
         return;
       }
       domReadyRef.current = false;
+      if (usePersistentWebview) updateBrowser(browserId, { isLoading: true, lastError: null });
     };
     const handleStopLoading = () => {
       syncNavigationState();

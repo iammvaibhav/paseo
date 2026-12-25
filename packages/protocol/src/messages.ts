@@ -2211,6 +2211,22 @@ export const FetchAgentRequestMessageSchema = z.object({
 });
 
 /**
+ * A comment thread that lives outside Paseo, on an artifact. The chat shows one row for it that
+ * opens the artifact, like the row of a side thread.
+ */
+export const PromptThreadSchema = z.object({
+  /** One per thread, not per message; no spaces. */
+  ids: z.array(z.string().regex(/^\S+$/)).min(1),
+  /** What the row says, e.g. the artifact's title and the question. */
+  label: z.string().min(1),
+  artifact: z.object({
+    id: z.string().regex(/^\S+$/),
+    comment: z.string().regex(/^\S+$/).optional(),
+  }),
+});
+export type PromptThread = z.infer<typeof PromptThreadSchema>;
+
+/**
  * Who sent a prompt no person typed: an agent, or a named caller (an MCP client or a
  * notify target such as grok-bot or n8n-wren). It labels the prompt; delivery is unchanged.
  */
@@ -2221,7 +2237,12 @@ export const PromptSenderSchema = z.discriminatedUnion("kind", [
     serverId: z.string().min(1).optional(),
     title: z.string().min(1).optional(),
   }),
-  z.object({ kind: z.literal("client"), name: z.string().min(1) }),
+  z.object({
+    kind: z.literal("client"),
+    name: z.string().min(1),
+    /** The prompt is what the user wrote in this thread, not a message from the client. */
+    thread: PromptThreadSchema.optional(),
+  }),
 ]);
 export type PromptSender = z.infer<typeof PromptSenderSchema>;
 
@@ -5303,6 +5324,9 @@ export const VoiceLiveStatusMessageSchema = z.object({
     message: z.string().nullable().optional(),
     // COMPAT(liveVoiceModes): added 2026-12-03, remove gate after 2027-06-03.
     mode: LiveVoiceModeSchema.optional(),
+    // The voice model on the line, "gemini" or "grok". It changes when one takes over for the
+    // other in a call. Absent from older daemons, which run Gemini.
+    provider: z.string().optional(),
   }),
 });
 

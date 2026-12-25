@@ -5,7 +5,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type MouseEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -17,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { FloatingSurface } from "@/components/ui/floating";
 import { getOverlayRoot } from "@/lib/overlay-root";
 import type { Theme } from "@/styles/theme";
+import { StartThreadChip } from "../start-chip.web";
 import { ThreadView } from "../thread-view";
 import { rangeOf } from "../lines";
 import { NewFileThread } from "../new-thread";
@@ -30,7 +30,6 @@ const NEW_COMMENT = "new";
 const BOX_MAX_WIDTH = 480;
 const MARK_SIZE = 24;
 const GAP = 6;
-const SELECTION_SETTLE_MS = 120;
 
 /** Where a commented passage is, relative to the document. */
 interface Place {
@@ -112,10 +111,13 @@ function CommentLayer({
           (range.getBoundingClientRect().top - bounds.top) / Math.max(1, bounds.height),
         );
       if (lines) compose(lines);
+      window.getSelection()?.removeAllRanges();
     },
     [compose, contentRef, words],
   );
   const openThread = visible.find((thread) => thread.id === openId);
+  const getRoot = useCallback(() => rootRef.current, [rootRef]);
+  const getContent = useCallback(() => contentRef.current, [contentRef]);
 
   return (
     <div data-paseo-markdown-ignore="true">
@@ -124,7 +126,7 @@ function CommentLayer({
         const at = places.get(thread.id);
         return at ? <Mark key={thread.id} thread={thread} top={at.top} onPress={toggle} /> : null;
       })}
-      <CommentChip rootRef={rootRef} contentRef={contentRef} onPress={start} />
+      <StartThreadChip getRoot={getRoot} getContent={getContent} onPress={start} />
       {place && (composing || openThread) ? (
         <CommentBox
           key={boxId}
@@ -252,97 +254,6 @@ function Mark({
   );
 }
 
-/** Offered at the end of a finished selection in the document. */
-function CommentChip({
-  rootRef,
-  contentRef,
-  onPress,
-}: {
-  rootRef: RefObject<HTMLElement | null>;
-  contentRef: RefObject<HTMLElement | null>;
-  onPress(range: Range): void;
-}) {
-  const { t } = useTranslation();
-  const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
-  const rangeRef = useRef<Range | null>(null);
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let isPressed = false;
-    const update = () => {
-      const root = rootRef.current;
-      const range = isPressed ? null : selectedRange(contentRef.current);
-      const last = range ? [...range.getClientRects()].at(-1) : undefined;
-      rangeRef.current = range;
-      if (!root || !last) {
-        setPlace(null);
-        return;
-      }
-      const origin = root.getBoundingClientRect();
-      const left = Math.min(last.right - origin.left, origin.width - CHIP_WIDTH);
-      setPlace({ left: Math.max(0, left), top: last.bottom - origin.top + GAP });
-    };
-    const settle = () => {
-      clearTimeout(timer);
-      timer = setTimeout(update, SELECTION_SETTLE_MS);
-    };
-    const press = () => {
-      isPressed = true;
-    };
-    const release = () => {
-      isPressed = false;
-      settle();
-    };
-    document.addEventListener("selectionchange", settle);
-    document.addEventListener("pointerdown", press, true);
-    document.addEventListener("pointerup", release, true);
-    document.addEventListener("pointercancel", release, true);
-    return () => {
-      clearTimeout(timer);
-      document.removeEventListener("selectionchange", settle);
-      document.removeEventListener("pointerdown", press, true);
-      document.removeEventListener("pointerup", release, true);
-      document.removeEventListener("pointercancel", release, true);
-    };
-  }, [contentRef, rootRef]);
-  const press = useCallback(() => {
-    const range = rangeRef.current;
-    if (!range) return;
-    onPress(range);
-    window.getSelection()?.removeAllRanges();
-    setPlace(null);
-  }, [onPress]);
-  const style = useMemo(() => ({ ...FLOATING, ...place }), [place]);
-  if (!place) return null;
-  return (
-    <div style={style} onMouseDown={keepSelection}>
-      <FloatingSurface style={styles.chip}>
-        <Button
-          size="sm"
-          variant="ghost"
-          leftIcon={MessageSquare}
-          onPress={press}
-          testID="file-thread-start"
-        >
-          {t("review.comment.save")}
-        </Button>
-      </FloatingSurface>
-    </div>
-  );
-}
-
-function selectedRange(content: HTMLElement | null): Range | null {
-  const selection = window.getSelection();
-  if (!content || selection?.rangeCount !== 1 || selection.isCollapsed) return null;
-  const range = selection.getRangeAt(0);
-  if (!content.contains(range.commonAncestorContainer) || !range.toString().trim()) return null;
-  return range.cloneRange();
-}
-
-/** Pressing the button must not clear the selection it is about. */
-function keepSelection(event: MouseEvent) {
-  event.preventDefault();
-}
-
 /** The open thread, or the new one, below its passage. It scrolls with the document. */
 function CommentBox({
   top,
@@ -391,7 +302,6 @@ function CommentBox({
 }
 
 const NO_PLACES: ReadonlyMap<string, Place> = new Map();
-const CHIP_WIDTH = 120;
 const ROOT = { position: "relative" } as const;
 const FLOATING = { position: "absolute", zIndex: 2 } as const;
 const BOX = {
@@ -401,13 +311,6 @@ const BOX = {
 const MARK = { position: "absolute", right: 2, zIndex: 1 } as const;
 
 const styles = StyleSheet.create((theme) => ({
-  chip: {
-    backgroundColor: theme.colors.surface1,
-    borderRadius: theme.borderRadius.lg,
-    borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
-    ...theme.shadow.md,
-  },
   // The card inside draws the border.
   box: { borderRadius: theme.borderRadius["2xl"], ...theme.shadow.lg },
 }));

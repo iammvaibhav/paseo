@@ -1310,6 +1310,76 @@ describe("thread rows", () => {
     ]);
   });
 
+  describe("on an artifact", () => {
+    const question = (id: string, turnId: string, comment = "c_1"): StreamItem => {
+      const item = row(id, []);
+      const metadata = { threadIds: [`art_1/${comment}`], artifact: { id: "art_1", comment } };
+      return {
+        ...item,
+        turnId,
+        payload: { source: "agent", data: { ...item.payload.data, metadata } as never },
+      };
+    };
+    const call = (id: string, turnId: string, name: string, input: unknown): StreamItem => {
+      const item = row(id, []);
+      const detail = { type: "unknown", input, output: null };
+      return {
+        ...item,
+        turnId,
+        payload: { source: "agent", data: { ...item.payload.data, name, detail } as never },
+      };
+    };
+    const comments = (action: string) => ({
+      tool_name: "open_artifacts-ArtifactComments",
+      parameters: { action, text: "Yes." },
+    });
+    const said = (id: string, turnId: string): StreamItem => ({
+      kind: "assistant_message",
+      id,
+      turnId,
+      text: id,
+      timestamp: new Date(0),
+    });
+
+    it("shows the row and the work, not the reply call or what the agent says around it", () => {
+      expect(
+        ids(
+          [
+            question("asked", "1"),
+            call("read comments", "1", "toolhive_call_tool", comments("read")),
+            said("let me change it", "1"),
+            call("publish", "1", "toolhive_call_tool", {
+              tool_name: "open_artifacts-Artifact",
+              parameters: { action: "publish" },
+            }),
+            call("reply", "1", "mcp__toolhive__call_tool", comments("reply")),
+            said("changed the title", "1"),
+            question("steered into work", "2", "c_2"),
+          ],
+          [said("the agent's own work", "3")],
+        ),
+      ).toEqual(["asked", "read comments", "publish", "steered into work", "the agent's own work"]);
+    });
+
+    it("keeps a reply that failed, and names the newest question in the thread's one row", () => {
+      const failed = call("reply", "1", "open_artifacts-ArtifactComments", { action: "reply" });
+      (failed as ToolCallItem).payload.data.status = "failed" as never;
+      const result = createStreamPresentation()({
+        ...presentationOptions,
+        display: "full",
+        tail: [question("first", "1"), failed, question("second", "2")],
+        head: [],
+        transform: undefined,
+      });
+      expect(result.tail).toHaveLength(2);
+      expect(result.tail[1]).toMatchObject({ id: "reply" });
+      expect(result.tail[0]).toMatchObject({
+        id: "first",
+        payload: { data: { detail: { label: "second" } } },
+      });
+    });
+  });
+
   it("keeps a row about several threads", () => {
     expect(ids([row("first", ["a"]), row("all", ["a", "b"])], [])).toEqual(["first", "all"]);
   });

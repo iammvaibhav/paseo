@@ -10,7 +10,7 @@ import { page } from "vitest/browser";
 import { createRegistriesRoot } from "@/core-actions/testing";
 import { FileSourceView } from "@/file-panels/source/readonly/view.native";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
-import { EditorCommentsModel } from "./editor/model.web";
+import { EditorComments, EditorCommentsModel } from "./editor/index.web";
 import type { LineRange } from "./lines";
 import type { FileComments } from "./use-file-comments";
 import type { FileThreads } from "./use-file-threads";
@@ -158,6 +158,57 @@ describe("comments in the editor", () => {
       { startLine: 2, endLine: 3 },
       { startLine: 4, endLine: 4 },
     ]);
+    view.destroy();
+  });
+
+  it("offers a thread on a selection, and folds one to its question", async () => {
+    // React empties its container on its first render, which would take the editor out of it.
+    act(() => root.render(null));
+    const { model, view } = openEditor("one\ntwo\nthree\nfour");
+    view.dom.style.flex = "1";
+    const compose = vi.fn();
+    const editor: React.ComponentProps<typeof EditorComments>["editor"] = { current: view };
+    const comments: FileComments = {
+      model: {
+        threads: [ANSWERED],
+        recipients: [],
+        create: async () => null,
+        reply: async () => true,
+        resolve: async () => true,
+        sendAgain: async () => true,
+        markRead: () => {},
+      },
+      visible: [ANSWERED],
+      composing: null,
+      compose,
+      cancelCompose: () => {},
+      target: null,
+      show: () => {},
+    };
+    const Comments = () => React.createElement(EditorComments, { model, editor, comments });
+    act(() =>
+      root.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <ViewportProvider>
+            <PortalProvider>
+              <Comments />
+            </PortalProvider>
+          </ViewportProvider>
+        </QueryClientProvider>,
+      ),
+    );
+    await page.getByTestId("thread-minimise").click();
+    await expect.element(page.getByText("Why two?")).toBeVisible();
+    await expect.element(page.getByText("· Answered")).toBeVisible();
+    await expect.element(page.getByText("It comes after one.")).not.toBeInTheDocument();
+    await page.getByTestId("file-thread-folded-dth_1").click();
+    await expect.element(page.getByText("It comes after one.")).toBeVisible();
+
+    view.focus();
+    view.dispatch({ selection: { anchor: 8, head: 13 } });
+    await page.getByTestId("file-thread-start").click();
+    expect(compose).toHaveBeenCalledWith({ startLine: 3, endLine: 3 });
+    act(() => root.render(null));
     view.destroy();
   });
 });

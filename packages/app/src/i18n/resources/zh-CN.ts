@@ -556,7 +556,7 @@ export const zhCN: TranslationResources = {
     },
     voice: {
       marker: "语音",
-      assistantLabel: "Gemini Live",
+      assistantLabel: "语音助手",
     },
     activity: {
       details: "详情",
@@ -2819,6 +2819,7 @@ export const zhCN: TranslationResources = {
   realtimeVoice: {
     live: {
       title: "Gemini Live",
+      titleGrok: "Grok",
       listening: "正在聆听",
       speaking: "正在说话",
       waitingForAgent: "正在等待 Agent…",
@@ -2978,6 +2979,7 @@ export const zhCN: TranslationResources = {
     sendSummary: "发送给智能体",
     closed: "已关闭",
     answeredRow: "已在讨论串中回答",
+    answeredArtifactRow: "已在作品上回答",
     answeringRow: "正在讨论串中回答",
     summaryRow: "讨论串摘要",
     pill_one: "{{count}} 个讨论串",
@@ -2986,6 +2988,7 @@ export const zhCN: TranslationResources = {
   fileThreads: {
     open: "打开评论",
     resolved: "已解决",
+    answered: "已回答",
     outdated: "已过时",
     outdatedHint: "这些行之后已更改。评论针对的是：",
     noAgent: "此工作区没有可回复的智能体。请先启动一个，再添加评论。",
@@ -3561,6 +3564,15 @@ export const zhCN: TranslationResources = {
         info: "语音模式会转写你说的话，并朗读智能体的回复。",
         enabled: "语音模式",
         enabledHint: "免手动与智能体对话",
+      },
+      liveVoice: {
+        title: "实时语音",
+        info: "语音模型与你谈论智能体，并把工作交给它。",
+        provider: "语音模型",
+        grokHint:
+          "使用你自己的 Grok 登录：你说的话和智能体的聊天会发送到 xAI。聊天中会显示每次通话的时长。Grok 拒绝时由 Gemini 接替。",
+        geminiHint: "使用 Mission Control 设置中的 Gemini API 密钥。",
+        voiceHint: "从下一次通话开始使用",
       },
       openai: {
         apiKey: "API 密钥",

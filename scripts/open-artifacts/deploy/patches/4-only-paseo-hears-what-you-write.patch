@@ -1,0 +1,254 @@
+diff --git a/packages/host/src/core/app/views.ts b/packages/host/src/core/app/views.ts
+index 14c2837..dac68ba 100644
+--- a/packages/host/src/core/app/views.ts
++++ b/packages/host/src/core/app/views.ts
+@@ -8,6 +8,7 @@ import { principalRef, type CachedAccess } from '../authz/access.ts';
+ import { folderRoles } from '../authz/folders.ts';
+ import { authenticate, type Authentication } from '../auth/session.ts';
+ import { SIGN_IN_PATH, SIGN_OUT_PATH } from '../auth/routes.ts';
++import { PASEO_HARNESS } from '../catalog/catalog.ts';
+ import { httpError } from '../http.ts';
+ import { MCP_HARNESS, MCP_PRESENT_MS } from '../mcp/oauth.ts';
+ import { siteUi } from '../plugins/hooks.ts';
+@@ -216,10 +217,11 @@ export function homeBoot(ctx: AppCtx, principal: Principal, returnTo = '/'): Hom
+   };
+ }
+ 
+-/** A user's agent tokens that are not revoked, the most recently used first (the newest when none was used). */
++/** A user's agent tokens that are not revoked: Paseo's first, as it answers, then the most recently used (the newest when none was used). */
+ async function liveAgentTokens(ctx: Pick<AppCtx, 'catalog'>, userId: string): Promise<AgentTokenRecord[]> {
+   const live = (await ctx.catalog.listAgentTokens(userId)).filter((t) => t.revokedAt === null);
+-  return live.sort((a, b) => (b.usedAt ?? b.createdAt).localeCompare(a.usedAt ?? a.createdAt));
++  const paseo = (token: AgentTokenRecord) => Number(token.harness === PASEO_HARNESS);
++  return live.sort((a, b) => paseo(b) - paseo(a) || (b.usedAt ?? b.createdAt).localeCompare(a.usedAt ?? a.createdAt));
+ }
+ 
+ /**
+@@ -229,6 +231,8 @@ async function liveAgentTokens(ctx: Pick<AppCtx, 'catalog'>, userId: string): Pr
+  */
+ export async function cloudAgent(ctx: AppCtx, userId: string, tokens: Promise<AgentTokenRecord[]> = liveAgentTokens(ctx, userId)): Promise<CloudAgentView> {
+   const [live, online] = await Promise.all([tokens, Promise.resolve(ctx.linkOnline?.(userId) ?? false).catch(() => false)]);
++  const paseo = live.find((t) => t.harness === PASEO_HARNESS);
++  if (paseo) return { state: online ? 'online' : 'offline', name: paseo.label || DEFAULT_AGENT_NAME };
+   const computer = live.find((t) => t.harness !== MCP_HARNESS);
+   if (online) return { state: 'online', name: computer?.label || DEFAULT_AGENT_NAME };
+   const since = ctx.now().getTime() - MCP_PRESENT_MS;
+diff --git a/packages/host/src/core/catalog/catalog.ts b/packages/host/src/core/catalog/catalog.ts
+index 9a1128c..8ff4173 100644
+--- a/packages/host/src/core/catalog/catalog.ts
++++ b/packages/host/src/core/catalog/catalog.ts
+@@ -116,6 +116,9 @@ const OUTBOX_SEQ_KEY = 'outbox.seq';
+ /** The `site` key of the site's default design system (migration 20): an artifact id. */
+ export const SITE_DESIGN_SYSTEM_KEY = 'design.default';
+ 
++/** What Paseo's bridge calls itself when it signs in to the Link API. */
++export const PASEO_HARNESS = 'paseo';
++
+ /** How long the site goes on saying that a request is done, stopped or failed, ms. */
+ const REQUEST_SAID_MS = 10 * 60_000;
+ 
+@@ -2161,6 +2164,14 @@ export class Catalog {
+     return (await this.driver.run('UPDATE agent_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL', [this.#iso(), id])).changes === 1;
+   }
+ 
++  /**
++   * The Link token of the person's Paseo, when they have one. Then what they write to an agent goes there and nowhere
++   * else: an acknowledgement is for every connection, so a computer that has no agent for it would lose it for all.
++   */
++  async paseoLink(userId: string): Promise<AgentTokenRecord | undefined> {
++    return (await this.listAgentTokens(userId)).find((token) => token.harness === PASEO_HARNESS && token.revokedAt === null);
++  }
++
+   /** A user's agent tokens, revoked ones included, newest first. */
+   async listAgentTokens(userId: string): Promise<AgentTokenRecord[]> {
+     return (await this.driver.all<AgentTokenRow>('SELECT * FROM agent_tokens WHERE user_id = ? ORDER BY created_at DESC, id', [userId])).map(toAgentToken);
+@@ -2465,6 +2476,7 @@ export class Catalog {
+    * Whichever UPDATE runs first makes the other's condition false. True when this caller took the row.
+    */
+   async claimOutbox(id: number, toUser: string, taker: 'link' | 'mcp'): Promise<boolean> {
++    if (taker === 'mcp' && (await this.paseoLink(toUser))) return false;
+     const now = this.#iso();
+     const { changes } =
+       taker === 'link'
+@@ -2482,7 +2494,7 @@ export class Catalog {
+    * connection's event log from the moment they are taken.
+    */
+   async claimOutboxForMcp(ids: readonly number[], toUser: string, events?: { token: string; seq: number }): Promise<number[]> {
+-    if (ids.length === 0) return [];
++    if (ids.length === 0 || (await this.paseoLink(toUser))) return [];
+     const now = this.#iso();
+     const rows = await this.driver.all<{ id: number }>(
+       `UPDATE outbox SET delivered_at = ?, acked_at = ?${events ? ', events_token = ?, events_seq = ?' : ''} WHERE to_user = ? AND delivered_at IS NULL AND acked_at IS NULL AND id IN (SELECT value FROM json_each(?)) RETURNING id`,
+diff --git a/packages/host/src/core/link/delivery.ts b/packages/host/src/core/link/delivery.ts
+index fbcbcd8..9a1bc8d 100644
+--- a/packages/host/src/core/link/delivery.ts
++++ b/packages/host/src/core/link/delivery.ts
+@@ -33,6 +33,8 @@ export interface LinkDeliveryOptions {
+   cursor: number;
+   /** Sends one event; false when the connection is gone. */
+   send(event: LinkEvent): boolean;
++  /** Which rows are this connection's: what people write to the agent, or everything else. Absent: all of them. */
++  takes?(row: OutboxRecord): boolean;
+   log(line: string): void;
+   /** Asked before each run: false stops it (the connection may no longer have the person's events). */
+   allowed?(): Promise<boolean>;
+@@ -80,13 +82,13 @@ export class LinkDelivery {
+ 
+   /** Sends rows in order; the cursor moves past them only when `advance`. */
+   async #deliver(rows: readonly OutboxRecord[], advance: boolean): Promise<void> {
+-    const { catalog, userId, send } = this.#options;
++    const { catalog, userId, send, takes } = this.#options;
+     const sent: number[] = [];
+     for (const row of rows) {
+       if (this.#closed) break;
+       if (advance) this.#cursor = row.id;
+       const event = linkEventOf(row);
+-      if (!event) continue;
++      if (!event || takes?.(row) === false) continue;
+       // A wake goes to a Link or to an MCP call, never both: take it first (the same atomic claim).
+       if (row.kind === 'wake' && !(await catalog.claimOutbox(row.id, userId, 'link'))) continue;
+       if (send(event)) sent.push(row.id);
+diff --git a/packages/host/src/core/link/outbox.ts b/packages/host/src/core/link/outbox.ts
+index 98fd6fd..98844d3 100644
+--- a/packages/host/src/core/link/outbox.ts
++++ b/packages/host/src/core/link/outbox.ts
+@@ -21,7 +21,7 @@ import {
+ import { offerWake } from '../plugins/hooks.ts';
+ import { artifactRef, type Plugins } from '../plugins/registry.ts';
+ import { httpError } from '../http.ts';
+-import type { Catalog } from '../catalog/catalog.ts';
++import { PASEO_HARNESS, type Catalog } from '../catalog/catalog.ts';
+ import type { HostEvents } from '../events.ts';
+ import type { ArtifactRow, OutboxRecord } from '../types.ts';
+ import { LINK_SCOPE } from './services.ts';
+@@ -196,9 +196,9 @@ export async function queueDataRefresh(catalog: Catalog, artifactId: string, ask
+   return artifact.ownerUser;
+ }
+ 
+-/** Whether a user has an unrevoked Link token (only then are their artifacts' changes queued for a Link). */
++/** Whether a computer is linked (only then are the person's artifacts' changes queued for a Link; Paseo takes none). */
+ async function isLinked(catalog: Catalog, userId: string): Promise<boolean> {
+-  return (await catalog.listAgentTokens(userId)).some((token) => token.revokedAt === null && token.scopes.includes(LINK_SCOPE));
++  return (await catalog.listAgentTokens(userId)).some((token) => token.revokedAt === null && token.scopes.includes(LINK_SCOPE) && token.harness !== PASEO_HARNESS);
+ }
+ 
+ /**
+diff --git a/packages/host/src/core/link/routes.ts b/packages/host/src/core/link/routes.ts
+index 2ea8a89..6b11644 100644
+--- a/packages/host/src/core/link/routes.ts
++++ b/packages/host/src/core/link/routes.ts
+@@ -37,6 +37,7 @@ import { changeShare, SHARE_BODY_BYTES, shareViewOf, type ShareCtx } from '../ap
+ import { emitEvent, eventBase, guards } from '../plugins/hooks.ts';
+ import { linkDeviceRoutes, linkUserOf, type DeviceRateLimit } from './device.ts';
+ import { LinkDelivery, linkCursorOf } from './delivery.ts';
++import { PASEO_HARNESS } from '../catalog/catalog.ts';
+ import { LINK_AUTHOR } from './outbox.ts';
+ import { linkFolderRoutes } from './folders.ts';
+ import { linkTypeRoutes } from './types-routes.ts';
+@@ -463,6 +464,7 @@ export function linkApiRoutes<C extends BaseCtx>(router: Router<C>, services: Li
+     withAgent<C>(async (request, ctx, agent) => {
+       const userId = agent.user.id;
+       const cursor = await linkCursorOf(request, ctx.catalog, userId);
++      const answers = agent.harness === PASEO_HARNESS || !(await ctx.catalog.paseoLink(userId));
+       const encoder = new TextEncoder();
+       let closed = false;
+       let off: (() => void) | null = null;
+@@ -475,7 +477,7 @@ export function linkApiRoutes<C extends BaseCtx>(router: Router<C>, services: Li
+         delivery?.close();
+         off?.();
+         if (timer) clearInterval(timer);
+-        services.presence.disconnected(userId);
++        if (answers) services.presence.disconnected(userId);
+       };
+ 
+       const stream = new ReadableStream<Uint8Array>({
+@@ -503,9 +505,11 @@ export function linkApiRoutes<C extends BaseCtx>(router: Router<C>, services: Li
+             userId,
+             cursor,
+             send: (event) => send(`id: ${event.id}\ndata: ${JSON.stringify(event)}\n\n`),
++            // Paseo takes what the person writes to an agent; their computers take the changes to their files.
++            takes: (row) => (row.kind === 'wake' ? answers : agent.harness !== PASEO_HARNESS),
+             log: (line) => ctx.log(line),
+           }));
+-          services.presence.connected(userId);
++          if (answers) services.presence.connected(userId);
+           off = services.events.on('outbox', (payload) => {
+             if (payload.userId === userId) void rows.pump();
+           });
+diff --git a/packages/host/src/node/rooms.ts b/packages/host/src/node/rooms.ts
+index 32ebb04..305a580 100644
+--- a/packages/host/src/node/rooms.ts
++++ b/packages/host/src/node/rooms.ts
+@@ -361,7 +361,8 @@ export async function createRooms(options: RoomsOptions): Promise<HostRooms> {
+       const online = linkPresence.online(artifact.ownerUser);
+       // Where what was sent from its pages stands, by request: the pages read it by the id their send answered.
+       const standing = await requestsPresence(catalog, id);
+-      if (!online) {
++      const paseo = await catalog.paseoLink(artifact.ownerUser);
++      if (!online && !paseo) {
+         // No Link, but an MCP client in recent use: its agent reads what is sent when it next calls (an MCP tool
+         // hands wakes over), as a local ChatGPT does: there, not woken while it idles.
+         const mcp = await recentMcpToken(artifact.ownerUser);
+@@ -374,7 +375,7 @@ export async function createRooms(options: RoomsOptions): Promise<HostRooms> {
+         canSend: true,
+         canSendSession: online,
+         busy: false,
+-        agentName: await agentNameOf(artifact.ownerUser),
++        agentName: paseo?.label || (await agentNameOf(artifact.ownerUser)),
+         ...(online ? {} : { wakesIdle: false }),
+       };
+     },
+diff --git a/packages/host/test/app-roles.test.ts b/packages/host/test/app-roles.test.ts
+index efafb1d..917d729 100644
+--- a/packages/host/test/app-roles.test.ts
++++ b/packages/host/test/app-roles.test.ts
+@@ -445,6 +445,9 @@ describe("the boot's agent", () => {
+       assert.deepEqual(await named(), { agentName: 'Laptop', agent: { state: 'offline', name: 'Laptop' } });
+       await app.catalog.revokeAgentToken(laptop.token.id);
+       assert.deepEqual(await named(), { agentName: 'Old laptop', agent: { state: 'offline', name: 'Old laptop' } });
++      const paseo = await app.catalog.issueAgentToken({ userId: ada.user.id, label: 'Paseo', harness: 'paseo', scopes: ['link'], accessTtlMs: 3600_000 });
++      await used(paseo.token.id, 300);
++      assert.deepEqual(await named(), { agentName: 'Paseo', agent: { state: 'offline', name: 'Paseo' } }, 'Paseo answers, whichever computer was used last');
+     } finally {
+       await app.close();
+     }
+diff --git a/packages/host/test/link-events.test.ts b/packages/host/test/link-events.test.ts
+index dd52d59..b44aa03 100644
+--- a/packages/host/test/link-events.test.ts
++++ b/packages/host/test/link-events.test.ts
+@@ -259,6 +259,35 @@ test('events: a wake an MCP call took is not sent; one the stream took is no lon
+   await a.reader.cancel();
+ });
+ 
++test('events: with Paseo linked it alone hears what people write, also while it is away; a computer hears file changes', async (t) => {
++  const host = await makeLinkHost();
++  t.after(() => host.close());
++  const { user: ada } = await host.person('Ada');
++  const issue = async (harness: string): Promise<string> =>
++    (await host.catalog.issueAgentToken({ userId: ada.id, label: harness, harness, scopes: ['link'], accessTtlMs: 3600_000, refreshTtlMs: 3600_000 })).accessToken;
++  const paseo = await issue('paseo');
++  const art = await host.artifact(ada);
++  // Only Paseo is linked: file changes are for nobody, so none are kept.
++  host.events.emit('artifact-touched', { id: art.id, author: 'Bob', paths: ['a.json'] });
++  const mac = await open(host, await issue('open-artifacts'));
++  await mac.reader.none();
++  assert.equal(host.presence.online(ada.id), false, 'a computer is not the agent people write to');
++
++  const asked = await wake(host, art.id, ada.id, 'while Paseo is away');
++  host.events.emit('artifact-touched', { id: art.id, author: 'Bob', paths: ['b.json'] });
++  assert.equal((await mac.reader.next()).type, 'files');
++  await mac.reader.none();
++  assert.equal(await host.catalog.claimOutbox(asked, ada.id, 'mcp'), false);
++  assert.deepEqual(await host.catalog.claimOutboxForMcp([asked], ada.id), []);
++
++  const bridge = await open(host, paseo);
++  assert.equal((await bridge.reader.next()).id, String(asked));
++  await bridge.reader.none();
++  assert.equal(host.presence.online(ada.id), true);
++  await mac.reader.cancel();
++  await bridge.reader.cancel();
++});
++
+ test('events: a page asks for a data refresh; only the owner, or an editor the owner lets ask', async (t) => {
+   const host = await makeLinkHost();
+   t.after(() => host.close());

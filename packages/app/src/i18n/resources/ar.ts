@@ -564,7 +564,7 @@ export const ar: TranslationResources = {
     },
     voice: {
       marker: "صوت",
-      assistantLabel: "Gemini Live",
+      assistantLabel: "المساعد الصوتي",
     },
     activity: {
       details: "تفاصيل",
@@ -2880,6 +2880,7 @@ export const ar: TranslationResources = {
   realtimeVoice: {
     live: {
       title: "Gemini Live",
+      titleGrok: "Grok",
       listening: "جارٍ الاستماع",
       speaking: "يتحدث",
       waitingForAgent: "في انتظار الوكيل…",
@@ -3039,6 +3040,7 @@ export const ar: TranslationResources = {
     sendSummary: "إرسال إلى الوكيل",
     closed: "مغلقة",
     answeredRow: "تمت الإجابة في المناقشة",
+    answeredArtifactRow: "تمت الإجابة على العمل",
     answeringRow: "جارٍ الرد في المناقشة",
     summaryRow: "ملخص من المناقشة",
     pill_zero: "المناقشات: {{count}}",
@@ -3051,6 +3053,7 @@ export const ar: TranslationResources = {
   fileThreads: {
     open: "فتح التعليق",
     resolved: "تم الحل",
+    answered: "تمت الإجابة",
     outdated: "قديم",
     outdatedHint: "تغيرت هذه الأسطر منذ ذلك الحين. كان التعليق على:",
     noAgent: "لا يوجد وكيل في مساحة العمل هذه يمكنه الرد. ابدأ وكيلاً ثم علّق.",
@@ -3633,6 +3636,15 @@ export const ar: TranslationResources = {
         info: "يحوّل وضع الصوت كلامك إلى نص ويقرأ ردود الوكيل بصوت عالٍ.",
         enabled: "وضع الصوت",
         enabledHint: "تحدّث مع وكلائك دون استخدام يديك",
+      },
+      liveVoice: {
+        title: "الصوت المباشر",
+        info: "يتحدث معك نموذج صوتي عن الوكيل ويسلّمه العمل.",
+        provider: "نموذج الصوت",
+        grokHint:
+          "يستخدم تسجيل دخولك إلى Grok: ما تقوله ومحادثة الوكيل يُرسلان إلى xAI. تعرض المحادثة مدة كل مكالمة. يتولى Gemini المكالمة عندما يرفض Grok.",
+        geminiHint: "يستخدم مفتاح Gemini API من إعدادات Mission Control.",
+        voiceHint: "يُستخدم بدءًا من المكالمة التالية",
       },
       openai: {
         apiKey: "مفتاح API",

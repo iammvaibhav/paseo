@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { LocalSpeechModel } from "@getpaseo/protocol/speech/rpc-schemas";
 import {
+  buildLiveVoiceOptions,
+  buildLiveVoicePatch,
   buildOpenAiModelOptions,
   getSpeechSite,
   formatLanguages,
   formatModelSize,
   getLocalModelState,
+  readLiveVoice,
   summarizeSpeechSite,
 } from "./voice-settings";
 
@@ -118,5 +121,18 @@ describe("voice settings", () => {
     expect(formatLanguages({ languages: whisper, locale: "en", formatMore })).toBe(
       "English, Chinese, German, Spanish, Russian, Korean, French, Japanese, Portuguese, Turkish and 2 more",
     );
+  });
+
+  it("reads and saves the voice of the live voice model in use, and keeps an unknown one listed", () => {
+    const settings = { provider: "grok", voice: "Puck", grok: { voice: "my-clone" } };
+    expect(readLiveVoice(settings)).toEqual({ provider: "grok", voice: "my-clone" });
+    expect(readLiveVoice({ ...settings, provider: "gemini" }).voice).toBe("Puck");
+    expect(buildLiveVoicePatch("grok", "liora")).toEqual({
+      liveVoice: { grok: { voice: "liora" } },
+    });
+    expect(buildLiveVoicePatch("gemini", "Kore")).toEqual({ liveVoice: { voice: "Kore" } });
+    const options = buildLiveVoiceOptions("grok", "my-clone");
+    expect(options[0]).toEqual({ value: "liora", label: "Liora" });
+    expect(options.at(-1)).toEqual({ value: "my-clone", label: "my-clone" });
   });
 });

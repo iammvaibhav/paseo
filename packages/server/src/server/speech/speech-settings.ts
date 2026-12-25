@@ -6,6 +6,7 @@ import {
   SpeechTtsConfigSchema,
   type PersistedConfig,
 } from "../persisted-config.js";
+import { resolveLiveVoiceConfig } from "../session/voice/live/config.js";
 import { resolveRequestedSpeechProviders, resolveSpeechConfig } from "./speech-config-resolver.js";
 import type { SpeechService } from "./speech-runtime.js";
 import { LocalSttModelIdSchema, LocalTtsModelIdSchema } from "./providers/local/models.js";
@@ -45,6 +46,7 @@ export function readSpeechSettings(persisted: PersistedConfig, env: NodeJS.Proce
   const dictation = persisted.features?.dictation;
   const voiceMode = persisted.features?.voiceMode;
   const providers = resolveRequestedSpeechProviders({ persisted, env });
+  const liveVoice = resolveLiveVoiceConfig({ env, persisted });
   const envOverrides: Record<string, string> = {};
   const recordOverride = (path: string, names: string[], fallback?: unknown) => {
     if (fallback !== undefined) return;
@@ -145,6 +147,11 @@ export function readSpeechSettings(persisted: PersistedConfig, env: NodeJS.Proce
           "PASEO_VOICE_LOCAL_TTS_MODEL",
         ),
       },
+      liveVoice: {
+        provider: liveVoice.provider,
+        voice: liveVoice.voice,
+        grok: { voice: liveVoice.grok.voice },
+      },
     },
     envOverrides,
   };
@@ -201,6 +208,12 @@ export function mergeSpeechSettingsPatch(
     if (turnDetection)
       next.turnDetection = mergeFields(features.voiceMode?.turnDetection, turnDetection);
     features.voiceMode = PersistedConfigSchema.shape.features.unwrap().shape.voiceMode.parse(next);
+  }
+  if (patch.liveVoice) {
+    const { grok, ...rest } = patch.liveVoice;
+    const next = mergeFields(features.liveVoice, rest);
+    if (grok) next.grok = mergeFields(features.liveVoice?.grok, grok);
+    features.liveVoice = PersistedConfigSchema.shape.features.unwrap().shape.liveVoice.parse(next);
   }
   return { ...persisted, features };
 }

@@ -6,7 +6,6 @@ const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 const { PaseoComments, anchorFor, describeThread } = require("./comments.js");
-const { narrowToSelection, threadsMarkdownItPlugin } = require("./markdown-preview.js");
 const { followDocThreads, readOwnerSocket, requestDocThreads } = require("./daemon.js");
 
 class Range {
@@ -17,6 +16,18 @@ class Range {
   isEqual(other) {
     return JSON.stringify(this) === JSON.stringify(other);
   }
+}
+
+class EventEmitter {
+  listeners = new Set();
+  event = (listener) => {
+    this.listeners.add(listener);
+    return { dispose: () => this.listeners.delete(listener) };
+  };
+  fire(value) {
+    for (const listener of this.listeners) listener(value);
+  }
+  dispose() {}
 }
 
 class MarkdownString {
@@ -39,13 +50,16 @@ function fakeVsCode({ documents = [], tabs = [] } = {}) {
   const vscode = {
     Range,
     MarkdownString,
+    EventEmitter,
+    TextEditorSelectionChangeKind: { Keyboard: 1, Mouse: 2, Command: 3 },
+    languages: { registerCodeLensProvider: () => ({ dispose() {} }) },
     CommentMode: { Preview: 1 },
     CommentThreadState: { Unresolved: 0, Resolved: 1 },
     CommentThreadCollapsibleState: { Collapsed: 0, Expanded: 1 },
     Uri: { file: fileUri },
     commands: {
       ran: [],
-      executeCommand: async (command) => {
+      executeCommand: async (...command) => {
         vscode.commands.ran.push(command);
       },
     },
@@ -55,6 +69,8 @@ function fakeVsCode({ documents = [], tabs = [] } = {}) {
         documents.find((document) => document.uri.toString() === uri.toString()),
     },
     window: {
+      onDidChangeTextEditorSelection: () => ({ dispose() {} }),
+      onDidChangeActiveTextEditor: () => ({ dispose() {} }),
       tabGroups: { all: [{ tabs }] },
       errors: [],
       showErrorMessage: async (message) => {
@@ -62,7 +78,6 @@ function fakeVsCode({ documents = [], tabs = [] } = {}) {
       },
       showInformationMessage: async () => {},
       showQuickPick: async (items) => items[1],
-      showInputBox: async () => " Why? ",
     },
     comments: {
       createCommentController: () => ({
@@ -170,62 +185,62 @@ test("a new comment keeps VS Code's own thread, sent to the picked agent", async
   assert.strictEqual(view.comments.length, 1);
 });
 
-test("a comment from the Markdown preview goes to the selected line of its block", async () => {
-  const uri = fileUri("/repo/a.md");
-  const text = "# Plan\n\nShip two hosts on Monday, then\nthe rest on Thursday.\n";
-  const requests = [];
-  const { vscode, comments } = setUp({
-    documents: [{ uri, isDirty: false, getText: () => text }],
-    request: async (type, params) => {
-      requests.push({ type, params });
-      if (type === "doc_threads.list.request")
-        return { threads: [thread({ filePath: "/repo/a.md" })] };
-      return { recipients: [{ agentId: "agent-1", title: "Pricing agent" }] };
-    },
-  });
-  await comments.commentFromPreview({
-    paseoFile: "/repo/a.md",
-    paseoStartLine: 3,
-    paseoEndLine: 4,
-    paseoText: "the rest on",
-  });
-  const { params } = requests.find(({ type }) => type === "doc_threads.create.request");
-  assert.deepStrictEqual(params.anchor, {
-    startLine: 4,
-    endLine: 4,
-    quote: "the rest on Thursday.",
-  });
-  assert.strictEqual(params.body, "Why?");
-  // The preview is told once per change, not per refresh.
+test("Start thread opens VS Code's box under the selected lines, and a second one beside a thread", async () => {
+  const uri = fileUri("/repo/a.py");
+  const document = { uri, isDirty: false, lineAt: (line) => ({ text: "x".repeat(line + 1) }) };
+  const { vscode, views, comments } = setUp({ request: async () => ({ threads: [thread()] }) });
   await comments.refresh();
-  await comments.refresh();
-  assert.deepStrictEqual(vscode.commands.ran, ["markdown.preview.refresh"]);
+  // Lines 1 and 2, ending at the start of line 3.
+  vscode.window.activeTextEditor = { document, selection: new Range(0, 0, 2, 0) };
+  await comments.startAtSelection();
+  assert.deepStrictEqual(vscode.commands.ran, [
+    [
+      "workbench.action.addComment",
+      { range: { startLineNumber: 1, endLineNumber: 2, endColumn: 3 } },
+    ],
+  ]);
+  // VS Code's command would only fold and unfold the thread that ends on line 3.
+  vscode.window.activeTextEditor.selection = new Range(2, 0, 2, 1);
+  await comments.startAtSelection();
+  assert.strictEqual(vscode.commands.ran.length, 1);
+  assert.strictEqual(views[1].label, "Start thread");
+  assert.strictEqual(views[1].collapsibleState, 1);
 });
 
-test("a selection is narrowed to its lines, and kept whole when it says nothing", () => {
-  const text = "one two three\nfour five six\nseven eight nine";
-  const block = { startLine: 1, endLine: 3 };
-  assert.deepStrictEqual(narrowToSelection(text, block, "three four five six"), {
-    startLine: 2,
-    endLine: 2,
-  });
-  assert.deepStrictEqual(
-    narrowToSelection(text, block, "two three four five six seven eight"),
-    block,
-  );
-  assert.deepStrictEqual(narrowToSelection(text, block, ""), block);
+test("a thread asked for by id is opened once it is listed, resolved or not", async () => {
+  let threads = [];
+  const { views, comments } = setUp({ request: async () => ({ threads }) });
+  const revealed = comments.reveal("dth_1");
+  await comments.refresh();
+  threads = [thread({ status: "resolved" })];
+  await comments.refresh();
+  await revealed;
+  assert.strictEqual(views[0].collapsibleState, 1);
 });
 
-test("raw HTML in a message stays text in the preview", () => {
-  const md = {
-    utils: { escapeHtml: (value) => value.replace(/"/g, "&quot;").replace(/</g, "&lt;") },
-    render: (value) => value,
-    renderer: { rules: {}, render: (tokens) => tokens.map((token) => token.content).join("") },
-  };
-  const messages = [{ author: "agent", body: "<img src=x onerror=alert(1)>" }];
-  threadsMarkdownItPlugin(() => [thread({ messages })])(md);
-  const html = md.renderer.render([], {}, { currentDocument: fileUri("/repo/a.md") });
-  assert.ok(html.includes("&lt;img") && !html.includes("<img"));
+test("Escape closes the open threads of the file, and only of that file", async () => {
+  const other = thread({ id: "dth_2", filePath: "/repo/b.py" });
+  const { vscode, views, comments } = setUp({
+    request: async () => ({ threads: [thread(), other] }),
+  });
+  await comments.refresh();
+  // The user opened both, which VS Code does not tell.
+  const changes = views.map((view) => {
+    const states = [];
+    Object.defineProperty(view, "collapsibleState", { set: (state) => states.push(state) });
+    return states;
+  });
+  vscode.window.activeTextEditor = { document: { uri: fileUri("/repo/a.py") } };
+  await comments.hideThreads();
+  assert.strictEqual(changes[0].at(-1), 0);
+  assert.deepStrictEqual(changes[1], []);
+});
+
+test("the line breaks of a user's message stay", async () => {
+  const messages = [{ ...answer, author: "user", body: "one\ntwo" }];
+  const { views, comments } = setUp({ request: async () => ({ threads: [thread({ messages })] }) });
+  await comments.refresh();
+  assert.strictEqual(views[0].comments[0].body.value, "one  \ntwo");
 });
 
 test("a failed send says why and offers the text back", async () => {
@@ -234,7 +249,7 @@ test("a failed send says why and offers the text back", async () => {
       throw new Error("no daemon");
     },
   });
-  const entry = { view: {}, thread: thread() };
+  const entry = { view: { uri: fileUri("/repo/a.py") }, thread: thread() };
   comments.shown.set("dth_1 file:///repo/a.py", entry);
   await comments.send({ thread: entry.view, text: "Again?" });
   assert.deepStrictEqual(vscode.window.errors, ["Paseo: no daemon"]);
