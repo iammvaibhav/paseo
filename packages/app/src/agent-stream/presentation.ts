@@ -22,6 +22,7 @@ import {
   type StreamItem,
   type UserMessageItem,
 } from "@/types/stream";
+import { artifactOfRow, isArtifactReply } from "@/threads/artifact-thread";
 import { collapseTurns, type TurnCollapse } from "./turn-collapse/model";
 import type { ReadingRowReplacements } from "./reading-anchor";
 
@@ -116,7 +117,7 @@ function resolveThoughtActivity(input: PresentationInput) {
 
 function isThreadReply(item: AgentToolCallItem): boolean {
   const { name } = item.payload.data;
-  return (getPaseoToolLeafName(name) ?? name) === "reply_to_thread";
+  return (getPaseoToolLeafName(name) ?? name) === "reply_to_thread" || isArtifactReply(item);
 }
 
 /** The thread a row is about, or null when it is about several. */
@@ -128,6 +129,8 @@ function threadOfRow(item: AgentToolCallItem): string | null {
 interface ThreadFold {
   /** The threads that have their row already. */
   shown: Set<string>;
+  /** What the newest question in an artifact's thread was, by thread. */
+  newest: Map<string, AgentToolCallItem>;
   previous: StreamItem | null;
   /**
    * In a turn that a thread's question started: `answering` until the agent has replied in the
@@ -135,12 +138,19 @@ interface ThreadFold {
    * the agent does or says anything else in it.
    */
   phase: "answering" | "answered" | "closed" | null;
+  /**
+   * The question is on an artifact. The agent often reads or changes the artifact first: that
+   * shows, and what it says stays on the artifact all the same.
+   */
+  isOnArtifact: boolean;
 }
 
 const newThreadFold = (): ThreadFold => ({
   shown: new Set(),
+  newest: new Map(),
   previous: null,
   phase: null,
+  isOnArtifact: false,
 });
 
 /** The agent may end such a turn with a line like "Nothing is left to do". */
@@ -157,9 +167,14 @@ function foldThreads(rows: StreamItem[], fold: ThreadFold): StreamItem[] {
     if (isThreadQuestion(row)) {
       // The next question can reach the agent before that turn ends, even after its closing line.
       if (startsTurn || fold.phase) fold.phase = "answering";
+      fold.isOnArtifact = artifactOfRow(row) !== null;
       const threadId = threadOfRow(row);
       if (threadId === null) return true;
-      if (fold.shown.has(threadId)) return false;
+      if (fold.shown.has(threadId)) {
+        // A thread in Paseo brings its newest question itself.
+        if (fold.isOnArtifact) fold.newest.set(threadId, row);
+        return false;
+      }
       fold.shown.add(threadId);
       return true;
     }
@@ -170,7 +185,19 @@ function foldThreads(rows: StreamItem[], fold: ThreadFold): StreamItem[] {
     }
     return !isAnswerTalk(row, fold);
   });
-  return kept.length === rows.length ? rows : kept;
+  if (kept.length === rows.length) return rows;
+  return fold.newest.size === 0 ? kept : kept.map((row) => withNewestQuestion(row, fold.newest));
+}
+
+function withNewestQuestion(
+  row: StreamItem,
+  newest: ReadonlyMap<string, AgentToolCallItem>,
+): StreamItem {
+  if (!isThreadQuestion(row)) return row;
+  const followUp = newest.get(threadOfRow(row) ?? "");
+  if (!followUp) return row;
+  const { detail } = followUp.payload.data;
+  return { ...row, payload: { source: "agent", data: { ...row.payload.data, detail } } };
 }
 
 function isAnswerTalk(row: StreamItem, fold: ThreadFold): boolean {
@@ -185,7 +212,7 @@ function isAnswerTalk(row: StreamItem, fold: ThreadFold): boolean {
     fold.phase = closes ? "closed" : null;
     return closes;
   }
-  if (row.kind === "tool_call") fold.phase = null;
+  if (row.kind === "tool_call" && !fold.isOnArtifact) fold.phase = null;
   return false;
 }
 
@@ -336,7 +363,11 @@ export function createStreamPresentation() {
       const blocks = presentRows(item);
       head.push(...blocks);
     }
-    const headRows = foldThreads(head, { ...historyThreads, shown: new Set(historyThreads.shown) });
+    const headRows = foldThreads(head, {
+      ...historyThreads,
+      shown: new Set(historyThreads.shown),
+      newest: new Map(),
+    });
     if (
       preparedTail !== historyRows ||
       preparedLevel !== level ||

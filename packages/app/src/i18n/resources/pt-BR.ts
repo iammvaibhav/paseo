@@ -3053,6 +3053,7 @@ export const ptBR: TranslationResources = {
     sendSummary: "Enviar ao agente",
     closed: "Fechada",
     answeredRow: "Respondido na conversa paralela",
+    answeredArtifactRow: "Respondido no artefato",
     answeringRow: "Respondendo na conversa paralela",
     summaryRow: "Resumo da conversa paralela",
     pill_one: "{{count}} conversa paralela",

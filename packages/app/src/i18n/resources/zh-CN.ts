@@ -2977,6 +2977,7 @@ export const zhCN: TranslationResources = {
     sendSummary: "发送给智能体",
     closed: "已关闭",
     answeredRow: "已在讨论串中回答",
+    answeredArtifactRow: "已在作品上回答",
     answeringRow: "正在讨论串中回答",
     summaryRow: "讨论串摘要",
     pill_one: "{{count}} 个讨论串",

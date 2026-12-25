@@ -3091,6 +3091,7 @@ export const fr: TranslationResources = {
     sendSummary: "Envoyer à l’agent",
     closed: "Fermé",
     answeredRow: "Répondu dans le fil",
+    answeredArtifactRow: "Répondu sur l'artefact",
     answeringRow: "Réponse dans le fil",
     summaryRow: "Résumé du fil",
     pill_one: "{{count}} fil",

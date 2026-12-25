@@ -36,7 +36,7 @@ index 048b0bc..8b27af7 100644
  let deniedAgain = false;
  
 diff --git a/packages/shell/src/shell/bridge.ts b/packages/shell/src/shell/bridge.ts
-index a602cda..a516d84 100644
+index a602cda..2284ec5 100644
 --- a/packages/shell/src/shell/bridge.ts
 +++ b/packages/shell/src/shell/bridge.ts
 @@ -30,8 +30,9 @@
@@ -72,7 +72,7 @@ index a602cda..a516d84 100644
  import { createEmbedRelay, embedChannelOpen, parentOnOwnOrigin, type EmbedRelay } from './embed-relay.ts';
  import {
 -  FRAME_READY_FALLBACK_MS, RENAME_TIMEOUT_MS, actionOf, browserAddress, designShownFragment, exportRequestId, frameDeniedReason,
-+  EDITOR_SILENT_MS, FRAME_READY_FALLBACK_MS, RENAME_TIMEOUT_MS, actionOf, browserAddress, designShownFragment, exportRequestId, frameDeniedReason,
++  EDITOR_NOT_READY_MS, EDITOR_SILENT_MS, FRAME_READY_FALLBACK_MS, RENAME_TIMEOUT_MS, actionOf, browserAddress, designShownFragment, exportRequestId, frameDeniedReason,
    hostOf, hostVerdict, inlineView, normalizeReport, readyOnLoad, renameAnswer, sheetPageFragment, showsComments,
    savedMessage, shownTitle, toHostMessage, unansweredRename, type ExportEntry, type HostInfo,
  } from './model.ts';
@@ -84,6 +84,15 @@ index a602cda..a516d84 100644
    else readyTimer = setTimeout(showUnreportedPage, FRAME_READY_FALLBACK_MS);
  }
  
+@@ -603,7 +604,7 @@ function onPageMessage(message: PageToShell, event: MessageEvent): void {
+         if (message.report.ready !== false || shown) showPage();
+         else {
+           store.setPageReady(false);
+-          coverTimer ??= setTimeout(showPage, CHROME_READY_TIMEOUT_MS);
++          coverTimer ??= store.boot?.cloud ? setTimeout(editorSilent, EDITOR_NOT_READY_MS) : setTimeout(showPage, CHROME_READY_TIMEOUT_MS);
+         }
+         if (helloOnFirstReport) {
+           helloOnFirstReport = false;
 @@ -785,17 +786,14 @@ function onBeforeUnload(event: BeforeUnloadEvent): void {
  /** Tells the portal that frames a site's artifact which one it shows: on load, and when its title changes. */
  function tellPortal(): () => void {
@@ -137,10 +146,10 @@ index 349b644..3aef08d 100644
            <Button size="lg" icon={<MessageSquare className="size-3.5" />} onClick={() => void ask(t('problemAsk', { problem }), agent)}>
              {t('askToLook', { agent })}
 diff --git a/packages/shell/src/shell/model.ts b/packages/shell/src/shell/model.ts
-index d2eff6c..ae7e4a0 100644
+index d2eff6c..2a1b3ef 100644
 --- a/packages/shell/src/shell/model.ts
 +++ b/packages/shell/src/shell/model.ts
-@@ -879,6 +879,12 @@ export function readyOnLoad(pageKind: ShellBoot['pageKind']): boolean {
+@@ -879,6 +879,14 @@ export function readyOnLoad(pageKind: ShellBoot['pageKind']): boolean {
  
  /** The longest the cover stays after the frame's `load` when its page has not said it is ready. */
  export const FRAME_READY_FALLBACK_MS = 1_500;
@@ -150,6 +159,22 @@ index d2eff6c..ae7e4a0 100644
 + * blank page.
 + */
 +export const EDITOR_SILENT_MS = 10_000;
++/** The same for a site's editor that said it is not ready yet, then stopped: a slow one is given longer. */
++export const EDITOR_NOT_READY_MS = 30_000;
  /** How long the cover takes to fade. */
  export const COVER_FADE_MS = 150;
  
+diff --git a/packages/type-server/src/server.ts b/packages/type-server/src/server.ts
+index c6e146d..09ec7b1 100644
+--- a/packages/type-server/src/server.ts
++++ b/packages/type-server/src/server.ts
+@@ -3259,7 +3259,8 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
+       const pageHeaders: Record<string, string> = { 'content-security-policy': `${pageAncestors ? `frame-ancestors ${pageAncestors}; ` : ''}object-src 'none'` };
+       // A guest's page is plain http at a LAN address: not a secure context (see `withShim`).
+       if (who.role !== 'owner') return send(res, 200, withShim(framed ? withCardPageReady(page) : page), mimeOf(file), { ...pageHeaders, 'cache-control': 'private, no-store', vary: 'Cookie' });
+-      return send(res, 200, page, mimeOf(file), pageHeaders);
++      // On a site the owner's page may stand in an app served over plain http, which is no secure context either.
++      return send(res, 200, hosting ? withShim(page) : page, mimeOf(file), pageHeaders);
+     }
+     // The page of an earlier load (or one kept elsewhere) still asks for its files here.
+     return serveFile(res, inside(dir, file), rest[0] === 'assets' ? assetHeaders(file) : {});

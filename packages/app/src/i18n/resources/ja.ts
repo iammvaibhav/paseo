@@ -3029,6 +3029,7 @@ export const ja: TranslationResources = {
     sendSummary: "エージェントに送信",
     closed: "終了",
     answeredRow: "スレッドで回答済み",
+    answeredArtifactRow: "アーティファクトで回答済み",
     answeringRow: "スレッドで回答中",
     summaryRow: "スレッドの要約",
     pill_one: "{{count}} 件のスレッド",

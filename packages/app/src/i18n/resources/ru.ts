@@ -3069,6 +3069,7 @@ export const ru: TranslationResources = {
     sendSummary: "Отправить агенту",
     closed: "Закрыто",
     answeredRow: "Ответ в обсуждении",
+    answeredArtifactRow: "Ответ на артефакте",
     answeringRow: "Отвечает в обсуждении",
     summaryRow: "Итог обсуждения",
     pill_one: "Обсуждений: {{count}}",

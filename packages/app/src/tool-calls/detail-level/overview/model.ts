@@ -1,5 +1,7 @@
 import { getPaseoToolActionLabel } from "@getpaseo/protocol/paseo-tool-presentation/index";
 import { isTurnTrigger } from "@/agent-stream/turn-membership";
+import { artifactOfRow } from "@/threads/artifact-thread";
+import { isAgentToolCallItem } from "@/types/stream";
 
 import { describeToolCall, type GroupableItem, type ToolCallRun } from "../grouping";
 
@@ -57,8 +59,9 @@ export function summarizeToolCalls(calls: readonly GroupableItem[]): OverviewSum
     if (descriptor.status === "failed") {
       failedCount += 1;
     }
+    const isOnArtifact = isAgentToolCallItem(call) && artifactOfRow(call) !== null;
     const action =
-      THREAD_ROW_ACTIONS[descriptor.name] ??
+      (isOnArtifact ? "Answered on artifact" : THREAD_ROW_ACTIONS[descriptor.name]) ??
       getPaseoToolActionLabel(descriptor.name, descriptor.mcp);
     if (action) {
       paseoActions[action] = (paseoActions[action] ?? 0) + 1;

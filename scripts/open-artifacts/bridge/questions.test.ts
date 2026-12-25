@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { FinishedTurn, Paseo, PaseoAgent, SentPrompt } from "./paseo.ts";
+import type { FinishedTurn, Paseo, PaseoAgent, PromptThread, SentPrompt } from "./paseo.ts";
 import { Questions } from "./questions.ts";
 import type { Site } from "./site.ts";
 import type { LinkEvent, SiteLink } from "./site-link.ts";
@@ -30,7 +30,7 @@ function agent(id: string, workspaceId: string, updatedAt: string): PaseoAgent {
 /** Paseo with scripted turns; `turns[i]` is how the i-th prompt's turn goes. */
 class FakePaseo implements Paseo {
   agents = [maker, neighbour, stranger];
-  prompts: { agentId: string; prompt: string }[] = [];
+  prompts: { agentId: string; prompt: string; thread: PromptThread }[] = [];
   turns: { startedTurn: boolean; lastMessage: string | null; during?: () => void }[] = [];
   refusals = 0;
 
@@ -44,12 +44,12 @@ class FakePaseo implements Paseo {
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
-  async sendPrompt(agentId: string, prompt: string): Promise<SentPrompt> {
+  async sendPrompt(agentId: string, prompt: string, thread: PromptThread): Promise<SentPrompt> {
     if (this.refusals > 0) {
       this.refusals -= 1;
       throw new Error("host offline");
     }
-    this.prompts.push({ agentId, prompt });
+    this.prompts.push({ agentId, prompt, thread });
     const index = this.prompts.length - 1;
     return { turnId: String(index), startedTurn: this.turns[index]?.startedTurn ?? true };
   }
@@ -87,6 +87,7 @@ beforeEach(() => {
   answers = [];
   acknowledged = [];
   const site = {
+    listArtifacts: async () => [{ id: ARTIFACT, title: "Whiteboard" }],
     callTool: async (_tool: string, args: { text: string }) => {
       replies.push(args.text);
       return {};
@@ -287,4 +288,19 @@ test("comments on different artifacts stay apart", async () => {
     questions.handle({ ...comment("Shorter", { id: "c_2" }), artifact: "art_2" } as LinkEvent),
   ]);
   expect(paseo.prompts).toHaveLength(2);
+});
+
+test("the chat gets a row that names the artifact and leads to the comment", async () => {
+  await questions.handle(comment("how did\nyou draw it?"));
+  expect(paseo.prompts[0].thread).toEqual({
+    ids: ["art_1/c_1"],
+    label: "Whiteboard: how did you draw it?",
+    artifact: { id: ARTIFACT, comment: "c_1" },
+  });
+  await sendAll();
+  expect(paseo.prompts[1].thread).toEqual({
+    ids: ["art_1/c_1", "art_1/c_2", "art_1/c_3"],
+    label: "Whiteboard: Why? · Shorter · Typo",
+    artifact: { id: ARTIFACT },
+  });
 });

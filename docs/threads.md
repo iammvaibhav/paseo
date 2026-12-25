@@ -37,6 +37,8 @@ Only omp reports a tool's arguments while the model writes them, so only there t
 
 A thread is one row like a tool call's ("Answered in thread" and the question), grouped with its neighbours. The daemon stores that row instead of the prompt (`agent-messages/envelope.ts`), so search, live voice, transcripts and notifications never see the prompt. The app does the rest in `agent-stream/presentation.ts`: it hides the `reply_to_thread` call, folds follow-ups into the first row, and, in a turn that a thread started, leaves out what the agent writes up to each reply and one short closing line after it. Anything else the agent says or does in that turn shows.
 
+A comment on an [artifact](open-artifacts.md) is such a row too, with the same message kind. Its thread lives on the artifact, so the row opens the artifact there, and the row keeps the newest question itself. In such a turn the agent often reads or changes the artifact first. Those calls show, and what the agent says still stays out of the chat (`threads/artifact-thread.ts`).
+
 The box stands in the right margin beside its text. The chat moves left as far as the box needs, with CSS `translate`, so line breaks and the reading position stay. Without room for both, the box goes under the text, and on a phone it is a sheet. `placement.ts` holds those rules.
 
 An answer is unread until the thread is opened on any client; the daemon keeps that (`seen_messages`).

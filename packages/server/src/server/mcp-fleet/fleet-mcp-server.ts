@@ -7,7 +7,11 @@ import type {
   ServerRequest,
 } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import type { PromptSender } from "@getpaseo/protocol/messages";
+import {
+  PromptThreadSchema,
+  type PromptSender,
+  type PromptThread,
+} from "@getpaseo/protocol/messages";
 
 import { addModelVisibleStructuredContent } from "../agent/tools/paseo-tool-serialization.js";
 import {
@@ -211,6 +215,17 @@ function senderFromTargets(refs: readonly McpNotifyTargetRef[]): PromptSender | 
   const ref = refs.length === 1 ? refs[0] : undefined;
   if (!ref) return undefined;
   return "name" in ref ? { kind: "client", name: ref.name } : { kind: "agent", agentId: ref.agent };
+}
+
+/**
+ * A client that relays comments from an artifact names the thread here. Not an argument: agents
+ * would read it in the tool's schema, and a daemon that does not know an argument refuses it.
+ */
+const THREAD_META = "paseo/thread";
+
+function threadFromMeta(meta: Record<string, unknown> | undefined): PromptThread | undefined {
+  const thread = PromptThreadSchema.safeParse(meta?.[THREAD_META]);
+  return thread.success ? thread.data : undefined;
 }
 
 function closestArgName(key: string, known: readonly string[]): string | null {
@@ -583,11 +598,15 @@ export async function createFleetMcpServer(options: FleetMcpServerOptions): Prom
     name: string,
     args: Record<string, unknown>,
     signal: AbortSignal | undefined,
+    thread: PromptThread | undefined,
   ): Promise<PaseoToolResult> => {
     const { notifyContext: _context, notifyTargets: _targets, ...toolArgs } = args;
     const notify = parseNotifyArgs(args);
     if ("error" in notify) return errorResult(notify.error);
-    const promptSender = senderFromTargets(notify.refs);
+    const promptSender: PromptSender | undefined =
+      thread && options.clientName
+        ? { kind: "client", name: options.clientName, thread }
+        : senderFromTargets(notify.refs);
     const result = await catalog.executeTool(name, toolArgs, {
       signal,
       ...(promptSender ? { promptSender } : {}),
@@ -628,8 +647,9 @@ export async function createFleetMcpServer(options: FleetMcpServerOptions): Prom
   const runCatalogTool = async (
     name: string,
     args: Record<string, unknown>,
-    signal: AbortSignal | undefined,
+    context: McpToolContext | undefined,
   ): Promise<PaseoToolResult> => {
+    const signal = context?.signal;
     const tool = catalog.getTool(name);
     const unknownArgError = tool ? describeUnknownArgs(tool, args) : null;
     if (unknownArgError) return errorResult(unknownArgError);
@@ -642,7 +662,8 @@ export async function createFleetMcpServer(options: FleetMcpServerOptions): Prom
         ...(options.clientName ? { callerClient: options.clientName } : {}),
       });
     }
-    return handleNotifyTargets(name, args, signal);
+    const thread = name === "fleet_send_prompt" ? threadFromMeta(context?._meta) : undefined;
+    return handleNotifyTargets(name, args, signal, thread);
   };
 
   // Tools without the fleet_/memory_ prefix act on this daemon only; say so
@@ -666,7 +687,7 @@ export async function createFleetMcpServer(options: FleetMcpServerOptions): Prom
         inputSchema: mcpInputObject(tool),
       },
       async (args: Record<string, unknown>, context?: McpToolContext) =>
-        toMcpToolResult(await runCatalogTool(tool.name, args, context?.signal)),
+        toMcpToolResult(await runCatalogTool(tool.name, args, context)),
     );
   }
 

@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import type { Paseo, PaseoAgent } from "./paseo.ts";
+import type { Paseo, PaseoAgent, PromptThread } from "./paseo.ts";
 import type { Site } from "./site.ts";
 import type {
   LinkEvent,
@@ -151,7 +151,12 @@ export class Questions {
       return;
     }
     for (const question of questions) this.answered.delete(question.replyTo);
-    const sent = await this.paseo.sendPrompt(agent.id, this.prompt(artifactId, questions, agent));
+    const artifact = (await this.site.listArtifacts()).find(({ id }) => id === artifactId);
+    const sent = await this.paseo.sendPrompt(
+      agent.id,
+      this.prompt(artifactId, questions, agent),
+      threadOf(artifactId, artifact?.title ?? "Artifact", questions),
+    );
     for (const question of questions) await this.link.report(question, "taken");
     if (sent.turnId) {
       void this.follow(questions, agent.id, sent.turnId, sent.startedTurn).catch((error) =>
@@ -239,6 +244,23 @@ export class Questions {
       text: clip(text, 4000),
     });
   }
+}
+
+const LABEL_CHARS = 200;
+
+/** What the chat shows of these questions, and where its row leads. */
+function threadOf(artifactId: string, title: string, questions: Question[]): PromptThread {
+  const label = `${title}: ${questions.map(({ text }) => text).join(" · ")}`
+    .replace(/\s+/g, " ")
+    .trim();
+  return {
+    ids: questions.map(({ replyTo }) => `${artifactId}/${replyTo}`),
+    label: label.length > LABEL_CHARS ? `${label.slice(0, LABEL_CHARS - 1)}…` : label,
+    artifact: {
+      id: artifactId,
+      ...(questions.length === 1 ? { comment: questions[0].replyTo } : {}),
+    },
+  };
 }
 
 function askedAlone(question: Question, agentId: string): string[] {

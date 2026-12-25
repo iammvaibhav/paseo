@@ -19,6 +19,13 @@ export interface SentPrompt {
   startedTurn: boolean;
 }
 
+/** The threads a prompt comes from. The chat shows a row for them instead of the prompt. */
+export interface PromptThread {
+  ids: string[];
+  label: string;
+  artifact: { id: string; comment?: string };
+}
+
 export interface FinishedTurn {
   finished: boolean;
   lastMessage: string | null;
@@ -29,7 +36,7 @@ export interface Paseo {
   findAgent(agentId: string): Promise<PaseoAgent | null>;
   /** Agents that are not archived, most recently active first. */
   activeAgents(): Promise<PaseoAgent[]>;
-  sendPrompt(agentId: string, prompt: string): Promise<SentPrompt>;
+  sendPrompt(agentId: string, prompt: string, thread: PromptThread): Promise<SentPrompt>;
   waitForTurn(agentId: string, turnId: string): Promise<FinishedTurn>;
 }
 
@@ -63,8 +70,10 @@ export class PaseoFleet implements Paseo {
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
-  async sendPrompt(agentId: string, prompt: string): Promise<SentPrompt> {
-    const result = await this.call("fleet_send_prompt", { agentId, prompt });
+  async sendPrompt(agentId: string, prompt: string, thread: PromptThread): Promise<SentPrompt> {
+    // Not an argument: a daemon that does not know it yet shows the prompt as before.
+    const meta = { "paseo/thread": thread };
+    const result = await this.call("fleet_send_prompt", { agentId, prompt }, meta);
     if (result.success !== true) {
       throw new Error(`Paseo did not take the prompt: ${JSON.stringify(result).slice(0, 300)}`);
     }
@@ -94,6 +103,7 @@ export class PaseoFleet implements Paseo {
   private async call(
     name: FleetTool,
     args: Record<string, unknown>,
+    meta?: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
     const response = await fetch(this.url, {
       method: "POST",
@@ -106,7 +116,7 @@ export class PaseoFleet implements Paseo {
         jsonrpc: "2.0",
         id: 1,
         method: "tools/call",
-        params: { name, arguments: args },
+        params: { name, arguments: args, ...(meta ? { _meta: meta } : {}) },
       }),
       signal: AbortSignal.timeout((WAIT_SECONDS + 30) * 1000),
     });
