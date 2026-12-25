@@ -1,6 +1,6 @@
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { SegmentedControl } from "@/components/ui/segmented-control";
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Pressable, Text, View } from "react-native";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
@@ -16,8 +16,12 @@ import { VolumeMeter } from "./volume-meter";
 type VoiceSendBehavior = "interrupt" | "queue";
 
 interface RealtimeVoiceOverlayProps {
-  /** Set while the session runs on Gemini Live; null for the classic voice pipeline. */
+  /** Set while the session runs on a live voice model; null for the classic voice pipeline. */
   liveStatus: VoiceLiveStatus | null;
+  /** The voice model on the line, "gemini" or "grok"; null while the host has not said. */
+  liveProvider: string | null;
+  /** When the live call started; null outside one. */
+  liveStartedAt: number | null;
   /** The voice model is audibly talking. */
   isAssistantSpeaking: boolean;
   isMuted: boolean;
@@ -54,11 +58,33 @@ function liveStateKey(
   return isAssistantSpeaking ? "realtimeVoice.live.speaking" : "realtimeVoice.live.listening";
 }
 
+function callLength(startedAt: number): string {
+  const seconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+/** How long the call lasts so far. Its own component, so a tick redraws nothing else. */
+function CallTimer({ startedAt }: { startedAt: number }) {
+  const [length, setLength] = useState(() => callLength(startedAt));
+  useEffect(() => {
+    setLength(callLength(startedAt));
+    const timer = setInterval(() => setLength(callLength(startedAt)), 1000);
+    return () => clearInterval(timer);
+  }, [startedAt]);
+  return (
+    <Text style={styles.callTimer} testID="realtime-voice-call-timer">
+      {length}
+    </Text>
+  );
+}
+
 const OVERLAY_BUTTON_SIZE = 44;
 const OVERLAY_VERTICAL_PADDING = (FOOTER_HEIGHT - OVERLAY_BUTTON_SIZE) / 2;
 
 export function RealtimeVoiceOverlay({
   liveStatus,
+  liveProvider,
+  liveStartedAt,
   isAssistantSpeaking,
   isMuted,
   isSwitching,
@@ -119,9 +145,14 @@ export function RealtimeVoiceOverlay({
       style={isStacked ? styles.liveLabelStacked : styles.liveLabel}
       testID="realtime-voice-live-label"
     >
-      <Text style={styles.liveTitle} numberOfLines={1}>
-        {t("realtimeVoice.live.title")}
-      </Text>
+      <View style={styles.liveTitleRow}>
+        <Text style={styles.liveTitle} numberOfLines={1}>
+          {liveProvider === "grok"
+            ? t("realtimeVoice.live.titleGrok")
+            : t("realtimeVoice.live.title")}
+        </Text>
+        {liveStartedAt === null ? null : <CallTimer startedAt={liveStartedAt} />}
+      </View>
       <Text style={styles.liveState} numberOfLines={1}>
         {liveStateLabel}
       </Text>
@@ -260,6 +291,16 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minWidth: 0,
     justifyContent: "center",
+  },
+  liveTitleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  callTimer: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    fontVariant: ["tabular-nums"],
   },
   liveTitle: {
     color: theme.colors.foreground,

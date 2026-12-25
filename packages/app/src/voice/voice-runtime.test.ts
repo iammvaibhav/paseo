@@ -823,6 +823,8 @@ describe("live voice runtime", () => {
     const { runtime, adapter, engine } = await startLive();
     vi.mocked(adapter.setVoiceMode).mockClear();
     vi.mocked(engine.startCapture).mockClear();
+    const { liveStartedAt: startedAt } = runtime.getSnapshot();
+    expect(startedAt).not.toBeNull();
 
     await runtime.startVoice("server-1", "agent-2");
 
@@ -838,8 +840,17 @@ describe("live voice runtime", () => {
       isVoiceSwitching: false,
       liveStatus: "ready",
     });
-    runtime.handleLiveStatus("server-1", { agentId: "agent-2", state: "asking_agent" });
-    expect(runtime.getSnapshot().liveStatus).toBe("asking_agent");
+    // The call's clock keeps running, and a provider that takes over is shown.
+    expect(runtime.getSnapshot().liveStartedAt).toBe(startedAt);
+    runtime.handleLiveStatus("server-1", {
+      agentId: "agent-2",
+      state: "asking_agent",
+      provider: "gemini",
+    });
+    expect(runtime.getSnapshot()).toMatchObject({
+      liveStatus: "asking_agent",
+      liveProvider: "gemini",
+    });
   });
 
   it("stays on the previous agent when the host refuses the move", async () => {

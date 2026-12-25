@@ -2180,6 +2180,7 @@ export class Session {
             agentMessages: this.agentMessages,
             pages: this.pageStore,
             logger: this.sessionLogger,
+            paseoHome: this.paseoHome,
             getConfig: getLiveVoiceConfig,
           })
         : undefined,

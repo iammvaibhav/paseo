@@ -5,9 +5,11 @@ describe("resolveLiveVoiceConfig", () => {
   test("is disabled without a key and defaults model and voice with one", () => {
     expect(resolveLiveVoiceConfig({ env: {}, persisted: {} })).toEqual({
       enabled: false,
+      provider: "gemini",
       apiKey: null,
       model: "gemini-4-live",
       voice: "Puck",
+      grok: { model: "grok-voice-latest", voice: "ara" },
     });
     expect(
       resolveLiveVoiceConfig({ env: {}, persisted: {}, centralApiKey: "aside://acct/Item1" }),
@@ -25,7 +27,7 @@ describe("resolveLiveVoiceConfig", () => {
 
   test("the host feature switch, model and voice override; the env switch wins", () => {
     const persisted = { features: { liveVoice: { enabled: false, model: "m", voice: "Kore" } } };
-    expect(resolveLiveVoiceConfig({ env: {}, persisted, centralApiKey: "k" })).toEqual({
+    expect(resolveLiveVoiceConfig({ env: {}, persisted, centralApiKey: "k" })).toMatchObject({
       enabled: false,
       apiKey: "k",
       model: "m",
@@ -45,5 +47,19 @@ describe("resolveLiveVoiceConfig", () => {
         centralApiKey: "k",
       }).enabled,
     ).toBe(false);
+  });
+
+  test("Grok runs only on a host whose own settings say so, with or without a Gemini key", () => {
+    const persisted = {
+      features: { liveVoice: { provider: "grok" as const, grok: { voice: "liora" } } },
+    };
+    expect(resolveLiveVoiceConfig({ env: {}, persisted })).toMatchObject({
+      enabled: true,
+      provider: "grok",
+      grok: { voice: "liora" },
+    });
+    expect(resolveLiveVoiceConfig({ env: {}, persisted: {}, centralApiKey: "k" }).provider).toBe(
+      "gemini",
+    );
   });
 });

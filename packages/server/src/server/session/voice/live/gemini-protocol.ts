@@ -1,40 +1,18 @@
 import { z } from "zod";
+import {
+  INPUT_SAMPLE_RATE,
+  type VoiceFunctionCall,
+  type VoiceModelEvent,
+  type VoiceModelSetup,
+} from "./voice-model.js";
 
 /** Wire builders and parsers for the Gemini Live (BidiGenerateContent) websocket. */
 
 export const GEMINI_LIVE_URL =
   "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 
-export const INPUT_AUDIO_MIME = "audio/pcm;rate=16000";
-export const INPUT_SAMPLE_RATE = 16_000;
-export const OUTPUT_SAMPLE_RATE = 24_000;
-
-export type ToolBehavior = "BLOCKING" | "NON_BLOCKING";
-
-type FunctionParameter =
-  | { type: "STRING" | "INTEGER"; description: string }
-  | { type: "ARRAY"; items: { type: "STRING" | "INTEGER" }; description: string };
-
-export interface FunctionDeclaration {
-  name: string;
-  description: string;
-  behavior: ToolBehavior;
-  parameters: {
-    type: "OBJECT";
-    properties: Record<string, FunctionParameter>;
-    required?: string[];
-  };
-}
-
-export interface GeminiSetupInput {
-  model: string;
-  voice: string;
-  systemInstruction: string;
-  tools: FunctionDeclaration[];
-  resumptionHandle?: string | null;
-}
-
-export function buildSetupMessage(input: GeminiSetupInput): Record<string, unknown> {
+const INPUT_AUDIO_MIME = `audio/pcm;rate=${INPUT_SAMPLE_RATE}`;
+export function buildSetupMessage(input: VoiceModelSetup): Record<string, unknown> {
   // FAST mode only: never send thinkingConfig, tool calls do not arrive with it.
   return {
     setup: {
@@ -87,31 +65,9 @@ export function buildToolResponse(response: ToolResponseInput): Record<string, u
   };
 }
 
-export interface GeminiFunctionCall {
-  id: string;
-  name: string;
-  args: Record<string, unknown>;
-}
-
-export interface GeminiUsageMetadata {
-  totalTokenCount?: number;
-  promptTokenCount?: number;
-  responseTokenCount?: number;
-}
-
-/** The server messages the engine acts on, parsed from one websocket frame. */
-export interface GeminiServerEvent {
+/** One websocket frame: the session's events, and whether the setup is done. */
+export interface GeminiServerEvent extends VoiceModelEvent {
   setupComplete: boolean;
-  resumptionHandle: { newHandle: string; resumable: boolean } | null;
-  goAway: boolean;
-  voiceActivity: "start" | "end" | null;
-  audioChunks: string[];
-  inputTranscription: string | null;
-  outputTranscription: string | null;
-  interrupted: boolean;
-  turnComplete: boolean;
-  toolCalls: GeminiFunctionCall[];
-  usage: GeminiUsageMetadata | null;
 }
 
 const FunctionCallSchema = z.object({
@@ -153,13 +109,7 @@ const ServerMessageSchema = z.object({
     })
     .optional(),
   toolCall: z.object({ functionCalls: z.array(z.unknown()).optional() }).optional(),
-  usageMetadata: z
-    .object({
-      totalTokenCount: z.number().optional(),
-      promptTokenCount: z.number().optional(),
-      responseTokenCount: z.number().optional(),
-    })
-    .optional(),
+  usageMetadata: z.object({ totalTokenCount: z.number().optional() }).optional(),
 });
 
 type ServerMessage = z.infer<typeof ServerMessageSchema>;
@@ -179,7 +129,7 @@ function audioChunksOf(content: ServerMessage["serverContent"]): string[] {
   return chunks;
 }
 
-function toolCallsOf(message: ServerMessage): GeminiFunctionCall[] {
+function toolCallsOf(message: ServerMessage): VoiceFunctionCall[] {
   return (message.toolCall?.functionCalls ?? []).flatMap((call) => {
     const parsedCall = FunctionCallSchema.safeParse(call);
     return parsedCall.success ? [parsedCall.data] : [];
@@ -211,7 +161,8 @@ export function parseServerMessage(raw: string): GeminiServerEvent | null {
     interrupted: content?.interrupted === true,
     turnComplete: content?.turnComplete === true,
     toolCalls: toolCallsOf(message),
-    usage: message.usageMetadata ?? null,
+    tokens: message.usageMetadata?.totalTokenCount ?? 0,
+    warning: null,
   };
 }
 

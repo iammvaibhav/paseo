@@ -28,6 +28,7 @@ export const PAGE_TEXT_CHARS = 4_000;
 const WINDOW_ROWS = 300;
 /** Rows read for the opening: far more than OPENING_CHARS needs. */
 const OPENING_ROWS = 60;
+const MAX_SPOKEN_NAME_CHARS = 40;
 const OMITTED_MARKER = "[Earlier chat history omitted]";
 const OPENING_CUT = " […]";
 const CURATED_KINDS: readonly AgentTimelineItem["type"][] = [
@@ -52,13 +53,21 @@ type ToolCallItem = Extract<AgentTimelineItem, { type: "tool_call" }>;
 export interface TranscriptRow {
   item: AgentTimelineItem;
   seq: number;
+  /** When the row was written, as an ISO string. */
+  timestamp?: string;
 }
 
 export interface TimelineReader {
   fetchTimeline(
     agentId: string,
     options?: AgentTimelineFetchOptions,
-  ): Promise<{ rows: ReadonlyArray<TranscriptRow>; hasOlder: boolean; hasNewer: boolean }>;
+  ): Promise<{
+    rows: ReadonlyArray<TranscriptRow>;
+    hasOlder: boolean;
+    hasNewer: boolean;
+    epoch?: string;
+    startSeq?: number | null;
+  }>;
 }
 
 /** The daemon's page store: the markup of a page an agent published from a file. */
@@ -89,6 +98,8 @@ export interface ScreenView {
 interface Entry {
   text: string;
   seq: number;
+  /** When its row was written, in epoch ms; null when the row does not say. */
+  at: number | null;
 }
 
 function clipText(text: string, budget: number, marker: string): string {
@@ -180,14 +191,16 @@ async function curateRows(
   const curated = shortenOlderThoughts(items.map(asShownInChat));
   const entries: Entry[] = [];
   for (let index = 0; index < rows.length; index++) {
-    const seq = rows[index]!.seq;
+    const { seq, timestamp } = rows[index]!;
+    const written = timestamp ? Date.parse(timestamp) : Number.NaN;
+    const at = Number.isNaN(written) ? null : written;
     const page = shownPages.get(items[index]!);
     if (page !== undefined) {
-      entries.push({ text: page, seq });
+      entries.push({ text: page, seq, at });
       continue;
     }
     for (const entry of curateProjectedActivityEntries([curated[index]!], CURATOR_OPTIONS)) {
-      entries.push({ text: entry.text, seq });
+      entries.push({ text: entry.text, seq, at });
     }
   }
   return entries;
@@ -204,7 +217,7 @@ function paginate(entries: readonly Entry[], budget: number, from: TranscriptFro
   for (let step = 0; step < entries.length; step++) {
     const source = entries[from === "latest" ? entries.length - 1 - step : step]!;
     const text = clipText(source.text, budget, "\n[Message truncated]\n");
-    const entry = text === source.text ? source : { text, seq: source.seq };
+    const entry = text === source.text ? source : { ...source, text };
     const cost = text.length + 1;
     if (current.length > 0 && size + cost > budget) {
       pages.push(current);
@@ -226,8 +239,39 @@ function pageAt(pages: readonly Entry[][], seq: number): number | null {
   return null;
 }
 
+const MINUTE_MS = 60_000;
+/** A new age line is written once the chat moved on by this much. */
+const AGE_STEP_MS = 5 * MINUTE_MS;
+
+function ageOf(at: number, now: number): string {
+  const minutes = Math.floor((now - at) / MINUTE_MS);
+  if (minutes < 2) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} h ago`;
+  const days = Math.floor(hours / 24);
+  return days === 1 ? "1 day ago" : `${days} days ago`;
+}
+
+/**
+ * The entries as text, with a line like [3 h ago] wherever time passed. Without ages the voice
+ * model reads "the test is running" from hours ago as what is happening now.
+ */
 function linesOf(entries: readonly Entry[]): string {
-  return entries.map((entry) => entry.text).join("\n");
+  const now = Date.now();
+  const lines: string[] = [];
+  let markedAt = -Infinity;
+  let markedAge = "";
+  for (const { text, at } of entries) {
+    if (at !== null && at - markedAt >= AGE_STEP_MS) {
+      const age = ageOf(at, now);
+      if (age !== markedAge) lines.push(`[${age}]`);
+      markedAt = at;
+      markedAge = age;
+    }
+    lines.push(text);
+  }
+  return lines.join("\n");
 }
 
 /**
@@ -366,6 +410,151 @@ export async function readScreen(
   };
 }
 
+/** Search results one search_conversations call returns at most. */
+export const MAX_SEARCH_RESULTS = 6;
+/** Each result keeps this many characters around the words that matched. */
+export const SEARCH_RESULT_CHARS = 900;
+/** Of the question before an answer, this much; of the answers to one question, this many. */
+const SEARCH_QUESTION_CHARS = 300;
+const SEARCH_RESULTS_PER_TURN = 2;
+/** Rows a search reads at a time, and at most: a long chat must not hold up the daemon. */
+const SEARCH_PAGE_ROWS = 400;
+const SEARCH_MAX_ROWS = 20_000;
+/** Words that say nothing about the topic. */
+const STOP_WORDS = new Set(
+  "a about ago an and are at be did do does for from had has have how i in is it me my of on or our that the their them they this to was we were what when where which who why will with you your".split(
+    " ",
+  ),
+);
+
+export interface ConversationSearch {
+  /** The best matches, each an answer with the question before it. */
+  results: Array<{ age: string | null; text: string }>;
+  /** The search stopped before the beginning of the chat. */
+  incomplete: boolean;
+}
+
+/** The words to look for, without endings, so "deploys" finds "deploy" and "deployed". */
+function searchStems(query: string): string[] {
+  const words = query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  const topical = words.filter((word) => !STOP_WORDS.has(word));
+  const stems = (topical.length > 0 ? topical : words).map((word) =>
+    word.length > 4 ? word.replace(/(ing|ed|es|s)$/, "") : word,
+  );
+  return [...new Set(stems)];
+}
+
+/** The part of the text around the first of the words, so a long message shows why it matched. */
+function excerpt(text: string, stems: readonly string[]): string {
+  if (text.length <= SEARCH_RESULT_CHARS) return text;
+  const lower = text.toLowerCase();
+  const hits = stems.map((stem) => lower.indexOf(stem)).filter((index) => index >= 0);
+  const start = Math.max(0, Math.min(...hits, text.length) - SEARCH_RESULT_CHARS / 3);
+  const from = Math.min(start, text.length - SEARCH_RESULT_CHARS);
+  const part = text.slice(from, from + SEARCH_RESULT_CHARS);
+  return `${from > 0 ? "… " : ""}${part}${from + part.length < text.length ? " …" : ""}`;
+}
+
+interface SearchMatch extends Entry {
+  /** How many of the words it has. */
+  score: number;
+  /** Seq of the user message it belongs to. */
+  turn: number;
+}
+
+/** What one user message and the answers to it say about the topic, one match for each answer. */
+function matchTurn(
+  question: Entry | null,
+  answers: readonly Entry[],
+  stems: readonly string[],
+): SearchMatch[] {
+  const asked = question ? clipText(question.text, SEARCH_QUESTION_CHARS, " […] ") : "";
+  // An answer without any of the words counts only as the first or last word on its question.
+  const telling = answers.filter((answer, index) => {
+    const lower = answer.text.toLowerCase();
+    return (
+      index === 0 || index === answers.length - 1 || stems.some((stem) => lower.includes(stem))
+    );
+  });
+  const candidates = telling.map((answer) => ({
+    seq: answer.seq,
+    at: answer.at,
+    text: asked ? `${asked}\n${excerpt(answer.text, stems)}` : excerpt(answer.text, stems),
+    searched: `${question?.text ?? ""}\n${answer.text}`,
+  }));
+  if (question && candidates.length === 0) {
+    const text = excerpt(question.text, stems);
+    candidates.push({ ...question, text, searched: question.text });
+  }
+  return candidates.flatMap(({ searched, ...entry }) => {
+    const lower = searched.toLowerCase();
+    const score = stems.filter((stem) => lower.includes(stem)).length;
+    return score > 0 ? [{ ...entry, score, turn: question?.seq ?? entry.seq }] : [];
+  });
+}
+
+/**
+ * Finds what was said about a topic anywhere in the chat, earlier voice calls included. An answer
+ * is matched together with its question, since it often lacks the question's words. The more of
+ * the words it has the better, then the newer.
+ */
+export async function searchConversation(
+  reader: TimelineReader,
+  agentId: string,
+  request: { query: string; daysBack: number | null },
+): Promise<ConversationSearch> {
+  const stems = searchStems(request.query);
+  const now = Date.now();
+  const oldest = request.daysBack === null ? null : now - request.daysBack * 24 * 60 * MINUTE_MS;
+  const matches: SearchMatch[] = [];
+  let answers: Entry[] = [];
+  let read = 0;
+  let done = false;
+  let options: AgentTimelineFetchOptions = { direction: "tail", limit: SEARCH_PAGE_ROWS };
+  while (!done && read < SEARCH_MAX_ROWS) {
+    const page = await reader.fetchTimeline(agentId, options);
+    read += page.rows.length;
+    for (const { item, seq, timestamp } of page.rows.toReversed()) {
+      if (item.type !== "user_message" && item.type !== "assistant_message") continue;
+      const at = timestamp ? Date.parse(timestamp) : null;
+      if (oldest !== null && at !== null && at < oldest) {
+        done = true;
+        break;
+      }
+      const [curated] = curateProjectedActivityEntries([asShownInChat(item)], CURATOR_OPTIONS);
+      if (!curated) continue;
+      const entry = { text: curated.text, seq, at };
+      if (item.type === "assistant_message") {
+        answers.push(entry);
+        continue;
+      }
+      matches.push(...matchTurn(entry, answers, stems));
+      answers = [];
+    }
+    const { epoch, startSeq } = page;
+    if (!page.hasOlder || epoch === undefined || startSeq == null) done = true;
+    else {
+      const cursor = { epoch, seq: startSeq };
+      options = { direction: "before", cursor, limit: SEARCH_PAGE_ROWS };
+    }
+  }
+  matches.push(...matchTurn(null, answers, stems));
+
+  const perTurn = new Map<number, number>();
+  const best = matches
+    .sort((a, b) => b.score - a.score || b.seq - a.seq)
+    .filter(({ turn }) => {
+      const taken = (perTurn.get(turn) ?? 0) + 1;
+      perTurn.set(turn, taken);
+      return taken <= SEARCH_RESULTS_PER_TURN;
+    })
+    .slice(0, MAX_SEARCH_RESULTS);
+  return {
+    results: best.map(({ at, text }) => ({ age: at === null ? null : ageOf(at, now), text })),
+    incomplete: !done,
+  };
+}
+
 export interface SystemTranscript {
   /** How the conversation began; null when the latest part already reaches back to it. */
   opening: string | null;
@@ -410,17 +599,33 @@ export async function readSystemTranscript(
   };
 }
 
-const VOICE_RULES = `You are the voice of Paseo, talking out loud with the user about one of their coding agents.
-Speak in short, natural sentences, the way a person talks. Never read out markdown, bullet lists, code, URLs or file paths; describe them in words instead.
-Ground every answer in the transcript. Never invent what the agent did or found. If you are not sure, say so.
-In the transcript, [Thought] lines are the agent's own thinking while it worked: use them to tell what it is doing or planning, and call it the agent's thinking, not a result. [Page shown] is a page the agent showed in the chat, given as its text: describe what it says in words.
-The agent may still be working, and the transcript below only shows the conversation as it was when this voice session started. Whenever the user asks what the agent is doing, did, decided, changed or found, call read_transcript first. Its page 0 always has the latest, including the agent's turn in progress; pages 1, 2 and so on go back in time, and you can ask for up to three pages at once. With from "start", page 0 is how the conversation began and the pages go forward.
-The user sees the agent's chat on screen and can scroll back through it. When they refer to what they are looking at (this, here, that message, above, on my screen) or say something you cannot place, call read_screen first: it returns what is on their screen and the page numbers that hold it. Every read_transcript result also says which pages are on their screen.
-Call ask_agent when the user asks you to think deeply, think harder, ask the bigger, real or main model, or ask the agent, or when the answer needs the agent's own tools (reading code or files, running commands, git, tests) or real reasoning you cannot do from the transcript.
-Call tell_agent when the user wants the agent told something now: feedback, a decision, an answer to the agent's question, or an instruction ("tell the agent", "let it know", "pass this on"). Keep the user's own words as far as you can.
-Call these right away instead of promising to. Each call reaches the agent at once, even while it is working, and its result says whether it was delivered or queued: tell the user exactly that, and never say something was sent unless a call said so. Keep talking with the user while the agent works.
-A message starting with [Agent reply] is the agent's reply to what you sent: give a short spoken summary that leads with the answer, then offer details. A message starting with [Agent needs approval] means the agent is waiting for the user to approve something in Paseo: tell the user. A message starting with [Switched agent] means the user moved to another agent: from then on your tools work on that agent.
-This conversation is saved into the agent's chat, so the agent sees all of it on its next turn.`;
+/**
+ * The rules came out of real calls; docs/live-voice.md says how to check a change to them.
+ * `agentName` is how the voice calls the agent, so it does not say that it told another one.
+ */
+function voiceRules(agentName: string): string {
+  return `You are the voice of Paseo, on a call with the user about one of their agents. You talk; the agent does the work. It can do almost anything for them: use their computers, browser, files, code, email, calendar and the web, and talk to their other agents. Through send_task, so can you.
+Speak in short, natural sentences. Never read out markdown, lists, code, URLs or file paths; describe them in words.
+
+For everything the user says, do one of these:
+1. Answer it yourself: small talk, thanks, general knowledge, and what the transcript plainly says.
+2. Look it up without a word, then answer: read_transcript for what the agent is doing, did or decided; read_screen for what they are looking at ("this", "here", "that message"); search_conversations for something from earlier that you do not see.
+3. Everything else goes to the agent: call send_task in this same turn. That is anything to do, open, run, change or pass on; feedback, a wish or a problem with the agent, this app or this call, which you never explain away; how anything is going right now; and any fact, reason or detail about their things that you have not read. When the transcript says that something was dropped, fixed or decided but not why, the reason is a question for the agent. If you are not sure, it goes to the agent.
+
+Never say that you don't know, can't do something, don't do it yourself or have no access, and never fill a gap with a guess. Say in a few words that you are asking the agent, and call send_task. Asked whether you can do something, say yes and nothing about limits: you have the agent do it.
+The transcript is history. Lines like [3 h ago] say how old it is: something that was running then may be long done. Never pass that on as how it is now, or work out how far it must be; send the agent the question. Only the agent's own turn in progress is current.
+Something is sent only once send_task returned "delivered" or "queued"; until then say you are sending it, and if it fails, say that it was not sent. It reaches ${agentName} and nobody else, so never say that you told another agent. If the request is meant for another one, name that one in it, and say that ${agentName} will pass it on. Do not send an open task again. Go on talking while the agent works.
+Decisions belong to the user. Never agree, confirm, buy, delete or write to anyone in their name: if the agent wants a yes, ask the user, and send what they answer.
+You see the chat only when you look, so never say that you are monitoring, watching or keeping an eye on something. While an answer is open, say only that ${agentName} has the question and that they will hear the answer here.
+In the transcript, [Thought] is the agent's own thinking, not a result, and [Page shown] is the text of a page it showed.
+Messages that start with [Agent …] or [Paseo] come from Paseo, not from the user. [Agent reply] answers the tasks it names: say the answer first, in a few sentences. [Agent update] means the agent is still working. [Agent needs approval]: tell the user it waits for their approval in Paseo. [Switched agent]: from then on your tools work on that agent.`;
+}
+
+/** A title made from a link or a first message is no name to say out loud. */
+function spokenName(title: string | null): string {
+  const name = title?.trim() ?? "";
+  return name && name.length <= MAX_SPOKEN_NAME_CHARS && !name.includes("/") ? name : "the agent";
+}
 
 // Relay mode is silent: nothing the model says is played. Its one reply ends its turn, which is
 // when Paseo sends the user's words on, so keep that reply as short as a reply can be.
@@ -446,8 +651,18 @@ function transcriptBlock(transcript: SystemTranscript, label: string): string {
 export function buildSystemInstruction(input: {
   header: AgentHeaderInfo;
   transcript: SystemTranscript;
+  /** The last lines of this call, when another voice model had it until now. */
+  saidSoFar?: readonly string[];
 }): string {
-  return `${VOICE_RULES}\n\n${headerLines(input.header)}\n\n${transcriptBlock(input.transcript, "Transcript, latest part, as of the start of this voice session")}`;
+  const rules = voiceRules(spokenName(input.header.title));
+  const transcript = transcriptBlock(
+    input.transcript,
+    "Transcript, latest part, as of the start of this voice session",
+  );
+  const call = input.saidSoFar?.length
+    ? `\n\nThis call is already going on. Said in it so far:\n${input.saidSoFar.join("\n")}`
+    : "";
+  return `${rules}\n\n${headerLines(input.header)}\n\n${transcript}${call}`;
 }
 
 /** What the voice model is told when the user moves the conversation to another agent. */
@@ -455,7 +670,7 @@ export function buildSwitchNote(input: {
   header: AgentHeaderInfo;
   transcript: SystemTranscript;
 }): string {
-  return `[Switched agent] The user switched to another agent. From now on read_transcript, read_screen, ask_agent and tell_agent work on this agent, and the transcript in your instructions belongs to the previous one.\n\n${headerLines(input.header)}\n\n${transcriptBlock(input.transcript, "Transcript, latest part")}\n\nSay one short sentence naming the agent you are now on.`;
+  return `[Switched agent] The user switched to another agent. From now on your tools work on this agent, send_task reaches it instead of the previous one, and the transcript in your instructions belongs to the previous one.\n\n${headerLines(input.header)}\n\n${transcriptBlock(input.transcript, "Transcript, latest part")}\n\nSay one short sentence naming the agent you are now on.`;
 }
 
 /** Relay mode never answers from the transcript, so it gets none: only who it relays to. */

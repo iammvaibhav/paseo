@@ -3,15 +3,17 @@ import { View } from "react-native";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { StyleSheet } from "react-native-unistyles";
-import type { SpeechSettingsPatch } from "@getpaseo/protocol/speech/rpc-schemas";
+import type { SpeechSettings, SpeechSettingsPatch } from "@getpaseo/protocol/speech/rpc-schemas";
 import {
   SettingsCard,
   SettingsDetailRow,
   SettingsRow,
   SettingsSection,
+  SettingsSelect,
 } from "@/components/settings";
 import { Alert } from "@/components/ui/alert";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/contexts/toast-api-context";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
@@ -20,13 +22,21 @@ import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { SpeechProviderSheet } from "./speech-provider-sheet";
 import { useLocalSpeechModels } from "./use-local-speech-models";
 import {
+  buildLiveVoiceOptions,
+  buildLiveVoicePatch,
   getSpeechSite,
+  type LiveVoiceProvider,
+  readLiveVoice,
   summarizeSpeechSite,
   type SpeechSiteId,
   type SpeechSiteSummary,
 } from "./voice-settings";
 
 type SavePatch = (patch: SpeechSettingsPatch) => Promise<unknown>;
+const LIVE_VOICE_PROVIDERS: SegmentedControlOption<LiveVoiceProvider>[] = [
+  { value: "gemini", label: "Gemini" },
+  { value: "grok", label: "Grok" },
+];
 const EMPTY_ENV_OVERRIDES: Record<string, string> = {};
 
 // The sheet mounts fresh for every open (docs/forms.md); `openCount` keys each mount.
@@ -147,6 +157,9 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
           {siteRow("voiceMode.tts", t("settings.voice.sites.voiceModeTts"))}
         </SettingsCard>
       </SettingsSection>
+      {features.liveVoice ? (
+        <LiveVoiceSection settings={features.liveVoice} onChange={saveSwitch} />
+      ) : null}
       {sheet && sheetSite && sheetSite.provider !== "unknown" ? (
         <SpeechProviderSheet
           key={sheet.openCount}
@@ -162,6 +175,59 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
         />
       ) : null}
     </View>
+  );
+}
+
+function LiveVoiceSection({
+  settings,
+  onChange,
+}: {
+  settings: NonNullable<SpeechSettings["liveVoice"]>;
+  onChange: (patch: SpeechSettingsPatch) => void;
+}) {
+  const { t } = useTranslation();
+  const { provider, voice } = readLiveVoice(settings);
+  const setProvider = useCallback(
+    (next: LiveVoiceProvider) => onChange({ liveVoice: { provider: next } }),
+    [onChange],
+  );
+  const setVoice = useCallback(
+    (next: string) => onChange(buildLiveVoicePatch(provider, next)),
+    [onChange, provider],
+  );
+  return (
+    <SettingsSection
+      title={t("settings.voice.liveVoice.title")}
+      info={t("settings.voice.liveVoice.info")}
+      testID="voice-live-voice"
+    >
+      <SettingsCard>
+        <SettingsRow
+          label={t("settings.voice.liveVoice.provider")}
+          hint={
+            provider === "grok"
+              ? t("settings.voice.liveVoice.grokHint")
+              : t("settings.voice.liveVoice.geminiHint")
+          }
+        >
+          <SegmentedControl
+            size="sm"
+            value={provider}
+            onValueChange={setProvider}
+            options={LIVE_VOICE_PROVIDERS}
+            testID="voice-live-provider"
+          />
+        </SettingsRow>
+        <SettingsSelect
+          label={t("settings.voice.voice")}
+          hint={t("settings.voice.liveVoice.voiceHint")}
+          value={voice}
+          options={buildLiveVoiceOptions(provider, voice)}
+          onValueChange={setVoice}
+          testID="voice-live-voice-select"
+        />
+      </SettingsCard>
+    </SettingsSection>
   );
 }
 

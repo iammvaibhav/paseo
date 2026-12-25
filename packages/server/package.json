@@ -95,6 +95,7 @@
   },
   "scripts": {
     "dev": "cross-env PASEO_NODE_ENV=development node --import tsx scripts/dev-runner.ts",
+    "eval:live-voice": "tsx scripts/live-voice-eval/run.ts",
     "dev:tsx": "cross-env PASEO_NODE_ENV=development tsx watch --ignore '**/*.timestamp-*' scripts/dev-runner.ts",
     "clean": "node ../../scripts/clean-package-dist.mjs",
     "build": "pnpm run build:lib && pnpm run build:scripts",

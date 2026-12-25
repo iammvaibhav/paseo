@@ -147,6 +147,71 @@ function withSelected(options: SpeechModelOption[], selected: string): SpeechMod
   return [...options, { value: selected, label: selected }];
 }
 
+/** The live voice models a host can run on, and the voices the page offers for each. */
+export type LiveVoiceProvider = "gemini" | "grok";
+
+const LIVE_VOICES: Record<LiveVoiceProvider, readonly string[]> = {
+  gemini: ["Puck", "Aoede", "Charon", "Fenrir", "Kore", "Leda", "Orus", "Zephyr"],
+  // Ids from xAI's GET /v1/tts/voices, all of them multilingual.
+  grok: [
+    "liora",
+    "helix",
+    "helios",
+    "ara",
+    "altair",
+    "atlas",
+    "aurora",
+    "carina",
+    "castor",
+    "celeste",
+    "cosmo",
+    "eve",
+    "iris",
+    "kepler",
+    "leo",
+    "lumen",
+    "luna",
+    "lux",
+    "naksh",
+    "orion",
+    "perseus",
+    "rex",
+    "rigel",
+    "sal",
+    "sirius",
+    "ursa",
+    "zagan",
+    "zenith",
+  ],
+};
+
+export function readLiveVoice(settings: NonNullable<SpeechSettings["liveVoice"]>): {
+  provider: LiveVoiceProvider;
+  voice: string;
+} {
+  return settings.provider === "grok"
+    ? { provider: "grok", voice: settings.grok.voice }
+    : { provider: "gemini", voice: settings.voice };
+}
+
+export function buildLiveVoiceOptions(
+  provider: LiveVoiceProvider,
+  selected: string,
+): SpeechModelOption[] {
+  const options = LIVE_VOICES[provider].map((id) => ({
+    value: id,
+    label: `${id.charAt(0).toUpperCase()}${id.slice(1)}`,
+  }));
+  return withSelected(options, selected);
+}
+
+export function buildLiveVoicePatch(
+  provider: LiveVoiceProvider,
+  voice: string,
+): SpeechSettingsPatch {
+  return { liveVoice: provider === "grok" ? { grok: { voice } } : { voice } };
+}
+
 // What a page row says about a site before it is opened.
 export type SpeechSiteSummary =
   | { kind: "local"; model: string | null }
