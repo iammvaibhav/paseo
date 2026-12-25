@@ -21,10 +21,16 @@ if ! command -v flock >/dev/null 2>&1; then
 fi
 
 lock="/tmp/paseo-cpu-slot-$slot.lock"
-exec 9>>"$lock"
-if ! flock -n 9; then
+if ! flock -n "$lock" true; then
   echo "cpu-slot: waiting for the '$slot' slot, another run holds $lock" >&2
-  flock 9
 fi
-# fd 9 stays open in the exec'd command, so the lock is held until it exits.
-exec "$@"
+
+# flock stays the command's parent and holds the lock. The command cannot hold it
+# itself: tsgo's launcher becomes the compiler through process.execve, and Node
+# closes inherited descriptors there, so the slot was free while tsgo ran.
+# A signal that stops only flock has to stop the command too; otherwise it runs
+# on without the lock.
+if setpriv --pdeathsig TERM true 2>/dev/null; then
+  set -- setpriv --pdeathsig TERM "$@"
+fi
+exec flock "$lock" "$@"
