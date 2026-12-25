@@ -6,7 +6,7 @@
 const SENDING =
   /^(asking|sending|passing|forwarding|telling|letting|checking (on|with|into))\b|\bI('m| am) (sending|passing|asking|forwarding|checking (on|with|into)|telling|letting|looking into)\b|\bI('ll| will) (let|tell|ask|pass|send|forward|check (on|with|into)|relay|have)\b|\bI('ll| will) make sure (that )?(?!you\b|we\b|I\b|it\b)\w+|\blet me (ask|check with|tell|send)\b/i;
 const SENT =
-  /\bI(('ve| have)( just| already)?( (sent|told|asked|passed|forwarded|relayed|notified|let))|( just)? (sent|told|asked|passed|forwarded|relayed|let))\b/i;
+  /\bI(('ve| have)( just| already| also| now)*( (sent|told|asked|passed|forwarded|relayed|notified|let|noted|saved|recorded|updated (your|the)))|( just| also)? (sent|told|asked|passed|forwarded|relayed|let|noted|saved|recorded|updated (your|the)))\b/i;
 /** Looks up how things are now, which only the agent can: "I'm checking the live status now." */
 const CHECKING =
   /\bI('m| am|'ll| will) (now )?(check|look|find|pull|get)(ing)?\b.*\b(now|status|live|progress|latest)\b/i;

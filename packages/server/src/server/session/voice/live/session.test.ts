@@ -714,7 +714,8 @@ describe("LiveVoiceSession", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(heard()).toBe(0);
     say("codename is Blue Heron. ");
-    say("It has not changed.");
+    say("It has not changed. I have also ");
+    say("let the agent know about the notes.");
     socket.serverSend(serverContent({ turnComplete: true }));
     await vi.waitFor(() => expect(heard()).toBe(3));
     deliver(manager, dispatched[0]!.messageId);
@@ -724,7 +725,7 @@ describe("LiveVoiceSession", () => {
         "The project codename is Blue Heron. It has not changed.",
       ),
     );
-    expect(JSON.stringify(manager.appended)).not.toContain("keeping an");
+    expect(JSON.stringify(manager.appended)).not.toMatch(/keeping an|I have also|let the agent/);
   });
 
   test('a short "on it" in the middle of a turn is told together with the answer, not by itself', async () => {
@@ -891,6 +892,8 @@ describe("LiveVoiceSession", () => {
     ["I'll make sure the agent logs that schedule.", "sending"],
     ["I'll make sure you hear it here.", null],
     ["I've told the agent.", "sent"],
+    ["The demo is on Thursday. I have also passed on your request.", "sent"],
+    ["I have also updated your preferences for the release notes.", "sent"],
     ["Letting you know as soon as it answers.", null],
     ["I'm checking the live deployment status now. It's wrapping up.", "sending"],
     ["I'll let you know the moment the final report is ready.", "promised"],
