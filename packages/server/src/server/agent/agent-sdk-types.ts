@@ -474,7 +474,7 @@ export interface CompactionTimelineItem {
 
 /**
  * Who originated a user-role timeline row. Machinery delivers prompts into an
- * agent's own chat (stall status-ask nudges, Commander/Verifier directions)
+ * agent's own chat (status asks, Commander/Verifier directions)
  * and stamps the row at the source so the agent chat renders it distinctly.
  * Absent = "instruction" (a visible prompt) — real user messages and legacy
  * rows are never hidden.

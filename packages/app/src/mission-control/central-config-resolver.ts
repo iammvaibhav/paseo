@@ -16,17 +16,6 @@ export interface ResolvedMissionControlCentralConfig {
   namingTheme: string;
   hideAgentNames: boolean;
   defaultDispatchHost: string | null;
-  silenceNudgeSeconds: number;
-  statusNudgeSeconds: number;
-  escalateSeconds: number;
-  // Master switch for the stall machinery: when false the daemon never asks
-  // agents for status updates; the dormant-turn detector still runs as
-  // hard-wedge protection.
-  stallDetectionEnabled: boolean;
-  // Dormant-turn detector threshold (mirrors the daemon's resolved config):
-  // seconds a running agent may sit with no output AND no tool in flight
-  // before the turn is treated as wedged and recovered.
-  dormantTurnSeconds: number;
   // Whether agents spawned by other agents emit Mission Control lifecycle events.
   trackSubagents: boolean;
   // Placement routing (New workspace auto-selection, fleet_create_agent fill-in).
@@ -41,27 +30,10 @@ const RESOLVED_DEFAULTS: ResolvedMissionControlCentralConfig = {
   namingTheme: "mixed",
   hideAgentNames: false,
   defaultDispatchHost: null,
-  silenceNudgeSeconds: 120,
-  statusNudgeSeconds: 300,
-  escalateSeconds: 300,
-  stallDetectionEnabled: true,
-  dormantTurnSeconds: 300,
   trackSubagents: true,
   routing: {},
   routingSecretsSet: [],
 };
-
-// Grouped knob resolution (mirrors the server's split in mission-control/config.ts).
-function resolveStallTimingKnobs(config: MissionControlCentralConfig) {
-  const statusNudgeSeconds = config.statusNudgeSeconds ?? config.nudgeSeconds ?? 300;
-  return {
-    silenceNudgeSeconds: config.silenceNudgeSeconds ?? 120,
-    statusNudgeSeconds,
-    escalateSeconds: config.escalateSeconds ?? 300,
-    stallDetectionEnabled: config.stallDetectionEnabled ?? true,
-    dormantTurnSeconds: config.dormantTurnSeconds ?? 300,
-  };
-}
 
 export function resolveMissionControlCentralConfig(
   config: MissionControlCentralConfig | null | undefined,
@@ -76,7 +48,6 @@ export function resolveMissionControlCentralConfig(
     hideAgentNames: config.hideAgentNames ?? false,
     defaultDispatchHost: config.defaultDispatchHost ?? null,
     trackSubagents: config.trackSubagents ?? true,
-    ...resolveStallTimingKnobs(config),
     routing: config.routing ?? {},
     routingSecretsSet: config.routingSecretsSet ?? [],
   };

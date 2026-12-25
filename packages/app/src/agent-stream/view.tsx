@@ -1032,9 +1032,9 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
 
     const renderUserMessageItem = useCallback(
       (layoutItem: StreamLayoutItem, item: Extract<StreamItem, { kind: "user_message" }>) => {
-        // Machinery rows (stall status-ask nudges) are the tracker's prompts,
+        // Machinery rows (status asks) are the daemon's prompts,
         // not user prose: verbose mode shows a muted one-line placeholder so
-        // the row stays auditable without leaking the raw nudge text; normal
+        // the row stays auditable without leaking the raw prompt text; normal
         // mode renders nothing (matching the pre-row behavior — steers were
         // never visible in the chat).
         if (item.classification === "machinery") {

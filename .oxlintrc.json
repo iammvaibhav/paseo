@@ -992,7 +992,6 @@
               "server/mission-control/naming.test.ts": ["mkdtemp", "rm"],
               "server/mission-control/review-scope.test.ts": ["mkdtemp", "rm"],
               "server/mission-control/run-records.test.ts": ["mkdtemp", "rm"],
-              "server/mission-control/stall.test.ts": ["mkdtemp", "rm"],
               "server/mission-control/store-lifecycle.test.ts": ["mkdtemp", "rm"],
               "server/mission-control/terminal-status.test.ts": ["mkdtemp", "rm"],
               "server/page-tools/tools.test.ts": ["mkdtemp", "rm"],

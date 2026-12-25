@@ -185,7 +185,7 @@ function userMessageImageSeed(images: readonly UserMessageImage[] | undefined): 
 
 /**
  * Who originated a user-role row in the agent's own chat. "machinery" rows
- * (stall status-ask nudges) render as a muted one-line placeholder in
+ * (status asks) render as a muted one-line placeholder in
  * verbose mode only; "instruction" (Commander direction changes, Verifier
  * proof demands) and absent rows render as a normal user message — a user
  * must always see what the agent was told.

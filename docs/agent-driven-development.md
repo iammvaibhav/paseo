@@ -69,17 +69,15 @@ env -u PASEO_AGENT_ID PASEO_HOME=/Users/vaibhav/paseo/.dev/paseo-home \
 
 `env -u PASEO_AGENT_ID` keeps the caller's own agent id out of the spawn.
 
-Name fixtures for what they test — watchdog-fixture, stall sleepers, "Reply OK" probes. Archive them after the test.
+Name fixtures for what they test — watchdog-fixture, "Reply OK" probes. Archive them after the test.
 
 For UI input, Paseo's `browser_*` tab tools proved unreliable for RN-web; use `xd://browser` (puppeteer-backed headless Chromium) against `http://localhost:8081`. Delegate browser verification to verifier subagents with a proof contract — they drive the browser and return screenshots plus daemon-log receipts, and the orchestrator audits the proofs.
 
 Fixtures that proved the system:
 
-- Stall ladder — spawn a sleeper → silence nudge at 120s → escalate card at 300s → approve via client script → agent resurrects and finishes
 - Watchdog — find the fixture's omp child pid (lsof on its session handle), `kill -9` → ~2.5 min → self-heal to error + recovery proposal → approve → resurrect
 - Paging — seed >200 events, verify server-side cursor pagination (no overlap)
 - Verifier loop — worker → ready-for-review → verifier spawns → contact_worker → approve → worker replies → re-audit → verdict
-- Boot adoption — proved post-deploy on production: a run predating the daemon got its first stall nudge under the new pid
 
 ## The forensic layer
 
