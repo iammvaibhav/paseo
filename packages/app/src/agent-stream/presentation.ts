@@ -134,10 +134,11 @@ interface ThreadFold {
   previous: StreamItem | null;
   /**
    * In a turn that a thread's question started: `answering` until the agent has replied in the
-   * thread, `answered` until its closing line, then `closed`. Null outside such a turn, and once
-   * the agent does or says anything else in it.
+   * thread, `answered` until its closing line, then `closed`. It is `working`, and what it says
+   * shows, from the first other tool it calls until it replies. Null outside such a turn, and once
+   * the agent does or says anything else after a reply.
    */
-  phase: "answering" | "answered" | "closed" | null;
+  phase: "answering" | "working" | "answered" | "closed" | null;
   /**
    * The question is on an artifact. The agent often reads or changes the artifact first: that
    * shows, and what it says stays on the artifact all the same.
@@ -201,7 +202,7 @@ function withNewestQuestion(
 }
 
 function isAnswerTalk(row: StreamItem, fold: ThreadFold): boolean {
-  if (fold.phase === null) return false;
+  if (fold.phase === null || (fold.phase === "working" && row.kind !== "tool_call")) return false;
   if (row.kind === "thought" || (row.kind === "notification" && row.level === "info")) {
     return fold.phase !== "closed";
   }
@@ -212,7 +213,10 @@ function isAnswerTalk(row: StreamItem, fold: ThreadFold): boolean {
     fold.phase = closes ? "closed" : null;
     return closes;
   }
-  if (row.kind === "tool_call" && !fold.isOnArtifact) fold.phase = null;
+  // It can still reply in the thread after it looked something up.
+  if (row.kind === "tool_call" && !fold.isOnArtifact) {
+    fold.phase = fold.phase === "answering" || fold.phase === "working" ? "working" : null;
+  }
   return false;
 }
 

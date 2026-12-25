@@ -883,6 +883,38 @@ export const steps = [
     },
   },
   {
+    id: "grid",
+    label: "A thread opens in the agent grid, and leaves with it",
+    narrate: "In the narrow tile of the agent grid the box is under the text.",
+    async run(ctx) {
+      const { page } = ctx;
+      await page.getByTestId("sidebar-mission-control").click();
+      const row = page.getByTestId("thread-stream-row").filter({ hasText: "lamps.ts:60" });
+      await row.last().waitFor({ timeout: UI_TIMEOUT_MS });
+      await row.last().click();
+      const box = page.getByTestId("thread-popover");
+      await box.waitFor({ timeout: UI_TIMEOUT_MS });
+      await page.waitForTimeout(400);
+      await ctx.shot("grid");
+      await box.getByTestId("thread-open-file").click();
+      await page.getByText("const lamp60 = 59;").first().waitFor({ timeout: UI_TIMEOUT_MS });
+      await page.waitForTimeout(400);
+      ctx.expect(!(await box.isVisible()), "The box left with the grid");
+      await ctx.shot("grid-file");
+      await page.goto(state.url);
+      await page.getByText(room(ROOMS)).last().waitFor({ timeout: UI_TIMEOUT_MS });
+      for (
+        let count = await marginBoxes(page).then((boxes) => boxes.length);
+        count > 0;
+        count -= 1
+      ) {
+        await page.keyboard.press("Escape");
+        await page.waitForTimeout(400);
+      }
+      return "under the text in a tile";
+    },
+  },
+  {
     id: "fork",
     label: "A fork answers and changes nothing",
     narrate: "With the toggle on, a copy of the agent answers. It cannot write files.",

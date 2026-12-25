@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { CHAT_ROWS_ATTRIBUTE } from "@/chat-rail/shift.web";
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
@@ -55,10 +55,12 @@ export function ThreadPopover({
     [onClose],
   );
   useEffect(() => pages?.onEscape(onClose), [onClose, pages]);
+  // The box is over the whole window, so it has to leave with a chat that is hidden with its tab.
+  const [isShown, setIsShown] = useState(true);
   // The chat stays usable beside the box, so the box claims Escape and nothing else.
   const overlay = useOverlayRegistration({
     keys: ["Escape"],
-    active: true,
+    active: isShown,
     layer,
     manageFocus: false,
     name: "paseo/thread",
@@ -82,8 +84,10 @@ export function ThreadPopover({
     let last: ThreadPlace | null = null;
     const place = () => {
       const edges = chatEdges(scroller);
-      // Hidden with its tab.
-      if (edges.right <= edges.left) return;
+      const isChatShown = edges.right > edges.left;
+      frame.style.visibility = isChatShown ? "visible" : "hidden";
+      setIsShown(isChatShown);
+      if (!isChatShown) return;
       const found = findPlace();
       // A message that is partly unmounted must not pull the box to another of its rows.
       if (found && (found.isExact || !last?.isExact)) last = found;
