@@ -118,7 +118,6 @@ interface UserMessageProps {
   isLastInGroup?: boolean;
   isPending?: boolean;
   disableOuterSpacing?: boolean;
-  /** A spoken utterance from a live voice session, marked "Voice". Pass no `capabilities`: it is never rewindable. */
 }
 
 const MessageOuterSpacingContext = createContext(false);
@@ -813,7 +812,6 @@ interface AssistantMessageProps {
   client?: DaemonClient | null;
   spacing?: "default" | "compactTop" | "compactBottom" | "compactBoth";
   phase: MarkdownPhase;
-  /** A reply spoken by the live voice model, not the agent: labelled so. */
   selectionActions?: MarkdownRendererProps["selectionActions"];
 }
 
