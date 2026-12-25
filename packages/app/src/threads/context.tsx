@@ -10,7 +10,10 @@ import {
 } from "react";
 import type { DocThread } from "@getpaseo/protocol/doc-threads/types";
 import { useStableEvent } from "@/hooks/use-stable-event";
-import { usePaneContext } from "@/panels/pane-context";
+import { useEnclosingPane } from "@/panels/pane-context";
+import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
+import { useSessionStore } from "@/stores/session-store";
+import { createWorkspaceFileTabTarget } from "@/workspace/file-open";
 import { useThreadDrafts } from "./drafts";
 import {
   isBoxOf,
@@ -156,7 +159,7 @@ export function ChatThreadsProvider({
   children: ReactNode;
 }) {
   const model = useAgentThreads(serverId, agentId);
-  const { openFileInBrowserEditor, openFileInWorkspace } = usePaneContext().commands;
+  const pane = useEnclosingPane();
   const chatKey = `${serverId}:${agentId ?? ""}`;
   const allBoxes = useChatBoxes(chatKey);
   const change = useOpenBoxes((state) => state.change);
@@ -267,8 +270,18 @@ export function ChatThreadsProvider({
     const { endLine, startLine } = thread.placement ?? thread.anchor;
     const path = thread.filePath ?? thread.path;
     const location = { path, lineStart: startLine, lineEnd: endLine };
-    if (openFileInBrowserEditor) openFileInBrowserEditor(location, thread.id);
-    else openFileInWorkspace({ location, disposition: "preferred" });
+    const workspaceId = agentWorkspaceId(serverId, thread.agentId) ?? pane?.workspace.workspaceId;
+    // The agent grid has no pane, and a plugin's pane can show an agent of another workspace.
+    const isAgentsPane =
+      pane?.workspace.serverId === serverId && pane.workspace.workspaceId === workspaceId;
+    if (isAgentsPane && pane.commands.openFileInBrowserEditor) {
+      pane.commands.openFileInBrowserEditor(location, thread.id);
+    } else if (isAgentsPane) {
+      pane.commands.openFileInWorkspace({ location, disposition: "preferred" });
+    } else if (workspaceId) {
+      const target = createWorkspaceFileTabTarget(location);
+      navigateToWorkspace({ serverId, workspaceId, target });
+    }
   });
   const toggleThread = useStableEvent((id: string) => {
     const box = readBoxes(chatKey).find((candidate) => isBoxOf(candidate, id));
@@ -353,6 +366,12 @@ export function ChatThreadsProvider({
       </MessageThreadsContext.Provider>
     </OpenThreadContext.Provider>
   );
+}
+
+function agentWorkspaceId(serverId: string, agentId: string): string | undefined {
+  const session = useSessionStore.getState().sessions[serverId];
+  const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
+  return agent?.workspaceId;
 }
 
 /** Drops the boxes of threads that are done or gone once the chat's threads are known. */

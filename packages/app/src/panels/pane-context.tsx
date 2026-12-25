@@ -124,6 +124,11 @@ export function usePanelRevision(): number {
   return useContext(PanelRevisionContext);
 }
 
+/** The pane around this component, or null on a screen with no panes. */
+export function useEnclosingPane(): PaneContextValue | null {
+  return useContext(PaneContext);
+}
+
 /** The host of the pane around this component, or null on a screen with no panes. */
 export function usePaneHost(): PaneHost | null {
   return useContext(PaneContext)?.host ?? null;

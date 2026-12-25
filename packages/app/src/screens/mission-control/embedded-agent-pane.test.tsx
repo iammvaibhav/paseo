@@ -54,8 +54,10 @@ vi.mock("@/composer", () => ({
   Composer: () => null,
 }));
 
-vi.mock("@/threads/context", () => ({
-  ChatThreadsProvider: ({ children }: { children: React.ReactNode }) => children,
+// Only the host's threads: the provider itself has to work without a workspace pane.
+vi.mock("@/threads/use-agent-threads", () => ({ useAgentThreads: () => null }));
+vi.mock("@react-native-async-storage/async-storage", () => ({
+  default: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} },
 }));
 
 vi.mock("@/composer/draft/input-draft", () => ({
