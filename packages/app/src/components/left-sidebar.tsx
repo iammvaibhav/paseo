@@ -105,13 +105,17 @@ import {
 import { useGetCurrentRouteLocation, useIsPluginsRoute } from "@/navigation/route-location";
 import { getSettingsSidebarWorkspace } from "@/navigation/settings-presentation";
 import { openSettingsFromSidebar } from "@/navigation/settings-navigation";
-import { UsageSidebarRoot, useOpenSidebarUsage } from "@/usage";
+import { SHOWS_UPSTREAM_USAGE, UsageSidebarRoot, useOpenSidebarUsage } from "@/usage-ui";
 import { SidebarAgentListSkeleton } from "./sidebar-agent-list-skeleton";
 import { SidebarCalloutSlot } from "./sidebar-callout-slot";
 import { PhoneSidebarChrome, type PhoneMoreActions } from "./sidebar/phone";
 
 /** The footer icon line's inset; the overflow layout counts it as space the buttons can't use. */
 const FOOTER_ROW_PADDING = SPACING[2];
+/** Upstream's Usage icon comes with its usage views; the fork's Plan usage has its own slot. */
+const SHOWN_FOOTER_ACTIONS = SHOWS_UPSTREAM_USAGE
+  ? SIDEBAR_FOOTER_ACTIONS
+  : SIDEBAR_FOOTER_ACTIONS.filter((action) => action !== "usage");
 /** The workspace list pads its rows by this much; the top bar shares its trailing rail. */
 const LIST_INSET = SPACING[2];
 
@@ -797,7 +801,7 @@ export function SidebarFooter({
     ),
     controlSize: geometry.footerControlSize,
     rowPadding: FOOTER_ROW_PADDING,
-    actions: SIDEBAR_FOOTER_ACTIONS,
+    actions: SHOWN_FOOTER_ACTIONS,
     pluginActions: iconKeys,
   });
   const { inline, overflow }: { inline: readonly string[]; overflow: readonly string[] } = layout;
@@ -819,10 +823,10 @@ export function SidebarFooter({
   const iconLineRef = useRef<View | null>(null);
   const isInline = (action: SidebarFooterAction) => inline.includes(action);
 
-  // One line of icons: Add project, Usage, Hosts, Archived, Plugins, plugin icons, the fork's fleet
-  // stats and provider usage, then Help and Settings at the end. Shared actions that don't fit move
-  // behind a caret before Settings; the fork's buttons keep their slots. The one whose screen is
-  // open is highlighted.
+  // One line of icons: Add project, Hosts, Archived, Plugins, plugin icons, the fork's fleet stats
+  // and Plan usage, then Help and Settings at the end. Shared actions that don't fit move behind a
+  // caret before Settings; the fork's buttons keep their slots. The one whose screen is open is
+  // highlighted.
   return (
     <UsageSidebarRoot>
       <View style={styles.footerContainer} testID="sidebar-footer">

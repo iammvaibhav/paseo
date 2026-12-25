@@ -786,7 +786,7 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
 
     expect(container.querySelector('[data-testid="sync-header-full"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="sync-header-compact"]')).toBeNull();
-    expect(container.querySelector('[data-testid="sidebar-usage-icon"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-provider-usage"]')).not.toBeNull();
 
     // Crossing below 600px switches AdaptiveWorkspaceChrome to compact synchronously.
     await setBrowserViewport(480, 800);

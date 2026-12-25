@@ -21,6 +21,7 @@ import {
 } from "@/components/ui/icon-button-chrome";
 import { foregroundIconColorMapping } from "@/components/ui/icon-color";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
+import { SidebarProviderUsageMenu } from "@/provider-usage/sidebar-menu";
 import {
   builtinSidebarNavIcon,
   builtinSidebarNavLabelKey,
@@ -45,8 +46,8 @@ const ThemedSearch = withUnistyles(builtinSidebarNavIcon("search"));
 const ThemedSettings = withUnistyles(Settings);
 
 /**
- * Search, Settings and More in a capsule on the left, New workspace as a plus button on the right, floating
- * over the list. Rows scroll behind all of it.
+ * Search, Settings, the fork's Plan usage and More in a capsule on the left, New workspace as a plus
+ * button on the right, floating over the list. Rows scroll behind all of it.
  */
 export const PhoneFloatingControls = memo(function PhoneFloatingControls({
   more,
@@ -98,6 +99,7 @@ export const PhoneFloatingControls = memo(function PhoneFloatingControls({
               >
                 <ThemedSettings size={glyphSize} uniProps={foregroundIconColorMapping} />
               </ToolbarButton>
+              <SidebarProviderUsageMenu variant="capsule" />
               <PhoneMoreSheet
                 place={more}
                 actions={actions}

@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { i18n } from "@/i18n/i18next";
 import { type PluginSidebarNavItem, type SidebarPlace } from "@/sidebar-nav";
-import { UsageSidebarRoot } from "@/usage";
+import { UsageSidebarRoot } from "@/usage-ui";
 import { PhoneFloatingControls } from "./floating-controls";
 
 // App sources compile against the classic JSX runtime, which expects React on the global.
@@ -88,24 +88,26 @@ function queryButton(container: HTMLElement, testID: string): HTMLElement {
 }
 
 describe("PhoneFloatingControls", () => {
-  it("lists Usage first in MoreSheet and opens Usage", async () => {
+  it("lists the More sheet's rows, without upstream's Usage", async () => {
     const container = mountControls();
     fireEvent.click(queryButton(container, "sidebar-more"));
     await waitFor(() => {
-      expect(document.querySelector('[data-testid="sidebar-usage-icon"]')).not.toBeNull();
+      expect(document.querySelector('[data-testid="sidebar-more-archived"]')).not.toBeNull();
     });
-    expect(document.querySelector('[data-testid="sidebar-usage"]')).toBeNull();
     const sheet = document.querySelector(
       '[data-testid="sidebar-more-sheet-content"], [data-testid="sidebar-more-sheet"]',
     )!;
     const menuItems = Array.from(sheet.querySelectorAll('[role="menuitem"]')).map((node) =>
       node.textContent?.trim(),
     );
-    expect(menuItems).toEqual(["Usage", "Archived", "Plugins", "Add project", "Help and support"]);
+    expect(menuItems).toEqual(["Archived", "Plugins", "Add project", "Help and support"]);
+  });
 
-    fireEvent.click(document.querySelector<HTMLElement>('[data-testid="sidebar-usage-icon"]')!);
+  it("opens the fork's Plan usage from the capsule", async () => {
+    const container = mountControls();
+    fireEvent.click(queryButton(container, "sidebar-provider-usage"));
     await waitFor(() => {
-      expect(document.querySelector('[data-testid="usage-modal"]')).not.toBeNull();
+      expect(document.body.textContent).toContain("Plan usage");
     });
   });
 });

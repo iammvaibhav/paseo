@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { providerUsagePushRoute } from "@/data/push-router";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
@@ -9,6 +9,38 @@ import { providerUsageQueryKey } from "./query-key";
 import type { ProviderUsageView } from "./types";
 
 export const PROVIDER_USAGE_STALE_TIME_MS = 5 * 60 * 1000;
+
+/** Whether the host is connected and can answer `useProviderUsage`. */
+export function useHostReportsPlanUsage(serverId: string): boolean {
+  const isConnected = useHostRuntimeIsConnected(serverId);
+  const isSupported = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.features?.providerUsageList === true,
+  );
+  return isConnected && isSupported;
+}
+
+const OPEN_REFRESH_AFTER_MS = 60 * 1000;
+
+/**
+ * Asks for fresher numbers once when a usage view opens. Numbers from the last minute are left
+ * alone: the context window details open on hover, and the providers rate-limit their usage
+ * endpoints.
+ */
+export function useRefreshOnOpen({
+  view,
+  refresh,
+}: {
+  view: ProviderUsageView;
+  refresh: () => Promise<void>;
+}): void {
+  const checkedRef = useRef(false);
+  const fetchedAt = view.kind === "ready" ? view.payload.fetchedAt : null;
+  useEffect(() => {
+    if (checkedRef.current || !fetchedAt) return;
+    checkedRef.current = true;
+    if (Date.now() - Date.parse(fetchedAt) > OPEN_REFRESH_AFTER_MS) void refresh().catch(() => {});
+  }, [fetchedAt, refresh]);
+}
 
 export function useProviderUsage(serverId: string | null | undefined): {
   view: ProviderUsageView;

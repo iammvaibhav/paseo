@@ -1,6 +1,7 @@
-import { Fragment } from "react";
-import { Text, View } from "react-native";
+import { Fragment, useMemo, type ReactNode } from "react";
+import { ScrollView, Text, View, useWindowDimensions } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { ProviderUsageCard } from "./card";
 import { providerUsageCopy } from "./copy";
 import { matchProviderUsage } from "./match-provider-usage";
@@ -8,10 +9,22 @@ import type { ProviderUsageView } from "./types";
 
 export { matchProviderUsage } from "./match-provider-usage";
 
-// Renders plan usage inside the context-meter tooltip: every account of the active
-// model's provider group, or — when no provider can be resolved from the agent — every
-// known account, so the popover is never empty just because the agent has not reported
-// a model yet.
+/** The share of the window the cards take before they scroll. */
+const CARDS_WINDOW_SHARE = 0.55;
+
+/** Scrolls the cards on wide screens, where the details only grow. The compact sheet scrolls. */
+function CardsScroll({ children }: { children: ReactNode }) {
+  const isCompact = useIsCompactFormFactor();
+  const { height } = useWindowDimensions();
+  const style = useMemo(() => ({ maxHeight: height * CARDS_WINDOW_SHARE }), [height]);
+  if (isCompact) return children;
+  return <ScrollView style={style}>{children}</ScrollView>;
+}
+
+// Renders plan usage inside the context window details, which space their children: every
+// account of the active model's provider group, or — when no provider can be resolved from
+// the agent — every known account, so the details are never empty just because the agent has
+// not reported a model yet.
 export function ProviderUsageTooltipSection({
   view,
   activeProviderId,
@@ -45,28 +58,30 @@ export function ProviderUsageTooltipSection({
   return (
     <>
       <View style={styles.divider} />
-      <View style={styles.headingRow}>
+      <View style={styles.headingRow} testID="context-window-plan-usage">
         <Text style={styles.heading}>{providerUsageCopy.title}</Text>
         {view.isRefreshing ? (
           <Text style={styles.refreshing}>{providerUsageCopy.refreshing}</Text>
         ) : null}
       </View>
       {providers.length > 0 ? (
-        <View style={styles.list}>
-          {providers.map((usage, index) => (
-            // A provider group holds several subscriptions, so the provider id alone
-            // is not unique across cards.
-            <Fragment key={`${usage.providerId}:${usage.accountEmail ?? ""}`}>
-              {index > 0 ? <View style={styles.cardDivider} /> : null}
-              <ProviderUsageCard
-                usage={usage}
-                active={usage.active === true && providers.length > 1}
-                compact
-                listFetchedAt={view.payload.fetchedAt}
-              />
-            </Fragment>
-          ))}
-        </View>
+        <CardsScroll>
+          <View style={styles.list}>
+            {providers.map((usage, index) => (
+              // A provider group holds several subscriptions, so the provider id alone
+              // is not unique across cards.
+              <Fragment key={`${usage.providerId}:${usage.accountEmail ?? ""}`}>
+                {index > 0 ? <View style={styles.cardDivider} /> : null}
+                <ProviderUsageCard
+                  usage={usage}
+                  active={usage.active === true && providers.length > 1}
+                  compact
+                  listFetchedAt={view.payload.fetchedAt}
+                />
+              </Fragment>
+            ))}
+          </View>
+        </CardsScroll>
       ) : (
         <Text style={styles.detail}>{providerUsageCopy.empty}</Text>
       )}
@@ -80,16 +95,12 @@ const styles = StyleSheet.create((theme) => ({
     // Same token the popover draws its own outline with, so the rule reads as the
     // popover's edge. `border` is invisible here (equals the popover background).
     backgroundColor: theme.colors.borderAccent,
-    marginVertical: theme.spacing[2],
-    // Cancel the tooltip content's horizontal padding so the rule spans edge to edge.
-    marginHorizontal: -theme.spacing[2],
   },
   headingRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     gap: theme.spacing[2],
-    marginBottom: theme.spacing[2],
   },
   heading: {
     color: theme.colors.foreground,
