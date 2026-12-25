@@ -272,6 +272,8 @@ All local customizations live on **`vaibhav/customizations`**, branched from `up
 
 Do day-to-day work on this branch, not on `main`.
 
+After every merge of `upstream/main`, before landing it, run `node scripts/merge-audit.mjs <merge commit>` and look at each line: it lists fork code the merge left without any use, which is how the History page and Plan usage disappeared unnoticed. Then run the `ui-plan-usage` and `ui-history` checks. When a check of a fork feature fails after a merge, treat the feature as lost until you have seen it on screen, at phone width too.
+
 #### Landing work from a ticket worktree
 
 Ticket work lands on local `vaibhav/customizations` via `./scripts/land-worktree.sh`.
