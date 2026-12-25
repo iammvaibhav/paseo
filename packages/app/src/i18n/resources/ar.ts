@@ -3020,6 +3020,7 @@ export const ar: TranslationResources = {
     replyPlaceholder: "رد",
     send: "إرسال",
     close: "إغلاق المناقشة",
+    minimise: "تصغير",
     reopen: "إعادة فتح المناقشة",
     fork: "نسخة متفرعة",
     forkAnswers: "تجيب نسخة متفرعة",
@@ -3050,6 +3051,7 @@ export const ar: TranslationResources = {
   fileThreads: {
     open: "فتح التعليق",
     resolved: "تم الحل",
+    answered: "تمت الإجابة",
     outdated: "قديم",
     outdatedHint: "تغيرت هذه الأسطر منذ ذلك الحين. كان التعليق على:",
     noAgent: "لا يوجد وكيل في مساحة العمل هذه يمكنه الرد. ابدأ وكيلاً ثم علّق.",

@@ -3051,6 +3051,7 @@ export const ru: TranslationResources = {
     replyPlaceholder: "Ответить",
     send: "Отправить",
     close: "Закрыть обсуждение",
+    minimise: "Свернуть",
     reopen: "Открыть снова",
     fork: "Форк",
     forkAnswers: "Отвечает форк",
@@ -3079,6 +3080,7 @@ export const ru: TranslationResources = {
   fileThreads: {
     open: "Открыть комментарий",
     resolved: "Решено",
+    answered: "Есть ответ",
     outdated: "Устарело",
     outdatedHint: "Эти строки с тех пор изменились. Комментарий был о:",
     noAgent:

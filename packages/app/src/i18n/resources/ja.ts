@@ -3010,6 +3010,7 @@ export const ja: TranslationResources = {
     replyPlaceholder: "返信",
     send: "送信",
     close: "スレッドを閉じる",
+    minimise: "最小化",
     reopen: "スレッドを再開",
     fork: "フォーク",
     forkAnswers: "フォークが回答",
@@ -3037,6 +3038,7 @@ export const ja: TranslationResources = {
   fileThreads: {
     open: "コメントを開く",
     resolved: "解決済み",
+    answered: "回答済み",
     outdated: "古い内容",
     outdatedHint: "この行はその後変更されました。コメントの対象:",
     noAgent:

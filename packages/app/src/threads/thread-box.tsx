@@ -8,6 +8,7 @@ import {
 } from "react-native";
 import Check from "lucide-react-native/icons/check";
 import GitFork from "lucide-react-native/icons/git-fork";
+import Minus from "lucide-react-native/icons/minus";
 import RotateCcw from "lucide-react-native/icons/rotate-ccw";
 import X from "lucide-react-native/icons/x";
 import { useTranslation } from "react-i18next";
@@ -23,6 +24,7 @@ import { ThreadComposer } from "./thread-composer";
 
 const ThemedCheck = withUnistyles(Check);
 const ThemedFork = withUnistyles(GitFork);
+const ThemedMinus = withUnistyles(Minus);
 const ThemedReopen = withUnistyles(RotateCcw);
 const ThemedX = withUnistyles(X);
 const ThemedLoader = withUnistyles(SyncedLoader);
@@ -54,6 +56,8 @@ export interface ThreadBoxProps {
   onSendAgain(): void;
   /** Null for a thread that has not been started. */
   onSetClosed: ((closed: boolean) => void) | null;
+  /** Puts the thread away; it is not done. */
+  onMinimise?(): void;
   /** Puts away a box that has no frame to do it. */
   onDismiss?(): void;
 }
@@ -77,6 +81,7 @@ export function ThreadBox({
   onSend,
   onSendAgain,
   onSetClosed,
+  onMinimise,
   onDismiss,
 }: ThreadBoxProps) {
   const { t } = useTranslation();
@@ -104,6 +109,16 @@ export function ThreadBox({
             <ThemedFork size={12} uniProps={mutedIcon} />
             <Text style={styles.muted}>{t("threads.fork")}</Text>
           </View>
+        ) : null}
+        {onMinimise ? (
+          <ToolbarButton
+            label={t("threads.minimise")}
+            onPress={onMinimise}
+            tooltipSide="top"
+            testID="thread-minimise"
+          >
+            <ThemedMinus size={14} uniProps={mutedIcon} />
+          </ToolbarButton>
         ) : null}
         {onSetClosed ? (
           <ToolbarButton

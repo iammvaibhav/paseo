@@ -3072,6 +3072,7 @@ export const fr: TranslationResources = {
     replyPlaceholder: "Répondre",
     send: "Envoyer",
     close: "Fermer le fil",
+    minimise: "Réduire",
     reopen: "Rouvrir le fil",
     fork: "Fork",
     forkAnswers: "Un fork répond",
@@ -3099,6 +3100,7 @@ export const fr: TranslationResources = {
   fileThreads: {
     open: "Ouvrir le commentaire",
     resolved: "Résolu",
+    answered: "Répondu",
     outdated: "Obsolète",
     outdatedHint: "Ces lignes ont changé depuis. Le commentaire portait sur :",
     noAgent: "Aucun agent de cet espace ne peut répondre. Démarrez-en un, puis commentez.",
