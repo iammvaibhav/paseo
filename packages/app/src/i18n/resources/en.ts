@@ -3496,6 +3496,7 @@ export const en = {
     replyPlaceholder: "Reply",
     send: "Send",
     close: "Close thread",
+    minimise: "Minimize",
     reopen: "Reopen thread",
     fork: "Fork",
     forkAnswers: "A fork answers",
@@ -3524,6 +3525,7 @@ export const en = {
   fileThreads: {
     open: "Open comment",
     resolved: "Resolved",
+    answered: "Answered",
     outdated: "Outdated",
     outdatedHint: "These lines have changed since. The comment was about:",
     noAgent: "No agent in this workspace can answer. Start one, then comment.",

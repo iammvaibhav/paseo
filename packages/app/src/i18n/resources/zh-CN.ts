@@ -2960,6 +2960,7 @@ export const zhCN: TranslationResources = {
     replyPlaceholder: "回复",
     send: "发送",
     close: "关闭讨论串",
+    minimise: "最小化",
     reopen: "重新打开讨论串",
     fork: "分支",
     forkAnswers: "由分支回答",
@@ -2987,6 +2988,7 @@ export const zhCN: TranslationResources = {
   fileThreads: {
     open: "打开评论",
     resolved: "已解决",
+    answered: "已回答",
     outdated: "已过时",
     outdatedHint: "这些行之后已更改。评论针对的是：",
     noAgent: "此工作区没有可回复的智能体。请先启动一个，再添加评论。",

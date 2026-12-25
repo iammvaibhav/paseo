@@ -3035,6 +3035,7 @@ export const ptBR: TranslationResources = {
     replyPlaceholder: "Responder",
     send: "Enviar",
     close: "Fechar conversa",
+    minimise: "Minimizar",
     reopen: "Reabrir conversa",
     fork: "Fork",
     forkAnswers: "Um fork responde",
@@ -3063,6 +3064,7 @@ export const ptBR: TranslationResources = {
   fileThreads: {
     open: "Abrir comentário",
     resolved: "Resolvido",
+    answered: "Respondido",
     outdated: "Desatualizado",
     outdatedHint: "Estas linhas mudaram desde então. O comentário era sobre:",
     noAgent: "Nenhum agente deste workspace pode responder. Inicie um e comente depois.",

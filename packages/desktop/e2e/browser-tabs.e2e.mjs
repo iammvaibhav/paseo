@@ -31,6 +31,7 @@ import { runBrowserPermissionsRegression } from "./browser-permissions.electron.
 import { runBrowserTabDragRegression } from "./browser-tab-drag.electron.mjs";
 import { runItsaplanEmbedRegression } from "./itsaplan-embed.electron.mjs";
 import { runSettingsMemoryRegression } from "./settings-memory.electron.mjs";
+import { runVsCodePreviewLoadingRegression } from "./vscode-preview-loading.electron.mjs";
 
 import {
   seedAuthenticationFixtures,
@@ -1997,10 +1998,18 @@ async function main() {
         evaluateMain: (expression) => evaluateDesktopWindow(inspectorPort, expression),
         artifactDir,
       });
+    const checkVsCodePreviewLoading = () =>
+      runVsCodePreviewLoadingRegression({
+        page,
+        serverId: status.serverId,
+        workspaceId: workspaceIds.at(-1),
+        artifactDir,
+      });
     if (only.itsaplanEmbed) {
+      const vscodePreviewLoading = await checkVsCodePreviewLoading();
       const itsaplanEmbed = await checkItsaplanEmbed();
-      writeJson(path.join(artifactDir, "result.json"), { itsaplanEmbed });
-      console.log("itsaplan pane regression passed.");
+      writeJson(path.join(artifactDir, "result.json"), { itsaplanEmbed, vscodePreviewLoading });
+      console.log("itsaplan pane and VS Code tab regressions passed.");
       return;
     }
     if (only.browserTabDrag) {
@@ -2130,6 +2139,7 @@ async function main() {
       await resizeDesktopWindow(inspectorPort, originalWindowSize);
     }
     const itsaplanEmbed = await checkItsaplanEmbed();
+    const vscodePreviewLoading = await checkVsCodePreviewLoading();
     // Last: the profile journey relaunches Electron.
     const profiles = await checkProfiles();
     writeJson(path.join(artifactDir, "result.json"), {
@@ -2144,6 +2154,7 @@ async function main() {
       browserHostRouting: "passed",
       tabDrag,
       itsaplanEmbed,
+      vscodePreviewLoading,
       profiles,
       authentication,
     });

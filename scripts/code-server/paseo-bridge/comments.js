@@ -1,6 +1,6 @@
 const path = require("node:path");
 const { followDocThreads, requestDocThreads } = require("./daemon");
-const { narrowToSelection, threadsMarkdownItPlugin } = require("./markdown-preview");
+const { StartThreadLens } = require("./start-thread-lens");
 
 const CONTROLLER_ID = "paseo";
 /** Read-only sides of the diffs this extension opens (extension.js). */
@@ -8,6 +8,9 @@ const GIT_REVISION_SCHEME = "paseo-git";
 const COPY_COMMENT = "Copy Comment";
 const REFRESH_DELAY_MS = 150;
 const EDIT_DELAY_MS = 600;
+/** How long a thread asked for by id may take to arrive: a new file or project is listed first. */
+const REVEAL_TIMEOUT_MS = 10_000;
+const START_COMMAND = "paseo.comments.start";
 /** The daemon refuses longer texts; it then places threads in the file on disk. */
 const MAX_CONTENT_CHARS = 2_000_000;
 
@@ -43,6 +46,12 @@ function anchorFor(text, startLine, endLine) {
   return { startLine, endLine, quote: lines.join("\n") || "\n" };
 }
 
+/** The lines of a selection, from 1. One that ends at the start of a line does not include it. */
+function selectedLines({ start, end }) {
+  const endLine = end.character === 0 && end.line > start.line ? end.line : end.line + 1;
+  return { startLine: start.line + 1, endLine };
+}
+
 /** What VS Code shows for a thread besides its comments. */
 function describeThread(thread) {
   const agent = thread.agentTitle ?? "Agent";
@@ -76,10 +85,16 @@ class PaseoComments {
     this.log = log;
     this.request = request;
     this.controller = null;
+    this.lens = null;
     /** `<thread id> <document uri>` → the VS Code thread and the daemon thread it shows. */
     this.shown = new Map();
-    /** The project's threads as last listed, for the Markdown preview. */
-    this.threads = [];
+    /** The document whose thread box we know to be open. */
+    this.openIn = null;
+    /** Document URI → its threads as last listed, open and resolved, placed in its text. */
+    this.byDocument = new Map();
+    this.changed = new vscode.EventEmitter();
+    /** The threads were listed again. */
+    this.onDidChange = this.changed.event;
     /** Refreshes and sends run one at a time, so a refresh never sees half a send. */
     this.queue = Promise.resolve();
     this.refreshTimer = null;
@@ -96,10 +111,15 @@ class PaseoComments {
       command("paseo.comments.resolve", (thread) => this.setResolved(thread, true)),
       command("paseo.comments.reopen", (thread) => this.setResolved(thread, false)),
       command("paseo.comments.sendAgain", (thread) => this.sendAgain(thread)),
-      command("paseo.comments.previewComment", (context) => this.commentFromPreview(context)),
-      command("paseo.comments.previewReply", (context) => this.replyFromPreview(context)),
-      command("paseo.comments.previewResolve", (context) => this.resolveFromPreview(context)),
-      command("paseo.comments.previewShow", (context) => this.showFromPreview(context)),
+      command(START_COMMAND, () => this.startAtSelection()),
+      command("paseo.comments.hide", () => this.hideThreads()),
+      vscode.window.onDidChangeActiveTextEditor((editor) => {
+        // A comment field is an editor too, of a document of its own.
+        const uri = editor?.document.uri;
+        if (this.openIn && uri && documentFile(uri) && uri.toString() !== this.openIn) {
+          this.setOpenIn(null);
+        }
+      }),
       vscode.workspace.onDidChangeWorkspaceFolders(refreshSoon),
       vscode.workspace.onDidOpenTextDocument(refreshSoon),
       vscode.workspace.onDidChangeTextDocument((event) => {
@@ -125,17 +145,18 @@ class PaseoComments {
       return;
     }
     const { vscode } = this;
+    const isCommentable = (document) =>
+      documentFile(document.uri) !== null && !isOldSideOfDiff(vscode, document.uri);
     this.controller = vscode.comments.createCommentController(CONTROLLER_ID, "Paseo");
-    this.controller.options = {
-      prompt: "Reply…",
-      placeHolder: "Ask about this line, or say what to change",
-    };
+    this.controller.options = { prompt: "Reply", placeHolder: "Ask about this" };
     this.controller.commentingRangeProvider = {
       provideCommentingRanges: (document) =>
-        documentFile(document.uri) && !isOldSideOfDiff(vscode, document.uri)
+        isCommentable(document)
           ? [new vscode.Range(0, 0, Math.max(0, document.lineCount - 1), 0)]
           : [],
     };
+    this.lens = new StartThreadLens({ vscode, isCommentable, command: START_COMMAND });
+    this.disposables.push(this.lens);
   }
 
   scheduleRefresh(delay) {
@@ -169,7 +190,6 @@ class PaseoComments {
     const wanted = new Map();
     const want = (thread, uri) => wanted.set(`${thread.id} ${uri.toString()}`, { thread, uri });
     const { threads } = await this.request("doc_threads.list.request", { cwd });
-    this.updatePreviews(threads);
     const open = this.vscode.workspace.textDocuments.filter(
       (document) =>
         documentFile(document.uri) &&
@@ -207,80 +227,109 @@ class PaseoComments {
         }
       }),
     );
+    this.byDocument = Map.groupBy(wanted.values(), ({ uri }) => uri.toString());
     this.show(wanted);
+    this.changed.fire();
   }
 
-  /** For VS Code's Markdown preview, which calls it when the first preview opens. */
-  extendMarkdownIt = threadsMarkdownItPlugin((file) =>
-    this.threads.filter((thread) => thread.filePath === file && thread.status === "open"),
-  );
-
-  /** A preview renders its file, not our threads, so it has to be told when one changed. */
-  updatePreviews(threads) {
-    const markdown = (list) =>
-      JSON.stringify(list.filter((thread) => /\.(md|markdown|mdx)$/i.test(thread.filePath)));
-    const isChanged = markdown(threads) !== markdown(this.threads);
-    this.threads = threads;
-    if (isChanged) {
-      Promise.resolve(this.vscode.commands.executeCommand("markdown.preview.refresh")).catch(
-        (error) => this.log(`preview refresh FAILED: ${String(error?.message ?? error)}`),
-      );
-    }
+  requestRefresh() {
+    this.scheduleRefresh(REFRESH_DELAY_MS);
   }
 
-  /** `context` is what `media/preview.js` said about the right-clicked place. */
-  async commentFromPreview({ paseoFile, paseoStartLine, paseoEndLine, paseoText }) {
-    const document = await this.vscode.workspace.openTextDocument(this.vscode.Uri.file(paseoFile));
-    const block = { startLine: paseoStartLine, endLine: paseoEndLine };
-    const { startLine, endLine } = narrowToSelection(document.getText(), block, paseoText);
-    const body = await this.ask("Ask about this passage, or say what to change");
-    if (!body) {
-      return;
-    }
-    const cwd = this.projectFolder();
-    const agent = await this.pickAgent(cwd);
-    if (!agent) {
-      return;
-    }
-    await this.change(
-      () =>
-        this.request("doc_threads.create.request", {
-          cwd,
-          agentId: agent.agentId,
-          path: paseoFile,
-          anchor: anchorFor(document.getText(), startLine, endLine),
-          body,
-          send: true,
-        }),
-      body,
-    );
+  inDocument(uri) {
+    return (this.byDocument.get(uri.toString()) ?? []).map(({ thread }) => thread);
   }
 
-  async replyFromPreview({ paseoThread }) {
-    const body = await this.ask("Reply…");
-    if (body) {
-      await this.reply(paseoThread, body);
-    }
-  }
-
-  async resolveFromPreview({ paseoThread }) {
-    await this.changeStatus(paseoThread, true);
-  }
-
-  async showFromPreview({ paseoThread }) {
+  /**
+   * Opens the comment box on the selected lines. VS Code's own command also puts the cursor into
+   * the box, but where a thread already stands it opens that thread instead.
+   */
+  async startAtSelection() {
     const { vscode } = this;
-    const entry = [...this.shown.values()].find(({ thread }) => thread?.id === paseoThread);
-    if (!entry) {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor || !this.controller) {
       return;
     }
-    const uri = vscode.Uri.file(entry.thread.filePath);
-    const selection = this.rangeOf(entry.thread);
-    await vscode.commands.executeCommand("vscode.openWith", uri, "default", { selection });
-    entry.view.collapsibleState = vscode.CommentThreadCollapsibleState.Expanded;
+    const { document, selection } = editor;
+    const { startLine, endLine } = selectedLines(selection);
+    this.lens.use(selection);
+    const isTaken = this.inDocument(document.uri).some(
+      (thread) => (thread.placement ?? thread.anchor).endLine === endLine,
+    );
+    if (!isTaken) {
+      const endColumn = document.lineAt(endLine - 1).text.length + 1;
+      await vscode.commands.executeCommand("workbench.action.addComment", {
+        range: { startLineNumber: startLine, endLineNumber: endLine, endColumn },
+      });
+      return;
+    }
+    const range = new vscode.Range(startLine - 1, 0, endLine - 1, 0);
+    const view = this.controller.createCommentThread(document.uri, range, []);
+    view.label = "Start thread";
+    view.collapsibleState = vscode.CommentThreadCollapsibleState.Expanded;
   }
 
-  async ask(prompt) {
-    return (await this.vscode.window.showInputBox({ prompt, ignoreFocusOut: true }))?.trim();
+  /** Escape in the file. */
+  async hideThreads() {
+    this.setOpenIn(null);
+    // Includes a box for a new comment, and asks first when it holds unsent text.
+    await this.vscode.commands.executeCommand("workbench.action.collapseVisibleComments");
+    // It leaves out a thread whose line is out of view, although its box can still be in view.
+    const file = this.vscode.window.activeTextEditor?.document.uri.toString();
+    for (const { view } of this.shown.values()) {
+      if (view.uri.toString() === file) {
+        this.setExpanded(view, false);
+      }
+    }
+  }
+
+  /** VS Code's own `commentWidgetVisible` misses a box that was opened to write a new comment. */
+  setOpenIn(uri) {
+    this.openIn = uri?.toString() ?? null;
+    void this.vscode.commands.executeCommand("setContext", "paseo.threadOpen", uri !== null);
+  }
+
+  /**
+   * Opens a thread by its id, once it is listed. `showPreview` takes it for files that open as a
+   * Markdown preview; it returns false for the others.
+   */
+  async reveal(threadId, showPreview = async () => false) {
+    const entry = await this.whenShown(threadId);
+    if (!entry || (await showPreview(entry.thread))) {
+      return;
+    }
+    this.setExpanded(entry.view, true);
+  }
+
+  async whenShown(threadId) {
+    const find = () => [...this.shown.values()].find(({ thread }) => thread?.id === threadId);
+    const found = find();
+    if (found) {
+      return found;
+    }
+    this.requestRefresh();
+    const { promise, resolve } = Promise.withResolvers();
+    const timer = setTimeout(() => resolve(null), REVEAL_TIMEOUT_MS);
+    timer.unref?.();
+    const listener = this.onDidChange(() => {
+      const entry = find();
+      if (entry) {
+        resolve(entry);
+      }
+    });
+    try {
+      return await promise;
+    } finally {
+      clearTimeout(timer);
+      listener.dispose();
+    }
+  }
+
+  /** VS Code does not say when the user folds a thread, so the state we last set may be wrong. */
+  setExpanded(view, isExpanded) {
+    const { Collapsed, Expanded } = this.vscode.CommentThreadCollapsibleState;
+    view.collapsibleState = isExpanded ? Collapsed : Expanded;
+    view.collapsibleState = isExpanded ? Expanded : Collapsed;
   }
 
   /** Updates threads in place, so one the user is replying in keeps its text and focus. */
@@ -326,7 +375,10 @@ class PaseoComments {
     }
     if (entry.thread?.messages.length !== thread.messages.length) {
       view.comments = thread.messages.map((message) => ({
-        body: new vscode.MarkdownString(message.body),
+        // The user's line breaks are meant; Markdown would join the lines.
+        body: new vscode.MarkdownString(
+          message.author === "user" ? message.body.replace(/\n/g, "  \n") : message.body,
+        ),
         mode: vscode.CommentMode.Preview,
         author: { name: message.author === "user" ? "You" : (thread.agentTitle ?? "Agent") },
         timestamp: new Date(message.ts),
@@ -357,14 +409,21 @@ class PaseoComments {
     }
     const thread = this.threadShownBy(view);
     if (thread) {
+      this.focusFile(view.uri);
       await this.reply(thread.id, body);
       return;
     }
     await this.create(view, body);
   }
 
-  async reply(threadId, body) {
-    await this.change(
+  /** Sending takes the comment field away and leaves the focus nowhere, so Escape would do nothing. */
+  focusFile(uri) {
+    this.setOpenIn(uri);
+    void this.vscode.commands.executeCommand("workbench.action.focusActiveEditorGroup");
+  }
+
+  reply(threadId, body) {
+    return this.change(
       () =>
         this.request("doc_threads.reply.request", {
           cwd: this.projectFolder(),
@@ -377,23 +436,20 @@ class PaseoComments {
   }
 
   async create(view, body) {
-    const cwd = this.projectFolder();
-    const agent = await this.pickAgent(cwd);
+    const agent = await this.pickAgent();
     if (!agent) {
+      void this.reportFailure("The comment was not sent.", body);
       return;
     }
+    this.focusFile(view.uri);
     const document = await this.vscode.workspace.openTextDocument(view.uri);
-    const { start, end } = view.range;
-    // A selection that ends at the start of a line does not include it.
-    const endLine = end.character === 0 && end.line > start.line ? end.line : end.line + 1;
     await this.change(async () => {
-      const { thread } = await this.request("doc_threads.create.request", {
-        cwd,
-        agentId: agent.agentId,
-        path: documentFile(view.uri),
-        anchor: anchorFor(document.getText(), start.line + 1, endLine),
+      const { thread } = await this.requestCreate({
+        file: documentFile(view.uri),
+        text: document.getText(),
+        ...selectedLines(view.range),
         body,
-        send: true,
+        agentId: agent.agentId,
       });
       const entry = { view, thread: null };
       this.shown.set(`${thread.id} ${view.uri.toString()}`, entry);
@@ -401,12 +457,36 @@ class PaseoComments {
     }, body);
   }
 
+  requestCreate({ file, text, startLine, endLine, body, agentId }) {
+    return this.request("doc_threads.create.request", {
+      cwd: this.projectFolder(),
+      agentId,
+      path: file,
+      anchor: anchorFor(text, startLine, endLine),
+      body,
+      send: true,
+    });
+  }
+
+  /** Starts a thread for the Markdown preview. Null when it failed, which the user was told. */
+  async start(params) {
+    let created = null;
+    await this.change(async () => {
+      ({ thread: created } = await this.requestCreate(params));
+    });
+    return created;
+  }
+
+  recipients() {
+    return this.request("doc_threads.recipients.request", { cwd: this.projectFolder() });
+  }
+
   /** The agent that answers. Asks only when several could; the last used one comes first. */
-  async pickAgent(cwd) {
+  async pickAgent() {
     const { window } = this.vscode;
     let recipients;
     try {
-      ({ recipients } = await this.request("doc_threads.recipients.request", { cwd }));
+      ({ recipients } = await this.recipients());
     } catch (error) {
       void window.showErrorMessage(`Paseo: ${String(error?.message ?? error)}`);
       return null;
@@ -438,12 +518,12 @@ class PaseoComments {
     }
     await this.changeStatus(thread.id, resolved);
     if (resolved) {
-      view.collapsibleState = this.vscode.CommentThreadCollapsibleState.Collapsed;
+      this.setExpanded(view, false);
     }
   }
 
-  async changeStatus(threadId, resolved) {
-    await this.change(() =>
+  changeStatus(threadId, resolved) {
+    return this.change(() =>
       this.request("doc_threads.resolve.request", {
         cwd: this.projectFolder(),
         threadId,
@@ -454,31 +534,43 @@ class PaseoComments {
 
   async sendAgain(view) {
     const thread = this.threadShownBy(view);
-    if (!thread) {
-      return;
+    if (thread) {
+      await this.deliverAgain(thread.id);
     }
-    await this.change(() =>
+  }
+
+  deliverAgain(threadId) {
+    const thread = [...this.byDocument.values()]
+      .flat()
+      .find((entry) => entry.thread.id === threadId)?.thread;
+    return this.change(() =>
       this.request("doc_threads.send_all.request", {
         cwd: this.projectFolder(),
         agentId: thread.agentId,
-        threadIds: [thread.id],
+        threadIds: [threadId],
       }),
     );
   }
 
-  /** Runs one change and shows the result, or why it failed. */
+  /**
+   * Runs one change and shows the result, or why it failed. `typed` is offered back then, for a
+   * box that VS Code has already emptied. Says whether it worked.
+   */
   async change(work, typed = null) {
+    let isDone = true;
     try {
       await this.enqueue(work);
     } catch (error) {
+      isDone = false;
       const message = String(error?.message ?? error);
       this.log(`comment FAILED: ${message}`);
       void this.reportFailure(message, typed);
     }
     this.scheduleRefresh(0);
+    return isDone;
   }
 
-  /** VS Code has already emptied the comment box, so what was typed is offered back. */
+  /** VS Code has already emptied its comment box by then. */
   async reportFailure(message, typed) {
     const { window, env } = this.vscode;
     const actions = typed ? [COPY_COMMENT] : [];
@@ -493,6 +585,7 @@ class PaseoComments {
     for (const disposable of this.disposables) {
       disposable.dispose();
     }
+    this.changed.dispose();
     this.controller?.dispose();
     this.shown.clear();
   }

@@ -236,15 +236,20 @@ function replacesDocument(changes: ChangeSet, before: EditorState): boolean {
 /** The selected lines when the pressed line is one of them, else the pressed line. */
 function commentedLines(state: EditorState, position: number): LineRange {
   const pressed = state.doc.lineAt(position).number;
-  const { from, to, empty } = state.selection.main;
-  if (!empty) {
-    const startLine = state.doc.lineAt(from).number;
-    const last = state.doc.lineAt(to);
-    // A selection that ends at the start of a line does not include it.
-    const endLine = last.from === to && last.number > startLine ? last.number - 1 : last.number;
-    if (startLine <= pressed && pressed <= endLine) return { startLine, endLine };
+  if (!state.selection.main.empty) {
+    const selected = selectedLines(state);
+    if (selected.startLine <= pressed && pressed <= selected.endLine) return selected;
   }
   return { startLine: pressed, endLine: pressed };
+}
+
+export function selectedLines(state: EditorState): LineRange {
+  const { from, to } = state.selection.main;
+  const startLine = state.doc.lineAt(from).number;
+  const last = state.doc.lineAt(to);
+  // A selection that ends at the start of a line does not include it.
+  const endLine = last.from === to && last.number > startLine ? last.number - 1 : last.number;
+  return { startLine, endLine };
 }
 
 const COMMENT_THEME = EditorView.baseTheme({

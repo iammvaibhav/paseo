@@ -3054,6 +3054,7 @@ export const es: TranslationResources = {
     replyPlaceholder: "Responder",
     send: "Enviar",
     close: "Cerrar hilo",
+    minimise: "Minimizar",
     reopen: "Reabrir hilo",
     fork: "Bifurcación",
     forkAnswers: "Responde una bifurcación",
@@ -3082,6 +3083,7 @@ export const es: TranslationResources = {
   fileThreads: {
     open: "Abrir comentario",
     resolved: "Resuelto",
+    answered: "Respondido",
     outdated: "Desactualizado",
     outdatedHint: "Estas líneas han cambiado. El comentario era sobre:",
     noAgent: "Ningún agente de este espacio puede responder. Inicia uno y comenta después.",

@@ -63,7 +63,12 @@ A comment on rendered Markdown is stored on its source lines, so it is the same 
 
 **In Paseo** (`packages/app/src/file-threads/preview/`) the preview's DOM says nothing about source lines. The words it shows are lined up with the words of the source (`words.ts`), which gives every shown word its line, both to anchor a selection and to light an existing thread. The native text view cannot be drawn on: there a comment starts from the text selection menu, and a thread opens from the toolbar's list.
 
-**In VS Code** it uses only what the preview offers other extensions: a markdown-it plugin draws the threads and writes each block's lines into the HTML, and a preview script hands the selected lines to the context menu through `data-vscode-context`. A preview script cannot call the extension, which is why commenting, replying and resolving are context menu entries. VS Code renders a preview only when its file changes, so the extension asks for a refresh when a thread did.
+**In VS Code** a Markdown file opens in the extension's own preview (`paseo.markdownPreview`, `markdown-preview.js` and `media/`), because threads cannot live in VS Code's: a script there has no way to send anything out (command links and network access are off, and in code-server a `vscode:` link does not reach an extension), and VS Code loads that whole page again for every change that is not in the file, which would drop a half-written reply.
+
+- The text comes from VS Code's Markdown engine (`markdown.api.render`) with the styles and scripts other extensions contribute, so it looks the same, math and diagrams included. A markdown-it plugin adds each block's source lines.
+- The page holds its text, styles and script itself, and loads what other extensions add after the first paint. Each file it waits for is a round trip to the host, during which the editor is empty. VS Code builds a new page for each file it opens; a tab that stays open keeps its page (`retainContextWhenHidden`).
+- Not there: scrolling together with the source editor, opening the source with a double click (it selects a word here), **Copy Image**, and the preview security setting. VS Code's own preview stays available under **Reopen Editor With…**, without threads.
+- The extension switches `workbench.editorAssociations` from VS Code's preview to this one, once. VS Code Web remembers that in the client, so another client or browser profile switches it once more. Later choices are the user's. A deploy copies the deploy host's VS Code settings to the other Linux hosts, so that host has to have switched first.
 
 ## Delivery
 
@@ -75,6 +80,10 @@ A comment on rendered Markdown is stored on its source lines, so it is the same 
 
 The extension runs on the daemon's host and uses its owner socket, which only this user can open, so it needs no password. It finds the socket through `ownerEndpoint` in `$PASEO_HOME/paseo.pid` and talks to `/api/doc-threads/rpc` and `/api/doc-threads/events`. A code-server with another `PASEO_HOME` shows that daemon's threads.
 
+- **Start thread** on a selection is a code lens under the selected lines, the only clickable thing an extension can put into the editor. It is also in the context menu, which a diff needs: diffs show no lenses.
+- Enter sends and Shift+Enter makes a new line, through a keybinding limited to this extension's comments. Escape closes the open threads of the file, after VS Code's own uses of the key (find, suggestions, several cursors). VS Code does not tell an extension which thread is open, so it closes all of them.
+- `POST /broker/open` takes a `thread` id and opens that thread with the file. It does not wait for the thread, which may still have to be listed.
+- VS Code marks every line that takes comments with a line in the margin. That is the whole file here, so the extension makes `editorGutter.commentRangeForeground` transparent by default.
 - The gutter `+` appears once the feed is connected. On a daemon without the feature there is none.
 - In a diff only the new side takes comments.
 - `comments.openView` is `never` by default, so the Comments panel does not open by itself. Run **Comments: Focus on Comments View** to see every thread of the project.

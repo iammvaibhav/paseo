@@ -16,7 +16,16 @@ export interface ThreadActions {
 }
 
 /** A thread on lines of a file. It stands at them, so it quotes them only once they changed. */
-export function ThreadView({ thread, actions }: { thread: DocThread; actions: ThreadActions }) {
+export function ThreadView({
+  thread,
+  actions,
+  onMinimise,
+}: {
+  thread: DocThread;
+  actions: ThreadActions;
+  /** Where the thread can be put away at its lines. */
+  onMinimise?(threadId: string): void;
+}) {
   const { t } = useTranslation();
   const draftKey = `file:${thread.id}`;
   const draft = useThreadDraft(draftKey);
@@ -31,6 +40,7 @@ export function ThreadView({ thread, actions }: { thread: DocThread; actions: Th
     (closed: boolean) => void actions.resolve(thread.id, closed),
     [actions, thread.id],
   );
+  const minimise = useCallback(() => onMinimise?.(thread.id), [onMinimise, thread.id]);
   const { markRead } = actions;
   useEffect(() => {
     if (thread.unread) markRead(thread.id);
@@ -56,6 +66,7 @@ export function ThreadView({ thread, actions }: { thread: DocThread; actions: Th
         onSend={send}
         onSendAgain={sendAgain}
         onSetClosed={setClosed}
+        onMinimise={onMinimise ? minimise : undefined}
       />
     </FileThreadCard>
   );

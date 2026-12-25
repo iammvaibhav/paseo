@@ -3011,6 +3011,7 @@ export const ko: TranslationResources = {
     replyPlaceholder: "답장",
     send: "보내기",
     close: "스레드 닫기",
+    minimise: "최소화",
     reopen: "스레드 다시 열기",
     fork: "포크",
     forkAnswers: "포크가 답변",
@@ -3039,6 +3040,7 @@ export const ko: TranslationResources = {
   fileThreads: {
     open: "댓글 열기",
     resolved: "해결됨",
+    answered: "답변됨",
     outdated: "오래됨",
     outdatedHint: "이후 이 줄이 변경되었습니다. 댓글 대상:",
     noAgent: "이 워크스페이스에 답변할 에이전트가 없습니다. 에이전트를 시작한 뒤 댓글을 남기세요.",
