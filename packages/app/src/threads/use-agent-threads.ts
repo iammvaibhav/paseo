@@ -1,14 +1,35 @@
 import { useCallback, useEffect, useMemo } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { DocThread, DocThreadAnswerer } from "@getpaseo/protocol/doc-threads/types";
+import type {
+  DocThread,
+  DocThreadAnswerer,
+  DocThreadSubject,
+} from "@getpaseo/protocol/doc-threads/types";
 import { useToast } from "@/contexts/toast-context";
 import { useFetchQuery } from "@/data/query";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { getStreamItemMessageId, type StreamItem, type TimelinePosition } from "@/types/stream";
 import type { NewThread } from "./open-threads";
 import { withAnswerPiece } from "./state";
 
 const NO_THREADS: DocThread[] = [];
+
+/** Where the chat finds a thread's item again once it is no longer loaded. */
+export function subjectCursor(
+  position: TimelinePosition | undefined,
+): Pick<DocThreadSubject, "cursor"> {
+  return position ? { cursor: { epoch: position.epoch, seq: position.seq } } : {};
+}
+
+export function cursorOfItem(
+  items: readonly StreamItem[],
+  itemId: string,
+): Pick<DocThreadSubject, "cursor"> {
+  return subjectCursor(
+    items.find((item) => getStreamItemMessageId(item) === itemId)?.timelineCursor,
+  );
+}
 
 export interface AgentThreads {
   threads: readonly DocThread[];

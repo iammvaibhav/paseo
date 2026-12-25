@@ -12,11 +12,7 @@ import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
-import {
-  EnrichedMarkdownText,
-  type TextContextMenuItem,
-  type LinkPressEvent,
-} from "react-native-enriched-markdown";
+import { EnrichedMarkdownText, type LinkPressEvent } from "react-native-enriched-markdown";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
   useAssistantFileLinkActions,
@@ -45,6 +41,7 @@ import {
   type LinkMenuWorkspace,
 } from "./link-menu";
 import { WEB_RENDERERS } from "./renderers";
+import { useSelectionMenuItems, type MarkdownSelectionAction } from "./selection-actions";
 import { createMarkdownStyles } from "./styles";
 import { PENDING_MARKDOWN_IMAGE, type MarkdownDestinations } from "./source";
 import {
@@ -147,8 +144,10 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
   softBreaks?: MarkdownSoftBreaks;
   /** Stable occurrence identity for workspace image acquisitions across virtualization remounts. */
   occurrenceKey?: string;
-  /** Entries added to the text selection menu. Native only: the web has the browser's own. */
-  selectionActions?: TextContextMenuItem[];
+  /** Entries added to the selection menu. Native only: the web has the browser's own. */
+  selectionActions?: MarkdownSelectionAction[];
+  /** Where `text` starts in the document `selectionActions` are about, when it is a piece of one. */
+  textStart?: number;
 }
 
 /** All Markdown surfaces share the same engine and source adaptation. */
@@ -166,6 +165,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
             key={segment.id}
             {...props}
             segment={segment}
+            textStart={(props.textStart ?? 0) + segment.start}
             streaming={props.streaming && index === last}
           />
         ) : (
@@ -173,6 +173,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
             key={segment.id}
             {...props}
             text={segment.source}
+            textStart={(props.textStart ?? 0) + segment.start}
             streaming={props.streaming && index === last}
           />
         ),
@@ -239,6 +240,7 @@ const MarkdownBody = memo(function MarkdownBody(props: MarkdownRendererProps) {
   // children shape in every render: the parts, then the tail slot. Sealed head parts keep their
   // text, so they do not render again. A part is keyed by where it starts in the message, which
   // never changes while it streams.
+  const { textStart = 0 } = props;
   let partStart = 0;
   return (
     <MarkdownBlockStack>
@@ -250,6 +252,7 @@ const MarkdownBody = memo(function MarkdownBody(props: MarkdownRendererProps) {
             key={start}
             {...props}
             text={part.text}
+            textStart={textStart + start}
             streaming={part.streaming}
             imageOccurrence={imageOccurrence}
             ephemeralOccurrence={isEphemeral}
@@ -261,6 +264,7 @@ const MarkdownBody = memo(function MarkdownBody(props: MarkdownRendererProps) {
           key="tail"
           {...props}
           text={stableTail}
+          textStart={textStart + partStart}
           streaming
           preStabilized
           imageOccurrence={imageOccurrence}
@@ -289,10 +293,16 @@ type ReadMarkdownLink =
   | { kind: "source"; source: AssistantFileLinkSource }
   | { kind: "inert" };
 
-/** The text view, with the link menu's native gestures. */
-function MarkdownText(props: ComponentProps<typeof ThemedMarkdown> & { markdown: string }) {
+/** The text view, with the native gestures of the link menu and the entries of the selection menu. */
+function MarkdownText({
+  selectionActions,
+  textStart,
+  ...props
+}: ComponentProps<typeof ThemedMarkdown> &
+  Pick<MarkdownRendererProps, "selectionActions"> & { markdown: string; textStart: number }) {
   const linkMenuGestures = useLinkMenuLongPress(props.markdown);
-  return <ThemedMarkdown {...props} {...linkMenuGestures} />;
+  const menuItems = useSelectionMenuItems(selectionActions, props.markdown, textStart);
+  return <ThemedMarkdown {...props} {...linkMenuGestures} contextMenuItems={menuItems} />;
 }
 
 function resolveHostImageContext(
@@ -350,6 +360,7 @@ const MarkdownPart = memo(function MarkdownPart({
   imageOccurrence,
   ephemeralOccurrence,
   selectionActions,
+  textStart = 0,
   ...imageContext
 }: MarkdownPartProps & { commandHints?: CommandHints | null }) {
   const httpsOnly = destinations === "https";
@@ -430,7 +441,9 @@ const MarkdownPart = memo(function MarkdownPart({
   const isCompactLayout = useIsCompactFormFactor();
   const segments = useMemo(
     () =>
-      isWeb ? [{ kind: "markdown", id: "0", source: markdown }] : splitMermaidFences(markdown),
+      isWeb
+        ? [{ kind: "markdown", id: "0", source: markdown, start: 0 }]
+        : splitMermaidFences(markdown),
     [markdown],
   );
   return (
@@ -456,7 +469,8 @@ const MarkdownPart = memo(function MarkdownPart({
                 streamingAnimation={false}
                 onLinkPress={pressLink}
                 onImagePress={pressImage}
-                contextMenuItems={selectionActions}
+                selectionActions={selectionActions}
+                textStart={textStart + segment.start}
                 renderers={isWeb ? WEB_RENDERERS : undefined}
               />
             ),

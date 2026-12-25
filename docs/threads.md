@@ -53,11 +53,15 @@ The boxes are inside the chat's scrolling content (`margin-host.ts`), so the bro
 
 An answer is unread until the thread is opened on any client; the daemon keeps that (`seen_messages`).
 
-Native iOS and Android show, open and answer threads. Starting one from selected text needs the web view's selection, so it is web and desktop only.
+Native iOS and Android start a thread from the selection menu of an agent message (`message-selection-menu.tsx`). A native view reports only the chosen text and where it starts in that view. A message has many views: each table, quote and code block has its own, and streaming, `<details>` and diagrams cut the message into parts. `message-quote.ts` finds the text in what the message shows and stores the surroundings the web would store. If the same words stand at the same offset in two views of one part, the first one gets the thread.
+
+iOS draws code blocks and tables, so nothing in them can be selected: a long press on one offers a thread on the whole block, beside Copy. On Android table cells take a selection and code blocks take nothing. Your own messages start no threads on a phone.
 
 ### On pages
 
 The app cannot look into a page's frame. The kit reports the selection, the shortcut, and where each thread's passage is; the app draws the button, the marks and the box over the frame. Both sides find a passage the same way (`quote-range.ts` and `findPassage` in the kit): without whitespace, choosing between equal passages by the text around them. What a page reports is untrusted, so positions are clamped to its frame. A page from a URL has no kit and takes no threads.
+
+On iPhone the entry is in the WebView's own selection menu. A patch to `react-native-webview` adds it there: the library's `menuItems` replaces the menu, Copy included. That is still so on Android, so a page there offers no entry. The page reports its selection only when the app asks after a press of the entry, and lights its threads; there is no room for marks beside it.
 
 ## Threads on files
 
@@ -71,7 +75,7 @@ A client whose text is not the file on disk (unsaved edits, a Git revision in a 
 
 A comment on rendered Markdown is stored on its source lines, so it is the same thread in Preview, Source and VS Code.
 
-**In Paseo** (`packages/app/src/file-threads/preview/`) the preview's DOM says nothing about source lines. The words it shows are lined up with the words of the source (`words.ts`), which gives every shown word its line, both to anchor a selection and to light an existing thread. The native text view cannot be drawn on: there a comment starts from the text selection menu, and a thread opens from the toolbar's list.
+**In Paseo** (`packages/app/src/file-threads/preview/`) the preview's DOM says nothing about source lines. The words it shows are lined up with the words of the source (`words.ts`), which gives every shown word its line, both to anchor a selection and to light an existing thread. The native text view cannot be drawn on: there a comment starts from the selection menu, as in the chat, and a thread opens from the toolbar's list.
 
 **In VS Code** a Markdown file opens in the extension's own preview (`paseo.markdownPreview`, `markdown-preview.js` and `media/`), because threads cannot live in VS Code's: a script there has no way to send anything out (command links and network access are off, and in code-server a `vscode:` link does not reach an extension), and VS Code loads that whole page again for every change that is not in the file, which would drop a half-written reply.
 

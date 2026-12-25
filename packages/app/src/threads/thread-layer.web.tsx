@@ -8,12 +8,10 @@ import {
   type RefObject,
 } from "react";
 import { StyleSheet } from "react-native-unistyles";
-import type { DocThreadSubject } from "@getpaseo/protocol/doc-threads/types";
 import { useActionHandler } from "@/actions";
 import { createChatRailShift } from "@/chat-rail/shift.web";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { usePaneFocus } from "@/panels/pane-context";
-import { getStreamItemMessageId } from "@/types/stream";
 import { chatEdges, columnEdges } from "./chat-edges.web";
 import {
   isWritten,
@@ -37,6 +35,7 @@ import { aboutOf, placeIdOf, ThreadPlaces } from "./thread-places.web";
 import { ThreadPopover } from "./thread-popover.web";
 import { revealQuote } from "./thread-reveal.web";
 import { ThreadSheet } from "./thread-sheet";
+import { cursorOfItem } from "./use-agent-threads";
 
 const DISPLAY_CONTENTS = { display: "contents" } as const;
 
@@ -248,7 +247,7 @@ function readSelection(
     const { itemId, title } = inPage.page;
     const { after, before, quote } = inPage.selection;
     return {
-      subject: { kind: "page", itemId, title, ...cursorOf(stream, itemId) },
+      subject: { kind: "page", itemId, title, ...cursorOfItem(stream.items, itemId) },
       anchor: { quote, before, after },
     };
   }
@@ -256,16 +255,12 @@ function readSelection(
   if (!selected) return null;
   const { itemId, range, rows } = selected;
   const anchor = anchorOfRange(rows, range);
-  return anchor && { subject: { kind: "message", itemId, ...cursorOf(stream, itemId) }, anchor };
-}
-
-/** Where the chat finds the item again once it is no longer loaded. */
-function cursorOf(
-  { items }: Pick<ThreadLayerProps, "items">,
-  itemId: string,
-): Pick<DocThreadSubject, "cursor"> {
-  const cursor = items.find((item) => getStreamItemMessageId(item) === itemId)?.timelineCursor;
-  return cursor ? { cursor: { epoch: cursor.epoch, seq: cursor.seq } } : {};
+  return (
+    anchor && {
+      subject: { kind: "message", itemId, ...cursorOfItem(stream.items, itemId) },
+      anchor,
+    }
+  );
 }
 
 const styles = StyleSheet.create((theme) => ({

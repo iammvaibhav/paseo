@@ -43,7 +43,10 @@ export type PageFrameMessage =
   | { source: typeof PAGE_FRAME_SOURCE; type: "scroll-up" }
   /** Escape pressed in the page and not handled by it. */
   | { source: typeof PAGE_FRAME_SOURCE; type: "escape" }
-  /** The reader finished selecting text, or null once nothing is selected. Iframes only. */
+  /**
+   * The reader finished selecting text, or null once nothing is selected. A WebView page tells
+   * only when it is asked with a `start-thread` message.
+   */
   | { source: typeof PAGE_FRAME_SOURCE; type: "selection"; selection: PageSelection | null }
   /** The shortcut that starts a thread was pressed in the page. */
   | { source: typeof PAGE_FRAME_SOURCE; type: "start-thread" }
@@ -69,6 +72,12 @@ export interface PageSelection extends PageQuote {
   rects: PageRect[];
   /** Where the reader let go of the mouse. */
   pointer: { x: number; y: number } | null;
+}
+
+/** Asks for the selection: the reader chose "Start thread" in the menu of a WebView. */
+export interface PageHostStartThreadMessage {
+  source: typeof PAGE_HOST_SOURCE;
+  type: "start-thread";
 }
 
 /** The passages with a thread: the page lights them up and reports where they are. */
@@ -700,6 +709,7 @@ const KIT_SCRIPT = `
     if (message.type === "theme" && message.theme) applyTheme(message.theme);
     if (message.type === "visibility") setVisible(message.visible === true);
     if (message.type === "threads") setThreads(message);
+    if (message.type === "start-thread") startThread();
   }
   window.__paseoPageReceive = receive;
   window.addEventListener("message", function(event){ receive(event.data); });
@@ -853,6 +863,12 @@ const KIT_SCRIPT = `
     selectionSent = !!selection;
     post({ type: "selection", selection: selection });
   }
+  function startThread(){
+    if (!readSelection()) return false;
+    sendSelection();
+    post({ type: "start-thread" });
+    return true;
+  }
   if (BRIDGE === "iframe" && INLINE) {
     var selecting = false;
     // Not while dragging. A double click settles before a triple click selects the paragraph.
@@ -869,10 +885,7 @@ const KIT_SCRIPT = `
     window.addEventListener("scroll", scheduleThreads, true);
     window.addEventListener("keydown", function(event){
       if (event.defaultPrevented || !event.isTrusted || !event.shiftKey || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "m") return;
-      if (!readSelection()) return;
-      event.preventDefault();
-      sendSelection();
-      post({ type: "start-thread" });
+      if (startThread()) event.preventDefault();
     });
   }
   window.open = function(url){ if (url) post({ type: "open", url: String(url) }); return null; };

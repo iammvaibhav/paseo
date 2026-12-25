@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { withUnistyles } from "react-native-unistyles";
 import type { PageRect } from "@getpaseo/protocol/page/kit";
 import type { PageFrameThreads } from "@/components/page-frame/types";
-import type { Theme } from "@/styles/theme";
 import { usePagePlaces, useMessageThreads } from "./context";
+import { pagePassages, pageThreadColors } from "./page-places";
 import type { PageThreadsProps } from "./page-threads";
 import { MARK_SIZE, ThreadMark, useMarkLayer } from "./thread-marks.web";
 import { spreadMarks } from "./placement";
@@ -49,13 +49,7 @@ function PageThreadsImpl({
   const handleEscape = useCallback(() => pages?.escape(), [pages]);
   const threads = useMemo(
     (): PageFrameThreads => ({
-      passages: marks.map(({ anchor, id, isOpen }) => ({
-        id,
-        quote: anchor.quote,
-        before: anchor.before ?? "",
-        after: anchor.after ?? "",
-        isOpen,
-      })),
+      passages: pagePassages(marks),
       colors: { thread, open },
       onSelection: handleSelection,
       onPlaces: handlePlaces,
@@ -94,12 +88,8 @@ function PageThreadsImpl({
 const FRAME = { position: "relative" } as const;
 
 const Themed = withUnistyles(PageThreadsImpl);
-const colors = (theme: Theme) => ({
-  thread: theme.colors.threadHighlight,
-  open: theme.colors.threadHighlightOpen,
-});
 
 /** The threads on a page: their passages lit in the page, and their marks beside it. */
 export function PageThreads(props: PageThreadsProps) {
-  return <Themed {...props} uniProps={colors} />;
+  return <Themed {...props} uniProps={pageThreadColors} />;
 }

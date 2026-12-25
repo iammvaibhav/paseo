@@ -19,10 +19,14 @@ export function framedPageSource(source: PageSource): PageSource {
   return html === null ? source : { kind: "html", html };
 }
 
-/** Threads on the page's text. Only an HTML page in an iframe reports its text. */
+/** Threads on the page's text. Only an HTML page reports its text. */
 export interface PageFrameThreads {
   passages: PageHostThreadsMessage["threads"];
   colors: PageHostThreadsMessage["colors"];
+  /**
+   * In a browser: what is selected, whenever the reader finished selecting. In a WebView: what the
+   * reader starts a thread on, from the selection menu.
+   */
   onSelection(selection: PageSelection | null): void;
   onPlaces(places: Record<string, PageRect>): void;
   /** Escape pressed in the page and not handled by it. */

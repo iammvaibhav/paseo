@@ -4,6 +4,13 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+#if !TARGET_OS_OSX
+/// A code block or table: drawn, so its menu is about the whole block instead of selected text.
+@protocol ENRMMenuBlock <NSObject>
+@property (nonatomic, readonly) NSString *menuText;
+@end
+#endif
+
 /**
  * Runtime-mutable block props that a prop update can flip WITHOUT recreating the
  * segment tree: the block context-menu gate, the code-block tap gate, and the
@@ -30,6 +37,18 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) BOOL enableCodeBlockPress;
 @property (nonatomic, copy, nullable, getter=menuCopyLabel) NSString *copyLabel;
 @property (nonatomic, copy, nullable, getter=menuCopyAsMarkdownLabel) NSString *copyAsMarkdownLabel;
+#if !TARGET_OS_OSX
+/// The root's menu for selected text, for text views that have another delegate.
+@property (nonatomic, copy, nullable) UIMenu * (^textEditMenu)
+    (UITextView *textView, NSRange range, NSArray<UIMenuElement *> *suggestedActions) API_AVAILABLE(ios(16.0));
+/// The app's own entries (`contextMenuItems`) for the menu of a block.
+@property (nonatomic, copy, nullable) NSArray<UIAction *> *_Nullable (^blockMenuActions)(UIView<ENRMMenuBlock> *block);
+
+/// The menu of a block: the app's entries, then copying. Nil when there is nothing to offer.
+- (nullable UIContextMenuConfiguration *)menuForBlock:(UIView<ENRMMenuBlock> *)block
+                                                 copy:(void (^)(void))copy
+                                       copyAsMarkdown:(void (^)(void))copyAsMarkdown;
+#endif
 @end
 
 NS_ASSUME_NONNULL_END

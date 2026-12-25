@@ -157,6 +157,7 @@ import { recordRenderProfileReasons } from "@/utils/render-profiler";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import type { WorkspaceDraftForkSource } from "@/workspace-tabs/model";
 import { ThreadLayer } from "@/threads/thread-layer";
+import { MessageSelectionMenu } from "@/threads/message-selection-menu";
 import { ThreadMarks } from "@/threads/thread-marks";
 import { isThreadRow, ThreadStreamRow } from "@/threads/thread-stream-row";
 import type { ReadingRowReplacements } from "./reading-anchor";
@@ -1108,18 +1109,26 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             <ThreadMarks messageId={getStreamItemMessageId(item)} />
             <ChatFindExpansion messageId={getStreamItemMessageId(item)}>
               {(renderFullContent) => (
-                <AssistantMessage
-                  renderFullContent={renderFullContent}
-                  occurrenceKey={createAssistantImageOccurrenceKey({ agentId, itemId: item.id })}
-                  message={item.text}
-                  timestamp={item.timestamp.getTime()}
-                  workspaceRoot={workspaceRoot}
-                  serverId={resolvedServerId}
-                  client={client}
-                  spacing={layoutItem.assistantSpacing}
-                  phase={layoutItem.phase}
-                  isVoice={item.voiceMirrorKind === "qa"}
-                />
+                <MessageSelectionMenu item={item}>
+                  {(selectionActions) => (
+                    <AssistantMessage
+                      renderFullContent={renderFullContent}
+                      occurrenceKey={createAssistantImageOccurrenceKey({
+                        agentId,
+                        itemId: item.id,
+                      })}
+                      message={item.text}
+                      timestamp={item.timestamp.getTime()}
+                      workspaceRoot={workspaceRoot}
+                      serverId={resolvedServerId}
+                      client={client}
+                      spacing={layoutItem.assistantSpacing}
+                      phase={layoutItem.phase}
+                      isVoice={item.voiceMirrorKind === "qa"}
+                      selectionActions={selectionActions}
+                    />
+                  )}
+                </MessageSelectionMenu>
               )}
             </ChatFindExpansion>
           </AssistantFileLinkResolverProvider>

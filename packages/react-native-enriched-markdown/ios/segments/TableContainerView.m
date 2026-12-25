@@ -237,7 +237,7 @@ static void ENRMTableComputeLayout(NSArray<NSArray<TableCellData *> *> *rows, NS
 }
 
 #if !TARGET_OS_OSX
-@interface TableContainerView () <UIContextMenuInteractionDelegate>
+@interface TableContainerView () <UIContextMenuInteractionDelegate, ENRMMenuBlock>
 @end
 #else
 @interface TableContainerView ()
@@ -566,12 +566,12 @@ static void ENRMTableComputeLayout(NSArray<NSArray<TableCellData *> *> *rows, NS
 
 #if !TARGET_OS_OSX
 /// A link's menu lifts only the link, see `ENRMLinkMenuLift`; the table's own menu (no link
-/// frame) lifts the whole grid.
+/// frame) lifts the table.
 - (UITargetedPreview *)linkPreviewForInteraction:(UIContextMenuInteraction *)interaction
 {
   UIView *grid = interaction.view;
   if (CGRectIsNull(_linkMenuFrame))
-    return nil;
+    return [self tablePreview];
   if (![_linkMenuLift isOverView:grid]) {
     // A little of the cell around the link, so that the lifted image has the cell's background.
     CGRect frame = CGRectIntersection(CGRectInset(_linkMenuFrame, -4, -2), grid.bounds);
@@ -622,27 +622,27 @@ static void ENRMTableComputeLayout(NSArray<NSArray<TableCellData *> *> *rows, NS
                     previewProvider:nil
                      actionProvider:^UIMenu *(NSArray<UIMenuElement *> *suggestedActions) { return linkMenu; }];
   }
-  if (!self.dynamicProps.enableBlockContextMenu) {
+  __weak TableContainerView *weakSelf = self;
+  return [self.dynamicProps menuForBlock:self
+                                    copy:^{ [weakSelf copyTableToPasteboard]; }
+                          copyAsMarkdown:^{ [weakSelf copyMarkdownToPasteboard]; }];
+}
+
+- (NSString *)menuText
+{
+  return [self buildPlainTextFromRows];
+}
+
+/// The part of the table that is on screen: a wide one is scrolled inside this view.
+- (UITargetedPreview *)tablePreview
+{
+  CGRect visible = CGRectIntersection([_gridContainer convertRect:_gridContainer.bounds toView:self], self.bounds);
+  if (!self.window || CGRectIsEmpty(visible))
     return nil;
-  }
-  return [UIContextMenuConfiguration
-      configurationWithIdentifier:nil
-                  previewProvider:nil
-                   actionProvider:^UIMenu *(NSArray<UIMenuElement *> *suggestedActions) {
-                     UIAction *copyMarkdown =
-                         [UIAction actionWithTitle:self.dynamicProps.menuCopyAsMarkdownLabel
-                                             image:[RCTUIImage systemImageNamed:@"doc.text"]
-                                        identifier:nil
-                                           handler:^(__kindof UIAction *action) { [self copyMarkdownToPasteboard]; }];
-
-                     UIAction *copyPlainText =
-                         [UIAction actionWithTitle:self.dynamicProps.menuCopyLabel
-                                             image:[RCTUIImage systemImageNamed:@"doc.on.doc"]
-                                        identifier:nil
-                                           handler:^(__kindof UIAction *action) { [self copyTableToPasteboard]; }];
-
-                     return [UIMenu menuWithTitle:@"" children:@[ copyPlainText, copyMarkdown ]];
-                   }];
+  UIPreviewParameters *parameters = [[UIPreviewParameters alloc] init];
+  parameters.backgroundColor = [UIColor clearColor];
+  parameters.visiblePath = [UIBezierPath bezierPathWithRoundedRect:visible cornerRadius:self.config.tableBorderRadius];
+  return [[UITargetedPreview alloc] initWithView:self parameters:parameters];
 }
 #endif // !TARGET_OS_OSX
 

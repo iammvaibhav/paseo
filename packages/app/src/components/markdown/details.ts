@@ -5,6 +5,8 @@ export interface MarkdownTextSegment {
   kind: "markdown";
   id: string;
   source: string;
+  /** Where the segment starts in the document. */
+  start: number;
 }
 
 export interface MarkdownDetailsSegment {
@@ -12,6 +14,8 @@ export interface MarkdownDetailsSegment {
   id: string;
   summary: string;
   body: string;
+  /** Where the element's content starts in the document. */
+  start: number;
   open: boolean;
 }
 
@@ -35,7 +39,7 @@ function summaryText(html: string): string {
  * element still open at the end (a streaming reply) runs to the end of the source.
  */
 export function splitDetailsBlocks(source: string): MarkdownSegment[] {
-  if (!/<details[\s>]/i.test(source)) return [{ kind: "markdown", id: "0", source }];
+  if (!/<details[\s>]/i.test(source)) return [{ kind: "markdown", id: "0", source, start: 0 }];
   const masked = maskMarkdownCode(source);
   const segments: MarkdownSegment[] = [];
   let cursor = 0;
@@ -43,7 +47,10 @@ export function splitDetailsBlocks(source: string): MarkdownSegment[] {
   let open: { start: number; tag: string; end: number } | null = null;
   const pushMarkdown = (end: number) => {
     const text = source.slice(cursor, end);
-    if (text.trim()) segments.push({ kind: "markdown", id: String(segments.length), source: text });
+    if (text.trim()) {
+      const id = String(segments.length);
+      segments.push({ kind: "markdown", id, source: text, start: cursor });
+    }
   };
   const pushDetails = (closeStart: number) => {
     if (!open) return;
@@ -54,6 +61,7 @@ export function splitDetailsBlocks(source: string): MarkdownSegment[] {
       id: String(segments.length),
       summary: summary ? summaryText(summary[1]) : "",
       body: (summary ? inner.slice(summary[0].length) : inner).replace(/^\s*\n|\s+$/g, ""),
+      start: open.end + (summary?.[0].length ?? 0),
       open: /\sopen(?=[\s=>])/i.test(open.tag),
     });
   };
@@ -81,5 +89,5 @@ export function splitDetailsBlocks(source: string): MarkdownSegment[] {
     cursor = source.length;
   }
   pushMarkdown(source.length);
-  return segments.length > 0 ? segments : [{ kind: "markdown", id: "0", source }];
+  return segments.length > 0 ? segments : [{ kind: "markdown", id: "0", source, start: 0 }];
 }

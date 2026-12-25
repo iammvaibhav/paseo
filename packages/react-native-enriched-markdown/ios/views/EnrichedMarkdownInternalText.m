@@ -91,7 +91,9 @@
   _accessibilityElements = nil;
   _accessibilityNeedsRebuild = YES;
 
-  ENRMSetAttributedText(_textView, text);
+  if (![self replaceEndOfTextInUse:text]) {
+    ENRMSetAttributedText(_textView, text);
+  }
 
   [_textView.layoutManager invalidateLayoutForCharacterRange:NSMakeRange(0, text.length) actualCharacterRange:NULL];
 
@@ -103,6 +105,44 @@
 #endif
   ENRMSetNeedsDisplay(_textView);
 }
+
+/**
+ * A message grows while it is being written. Setting its text anew ends a long press on it, and
+ * closes the menu on what the reader selected. While he has a finger on it or text selected, only
+ * the end is replaced: the last paragraph, or what of it comes after the selection.
+ */
+- (BOOL)replaceEndOfTextInUse:(NSAttributedString *)text
+{
+#if !TARGET_OS_OSX
+  NSTextStorage *storage = _textView.textStorage;
+  NSString *shown = storage.string;
+  NSRange selection = _textView.selectedRange;
+  if (shown.length == 0 || (selection.length == 0 && ![self hasTouch])) {
+    return NO;
+  }
+  NSUInteger kept = MAX([shown lineRangeForRange:NSMakeRange(shown.length - 1, 0)].location, NSMaxRange(selection));
+  if (kept > text.length || ![text.string hasPrefix:[shown substringToIndex:kept]]) {
+    return NO;
+  }
+  NSAttributedString *end = [text attributedSubstringFromRange:NSMakeRange(kept, text.length - kept)];
+  [storage replaceCharactersInRange:NSMakeRange(kept, storage.length - kept) withAttributedString:end];
+  return YES;
+#else
+  return NO;
+#endif
+}
+
+#if !TARGET_OS_OSX
+- (BOOL)hasTouch
+{
+  for (UIGestureRecognizer *recognizer in _textView.gestureRecognizers) {
+    if (recognizer.numberOfTouches > 0) {
+      return YES;
+    }
+  }
+  return NO;
+}
+#endif
 
 - (CGFloat)measureHeight:(CGFloat)maxWidth
 {

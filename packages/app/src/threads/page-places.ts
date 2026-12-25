@@ -1,4 +1,23 @@
 import type { PageRect, PageSelection } from "@getpaseo/protocol/page/kit";
+import type { PageFrameThreads } from "@/components/page-frame/types";
+import type { Theme } from "@/styles/theme";
+import type { MessageThread } from "./context";
+
+/** The threads of a page as its frame takes them. */
+export function pagePassages(threads: readonly MessageThread[]): PageFrameThreads["passages"] {
+  return threads.map(({ anchor, id, isOpen }) => ({
+    id,
+    quote: anchor.quote,
+    before: anchor.before ?? "",
+    after: anchor.after ?? "",
+    isOpen,
+  }));
+}
+
+export const pageThreadColors = (theme: Theme) => ({
+  thread: theme.colors.threadHighlight,
+  open: theme.colors.threadHighlightOpen,
+});
 
 export interface OpenPage {
   itemId: string;

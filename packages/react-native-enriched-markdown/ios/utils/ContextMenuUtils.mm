@@ -4,11 +4,27 @@
 
 #if !TARGET_OS_OSX
 
+NSArray<UIAction *> *ENRMBuildMenuActions(NSArray<NSString *> *_Nullable itemTexts,
+                                               NSArray<NSString *> *_Nullable iconNames,
+                                               void (^handler)(NSString *itemText))
+{
+  NSMutableArray<UIAction *> *actions = [NSMutableArray arrayWithCapacity:itemTexts.count];
+  [itemTexts enumerateObjectsUsingBlock:^(NSString *itemText, NSUInteger index, BOOL *_) {
+    NSString *iconName = iconNames ? iconNames[index] : nil;
+    UIImage *image = iconName.length > 0 ? [UIImage systemImageNamed:iconName] : nil;
+    [actions addObject:[UIAction actionWithTitle:itemText
+                                           image:image
+                                      identifier:nil
+                                         handler:^(__kindof UIAction *_) { handler(itemText); }]];
+  }];
+  return actions;
+}
+
 // TODO: Remove API_AVAILABLE(ios(16.0)) guard when the minimum iOS deployment target in RN is bumped to 16.
-NSMutableArray<UIAction *> *_Nullable ENRMBuildContextMenuActions(NSArray<NSString *> *itemTexts,
-                                                                  NSArray<NSString *> *_Nullable iconNames,
-                                                                  UITextView *textView, NSRange selectedRange,
-                                                                  ENRMContextMenuPressHandler handler)
+NSArray<UIAction *> *_Nullable ENRMBuildContextMenuActions(NSArray<NSString *> *itemTexts,
+                                                           NSArray<NSString *> *_Nullable iconNames,
+                                                           UITextView *textView, NSRange selectedRange,
+                                                           ENRMContextMenuPressHandler handler)
     API_AVAILABLE(ios(16.0))
 {
   if (itemTexts.count == 0) {
@@ -20,18 +36,11 @@ NSMutableArray<UIAction *> *_Nullable ENRMBuildContextMenuActions(NSArray<NSStri
   NSUInteger selectionStart = selectedRange.location;
   NSUInteger selectionEnd = NSMaxRange(selectedRange);
 
-  NSMutableArray<UIAction *> *actions = [NSMutableArray arrayWithCapacity:itemTexts.count];
-  [itemTexts enumerateObjectsUsingBlock:^(NSString *itemText, NSUInteger index, BOOL *_) {
-    NSString *iconName = iconNames ? iconNames[index] : nil;
-    UIImage *image = iconName.length > 0 ? [UIImage systemImageNamed:iconName] : nil;
-    [actions addObject:[UIAction actionWithTitle:itemText
-                                           image:image
-                                      identifier:nil
-                                         handler:^(__kindof UIAction *_) {
-                                           handler(itemText, selectedText, selectionStart, selectionEnd);
-                                         }]];
-  }];
-  return actions;
+  __weak UITextView *weakTextView = textView;
+  return ENRMBuildMenuActions(itemTexts, iconNames, ^(NSString *itemText) {
+    handler(itemText, selectedText, selectionStart, selectionEnd);
+    weakTextView.selectedTextRange = nil;
+  });
 }
 
 #else
