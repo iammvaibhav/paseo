@@ -1,50 +1,61 @@
 diff --git a/packages/host/src/core/app/library.ts b/packages/host/src/core/app/library.ts
-index e60ade2..3dc18f7 100644
+index b803ff6..f06b520 100644
 --- a/packages/host/src/core/app/library.ts
 +++ b/packages/host/src/core/app/library.ts
-@@ -13,6 +13,7 @@ import {
+@@ -14,6 +14,7 @@ import {
+   askRequestText,
+   folderDescendants,
    type ArtifactDetail,
++  type ArtifactRequest,
    type AskRequest,
    type CloudAskAnswer,
-+  type ArtifactRequest,
-   type UpdateArtifactRequest,
-   type WakeRequestItem,
- } from '@openartifactsai/protocol';
-@@ -143,7 +144,15 @@ export function libraryRoutes(router: Router<AppCtx>): void {
-     const view = await artifactViewFor(ctx, access.artifact, access.role, personOf(principal));
-     // The folder's size is the platform's; the catalog does not keep it.
-     // Where what its pages sent to the owner's agent stands: the Ask pane follows its own requests by id.
--    const requests = mayAsk(access.role, access.artifact) ? await ctx.catalog.requestsOf(id) : [];
-+    const requests: ArtifactRequest[] = [];
-+    if (mayAsk(access.role, access.artifact)) {
-+      const answered = new Map((await ctx.catalog.answeredRequestsOf(id)).map((request) => [request.id, request]));
-+      for (const request of await ctx.catalog.requestsOf(id)) {
-+        requests.push({ ...answered.get(request.id), ...request });
-+        answered.delete(request.id);
-+      }
-+      requests.push(...answered.values());
-+    }
+   type DesignSystemDefaultRequest,
+@@ -126,6 +127,18 @@ export async function artifactsWithRoles(
+   return out;
+ }
+ 
++/** Where the artifact's requests stand, with what the owner's agent answered; answered ones stay after their state is dropped. */
++async function requestsWithAnswers(ctx: AppCtx, id: string): Promise<ArtifactRequest[]> {
++  const [answers, states] = await Promise.all([ctx.catalog.answeredRequestsOf(id), ctx.catalog.requestsOf(id)]);
++  const answered = new Map(answers.map((request) => [request.id, request]));
++  const requests: ArtifactRequest[] = [];
++  for (const request of states) {
++    requests.push({ ...answered.get(request.id), ...request });
++    answered.delete(request.id);
++  }
++  return [...requests, ...answered.values()];
++}
++
+ /** Registers the Library routes. */
+ export function libraryRoutes(router: Router<AppCtx>): void {
+   router.get('/api/open-artifacts.artifacts', async (request, ctx) => {
+@@ -153,7 +166,7 @@ export function libraryRoutes(router: Router<AppCtx>): void {
+     const [view, requests, agent] = await Promise.all([
+       artifactViewFor(ctx, access.artifact, access.role, personOf(principal)),
+       // Where what its pages sent to the owner's agent stands: the Ask pane follows its own requests by id.
+-      mayAsk(access.role, access.artifact) ? ctx.catalog.requestsOf(id) : [],
++      mayAsk(access.role, access.artifact) ? requestsWithAnswers(ctx, id) : [],
+       cloudAgent(ctx, access.artifact.ownerUser),
+     ]);
      const detail: ArtifactDetail = {
-       ...view, bytes: 0, agent: await cloudAgent(ctx, access.artifact.ownerUser),
-       permissions: { ask: mayAsk(access.role, access.artifact), export: mayExport(access.role, access.artifact) },
 diff --git a/packages/host/src/core/app/stream.ts b/packages/host/src/core/app/stream.ts
-index 2b3e676..930b3f7 100644
+index 2a66c9f..9c0bf8c 100644
 --- a/packages/host/src/core/app/stream.ts
 +++ b/packages/host/src/core/app/stream.ts
-@@ -133,7 +133,7 @@ export function eventRoutes<C extends EventStreamCtx>(router: Router<C>): void {
-             if (person) send(`data: ${JSON.stringify({ type: 'folders/changed' } satisfies LibraryEvent)}\n\n`);
-           }),
-           // Where a request sent from the artifact stands on its owner's computer: the Ask pane follows its own by id.
--          ctx.events.on('request-state', ({ id, request, kind, state }) => offer(id, { type: 'request/state', artifactId: id, id: request, kind, state })),
-+          ctx.events.on('request-state', ({ id, request, ...state }) => offer(id, { type: 'request/state', artifactId: id, id: request, ...state })),
-           // The owner's computer came or went: their artifacts this stream knows change (their `agent`, the Ask pane's
-           // words). Said only of artifacts the stream may see, so nobody else learns when someone is online.
-           ctx.events.on('agent-changed', ({ userId }) => {
+@@ -128,7 +128,7 @@ export class LibraryFeed {
+         if (audience.person) this.#send({ type: 'folders/changed' });
+       }),
+       // Where a request sent from the artifact stands on its owner's computer: the Ask pane follows its own by id.
+-      ctx.events.on('request-state', ({ id, request, kind, state }) => this.#offer(id, { type: 'request/state', artifactId: id, id: request, kind, state })),
++      ctx.events.on('request-state', ({ id, request, ...state }) => this.#offer(id, { type: 'request/state', artifactId: id, id: request, ...state })),
+       // The owner's computer came or went: their artifacts this connection knows change (their `agent`, the Ask pane's
+       // words). Said only of artifacts it may see, so nobody else learns when someone is online.
+       ctx.events.on('agent-changed', ({ userId }) => {
 diff --git a/packages/host/src/core/catalog/catalog.ts b/packages/host/src/core/catalog/catalog.ts
-index f75c1af..e961d5e 100644
+index c0a60c9..9a1128c 100644
 --- a/packages/host/src/core/catalog/catalog.ts
 +++ b/packages/host/src/core/catalog/catalog.ts
-@@ -111,6 +111,26 @@ const OUTBOX_SEQ_KEY = 'outbox.seq';
+@@ -118,6 +118,26 @@ export const SITE_DESIGN_SYSTEM_KEY = 'design.default';
  
  /** How long the site goes on saying that a request is done, stopped or failed, ms. */
  const REQUEST_SAID_MS = 10 * 60_000;
@@ -71,7 +82,7 @@ index f75c1af..e961d5e 100644
  /** After how long a request that was taken or drafted, and not heard of since, is no longer listed, ms. */
  const REQUEST_GONE_MS = 2 * 60 * 60_000;
  /** Most requests and threads of one wake the site follows. */
-@@ -2229,6 +2249,37 @@ export class Catalog {
+@@ -2375,6 +2395,37 @@ export class Catalog {
      return changed;
    }
  
@@ -123,10 +134,10 @@ index dfb1f67..cda963f 100644
  
  export type HostEventName = keyof HostEventMap;
 diff --git a/packages/host/src/core/link/routes.ts b/packages/host/src/core/link/routes.ts
-index c2ab965..c42a478 100644
+index 8b4230b..2ea8a89 100644
 --- a/packages/host/src/core/link/routes.ts
 +++ b/packages/host/src/core/link/routes.ts
-@@ -57,6 +57,9 @@ export const LINK_REFUSED_ACTIONS: ReadonlySet<string> = new Set(['upload', 'sna
+@@ -60,6 +60,9 @@ export const LINK_REFUSED_ACTIONS: ReadonlySet<string> = new Set(['upload', 'sna
  const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
  const invalid = (message: string): Error => httpError('invalid_argument', message, { status: 400 });
  
@@ -136,7 +147,7 @@ index c2ab965..c42a478 100644
  type AgentHandler<C extends BaseCtx> = (request: Request, ctx: C & { params: Record<string, string> }, agent: AgentPrincipal) => Promise<Response>;
  
  /** The 401 for a request without a working Bearer token. */
-@@ -419,16 +422,27 @@ export function linkApiRoutes<C extends BaseCtx>(router: Router<C>, services: Li
+@@ -431,16 +434,27 @@ export function linkApiRoutes<C extends BaseCtx>(router: Router<C>, services: Li
        if (!isRecord(body) || !Array.isArray(body.states)) throw invalid('The body is {states: [{artifact, id, kind, state}, …]}.');
        if (body.states.length > LINK_MAX_WRITES) throw httpError('too_large', `At most ${LINK_MAX_WRITES} states per request.`);
        const states: Array<{ artifactId: string; id: string; kind: ArtifactRequest['kind']; state: RequestState }> = [];
@@ -166,10 +177,10 @@ index c2ab965..c42a478 100644
    );
  
 diff --git a/packages/host/test/catalog.test.ts b/packages/host/test/catalog.test.ts
-index 7ebe3b8..8513daa 100644
+index 42d04b8..5d40a6e 100644
 --- a/packages/host/test/catalog.test.ts
 +++ b/packages/host/test/catalog.test.ts
-@@ -572,6 +572,23 @@ test('requests: a computer that does not report leaves no row behind; one that d
+@@ -622,6 +622,23 @@ test('requests: a computer that does not report leaves no row behind; one that d
    assert.deepEqual(await catalog.requestsOf(art), []);
  });
  
@@ -194,10 +205,10 @@ index 7ebe3b8..8513daa 100644
    const me = await owner('Events');
    const store = new McpStore(catalog, () => clock);
 diff --git a/packages/protocol/src/link.ts b/packages/protocol/src/link.ts
-index 49d1cb2..47ce423 100644
+index 5c27337..f03c18d 100644
 --- a/packages/protocol/src/link.ts
 +++ b/packages/protocol/src/link.ts
-@@ -672,6 +672,8 @@ export interface LinkRequestState {
+@@ -688,6 +688,8 @@ export interface LinkRequestState {
    id: string;
    kind: ArtifactRequest['kind'];
    state: RequestState;
@@ -207,10 +218,10 @@ index 49d1cb2..47ce423 100644
  
  /** `POST link.requests`. */
 diff --git a/packages/shell/src/shell/actions.ts b/packages/shell/src/shell/actions.ts
-index 4b10e7c..7b8b7b0 100644
+index f0422d3..048b0bc 100644
 --- a/packages/shell/src/shell/actions.ts
 +++ b/packages/shell/src/shell/actions.ts
-@@ -1022,6 +1022,9 @@ function keepSent(next: SentMessage[]): void {
+@@ -1084,6 +1084,9 @@ function keepSent(next: SentMessage[]): void {
    const store = useShell.getState();
    if (next === store.sent) return;
    store.setSent(next);

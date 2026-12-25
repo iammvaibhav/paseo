@@ -98,7 +98,15 @@ beforeEach(() => {
       answers.push({ id, reply, state }) > 0,
     report: async (_question: unknown, state: string) => void states.push(state),
   } as unknown as SiteLink;
-  questions = new Questions({ site, link, paseo, store, origin: "https://site", retryMs: [1] });
+  questions = new Questions({
+    site,
+    link,
+    paseo,
+    store,
+    origin: "https://site",
+    retryMs: [1],
+    gatherMs: 5,
+  });
 });
 
 afterEach(() => {
@@ -225,4 +233,58 @@ test("a message with nothing to pass on leaves a line in the log", async () => {
   await questions.handle({ id: "104", type: "wake", artifact: ARTIFACT });
   expect(log).toHaveBeenCalledOnce();
   log.mockRestore();
+});
+
+/** "Send all": every comment is an event of its own, sent at the same moment. */
+const sendAll = () =>
+  Promise.all(
+    ["Why?", "Shorter", "Typo"].map((text, index) =>
+      questions.handle(comment(text, { id: `c_${index + 1}` })),
+    ),
+  );
+
+test("comments sent together reach the agent as one prompt, each with its own reply", async () => {
+  const everyThread = ["c_1", "c_2", "c_3"];
+  paseo.turns = [
+    {
+      startedTurn: true,
+      lastMessage: "All done.",
+      during: () => everyThread.forEach((id) => questions.noteReply(id)),
+    },
+  ];
+  await sendAll();
+  expect(paseo.prompts).toHaveLength(1);
+  for (const text of ["Vaibhav: Why?", "Vaibhav: Shorter", "Vaibhav: Typo"]) {
+    expect(paseo.prompts[0].prompt).toContain(text);
+  }
+  for (const id of everyThread) expect(paseo.prompts[0].prompt).toContain(`"thread_id":"${id}"`);
+  expect(acknowledged).toHaveLength(3);
+  await expect.poll(() => states.filter((state) => state === "done")).toHaveLength(3);
+  expect(replies).toEqual([]);
+});
+
+test("one the agent left out of several is asked again, alone", async () => {
+  paseo.turns = [
+    {
+      startedTurn: true,
+      lastMessage: "Did two of three.",
+      during: () => ["c_1", "c_3"].forEach((id) => questions.noteReply(id)),
+    },
+    { startedTurn: true, lastMessage: "It is shorter now." },
+  ];
+  await sendAll();
+  await expect.poll(() => states.filter((state) => state === "done")).toHaveLength(3);
+  expect(paseo.prompts).toHaveLength(2);
+  expect(paseo.prompts[1].prompt).toContain("Vaibhav: Shorter");
+  expect(paseo.prompts[1].prompt).not.toContain("Vaibhav: Why?");
+  expect(replies).toEqual(["It is shorter now."]);
+});
+
+test("comments on different artifacts stay apart", async () => {
+  store.addLink({ ...store.link(ARTIFACT)!, artifactId: "art_2" });
+  await Promise.all([
+    questions.handle(comment("Why?")),
+    questions.handle({ ...comment("Shorter", { id: "c_2" }), artifact: "art_2" } as LinkEvent),
+  ]);
+  expect(paseo.prompts).toHaveLength(2);
 });

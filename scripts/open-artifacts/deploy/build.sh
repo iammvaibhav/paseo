@@ -3,8 +3,8 @@
 # A patch that no longer fits stops the build.
 set -eu
 cd "$(dirname "$0")"
-VERSION=v0.30.0
-COMMIT=e9fa4de28fb30621deded6d8ebbff989a38d8c11
+VERSION=v0.35.0
+COMMIT=9fb2f06029b5cd1d357366551e3c2a844aca0ca0
 
 rm -rf source
 git clone --quiet --depth 1 --branch "$VERSION" https://github.com/openartifactsai/open-artifacts source
