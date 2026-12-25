@@ -168,6 +168,8 @@ test("a new comment keeps VS Code's own thread, sent to the picked agent", async
       return type === "doc_threads.create.request" ? { thread: created } : { threads: [created] };
     },
   });
+  // A selection made elsewhere in the file says nothing about these lines.
+  comments.asked = { uri: uri.toString(), selection: new Range(0, 0, 0, 3) };
   // Lines 2 and 3 selected, ending at the start of line 4.
   const view = { uri, range: new Range(1, 0, 3, 0), dispose() {} };
   await comments.send({ thread: view, text: " Why? " });
@@ -183,6 +185,58 @@ test("a new comment keeps VS Code's own thread, sent to the picked agent", async
   await comments.refresh();
   assert.strictEqual(views.length, 0);
   assert.strictEqual(view.comments.length, 1);
+});
+
+test("a thread started on a word says which word of its line it is", async () => {
+  const uri = fileUri("/repo/a.py");
+  const text = "one\r\ntwo two\r\nthree";
+  const document = {
+    uri,
+    isDirty: false,
+    getText: () => text,
+    lineAt: () => ({ text: "two two" }),
+  };
+  const created = [];
+  const { vscode, comments } = setUp({
+    documents: [document],
+    request: async (type, params) => {
+      if (type === "doc_threads.recipients.request") return { recipients: [{ agentId: "a" }] };
+      if (type === "doc_threads.create.request") created.push(params.anchor);
+      return { thread: thread(), threads: [] };
+    },
+  });
+  vscode.window.activeTextEditor = { document, selection: new Range(1, 4, 1, 7) };
+  await comments.startAtSelection();
+  await comments.send({
+    thread: { uri, range: new Range(1, 0, 1, 7), dispose() {} },
+    text: "Why?",
+  });
+  const lines = { startLine: 2, endLine: 2, quote: "two two" };
+  const selected = { text: "two", before: "one\ntwo ", after: "\nthree" };
+  assert.deepStrictEqual(created, [{ ...lines, selected }]);
+});
+
+test("the shortcut goes on with the thread on the same word, and starts one on another", async () => {
+  const uri = fileUri("/repo/a.py");
+  const document = { uri, getText: () => "two two", lineAt: () => ({ text: "two two" }) };
+  const existing = thread({
+    anchor: {
+      quote: "two two",
+      startLine: 1,
+      endLine: 1,
+      selected: { text: "two", before: "two " },
+    },
+    placement: { startLine: 1, endLine: 1, outdated: false },
+  });
+  const { vscode, views, comments } = setUp({ request: async () => ({ threads: [existing] }) });
+  await comments.refresh();
+  vscode.window.activeTextEditor = { document, selection: new Range(0, 4, 0, 7) };
+  await comments.startAtSelection(true);
+  assert.strictEqual(views.length, 1);
+  assert.deepStrictEqual(vscode.commands.ran, [["workbench.action.focusCommentOnCurrentLine"]]);
+  vscode.window.activeTextEditor.selection = new Range(0, 0, 0, 3);
+  await comments.startAtSelection(true);
+  assert.strictEqual(views.length, 2);
 });
 
 test("Start thread opens VS Code's box under the selected lines, and a second one beside a thread", async () => {

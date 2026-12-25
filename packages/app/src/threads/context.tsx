@@ -82,7 +82,9 @@ const OpenThreadContext = createContext<{
   toggleThread(id: string): void;
   /** Opens the box of a thread the user has yet to write. Null in a view that offers none. */
   startThread: ((thread: NewThread) => void) | null;
-}>({ toggleThread: () => {}, startThread: null });
+  /** Goes to the reply field of the open thread on the same text; false when there is none. */
+  continueThread: ((thread: NewThread) => boolean) | null;
+}>({ toggleThread: () => {}, startThread: null, continueThread: null });
 
 /** The threads of the chat around this component; null in a view that offers none. */
 export function useChatThreads(): ChatThreads | null {
@@ -289,6 +291,15 @@ export function ChatThreadsProvider({
     else if (box && box.key === current?.activeKey) minimise(box.key);
     else show(id, false);
   });
+  const continueThread = useStableEvent((wanted: NewThread): boolean => {
+    const key = newThreadDraftKey(chatKey, wanted);
+    const existing = model?.threads.findLast(
+      ({ anchor, status, subject }) =>
+        status === "open" && subject && newThreadDraftKey(chatKey, { anchor, subject }) === key,
+    );
+    if (existing) show(existing.id, false);
+    return existing !== undefined;
+  });
   const setModelClosed = model?.setClosed;
   const setClosed = useCallback(
     (threadId: string, closed: boolean) => {
@@ -353,8 +364,12 @@ export function ChatThreadsProvider({
   const heldMessages = useSameContent(messages, JSON.stringify([...messages]));
   const offersThreads = value !== null;
   const actions = useMemo(
-    () => ({ toggleThread, startThread: offersThreads ? startThread : null }),
-    [offersThreads, startThread, toggleThread],
+    () => ({
+      toggleThread,
+      startThread: offersThreads ? startThread : null,
+      continueThread: offersThreads ? continueThread : null,
+    }),
+    [continueThread, offersThreads, startThread, toggleThread],
   );
   const [pages] = useState(() => new PagePlaces());
   return (

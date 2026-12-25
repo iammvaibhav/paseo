@@ -344,6 +344,7 @@ ${contributed.scripts
           file,
           text,
           ...lines,
+          selected: message.selected && { text: message.selected, ...message.around },
           body: message.body,
           agentId: message.agentId,
         });
@@ -394,6 +395,7 @@ ${contributed.scripts
           id: thread.id,
           startLine,
           endLine,
+          selected: thread.anchor.selected ?? null,
           agent: thread.agentTitle ?? "Agent",
           state: threadState(thread),
           error: thread.delivery?.error ?? null,

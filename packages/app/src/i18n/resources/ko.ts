@@ -3003,6 +3003,7 @@ export const ko: TranslationResources = {
     open: "스레드 열기",
     start: "스레드 시작",
     startHint: "선택한 텍스트에 대해 질문",
+    startOffered: "버튼이 표시되는 동안 스레드 시작",
     newPlaceholder: "이 내용에 대해 질문",
     replyPlaceholder: "답장",
     send: "보내기",

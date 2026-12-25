@@ -16,9 +16,11 @@ import { Button } from "@/components/ui/button";
 import { FloatingSurface } from "@/components/ui/floating";
 import { getOverlayRoot } from "@/lib/overlay-root";
 import type { Theme } from "@/styles/theme";
+import { anchorOfRange } from "@/threads/quote-range";
+import { focusReply } from "../focus-reply.web";
 import { StartThreadChip } from "../start-chip.web";
 import { ThreadView } from "../thread-view";
-import { rangeOf } from "../lines";
+import { rangeOf, selectedText, type ThreadLines } from "../lines";
 import { NewFileThread } from "../new-thread";
 import type { FileComments } from "../use-file-comments";
 import { RenderedWords } from "./rendered.web";
@@ -76,7 +78,8 @@ function CommentLayer({
   rootRef: RefObject<HTMLElement | null>;
   contentRef: RefObject<HTMLElement | null>;
 }) {
-  const { visible, composing, compose, cancelCompose, target, model, show } = comments;
+  const { visible, composing, compose, composeOrContinue, cancelCompose, target, model, show } =
+    comments;
   const words = useMemo(() => sourceWords(source), [source]);
   const [openId, setOpenId] = useState<string | null>(null);
   const places = usePlaces({ visible, composing, words, rootRef, contentRef });
@@ -97,10 +100,10 @@ function CommentLayer({
     },
     [cancelCompose],
   );
-  const start = useCallback(
-    (range: Range) => {
+  const readLines = useCallback(
+    (range: Range): ThreadLines | null => {
       const content = contentRef.current;
-      if (!content) return;
+      if (!content) return null;
       const bounds = content.getBoundingClientRect();
       const lines =
         RenderedWords.read(content, words)?.linesOf(range) ??
@@ -110,10 +113,26 @@ function CommentLayer({
           range.toString(),
           (range.getBoundingClientRect().top - bounds.top) / Math.max(1, bounds.height),
         );
+      const selected = anchorOfRange([content], range);
+      return lines && { ...lines, ...(selected ? { selected: selectedText(selected) } : {}) };
+    },
+    [contentRef, words],
+  );
+  const start = useCallback(
+    (range: Range) => {
+      const lines = readLines(range);
       if (lines) compose(lines);
       window.getSelection()?.removeAllRanges();
     },
-    [compose, contentRef, words],
+    [compose, readLines],
+  );
+  const startByKey = useCallback(
+    (range: Range) => {
+      const lines = readLines(range);
+      if (lines) composeOrContinue(lines);
+      window.getSelection()?.removeAllRanges();
+    },
+    [composeOrContinue, readLines],
   );
   const openThread = visible.find((thread) => thread.id === openId);
   const getRoot = useCallback(() => rootRef.current, [rootRef]);
@@ -126,12 +145,18 @@ function CommentLayer({
         const at = places.get(thread.id);
         return at ? <Mark key={thread.id} thread={thread} top={at.top} onPress={toggle} /> : null;
       })}
-      <StartThreadChip getRoot={getRoot} getContent={getContent} onPress={start} />
+      <StartThreadChip
+        getRoot={getRoot}
+        getContent={getContent}
+        onPress={start}
+        onShortcut={startByKey}
+      />
       {place && (composing || openThread) ? (
         <CommentBox
           key={boxId}
           top={place.bottom + GAP}
           reveal={target?.threadId === boxId ? target?.revision : undefined}
+          takesCursor={target?.threadId === boxId && target?.takesCursor === true}
           onClose={close}
         >
           {composing ? (
@@ -258,12 +283,14 @@ function Mark({
 function CommentBox({
   top,
   reveal,
+  takesCursor,
   onClose,
   children,
 }: {
   top: number;
   /** Changes when the thread is picked from the list, which scrolls to it. */
   reveal: number | undefined;
+  takesCursor: boolean;
   onClose(): void;
   children: ReactNode;
 }) {
@@ -272,6 +299,9 @@ function CommentBox({
   useEffect(() => {
     boxRef.current?.scrollIntoView({ block: reveal === undefined ? "nearest" : "center" });
   }, [reveal]);
+  useEffect(() => {
+    if (takesCursor) focusReply(boxRef.current);
+  }, [reveal, takesCursor]);
   useEffect(() => {
     const isWriting = () =>
       [...(boxRef.current?.querySelectorAll("textarea") ?? [])].some((input) => input.value.trim());

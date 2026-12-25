@@ -24,6 +24,17 @@ export const DocThreadAnchorSchema = z
     endLine: z.number().int().positive(),
     before: z.string().max(2000).optional(),
     after: z.string().max(2000).optional(),
+    /**
+     * What the user selected in the quoted lines of a file, as the client showed it. The text on
+     * each side tells which of several equal words it is. Missing when whole lines were chosen.
+     */
+    selected: z
+      .object({
+        text: z.string().min(1).max(20000),
+        before: z.string().max(2000).optional(),
+        after: z.string().max(2000).optional(),
+      })
+      .optional(),
   })
   .refine((anchor) => anchor.endLine >= anchor.startLine, {
     message: "endLine must be >= startLine",

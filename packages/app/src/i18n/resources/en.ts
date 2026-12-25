@@ -3488,6 +3488,7 @@ export const en = {
     open: "Open thread",
     start: "Start thread",
     startHint: "Ask about this text",
+    startOffered: "Start thread while its button shows",
     newPlaceholder: "Ask about this",
     replyPlaceholder: "Reply",
     send: "Send",

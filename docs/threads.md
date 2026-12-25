@@ -39,6 +39,15 @@ A thread is one row like a tool call's ("Answered in thread" and the question), 
 
 A comment on an [artifact](open-artifacts.md) is such a row too, with the same message kind. Its thread lives on the artifact, so the row opens the artifact there, and the row keeps the newest question itself. In such a turn the agent often reads or changes the artifact first. Those calls show, and what the agent says still stays out of the chat (`threads/artifact-thread.ts`).
 
+### Shortcuts
+
+| Keys                                  | Where                                                                                 |
+| ------------------------------------- | ------------------------------------------------------------------------------------- |
+| Tab                                   | Chats, pages, Markdown previews, while text is selected and the button shows          |
+| Cmd+Option+M (Mac), Ctrl+Alt+M (else) | Wherever a thread can be started, also in Paseo's source editor and VS Code's editors |
+
+In an editor Tab indents the selected lines, so there only the second one works. Both go to the reply field when the same text already has an open thread; the button and VS Code's context menu always start another. VS Code offers an extension no way into a reply field, so in its text editor the shortcut opens the thread and focuses it. The bindings are in Paseo's registry and VS Code's; an inline page keeps its keys from the app, so the page kit has the two defaults of its own and ignores a rebinding.
+
 ### Open threads
 
 Open threads stand in the right margin like the comments of a Google Doc, any number of them, each beside its text. The chat moves left once, by what a box needs, with CSS `translate`, so line breaks and the reading position stay. Without room beside the text only the active thread shows, under its text; on a phone it is a sheet. `placement.ts` holds those rules, `margin.ts` the ones below.
@@ -87,6 +96,8 @@ A comment on rendered Markdown is stored on its source lines, so it is the same 
 ## Delivery
 
 - **Who gets it.** In a chat, its agent. On a file, the agent the user picks: any agent whose directory is the workspace, except subagents. With one there is no question. A follow-up goes to the thread's agent.
+- **What it says.** Whose message it is and when it was written, the selected text, and an excerpt with the selection between ⟦ and ⟧: the line around it, for a short selection also the lines beside it, at most about 600 characters. A follow-up leaves the excerpt out, because the agent has read it; `list_threads`, a new fork and a summary have it. The excerpt is labelled as a quote, since a message or file can contain text that reads like an instruction.
+- **Where the excerpt comes from.** For a message the daemon reads the text from the agent's timeline when the thread starts, finds the selection in it (`message-place.ts`) and saves the result, so later history changes do not matter. For a file it is the anchor's own lines; `anchor.selected` says which part of them was selected, because the quote is always whole lines. For a page, and for a thread from before this was saved, it is the text the client stored around the quote.
 - **No reply.** When a turn started for a single thread ends without `reply_to_thread`, the daemon posts the agent's last message as the answer. After a steer it does not, because that message is about other work; the thread then offers **Send again**.
 - **Restart.** `delivery` is in memory. After a daemon restart an unanswered thread also offers **Send again**.
 

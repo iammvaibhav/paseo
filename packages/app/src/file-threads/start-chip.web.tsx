@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } fr
 import MessageSquare from "lucide-react-native/icons/message-square";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
+import { useActionHandler } from "@/actions";
 import { Button } from "@/components/ui/button";
 import { FloatingSurface } from "@/components/ui/floating";
+import { useEnclosingPaneFocus } from "@/panels/pane-context";
 
 const SELECTION_SETTLE_MS = 120;
 const WIDTH = 130;
@@ -17,10 +19,13 @@ export function StartThreadChip({
   getRoot,
   getContent,
   onPress,
+  onShortcut,
 }: {
   getRoot(): HTMLElement | null;
   getContent(): HTMLElement | null;
   onPress(range: Range): void;
+  /** As `onPress`, but goes on with a thread the text already has. */
+  onShortcut(range: Range): void;
 }) {
   const { t } = useTranslation();
   const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
@@ -79,6 +84,18 @@ export function StartThreadChip({
     if (rangeRef.current) onPress(rangeRef.current);
     setPlace(null);
   }, [onPress]);
+  const pressKey = () => {
+    const range = selectedRange(getContent());
+    // One in a tab that is hidden stays selected.
+    if (!range || range.getClientRects().length === 0) return { handled: false } as const;
+    onShortcut(range);
+    setPlace(null);
+  };
+  const isInteractive = useEnclosingPaneFocus()?.isInteractive ?? true;
+  useActionHandler("paseo/thread.start", pressKey, { enabled: isInteractive });
+  useActionHandler("paseo/thread.start-offered", pressKey, {
+    enabled: isInteractive && place !== null,
+  });
   const style = useMemo(() => ({ ...FRAME, ...place }), [place]);
   if (!place) return null;
   return (

@@ -8,7 +8,7 @@ import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-
 import type { ThreadActions } from "./thread-view";
 import { withAnswerPiece } from "@/threads/state";
 import { digestText } from "./digest";
-import type { LineRange } from "./lines";
+import type { LineRange, ThreadLines } from "./lines";
 
 const NO_THREADS: DocThread[] = [];
 const NO_RECIPIENTS: DocThreadRecipient[] = [];
@@ -21,7 +21,7 @@ export interface FileThreads extends ThreadActions {
   threads: DocThread[];
   recipients: DocThreadRecipient[];
   /** Null when the host refused, after saying why. */
-  create(input: { agentId: string; range: LineRange; body: string }): Promise<DocThread | null>;
+  create(input: { agentId: string; range: ThreadLines; body: string }): Promise<DocThread | null>;
 }
 
 function fileThreadsQueryRoot(serverId: string) {

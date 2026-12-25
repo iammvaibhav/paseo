@@ -863,6 +863,9 @@ const KIT_SCRIPT = `
     selectionSent = !!selection;
     post({ type: "selection", selection: selection });
   }
+  function editing(target){
+    return !!(target && target.closest && target.closest("input,textarea,select,[contenteditable]:not([contenteditable=false])"));
+  }
   function startThread(){
     if (!readSelection()) return false;
     sendSelection();
@@ -884,8 +887,11 @@ const KIT_SCRIPT = `
     window.addEventListener("resize", scheduleThreads);
     window.addEventListener("scroll", scheduleThreads, true);
     window.addEventListener("keydown", function(event){
-      if (event.defaultPrevented || !event.isTrusted || !event.shiftKey || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "m") return;
-      if (startThread()) event.preventDefault();
+      if (event.defaultPrevented || !event.isTrusted || event.shiftKey || event.isComposing) return;
+      var isTab = event.key === "Tab" && !event.altKey && !event.metaKey && !event.ctrlKey && selectionSent && !editing(event.target);
+      // Option changes the character, so the key counts by its place.
+      var isShortcut = event.code === "KeyM" && event.altKey && event.metaKey !== event.ctrlKey;
+      if ((isTab || isShortcut) && startThread()) event.preventDefault();
     });
   }
   window.open = function(url){ if (url) post({ type: "open", url: String(url) }); return null; };

@@ -13,6 +13,7 @@ import type {
 import { expandTilde } from "../../utils/path.js";
 import type { SessionInboundMessage } from "../messages.js";
 import {
+  describePlace,
   DocThreadsDelivery,
   formatThreadSummary,
   introduceFork,
@@ -21,6 +22,7 @@ import {
   type DocThreadsAgentRunner,
 } from "./delivery.js";
 import type { ThreadForks } from "./forks.js";
+import { placeInMessage, type MessagePlace, type ThreadMessage } from "./message-place.js";
 import { placeAnchor, withContext } from "./placement.js";
 import { newDocThreadId, type DocThreadRecord, type DocThreadStore } from "./store.js";
 
@@ -69,6 +71,8 @@ export interface DocThreadsAgentLookup {
   /** Null when this host does not own the agent. */
   getAgentWorkspace(agentId: string): Promise<{ workspaceId: string; cwd: string } | null>;
   getAgentTitle(agentId: string): Promise<string | null>;
+  /** The message a thread is on; null when it is not there any more. */
+  getMessage(agentId: string, subject: DocThreadSubject): Promise<ThreadMessage | null>;
   /** Whether a read-only copy of the agent can answer in its place. */
   canFork(agentId: string): Promise<boolean>;
   /** Agents on this host a person can talk to, the most recently used first. */
@@ -189,6 +193,22 @@ export class DocThreadsService {
     );
   }
 
+  /** An agent's own threads. `where` says what the user selected, as the prompt did. */
+  async listThreadsForAgent(
+    agentId: string,
+    threadPath: string | undefined,
+  ): Promise<Array<DocThread & { where: string }>> {
+    const threads = await this.listThreads({
+      agentId,
+      cwd: "",
+      subjects: true,
+      ...(threadPath ? { path: threadPath } : {}),
+    });
+    return threads.map((thread) =>
+      Object.assign(thread, { where: describePlace(this.requireThread(thread.id)) }),
+    );
+  }
+
   private async listAgentThreads(
     agentId: string,
     threadPath: string | undefined,
@@ -277,6 +297,9 @@ export class DocThreadsService {
       cwd: owned.cwd,
       path: threadPath,
       ...(input.subject ? { subject: input.subject } : {}),
+      messagePlace: input.subject
+        ? await this.findInChat(input.agentId, input.subject, input.anchor)
+        : null,
       answeredBy: input.answeredBy ?? "agent",
       anchor: text === null ? input.anchor : withContext(input.anchor, text),
       status: "open",
@@ -287,6 +310,22 @@ export class DocThreadsService {
     const created = this.requireThread(id);
     this.changed(created);
     return created;
+  }
+
+  /** A thread works without it, so a history that cannot be read does not stop one. */
+  private async findInChat(
+    agentId: string,
+    subject: DocThreadSubject,
+    anchor: DocThreadAnchor,
+  ): Promise<MessagePlace | null> {
+    if (subject.kind !== "message") return null;
+    try {
+      const message = await this.agents.getMessage(agentId, subject);
+      return message && placeInMessage(message, { ...anchor, text: anchor.quote });
+    } catch (error) {
+      this.logger.warn({ err: error, agentId }, "Could not read the message a thread is on");
+      return null;
+    }
   }
 
   async replyToThread(
@@ -369,7 +408,7 @@ export class DocThreadsService {
     const thread = this.requireForkThread(input.threadId);
     await this.runner.send({
       agentId: thread.agentId,
-      prompt: formatThreadSummary(input.summary),
+      prompt: formatThreadSummary(input.summary, thread),
       source: { kind: "thread-summary", threadId: thread.id, label: questionLabel(thread) },
     });
     const message = { author: "user" as const, body: input.summary, ts: this.now() };
@@ -436,6 +475,7 @@ export class DocThreadsService {
       workspaceId: _workspaceId,
       cwd: _cwd,
       forkSession: _forkSession,
+      messagePlace: _messagePlace,
       seenMessages,
       ...wire
     } = record;

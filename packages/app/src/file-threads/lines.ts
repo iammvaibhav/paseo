@@ -1,13 +1,36 @@
-import type { DocThread } from "@getpaseo/protocol/doc-threads/types";
+import type { DocThread, DocThreadAnchor } from "@getpaseo/protocol/doc-threads/types";
+import { MAX_QUOTE_CHARS, type QuoteAnchor } from "@/threads/quote-range";
 
 export interface LineRange {
   startLine: number;
   endLine: number;
 }
 
+/** Lines to start a thread on, and what of them is selected. */
+export interface ThreadLines extends LineRange {
+  selected?: DocThreadAnchor["selected"];
+}
+
+export function selectedText({ quote, ...around }: QuoteAnchor): ThreadLines["selected"] {
+  return { text: quote.slice(0, MAX_QUOTE_CHARS), ...around };
+}
+
 export function rangeOf(thread: DocThread): LineRange {
   const { startLine, endLine } = thread.placement ?? thread.anchor;
   return { startLine, endLine };
+}
+
+export function isOnSameText(thread: DocThread, lines: ThreadLines): boolean {
+  const { startLine, endLine } = rangeOf(thread);
+  const { selected } = thread.anchor;
+  return (
+    startLine === lines.startLine &&
+    endLine === lines.endLine &&
+    selected !== undefined &&
+    selected.text === lines.selected?.text &&
+    // The end of what is before it: which of several equal words in the line.
+    selected.before?.slice(-20) === lines.selected.before?.slice(-20)
+  );
 }
 
 /**

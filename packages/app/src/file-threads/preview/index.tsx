@@ -2,8 +2,9 @@ import { useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { MarkdownSelectionAction } from "@/components/markdown/selection-actions";
 import { useRetainedPanelActive } from "@/components/retained-panel";
+import { quoteInMessage } from "@/threads/message-quote";
 import { FileCommentSheet } from "../comment-sheet";
-import { rangeOf } from "../lines";
+import { rangeOf, selectedText } from "../lines";
 import type { PreviewCommentsProps } from "./types";
 import { linesOfSelection } from "./native-selection";
 
@@ -30,7 +31,9 @@ export function PreviewComments({ comments, source, children }: PreviewCommentsP
           icon: "text.bubble",
           onPress: (selection) => {
             const lines = linesOfSelection(source, selection);
-            if (lines) compose(lines);
+            const selected = quoteInMessage(source, selection);
+            if (lines)
+              compose({ ...lines, ...(selected ? { selected: selectedText(selected) } : {}) });
           },
         },
       ],

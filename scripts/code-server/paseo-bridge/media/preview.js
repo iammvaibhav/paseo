@@ -9,6 +9,7 @@
   const TEXT_BLOCK = /^(H[1-6]|P|LI|TR|PRE|CODE)$/;
   const NEW_BOX = "new";
   const MAX_SELECTED = 2000;
+  const CONTEXT_CHARS = 64;
   const MAX_SUBJECT = 80;
   const ICONS = {
     comment: "M2.5 3h11v8H7l-3 2.5V11H2.5z",
@@ -344,6 +345,7 @@
           box: NEW_BOX,
           block: newThread.block,
           selected: newThread.selected,
+          around: newThread.around,
           body: text,
           agentId: agent.value,
         });
@@ -430,6 +432,20 @@
     );
   }
 
+  /** What stands before and after the selection, which tells equal words apart. */
+  function textAround(range) {
+    const before = document.createRange();
+    before.setStart(body, 0);
+    before.setEnd(range.startContainer, range.startOffset);
+    const after = document.createRange();
+    after.setStart(range.endContainer, range.endOffset);
+    after.setEnd(body, body.childNodes.length);
+    return {
+      before: before.toString().slice(-CONTEXT_CHARS),
+      after: after.toString().slice(0, CONTEXT_CHARS),
+    };
+  }
+
   function currentSelection() {
     const selection = window.getSelection();
     if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
@@ -446,6 +462,7 @@
     return {
       range,
       selected: selection.toString().slice(0, MAX_SELECTED),
+      around: textAround(range),
       block: {
         startLine: Math.min(...blocks.map(({ startLine }) => startLine)),
         endLine: Math.max(...blocks.map(({ endLine }) => endLine)),
@@ -482,12 +499,36 @@
     if (!selection) {
       return;
     }
-    newThread = { block: selection.block, selected: selection.selected };
+    newThread = {
+      block: selection.block,
+      selected: selection.selected,
+      around: selection.around,
+    };
     post({ type: "recipients" });
     window.getSelection().removeAllRanges();
     layOut();
     active = NEW_BOX;
     const box = boxes.get(NEW_BOX);
+    box.reply.field.focus({ preventScroll: true });
+    box.root.scrollIntoView({ block: "nearest" });
+  }
+
+  /** The open thread on exactly the selected text, or a new one. */
+  function goToThread() {
+    const { selected, around, block } = currentSelection();
+    const isSame = (thread) =>
+      thread.selected?.text === selected &&
+      thread.selected.before?.slice(-20) === around.before.slice(-20) &&
+      thread.startLine >= block.startLine &&
+      thread.endLine <= block.endLine;
+    const existing = threads.findLast((thread) => !thread.isResolved && isSame(thread));
+    if (!existing) {
+      startThread();
+      return;
+    }
+    window.getSelection().removeAllRanges();
+    setFolded(existing.id, false);
+    const box = boxes.get(existing.id);
     box.reply.field.focus({ preventScroll: true });
     box.root.scrollIntoView({ block: "nearest" });
   }
@@ -506,6 +547,21 @@
   });
 
   // ---- Keys, links, messages ----
+
+  document.addEventListener("keydown", (event) => {
+    if (event.isComposing || event.shiftKey || chip.hidden) {
+      return;
+    }
+    const hasModifier = event.altKey || event.ctrlKey || event.metaKey;
+    const isTab = event.key === "Tab" && !hasModifier && !event.target.closest(".paseo-thread");
+    // Option changes the character on a Mac, so the key counts by its place.
+    const isShortcut = event.code === "KeyM" && event.altKey && event.metaKey !== event.ctrlKey;
+    if (isTab || isShortcut) {
+      event.preventDefault();
+      event.stopPropagation();
+      goToThread();
+    }
+  });
 
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || event.isComposing || active === null) {

@@ -56,7 +56,7 @@ function ActiveThreadLayer({
   const [host, setHost] = useState<HTMLElement | null>(null);
   const isCompact = useIsCompactFormFactor();
   const { isInteractive } = usePaneFocus();
-  const { startThread } = useOpenThreadActions();
+  const { startThread, continueThread } = useOpenThreadActions();
   const pages = usePagePlaces();
   const streamRef = useRef(stream);
   streamRef.current = stream;
@@ -68,15 +68,23 @@ function ActiveThreadLayer({
     startThread(thread);
     return true;
   }, [pages, startThread]);
+  /** The button always starts a thread, so there can be several on one text. */
+  const goToThread = useCallback((): boolean => {
+    const thread = readSelection(rootRef.current, streamRef.current, pages);
+    if (!thread || !continueThread?.(thread)) return startFromSelection();
+    pages?.clearSelection();
+    window.getSelection()?.removeAllRanges();
+    return true;
+  }, [continueThread, pages, startFromSelection]);
   useEffect(() => {
-    const start = () => void startFromSelection();
+    const start = () => void goToThread();
     window.addEventListener(START_THREAD_EVENT, start);
     return () => window.removeEventListener(START_THREAD_EVENT, start);
-  }, [startFromSelection]);
+  }, [goToThread]);
   useActionHandler(
     "paseo/thread.start",
     () => {
-      if (!startFromSelection()) return { handled: false };
+      if (!goToThread()) return { handled: false };
     },
     { enabled: isInteractive },
   );
@@ -111,7 +119,13 @@ function ActiveThreadLayer({
         {!isCompact && hasBoxes && marginLeft === null && !isRevealing ? (
           <ActivePopover chat={chat} frameRef={popoverRef} getRoot={getRoot} />
         ) : null}
-        <StartButton getRoot={getRoot} getBoxes={getBoxes} onStart={startFromSelection} />
+        <StartButton
+          getRoot={getRoot}
+          getBoxes={getBoxes}
+          onStart={startFromSelection}
+          onShortcut={goToThread}
+          isInteractive={isInteractive}
+        />
       </div>
     </MarginHostContext.Provider>
   );

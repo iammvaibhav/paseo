@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { EditorView } from "@codemirror/view";
 import { rangeOf } from "../lines";
 import { FoldedThread } from "../folded-thread";
+import { focusReply } from "../focus-reply.web";
 import { StartThreadChip } from "../start-chip.web";
 import { ThreadView } from "../thread-view";
 import { NewFileThread } from "../new-thread";
@@ -45,6 +46,10 @@ export function EditorComments({
   useEffect(() => {
     if (enabled && editor.current) model.show(editor.current, blocks);
   }, [blocks, editor, enabled, model]);
+  useEffect(() => {
+    // The box was not in the document yet when its field asked for the cursor.
+    if (composing) focusReply(model.nodeFor(NEW_COMMENT));
+  }, [composing, model]);
 
   const target = comments?.target ?? null;
   useEffect(() => {
@@ -55,9 +60,13 @@ export function EditorComments({
   }, [editor, target]);
 
   const [folded, setFolded] = useState<ReadonlySet<string>>(NONE);
-  const fold = useCallback((threadId: string) => {
-    setFolded((current) => new Set(current).add(threadId));
-  }, []);
+  const fold = useCallback(
+    (threadId: string) => {
+      if (model.nodeFor(threadId).contains(document.activeElement)) editor.current?.focus();
+      setFolded((current) => new Set(current).add(threadId));
+    },
+    [editor, model],
+  );
   const unfold = useCallback((threadId: string) => {
     setFolded((current) => new Set([...current].filter((id) => id !== threadId)));
   }, []);
@@ -70,6 +79,16 @@ export function EditorComments({
   const start = useCallback(() => {
     if (editor.current) compose?.(selectedLines(editor.current.state));
   }, [compose, editor]);
+  const composeOrContinue = comments?.composeOrContinue;
+  const startByKey = useCallback(() => {
+    if (editor.current) composeOrContinue?.(selectedLines(editor.current.state));
+  }, [composeOrContinue, editor]);
+  useEffect(() => {
+    if (!target?.takesCursor) return;
+    // After the thread is unfolded.
+    const request = requestAnimationFrame(() => focusReply(model.nodeFor(target.threadId)));
+    return () => cancelAnimationFrame(request);
+  }, [model, target]);
 
   if (!comments) return null;
   const frame = getRoot();
@@ -77,7 +96,12 @@ export function EditorComments({
     <>
       {frame
         ? createPortal(
-            <StartThreadChip getRoot={getRoot} getContent={getContent} onPress={start} />,
+            <StartThreadChip
+              getRoot={getRoot}
+              getContent={getContent}
+              onPress={start}
+              onShortcut={startByKey}
+            />,
             frame,
           )
         : null}

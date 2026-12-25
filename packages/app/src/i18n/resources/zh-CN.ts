@@ -2952,6 +2952,7 @@ export const zhCN: TranslationResources = {
     open: "打开讨论串",
     start: "发起讨论串",
     startHint: "就所选文字提问",
+    startOffered: "按钮显示时发起讨论串",
     newPlaceholder: "就此提问",
     replyPlaceholder: "回复",
     send: "发送",

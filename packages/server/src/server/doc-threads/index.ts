@@ -6,6 +6,7 @@ import type { AgentManager } from "../agent/agent-manager.js";
 import type { AgentStorage } from "../agent/agent-storage.js";
 import { createAgentRunner } from "./delivery.js";
 import { ThreadForks } from "./forks.js";
+import { findThreadMessage } from "./find-message.js";
 import { DocThreadsService } from "./service.js";
 import { DocThreadStore } from "./store.js";
 
@@ -35,6 +36,7 @@ export async function openDocThreads(options: {
       async getAgentTitle(agentId) {
         return (await agentStorage.get(agentId))?.title ?? null;
       },
+      getMessage: (agentId, subject) => findThreadMessage(agentManager, agentId, subject),
       async canFork(agentId) {
         const agent = agentManager.getAgent(agentId) ?? (await agentStorage.get(agentId));
         return agent !== null && canForkForThread(agent.provider);

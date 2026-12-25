@@ -79,12 +79,14 @@ test("a new thread goes to the selected line of its block, and the page hears wh
     box: "new",
     block: { startLine: 3, endLine: 4 },
     selected: "the rest",
+    around: { before: "a ", after: " b" },
     body: "Why?",
     agentId: "agent-1",
   };
   await previews.receive(preview, message);
   assert.strictEqual(started[0].startLine, 4);
   assert.strictEqual(started[0].endLine, 4);
+  assert.deepStrictEqual(started[0].selected, { text: "the rest", before: "a ", after: " b" });
   assert.deepStrictEqual(sent[0], { type: "sent", box: "new", isSent: true });
   assert.deepStrictEqual(sent[1].reveal, { thread: "dth_1" });
   assert.strictEqual(sent[1].threads[0].state, "waiting");
