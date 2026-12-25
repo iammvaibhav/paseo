@@ -499,7 +499,7 @@ export const steps = [
             (item) =>
               item.type === "user_message" &&
               !item.voiceMirrorKind &&
-              item.text.startsWith("Asked by voice:"),
+              /^Said by voice:[\s\S]*(17|seventeen)/i.test(item.text),
           );
           if (askedIndex === -1) return null;
           const later = items.slice(askedIndex + 1);

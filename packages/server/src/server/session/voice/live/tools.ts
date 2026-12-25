@@ -1,36 +1,35 @@
 import type { RelayDelivery } from "./agent-relay.js";
 import type { FunctionDeclaration } from "./gemini-protocol.js";
 
+export const SEND_TASK_TOOL = "send_task";
 export const READ_TRANSCRIPT_TOOL = "read_transcript";
 export const READ_SCREEN_TOOL = "read_screen";
-export const ASK_AGENT_TOOL = "ask_agent";
-export const TELL_AGENT_TOOL = "tell_agent";
+export const SEARCH_CONVERSATIONS_TOOL = "search_conversations";
+export const END_CALL_TOOL = "end_call";
 
-const REPLY_LATER = "Its reply arrives later as a message starting with [Agent reply].";
-
-/** What ask_agent and tell_agent return right away, so the voice model can say exactly that. */
-export function relayDeliveryOutput(delivery: RelayDelivery): Record<string, unknown> {
+/** What send_task returns right away, so the voice model can say exactly that. */
+export function taskDeliveryOutput(task: number, delivery: RelayDelivery): Record<string, unknown> {
+  const later = `Its answer comes later as a message that names task ${task}. Confirm in a few words that it is sent, no more.`;
   switch (delivery) {
     case "steered":
       return {
         status: "delivered",
-        note: `The agent was working and took this into its current turn. Tell the user it is sent. ${REPLY_LATER}`,
+        task,
+        note: `The agent is working and took this into its current turn. ${later}`,
       };
     case "started":
-      return {
-        status: "delivered",
-        note: `The agent started on it. Tell the user it is sent. ${REPLY_LATER}`,
-      };
+      return { status: "delivered", task, note: `The agent started on it. ${later}` };
     case "queued":
       return {
         status: "queued",
-        note: `The agent is busy and cannot take messages mid-turn, so it gets this as soon as its current turn ends. Tell the user that. ${REPLY_LATER}`,
+        task,
+        note: `The agent is busy and gets this as soon as its current turn ends. ${later}`,
       };
   }
 }
 
-/** Gemini sometimes repeats a call; the repeat is answered without sending twice. */
-export const DUPLICATE_RELAY_OUTPUT = {
+/** The model sometimes repeats a call; the repeat is answered without sending twice. */
+export const DUPLICATE_TASK_OUTPUT = {
   status: "delivered",
   note: "This was already sent a moment ago, so it was not sent twice.",
 } as const;
@@ -38,9 +37,26 @@ export const DUPLICATE_RELAY_OUTPUT = {
 export function liveVoiceToolDeclarations(): FunctionDeclaration[] {
   return [
     {
+      name: SEND_TASK_TOOL,
+      description:
+        "Send the agent a question, a task, or something the user wants it to know. The agent can do and find out almost anything: computers, browser, files, code, email, calendar, the web, other agents, and how things are going right now. Returns at once whether it was delivered; the answer arrives later on its own. One call per request.",
+      behavior: "NON_BLOCKING",
+      parameters: {
+        type: "OBJECT",
+        properties: {
+          request: {
+            type: "STRING",
+            description:
+              'The whole request in the user\'s own words as far as possible, plus what the agent needs to understand it alone, such as what "it" refers to. Never add an approval, a decision or a detail the user did not give.',
+          },
+        },
+        required: ["request"],
+      },
+    },
+    {
       name: READ_TRANSCRIPT_TOOL,
       description:
-        "Read pages of the agent's chat transcript, including its turn in progress, its thoughts and the text of pages it showed. Counted from the latest (the default), page 0 is the newest part, up to this moment, and higher pages are older; counted from the start, page 0 is how the conversation began and higher pages are later. Returns the transcript in time order, hasMore to say whether a page beyond the furthest one asked for exists, agentStatus (running, idle or needs permission), and screen: the pages, counted from the latest, that the user has on screen.",
+        "Read pages of the agent's chat transcript, including its turn in progress, its thoughts and the text of pages it showed. Counted from the latest (the default), page 0 is the newest part, up to this moment, and higher pages are older; counted from the start, page 0 is how the conversation began and higher pages are later. Lines like [3 h ago] say how old what follows is. Returns the transcript in time order, hasMore to say whether a page beyond the furthest one asked for exists, agentStatus (running, idle or needs permission), openTasks (what you sent that has no answer yet), and screen: the pages, counted from the latest, that the user has on screen.",
       behavior: "BLOCKING",
       parameters: {
         type: "OBJECT",
@@ -65,43 +81,36 @@ export function liveVoiceToolDeclarations(): FunctionDeclaration[] {
     {
       name: READ_SCREEN_TOOL,
       description:
-        "Read what the user has on screen in the agent's chat right now: from the top of their screen down, and the pages, counted from the latest, that hold it. atLatest is true when they are looking at the latest messages. Use it whenever the user refers to something they are looking at.",
+        "Read what the user has on screen in the agent's chat right now: from the top of their screen down, and the pages, counted from the latest, that hold it. atLatest is true when they are looking at the latest messages.",
       behavior: "BLOCKING",
       parameters: { type: "OBJECT", properties: {} },
     },
     {
-      name: ASK_AGENT_TOOL,
+      name: SEARCH_CONVERSATIONS_TOOL,
       description:
-        "Send a question to the real coding agent behind this conversation and get its answer. Use it for deep thinking, for anything that needs the agent's tools (code, files, commands, git, tests), or when the user asks for the agent or the bigger model. For something the user wants the agent to know rather than answer, use tell_agent. The answer can take minutes and arrives on its own.",
-      behavior: "NON_BLOCKING",
+        "Search this agent's whole chat, earlier voice calls included, for something said before. Finds words only, never what is true now. If nothing fits, send the question to the agent with send_task; for another agent's chat, do that right away.",
+      behavior: "BLOCKING",
       parameters: {
         type: "OBJECT",
         properties: {
-          question: {
+          query: {
             type: "STRING",
-            description:
-              "The complete question for the agent, with the context it needs, written as the user would ask it.",
+            description: "A few words about the topic, as they were likely said.",
+          },
+          days_back: {
+            type: "INTEGER",
+            description: "Only look at the last so many days. Leave it out to search everything.",
           },
         },
-        required: ["question"],
+        required: ["query"],
       },
     },
     {
-      name: TELL_AGENT_TOOL,
+      name: END_CALL_TOOL,
       description:
-        "Pass on something the user wants the real coding agent to know now: feedback, a decision, an answer to the agent's question, or an instruction. Use it when the user says to tell the agent, let it know, or pass something on. The agent's reply can take minutes and arrives on its own.",
+        'Hang up. Only after the user clearly says goodbye or asks you to hang up, never on "stop", "okay", "thanks" or "got it". Say goodbye first, in a few words. The agent\'s answers to open tasks still arrive in the chat.',
       behavior: "NON_BLOCKING",
-      parameters: {
-        type: "OBJECT",
-        properties: {
-          message: {
-            type: "STRING",
-            description:
-              "What the user wants the agent to know, in the user's own words as far as possible, with the context the agent needs.",
-          },
-        },
-        required: ["message"],
-      },
+      parameters: { type: "OBJECT", properties: {} },
     },
   ];
 }

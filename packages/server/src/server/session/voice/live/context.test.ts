@@ -7,6 +7,7 @@ import {
   readScreen,
   readSystemTranscript,
   readTranscript,
+  searchConversation,
   type PageReader,
 } from "./context.js";
 
@@ -201,5 +202,69 @@ describe("live voice transcript", () => {
     const latest = await readScreen(reader, noPages, AGENT_ID, { seq: 2_990, atLatest: true });
     expect(latest).toMatchObject({ atLatest: true, pages: [0] });
     expect(messageNumbers(latest.transcript).at(-1)).toBe(3_000);
+  });
+
+  test("says how old the messages are, once per stretch of time", async () => {
+    const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+    const row = (seq: number, text: string, minutes: number) => ({
+      item: { type: "assistant_message" as const, text },
+      seq,
+      timestamp: ago(minutes),
+    });
+    const rows = [
+      row(1, "The test is running.", 185),
+      row(2, "It takes a while.", 184),
+      row(3, "Started.", 28),
+      row(4, "Reading.", 0),
+    ];
+    const reader = { fetchTimeline: async () => ({ rows, hasOlder: false, hasNewer: false }) };
+    const read = await readTranscript(reader, noPages, AGENT_ID, LATEST_PAGE);
+    expect(read.transcript.split("\n")).toEqual([
+      "[3 h ago]",
+      "[Assistant] The test is running.",
+      "[Assistant] It takes a while.",
+      "[28 min ago]",
+      "[Assistant] Started.",
+      "[just now]",
+      "[Assistant] Reading.",
+    ]);
+  });
+
+  test("search finds an old answer by its question's words across pages, and respects days back", async () => {
+    const day = 24 * 60 * 60_000;
+    const items: Array<[AgentTimelineItem, number]> = [
+      [{ type: "user_message", text: "Which provider for the backups?" }, 9],
+      [{ type: "assistant_message", text: "We settled on Hetzner." }, 9],
+      ...longChat(1_000).map((item): [AgentTimelineItem, number] => [item, 2]),
+      [{ type: "user_message", text: "Did the backup run?" }, 1],
+      [{ type: "assistant_message", text: "It ran at two." }, 1],
+    ];
+    const rows = items.map(([item, days], index) => ({
+      item,
+      seq: index + 1,
+      timestamp: new Date(Date.now() - days * day - 60_000).toISOString(),
+    }));
+    const reader = {
+      fetchTimeline: async (_agentId: string, options?: AgentTimelineFetchOptions) => {
+        const before = options?.cursor?.seq ?? Number.POSITIVE_INFINITY;
+        const page = rows.filter((row) => row.seq < before).slice(-options!.limit!);
+        const startSeq = page[0]?.seq ?? null;
+        return { rows: page, hasOlder: startSeq! > 1, hasNewer: false, epoch: "e", startSeq };
+      },
+    };
+    const query = "what did we decide about the backup provider";
+    const all = await searchConversation(reader, AGENT_ID, { query, daysBack: null });
+    expect(all.incomplete).toBe(false);
+    expect(all.results.map((result) => result.age)).toEqual([
+      "2 days ago",
+      "9 days ago",
+      "1 day ago",
+    ]);
+    expect(all.results[1]!.text).toBe(
+      "[User] Which provider for the backups?\n[Assistant] We settled on Hetzner.",
+    );
+
+    const recent = await searchConversation(reader, AGENT_ID, { query, daysBack: 3 });
+    expect(recent.results.map((result) => result.age)).toEqual(["1 day ago"]);
   });
 });
