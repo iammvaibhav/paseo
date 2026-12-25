@@ -253,6 +253,11 @@ async function fastForwardUsageClock(
   await page.clock.fastForward(ms);
 }
 
+test.skip(
+  true,
+  "This fork shows its own Plan usage; upstream's usage UI is off (packages/app/src/usage-ui.ts).",
+);
+
 test.describe("usage modal and settings", () => {
   test("opens on host reports, refreshes individual cards, and shows phone inline freshness", async ({
     page,

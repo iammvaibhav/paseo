@@ -138,11 +138,14 @@ export function ProviderUsageCard({
   return (
     <View style={containerStyle}>
       <View style={styles.header}>
-        <ThemedProviderUsageIcon
-          iconKey={usage.groupId ?? usage.providerId}
-          size={14}
-          uniProps={mutedIconColor}
-        />
+        {/* The view keeps its width when a long account address squeezes the row. */}
+        <View>
+          <ThemedProviderUsageIcon
+            iconKey={usage.groupId ?? usage.providerId}
+            size={14}
+            uniProps={mutedIconColor}
+          />
+        </View>
         <View style={styles.identity}>
           <Text style={styles.name} numberOfLines={1}>
             {title ?? usage.displayName}

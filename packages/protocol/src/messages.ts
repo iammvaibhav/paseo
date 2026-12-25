@@ -1231,7 +1231,7 @@ export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknow
     text: z.string(),
     messageId: z.string().optional(),
     clientMessageId: z.string().optional(),
-    // Machinery-originated prompt classification (stall status-ask nudges vs
+    // Machinery-originated prompt classification (status asks vs
     // Commander/Verifier instructions). Absent = instruction (visible).
     classification: z.enum(["machinery", "instruction"]).optional(),
     // M9 voice dialogue mirror marker: rows appended to the Commander thread

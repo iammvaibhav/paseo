@@ -40,7 +40,7 @@ function runningAgent(agentId: string, overrides: Partial<ManagedAgent> = {}): M
  * transition (finished/error/machinery-interrupt, never user-stop) with zero
  * self-sourced reports this run fires exactly ONE status-ask steer wrapped in
  * a machinery envelope; the steer's own silent run applies the deterministic
- * description fallback instead of steering again; wall-clock nudges are gone.
+ * description fallback instead of steering again.
  */
 describe("MissionControlService terminal-state guarantee", () => {
   let dir: string;
@@ -266,24 +266,5 @@ describe("MissionControlService terminal-state guarantee", () => {
     await flush();
     expect(steers()).toHaveLength(1);
     expect(createProposal).toHaveBeenCalledTimes(1);
-  });
-
-  test("no wall-clock nudges: a 20-minute silent run sweeps to zero steers", async () => {
-    // Park the dormant-turn detector (failure recovery, not status) so ONLY a
-    // wall-clock status nudge could fire — spec 06 deleted those.
-    const centralConfig = (
-      service as unknown as { centralConfig: { patch(p: object): Promise<void> } }
-    ).centralConfig;
-    await centralConfig.patch({ dormantTurnSeconds: 7200 });
-    startRunning();
-    vi.useFakeTimers({ toFake: ["Date"] });
-    const start = Date.now();
-    vi.setSystemTime(start + 20 * 60 * 1000);
-    (service as unknown as { sweepStalled(): void }).sweepStalled();
-    (service as unknown as { sweepStalled(): void }).sweepStalled();
-    await flush();
-    // The old silence (120s) / cadence (300s) nudges would have fired here.
-    expect(createProposal).not.toHaveBeenCalled();
-    expect(steers()).toHaveLength(0);
   });
 });

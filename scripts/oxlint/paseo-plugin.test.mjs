@@ -667,3 +667,34 @@ test("repository config enforces rich-text-boundary across packages/app/src", ()
   assert.equal(rejected.failed, true, rejected.output);
   assert.match(rejected.output, /rich-text-boundary/);
 });
+
+test("repository config lets only the usage switch import upstream's usage views", () => {
+  const config = readFileSync(path.join(repoRoot, ".oxlintrc.json"), "utf8").replace(
+    '"./scripts/oxlint/paseo-plugin.mjs"',
+    JSON.stringify(pluginPath),
+  );
+  const lintImport = (specifier, filename) =>
+    lintWithConfig(
+      `import { AgentUsage } from "${specifier}";\nexport { AgentUsage };\n`,
+      config,
+      filename,
+    );
+  for (const [specifier, filename] of [
+    ["@/usage", "packages/app/src/components/probe.tsx"],
+    ["@/usage/agent-usage", "packages/app/src/screens/settings/probe.tsx"],
+    ["../usage", "packages/app/src/components/probe.tsx"],
+  ]) {
+    const rejected = lintImport(specifier, filename);
+    assert.equal(rejected.failed, true, `${specifier} from ${filename}`);
+    assert.match(rejected.output, /usage-views-boundary/);
+  }
+  for (const [specifier, filename] of [
+    ["@/usage-ui", "packages/app/src/components/probe.tsx"],
+    ["@/usage", "packages/app/src/usage-ui.ts"],
+    ["./agent-usage", "packages/app/src/usage/probe.tsx"],
+    ["@/usage/preferences", "packages/app/src/hooks/use-settings/probe.ts"],
+  ]) {
+    const allowed = lintImport(specifier, filename);
+    assert.equal(allowed.failed, false, allowed.output);
+  }
+});

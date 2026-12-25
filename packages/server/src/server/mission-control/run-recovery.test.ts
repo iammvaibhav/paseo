@@ -1,14 +1,10 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type pino from "pino";
 import type { AgentManager, AgentManagerEvent, ManagedAgent } from "../agent/agent-manager.js";
 import type { AgentStorage } from "../agent/agent-storage.js";
-import type { AgentTimelineItem } from "../agent/agent-sdk-types.js";
+import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import type { DaemonConfigStore } from "../daemon-config-store.js";
 import { MissionControlService } from "./service.js";
-import type { CentralMissionControlConfigStore } from "./config.js";
 import { MissionControlStore } from "./store.js";
 
 function createMockLogger(): pino.Logger {
@@ -37,7 +33,7 @@ function runningAgent(agentId: string, overrides: Partial<ManagedAgent> = {}): M
   } as unknown as ManagedAgent;
 }
 
-describe("MissionControlService stall machinery (dormant-turn recovery + watchdog)", () => {
+describe("MissionControlService run recovery and terminal events", () => {
   let dir: string;
   let service: MissionControlService;
   let store: MissionControlStore;
@@ -85,7 +81,7 @@ describe("MissionControlService stall machinery (dormant-turn recovery + watchdo
       broadcast,
     });
     await service.start();
-    // Bypass the 60s boot restart-grace so sweeps run immediately.
+    // Bypass the 60s boot restart-grace so the watchdog runs immediately.
     (service as unknown as { bootedAtMs: number }).bootedAtMs = Date.now() - 120_000;
     store = (service as unknown as { store: MissionControlStore }).store;
     // Keep the REAL delivery (with its user-stop guard) for the user-stop
@@ -97,7 +93,7 @@ describe("MissionControlService stall machinery (dormant-turn recovery + watchdo
   }
 
   beforeEach(async () => {
-    dir = await mkdtemp(join(tmpdir(), "mc-stall-"));
+    dir = await createTempDir("mc-recovery-", { cleanup: "manual" });
     await createService();
   });
 
@@ -109,35 +105,11 @@ describe("MissionControlService stall machinery (dormant-turn recovery + watchdo
       persistTail: Promise<void>;
     };
     await Promise.all([tail.appendTail, tail.persistTail]);
-    await rm(dir, { recursive: true, force: true });
+    await removeTempDir(dir);
   });
 
   function startRunning(agentId: string, agent?: ManagedAgent): void {
     onEvent?.({ type: "agent_state", agent: agent ?? runningAgent(agentId) });
-  }
-
-  function streamTimeline(agentId: string, item: AgentTimelineItem): void {
-    onEvent?.({
-      type: "agent_stream",
-      agentId,
-      event: { type: "timeline", provider: "omp", item },
-    });
-  }
-
-  function setSilence(agentId: string, ms: number): void {
-    const tracking = (
-      service as unknown as {
-        stallTracking: Map<string, { lastStreamAt: number }>;
-      }
-    ).stallTracking.get(agentId);
-    if (!tracking) {
-      throw new Error(`no stall tracking for ${agentId}`);
-    }
-    tracking.lastStreamAt = Date.now() - ms;
-  }
-
-  function sweep(): void {
-    (service as unknown as { sweepStalled(): void }).sweepStalled();
   }
 
   /** emitEvent broadcasts after an async store.append; flush before asserting. */
@@ -145,21 +117,25 @@ describe("MissionControlService stall machinery (dormant-turn recovery + watchdo
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
 
-  function streamToolCall(
-    agentId: string,
-    callId: string,
-    status: "running" | "completed" | "failed",
-    error?: unknown,
-  ): void {
-    streamTimeline(agentId, {
-      type: "tool_call",
-      callId,
-      name: "fleet_create_agent",
-      status,
-      detail: { type: "plain_text", text: "tool call" },
-      ...(status === "failed" ? { error } : {}),
-    });
-  }
+  test("a running agent that stays silent for hours is never prompted or reported as stalled", async () => {
+    await service.stop();
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    try {
+      await createService();
+      const agent = runningAgent("agent-1");
+      getAgent.mockReturnValue(agent);
+      startRunning("agent-1", agent);
+      await vi.advanceTimersByTimeAsync(3 * 60 * 60 * 1000);
+      await flushBroadcasts();
+      expect(deliver).not.toHaveBeenCalled();
+      expect(broadcast).not.toHaveBeenCalledWith(
+        expect.objectContaining({ event: expect.objectContaining({ kind: "stalled" }) }),
+      );
+      await service.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   test("watchdog self-heals a dead-runtime running record after 2 minutes", async () => {
     const deadAgent = runningAgent("agent-1", {
@@ -182,9 +158,9 @@ describe("MissionControlService stall machinery (dormant-turn recovery + watchdo
     startRunning("agent-1", deadAgent);
     const tracking = (
       service as unknown as {
-        stallTracking: Map<string, { deadSince: number | null }>;
+        runTracking: Map<string, { deadSince: number | null }>;
       }
-    ).stallTracking.get("agent-1")!;
+    ).runTracking.get("agent-1")!;
     expect(tracking.deadSince).toBeNull();
 
     // First observation arms the watchdog; no self-heal yet.
@@ -205,8 +181,7 @@ describe("MissionControlService stall machinery (dormant-turn recovery + watchdo
         (call: unknown[]) => (call[0] as { event?: { kind?: string } }).event?.kind === "stalled",
       ),
     ).toBe(true);
-    // Recovery proposal for the interrupted run (interrupt-and-send), once
-    // per heal, through the normal approval gate.
+    // One prompt continues the interrupted run, once per heal.
     expect(deliver).toHaveBeenCalledTimes(1);
     expect(deliver).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -215,7 +190,7 @@ describe("MissionControlService stall machinery (dormant-turn recovery + watchdo
       }),
     );
     expect(deliver.mock.calls[0][0].message).toBe(
-      "Continue whatever you were working on and post a one-line report_status.",
+      "Your agent process died before your last turn finished. Continue whatever you were working on from where it stopped, then post a one-line report_status.",
     );
     // Loud watchdog log.
     expect(logger.error).toHaveBeenCalledWith(
@@ -298,7 +273,7 @@ describe("MissionControlService stall machinery (dormant-turn recovery + watchdo
 
   test("watchdog heals a tracked agent whose live agent vanished (getAgent null)", async () => {
     // The manager lost the agent entirely (killed provider dropped it without
-    // an agent_state transition), but stallTracking still holds it.
+    // an agent_state transition), but runTracking still holds it.
     startRunning("agent-1");
     getAgent.mockReturnValue(null);
     getRecord.mockResolvedValue({
@@ -314,9 +289,9 @@ describe("MissionControlService stall machinery (dormant-turn recovery + watchdo
     listRecords.mockResolvedValue([]);
     const tracking = (
       service as unknown as {
-        stallTracking: Map<string, { deadSince: number | null }>;
+        runTracking: Map<string, { deadSince: number | null }>;
       }
-    ).stallTracking.get("agent-1")!;
+    ).runTracking.get("agent-1")!;
     await (service as unknown as { runWatchdog(): Promise<void> }).runWatchdog();
     expect(upsertRecord).not.toHaveBeenCalled();
     tracking.deadSince = Date.now() - 121_000;
@@ -353,31 +328,21 @@ describe("MissionControlService stall machinery (dormant-turn recovery + watchdo
       },
     ]);
     await (service as unknown as { runWatchdog(): Promise<void> }).runWatchdog();
-    // agent-1 has a live runtime → adopted into stall tracking (neither
-    // healed nor ignored). agent-commander has no runtime but is excluded →
-    // skipped entirely. Nothing heals, nothing is proposed.
+    // agent-1 has a live runtime → tracked (neither healed nor ignored).
+    // agent-commander has no runtime but is excluded → skipped entirely.
+    // Nothing heals, nothing is prompted.
     expect(upsertRecord).not.toHaveBeenCalled();
     expect(deliver).not.toHaveBeenCalled();
-    // Test seam: reach the private stall-tracking map (unchecked by design).
-    const stallTracking = (service as unknown as { stallTracking: Map<string, unknown> })
-      .stallTracking;
-    expect(stallTracking.has("agent-1")).toBe(true);
-    expect(stallTracking.has("agent-commander")).toBe(false);
+    // Test seam: reach the private run-tracking map (unchecked by design).
+    const runTracking = (service as unknown as { runTracking: Map<string, unknown> }).runTracking;
+    expect(runTracking.has("agent-1")).toBe(true);
+    expect(runTracking.has("agent-commander")).toBe(false);
   });
 
-  test("boot adoption adopts a live pre-restart running record and arms the nudge timers", async () => {
-    // The live bug (agent 3a71c7bb): a run that STARTED before the daemon
-    // restart stayed `running` with a LIVE runtime — the stall tracker only
-    // arms on a lifecycle→running transition it observes, so the run produced
-    // zero stall lines under the new pid. Boot reconciliation must ADOPT it,
-    // seeding both nudge timers from the record's lastActivityAt.
-    // This test focuses on nudge arming; park the dormant-turn hard stop so
-    // the 30-minute-old silent adopted run does not fire a recovery in the
-    // same sweep (that firing is covered by the dormant-turn tests).
-    const centralConfig = (
-      service as unknown as { centralConfig: CentralMissionControlConfigStore }
-    ).centralConfig;
-    await centralConfig.patch({ dormantTurnSeconds: 3600 });
+  test("boot adoption tracks a live pre-restart run from its last activity, without prompting it", async () => {
+    // A run that STARTED before the daemon restart stays `running` with a
+    // LIVE runtime, and this process never sees its lifecycle→running
+    // transition. Boot reconciliation must track it all the same.
     const lastActivityAt = new Date(Date.now() - 30 * 60 * 1000).toISOString();
     getAgent.mockReturnValue(runningAgent("agent-1"));
     listRecords.mockResolvedValue([
@@ -395,17 +360,11 @@ describe("MissionControlService stall machinery (dormant-turn recovery + watchdo
     ]);
     await (service as unknown as { runWatchdog(): Promise<void> }).runWatchdog();
 
-    // Adopted: the tracker seeds the dormant-turn silence clock from
-    // lastActivityAt. Test seam: reach the private stall-tracking map
-    // (unchecked by design).
-    const stallTracking = (
-      service as unknown as {
-        stallTracking: Map<string, { lastStreamAt: number }>;
-      }
-    ).stallTracking;
-    const tracking = stallTracking.get("agent-1");
-    expect(tracking).toBeDefined();
-    expect(tracking?.lastStreamAt).toBe(Date.parse(lastActivityAt));
+    // Test seam: reach the private run-tracking map (unchecked by design).
+    const runTracking = (
+      service as unknown as { runTracking: Map<string, { runStartedAt: number }> }
+    ).runTracking;
+    expect(runTracking.get("agent-1")?.runStartedAt).toBe(Date.parse(lastActivityAt));
     // Adoption is NOT a heal: the record stays running, origin untouched.
     expect(upsertRecord).not.toHaveBeenCalled();
     expect(store.getStopOrigin("agent-1")).toBeNull();
@@ -419,10 +378,6 @@ describe("MissionControlService stall machinery (dormant-turn recovery + watchdo
       expect.stringContaining("adopt"),
     );
 
-    // Spec 06: NO wall-clock status nudges — a 30-minute-quiet adopted run
-    // sweeps to zero status-ask steers (the terminal-state guarantee is the
-    // only status-ask, and it fires at run end, never on a timer).
-    sweep();
     expect(deliver).not.toHaveBeenCalled();
   });
 
@@ -459,13 +414,12 @@ describe("MissionControlService stall machinery (dormant-turn recovery + watchdo
       expect(record.lastStatus).toBe("error");
     });
     // First observation arms the 2-min heal window; the dead run is never
-    // adopted into stall tracking.
+    // adopted.
     await (service as unknown as { runWatchdog(): Promise<void> }).runWatchdog();
     expect(upsertRecord).not.toHaveBeenCalled();
-    // Test seam: reach the private stall-tracking map (unchecked by design).
-    const stallTracking = (service as unknown as { stallTracking: Map<string, unknown> })
-      .stallTracking;
-    expect(stallTracking.has("agent-1")).toBe(false);
+    // Test seam: reach the private run-tracking map (unchecked by design).
+    const runTracking = (service as unknown as { runTracking: Map<string, unknown> }).runTracking;
+    expect(runTracking.has("agent-1")).toBe(false);
 
     // Dead for >2min now: heal exactly as before boot adoption.
     const recordDeadSince = (service as unknown as { recordDeadSince: Map<string, number> })
@@ -488,39 +442,7 @@ describe("MissionControlService stall machinery (dormant-turn recovery + watchdo
       }),
     );
     // Still never adopted, even after healing.
-    expect(stallTracking.has("agent-1")).toBe(false);
-  });
-
-  test("a machinery-classified row is the tracker's own prompt, never agent activity", async () => {
-    startRunning("agent-1");
-    const tracking = (
-      service as unknown as {
-        stallTracking: Map<string, { lastStreamAt: number }>;
-      }
-    ).stallTracking.get("agent-1");
-    if (!tracking) {
-      throw new Error("no stall tracking for agent-1");
-    }
-    setSilence("agent-1", 30_000);
-    const before = tracking.lastStreamAt;
-
-    // The status-ask steer's own recorded row must not reset the dormant-turn
-    // silence clock (it is the tracker's prompt, not agent activity).
-    streamTimeline("agent-1", {
-      type: "user_message",
-      text: "Your run ended without a report_status. Post a one-line report_status.",
-      classification: "machinery",
-    });
-    expect(tracking.lastStreamAt).toBe(before);
-
-    // A machinery-delivered INSTRUCTION (Commander/Verifier direction) IS
-    // activity: the agent was told something new.
-    streamTimeline("agent-1", {
-      type: "user_message",
-      text: "Direction change: prioritize the payments path.",
-      classification: "instruction",
-    });
-    expect(tracking.lastStreamAt).toBeGreaterThan(before);
+    expect(runTracking.has("agent-1")).toBe(false);
   });
 
   test("machinery prompts are never delivered to a user-stopped agent", async () => {
@@ -530,7 +452,7 @@ describe("MissionControlService stall machinery (dormant-turn recovery + watchdo
     await expect(
       realDeliver({
         agentId: "agent-1",
-        message: "Continue whatever you were working on and post a one-line report_status.",
+        message: "Continue from where your last turn stopped.",
         deliveryMode: "interrupt",
         reason: "recovery",
       }),
@@ -712,100 +634,6 @@ describe("MissionControlService stall machinery (dormant-turn recovery + watchdo
       .map((call: unknown[]) => (call[0] as { event?: { kind?: string } })?.event)
       .filter((event) => event?.kind === "failed" || event?.kind === "interrupted");
     expect(terminalCards).toHaveLength(0);
-  });
-  // ==========================================================================
-  // Dormant-turn detector (the hard stop) + honest steer delivery
-  // ==========================================================================
-
-  function stalledCards(): Array<{ headline?: string }> {
-    return broadcast.mock.calls
-      .map((call: unknown[]) => (call[0] as { type?: string; event?: { kind?: string } })?.event)
-      .filter((event) => event?.kind === "stalled") as Array<{ headline?: string }>;
-  }
-
-  test("dormant turn (open run, no tool in flight, no output past threshold) is detected and recovered", async () => {
-    startRunning("agent-1");
-    setSilence("agent-1", 301_000);
-    sweep();
-    await flushBroadcasts();
-
-    // Recovery via the proven replace-cancel escalation (interrupt delivery).
-    expect(deliver).toHaveBeenCalledTimes(1);
-    expect(deliver).toHaveBeenCalledWith(
-      expect.objectContaining({
-        agentId: "agent-1",
-        deliveryMode: "interrupt",
-        reason: expect.stringContaining("no tool in flight"),
-      }),
-    );
-    // The stalled event is visible in the feed — a loud net, never silent.
-    const dormantEvents = stalledCards();
-    expect(dormantEvents).toHaveLength(1);
-    expect(dormantEvents[0]?.headline).toContain("Dormant");
-
-    // Once per run: a further sweep does not re-recover (or re-nudge).
-    sweep();
-    await flushBroadcasts();
-    expect(deliver).toHaveBeenCalledTimes(1);
-  });
-
-  test("an agent inside a long declared tool call is never flagged dormant", async () => {
-    startRunning("agent-1");
-    // A 30-minute `hub wait` — an unmatched running tool_call row. The
-    // in-flight set is the server-side mirror of omp's tool_execution_start.
-    streamToolCall("agent-1", "call-wait", "running");
-    expect(
-      (
-        service as unknown as { inFlightToolsByAgent: Map<string, Set<string>> }
-      ).inFlightToolsByAgent.get("agent-1"),
-    ).toEqual(new Set(["call-wait"]));
-    setSilence("agent-1", 601_000);
-    sweep();
-    await flushBroadcasts();
-    // Working, not dormant: no hard stop, no stalled event.
-    expect(deliver).not.toHaveBeenCalled();
-    expect(stalledCards()).toHaveLength(0);
-
-    // The wait ends (terminal tool row closes the in-flight call) and the
-    // agent then goes silent again — now the hard stop fires.
-    streamToolCall("agent-1", "call-wait", "completed");
-    expect(
-      (
-        service as unknown as { inFlightToolsByAgent: Map<string, Set<string>> }
-      ).inFlightToolsByAgent.get("agent-1")?.size ?? 0,
-    ).toBe(0);
-    setSilence("agent-1", 601_000);
-    sweep();
-    await flushBroadcasts();
-    expect(deliver).toHaveBeenCalledTimes(1);
-    expect(deliver).toHaveBeenCalledWith(
-      expect.objectContaining({
-        deliveryMode: "interrupt",
-        reason: expect.stringContaining("no tool in flight"),
-      }),
-    );
-  });
-
-  test("a turn boundary closes stale in-flight tool rows", async () => {
-    startRunning("agent-1");
-    streamToolCall("agent-1", "call-wait", "running");
-    // The run is interrupted mid-tool: the runtime may never emit the tool's
-    // terminal row. The turn boundary must clear the stale in-flight set so
-    // a subsequent silent gap is not masked by a ghost tool call.
-    onEvent?.({
-      type: "agent_stream",
-      agentId: "agent-1",
-      event: { type: "turn_canceled", provider: "omp", reason: "interrupted", turnId: "turn-1" },
-    });
-    expect(
-      (
-        service as unknown as { inFlightToolsByAgent: Map<string, Set<string>> }
-      ).inFlightToolsByAgent.get("agent-1")?.size ?? 0,
-    ).toBe(0);
-    setSilence("agent-1", 301_000);
-    sweep();
-    await flushBroadcasts();
-    expect(deliver).toHaveBeenCalledTimes(1);
   });
 
   test("user message to busy agent produces NO interrupted event and NO stopped chip, while hard stop does", async () => {

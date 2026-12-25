@@ -45,10 +45,10 @@ derived stub` — eliminate the `title:null` path
   announcements use the blocked headline + last known description.
 - **All wall-clock nudges are removed from the status path**: the 30s stall
   sweep's silence (120s) and cadence (300s) status nudges
-  (`service.ts:3061`, `3237-3274`) are deleted. Dormant-turn recovery and
-  dead-runtime watchdogs stay — they are failure recovery, not status.
-  `stallDetectionEnabled` config remains as the master switch for what
-  remains.
+  (`service.ts:3061`, `3237-3274`) are deleted. The dead-runtime watchdog
+  stays — it is failure recovery, not status. Dormant-turn recovery and
+  `stallDetectionEnabled` are gone since December 2026
+  ([mission-control.md](../../mission-control.md#watchdogs--the-terminal-state-guarantee)).
 
 ## Invisible nudge
 

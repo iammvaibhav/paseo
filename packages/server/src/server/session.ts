@@ -3440,7 +3440,7 @@ export class Session {
   /**
    * Mission Control stop origin (v3.1): who stopped the agent's last run.
    * Lives in the mission-control store (cancel_agent_request records "user",
-   * the stall watchdog/boot reconciliation records "system" for abrupt
+   * the watchdog/boot reconciliation records "system" for abrupt
    * kills), so it rides the snapshot only at the wire boundary. Omitted when
    * the agent was never stopped (additive).
    */

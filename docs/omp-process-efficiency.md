@@ -174,8 +174,8 @@ A 30-minute knob would follow the host daemon-config path:
 2. Default in `createInitialMutableDaemonConfig` (`bootstrap.ts`).
 3. Persist via `DaemonConfigStore.patch` → `~/.paseo/config.json`.
 4. Settings card on Host (`host-page.tsx` + `useDaemonConfig`). Copy
-   the `dormantTurnSeconds` NumberField widget, not the Mission
-   Control store — this is a per-host daemon knob.
+   the `NumberRow` widget of `mission-control-section.tsx`, not the
+   Mission Control store — this is a per-host daemon knob.
 
 Gate the closer: lifecycle not `running`, no in-flight tools, no live
 OMP children. Do not close the Commander. Default 1800 s; 0 = off.

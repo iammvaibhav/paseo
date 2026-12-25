@@ -315,8 +315,8 @@ const MissionControlConfigSchema = z
     retentionDays: z.number().int().positive().default(30),
     // Zod 3 `.default()` requires the object's *output* type; all fields defaulted
     // makes that output all-required, so `{}` is not assignable. `.optional()` keeps
-    // field-level defaults (partial configs normalize); the service's `readConfig()`
-    // applies central-config defaults when the whole section is absent.
+    // field-level defaults (partial configs normalize); the central config store
+    // applies its own defaults when the whole section is absent.
     summarizer: MissionControlSummarizerConfigSchema.optional(),
     autopilot: MissionControlAutopilotConfigSchema.optional(),
     // COMPAT(selfReport): the daemon no longer injects a self-report paragraph (the

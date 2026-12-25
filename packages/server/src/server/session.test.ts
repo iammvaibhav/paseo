@@ -7491,8 +7491,8 @@ describe("mission control central config wire dispatch", () => {
   test("mission_control.config.patch applies on this host and returns the resolved config", async () => {
     const messages: SessionOutboundMessage[] = [];
     const patchCentralConfig = vi.fn(async () => ({
-      statusNudgeSeconds: 600,
-      silenceNudgeSeconds: 90,
+      retentionDays: 60,
+      readyAgeOutDays: 7,
     }));
     const session = createSessionForTest({
       messages,
@@ -7504,7 +7504,7 @@ describe("mission control central config wire dispatch", () => {
     await session.handleMessage({
       type: "mission_control.config.patch.request",
       requestId: "req-config-patch-ok",
-      patch: { statusNudgeSeconds: 600 },
+      patch: { retentionDays: 60 },
     });
 
     expect(messages).toEqual([
@@ -7512,7 +7512,7 @@ describe("mission control central config wire dispatch", () => {
         type: "mission_control.config.patch.response",
         payload: {
           requestId: "req-config-patch-ok",
-          config: { statusNudgeSeconds: 600, silenceNudgeSeconds: 90, routingSecretsSet: [] },
+          config: { retentionDays: 60, readyAgeOutDays: 7, routingSecretsSet: [] },
           ok: true,
         },
       },
@@ -7522,7 +7522,7 @@ describe("mission control central config wire dispatch", () => {
   test("mission_control.config.get stays a local read", async () => {
     const messages: SessionOutboundMessage[] = [];
     const getCentralConfig = vi.fn(() => ({
-      statusNudgeSeconds: 480,
+      retentionDays: 45,
       commanderHost: "commander-a",
     }));
     const session = createSessionForTest({
@@ -7542,7 +7542,7 @@ describe("mission control central config wire dispatch", () => {
         type: "mission_control.config.get.response",
         payload: {
           requestId: "req-config-get",
-          config: { statusNudgeSeconds: 480, commanderHost: "commander-a", routingSecretsSet: [] },
+          config: { retentionDays: 45, commanderHost: "commander-a", routingSecretsSet: [] },
         },
       },
     ]);

@@ -394,9 +394,13 @@ the upstream sources' `omp` store on hosts behind the OMP auth broker: those sou
 
 ### Plan Usage (fork quota fetcher)
 
-This fork also keeps its own Plan Usage surface beside the upstream usage window. It does not use usage sources: `provider.usage.list.request` is answered by the quota fetcher below, not by the usage-source registry's legacy path, and the upstream window reads `usage.list_reports.request`.
+The app shows this fork's Plan usage (`packages/app/src/provider-usage/`) and none of upstream's usage UI (`packages/app/src/usage/`). It has three places on every form factor: the gauge in the sidebar (the footer on wide screens, the floating bar on phones), an agent's context window details, and Settings → host → Usage.
 
-Provider plan usage is fetch-on-demand, not a daemon push subscription. The app calls `provider.usage.list.request` through React Query when the usage tooltip or Host Usage settings screen is shown, and the daemon returns the normalized `ProviderUsage` list directly.
+`packages/app/src/usage-ui.ts` is the switch between the two. Screens import usage views from it, and the entries that open upstream's modal ask `SHOWS_UPSTREAM_USAGE`; set that to `true` to get upstream's back. Upstream's code stays untouched so its changes merge cleanly. Merges have replaced each of the three places once, so two things fail when that happens again: the lint rule `paseo/usage-views-boundary`, when something imports `@/usage` directly, and `scripts/verify/checks/ui-plan-usage.mjs`, when one of the places is gone at desktop or phone width.
+
+Plan usage does not use usage sources: `provider.usage.list.request` is answered by the quota fetcher below, not by the usage-source registry's legacy path. Upstream's UI reads `usage.list_reports.request`.
+
+Provider plan usage is fetch-on-demand. The app calls `provider.usage.list.request` through React Query, the daemon returns the normalized `ProviderUsage` list directly, and pushes fold later refreshes into it. Opening the sidebar popup refreshes every provider; opening the other two refreshes numbers older than a minute.
 
 To add plan usage for a provider, add `packages/server/src/services/quota-fetcher/providers/<provider>.ts` and register it in `packages/server/src/services/quota-fetcher/manifest.ts`. The provider file exports only its fetcher class; provider auth, endpoint constants, API schemas, and normalization helpers stay private in that file. A fetcher owns provider auth/API parsing and returns the generic shape:
 

@@ -17,7 +17,7 @@ Each layout owns only the routes directly inside its directory.
   `h/[serverId]/index`.
 - `packages/app/src/app/h/[serverId]/_layout.tsx` owns the host leaves with
   relative screen names: `index`, `workspace/[workspaceId]/index`,
-  `agent/[agentId]`, `sessions` (legacy redirect), `open-project` (legacy redirect),
+  `agent/[agentId]`, `sessions` (redirects to the fork's History page at `/sessions`), `open-project` (legacy redirect),
   `settings`, `plugin/[pluginId]/[surfaceId]`, and
   `plugin/[pluginId]/[contributionKind]/[contributionId]`.
 

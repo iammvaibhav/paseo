@@ -61,7 +61,7 @@ import {
   type WorkspaceRollup,
 } from "./rollups.js";
 
-const STALL_SWEEP_INTERVAL_MS = 30_000;
+const WATCHDOG_INTERVAL_MS = 30_000;
 const DAILY_PRUNE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const RESTART_GRACE_MS = 60_000;
 // Watchdog: record still says running but the provider runtime is dead for
@@ -139,11 +139,9 @@ export interface AgentStatusRecord {
   workspaceId: string | null;
 }
 
-interface StallTracking {
-  /** Last timeline activity (any stream event). The dormant-turn detector's
-   *  "no output" clock. */
-  lastStreamAt: number;
-  /** First sweep time the provider runtime was observed dead; null while alive. */
+/** A root agent's run in progress: the dead-runtime watchdog's state and the run's clocks. */
+interface RunTracking {
+  /** First watchdog pass that saw the provider runtime dead; null while alive. */
   deadSince: number | null;
   /** Watchdog already self-healed this run; skip re-healing until lifecycle change. */
   healed: boolean;
@@ -151,11 +149,6 @@ interface StallTracking {
   runStartedAt: number;
   /** When the current turn started (turn_started stream event); null pre-first-turn. */
   lastTurnStartedAt: number | null;
-  /** Dormant-turn detector: the recovery interrupt was already proposed for
-   *  this run (once per run — a wedged loop must not re-card every sweep).
-   *  Cleared on a landed report_status (a self-report proves the loop
-   *  advanced) and reset on a new run. */
-  dormantRecoveredAt: number | null;
 }
 
 export interface MissionControlServiceOptions {
@@ -238,22 +231,6 @@ export interface MissionControlServiceOptions {
   archiveWorkspace?: ((workspaceId: string, requestId: string) => Promise<unknown>) | null;
 }
 
-export interface MissionControlServiceConfig {
-  retentionDays: number;
-  /** Stall v2 thresholds, seconds mid-run. Central-config driven. */
-  stall: {
-    /** Master switch: false skips silence/status nudges AND escalation;
-     *  dormant-turn recovery still runs as hard-wedge protection. */
-    enabled: boolean;
-    silenceNudgeSeconds: number;
-    statusNudgeSeconds: number;
-    escalateSeconds: number;
-    /** Dormant-turn detector: no output AND no tool in flight for this long
-     *  → the turn is treated as wedged and recovered via the interrupt path. */
-    dormantTurnSeconds: number;
-  };
-}
-
 /**
  * The agent's identity AFTER a report_status landed, echoed in the tool result
  * ONLY when it drifted from what the agent just sent (changed externally: a
@@ -323,7 +300,7 @@ export class MissionControlService {
   private readonly timelineRows = new Map<string, AgentTimelineRow[]>();
   /**
    * When the agent's CURRENT (most recent) run started (ms epoch). Unlike
-   * stallTracking.runStartedAt this survives run end, so the finished-
+   * runTracking.runStartedAt this survives run end, so the finished-
    * attention handler can bound "at least one report_status in this run"
    * when deciding ready-for-review under evaluationScope "all". Seeded at
    * the lifecycle→running transition and at boot adoption.
@@ -332,8 +309,7 @@ export class MissionControlService {
   private readonly lifecycleByAgent = new Map<string, AgentLifecycleStatus>();
   private readonly attentionKeyByAgent = new Map<string, string>();
   private readonly blockedByAgent = new Set<string>();
-  private readonly stalledByAgent = new Set<string>();
-  private readonly stallTracking = new Map<string, StallTracking>();
+  private readonly runTracking = new Map<string, RunTracking>();
   private readonly excludedAgentIds = new Set<string>();
   private readonly reviewStateListeners = new Set<ReviewStateListener>();
   private readonly selfReportListeners = new Set<(event: MissionControlEvent) => void>();
@@ -357,24 +333,8 @@ export class MissionControlService {
   private readonly autoArchivingWorkspaces = new Set<string>();
   /** First observation of a dead-runtime running record (periodic scan). */
   private readonly recordDeadSince = new Map<string, number>();
-  /**
-   * In-flight tool calls per agent (callIds of tool_call timeline items with
-   * status "running" not yet closed by completed/failed/canceled). This is
-   * the server-side mirror of omp's tool_execution_start/end rows: a
-   * NON-EMPTY set means the agent is inside a declared tool call (e.g. a
-   * 30-minute `hub wait`) and is WORKING, never dormant. The dormant-turn
-   * detector only fires when this set is EMPTY — "no unmatched in-flight tool
-   * call" is the distinguishing signal.
-   */
-  private readonly inFlightToolsByAgent = new Map<string, Set<string>>();
   /** When each in-flight tool call started (agentId → callId → ms epoch), for ages. */
   private readonly toolStartedAtByAgent = new Map<string, Map<string, number>>();
-  /**
-   * Last non-machinery stream event per agent (any agent, tracked or not).
-   * Independent of stallTracking so steer-delivery verification and the
-   * dormant detector read honest activity even across a run boundary.
-   */
-  private readonly lastActivityAtByAgent = new Map<string, number>();
   /**
    * Terminal-state guarantee (spec 06): agents whose run just ended with
    * zero self-sourced reports and already received the one status-ask steer
@@ -418,7 +378,7 @@ export class MissionControlService {
   /** Retained turn-step lifecycle record (bounded rotation, see class doc). */
   private readonly lifecycleLog: TurnLifecycleLog;
   private unsubscribe: (() => void) | null = null;
-  private sweepTimer: ReturnType<typeof setInterval> | null = null;
+  private watchdogTimer: ReturnType<typeof setInterval> | null = null;
   private pruneTimer: ReturnType<typeof setInterval> | null = null;
   /** Set by stop(): runs that end during or after shutdown write nothing. */
   private stopped = false;
@@ -460,32 +420,30 @@ export class MissionControlService {
   async start(): Promise<void> {
     await this.centralConfig.initialize();
     await this.store.initialize();
-    await this.store.prune(this.readConfig().retentionDays);
+    await this.store.prune(this.centralConfig.get().retentionDays);
     this.unsubscribe = this.agentManager.subscribe((event) => this.handleManagerEvent(event));
-    // Boot adoption of surviving runs (spec "Stall detection v2 + watchdog" →
-    // "Boot adoption of surviving runs"): records still `running` whose
-    // provider runtime is ALIVE are adopted into stall tracking immediately —
-    // a run that predates this daemon process never produced a
-    // lifecycle→running transition to arm on. Dead-runtime records just arm
-    // the reconcile 2-min heal window. The sweep re-runs this every 30s
-    // (idempotent), so the first post-restart-grace sweep backstops it.
+    // Boot adoption of surviving runs: records still `running` whose provider
+    // runtime is ALIVE are tracked immediately — a run that predates this
+    // daemon process never produced a lifecycle→running transition to start
+    // tracking on. Dead-runtime records just arm the reconcile 2-min heal
+    // window. The watchdog re-runs this every 30s (idempotent), so the first
+    // pass after the restart grace backstops it.
     void this.reconcileRunningRecords(Date.now()).catch((error: unknown) => {
       this.logger.error(
         { err: error, component: "stall", bootAdoption: true },
         "Boot adoption scan failed",
       );
     });
-    this.sweepTimer = setInterval(() => {
-      this.sweepStalled();
+    this.watchdogTimer = setInterval(() => {
       void this.runWatchdog().catch((error: unknown) => {
         this.logger.error(
           { err: error, component: "stall", watchdogHeal: true },
           "Watchdog sweep failed",
         );
       });
-    }, STALL_SWEEP_INTERVAL_MS);
+    }, WATCHDOG_INTERVAL_MS);
     this.pruneTimer = setInterval(() => {
-      void this.store.prune(this.readConfig().retentionDays).catch((error) => {
+      void this.store.prune(this.centralConfig.get().retentionDays).catch((error) => {
         this.logger.warn({ err: error }, "Failed to prune mission control events");
       });
       // Spec 01 ready aging: same daily cadence as the prune sweep.
@@ -495,9 +453,9 @@ export class MissionControlService {
 
   async stop(): Promise<void> {
     this.stopped = true;
-    if (this.sweepTimer) {
-      clearInterval(this.sweepTimer);
-      this.sweepTimer = null;
+    if (this.watchdogTimer) {
+      clearInterval(this.watchdogTimer);
+      this.watchdogTimer = null;
     }
     if (this.pruneTimer) {
       clearInterval(this.pruneTimer);
@@ -1023,8 +981,8 @@ export class MissionControlService {
   }
 
   /**
-   * Deliver a machinery prompt (status ask, stall recovery, abort resume) to a
-   * local agent. A user stop always wins: an agent whose last run the user
+   * Deliver a machinery prompt (status ask, dead-runtime recovery, abort resume)
+   * to a local agent. A user stop always wins: an agent whose last run the user
    * stopped is never restarted by machinery. Busy agents are live-steered
    * ("steer"), interrupted ("interrupt"), or waited on ("queue").
    */
@@ -1106,10 +1064,8 @@ export class MissionControlService {
    * and its announcements use the blocked headline + last known description.
    */
   private async maybeApplyTerminalStatusGuarantee(agentId: string): Promise<void> {
-    // Only stall-tracked classes (root + Commander workers) get the
-    // status-ask: verifiers and plain subagents have legitimate silence.
     const live = this.agentManager.getAgent(agentId);
-    if (!live || !this.isStallTracked(live)) {
+    if (!live || !this.isRootAgent(live)) {
       return;
     }
     // A user stop is the user's own interruption, not a silent run: never
@@ -1314,11 +1270,6 @@ export class MissionControlService {
     event: MissionControlEvent,
     observation: MissionControlObservation,
   ): void {
-    const tracking = this.stallTracking.get(agentId);
-    if (tracking) {
-      tracking.lastStreamAt = Date.now();
-      tracking.dormantRecoveredAt = null;
-    }
     this.store.updateObservation(agentId, {
       lastSelfReportTs: event.ts,
       lastSelfReportRunEpoch: event.runEpoch ?? observation.runEpoch,
@@ -1644,16 +1595,15 @@ export class MissionControlService {
           void this.store.setReviewState(agent.id, "none");
           this.notifyReviewState(agent.id);
         }
-        // A new run means any in-flight tool state from the previous run is
-        // stale (a wedged/interrupted run may never have closed its tools).
-        this.inFlightToolsByAgent.delete(agent.id);
+        // A new run means any tool start times from the previous run are
+        // stale (an interrupted run may never have closed its tools).
         this.toolStartedAtByAgent.delete(agent.id);
         const runStartedAt = Date.now();
         // Bounds "this run" for the ready-for-review predicate (scope "all"):
-        // kept past run end because stallTracking is torn down at the run
+        // kept past run end because runTracking is torn down at the run
         // boundary BEFORE the finished-attention handler consults it.
         this.runStartedAtByAgent.set(agent.id, runStartedAt);
-        this.armStallTracking(agent, runStartedAt);
+        this.trackRun(agent, runStartedAt);
         this.logger.info(
           { component: "turn-lifecycle", agentId: agent.id, provider: agent.provider },
           "agent.run.started",
@@ -1683,12 +1633,7 @@ export class MissionControlService {
         this.store.recordStopOrigin(agent.id, "machinery");
       }
     } else if (previousLifecycle === "running") {
-      this.stallTracking.delete(agent.id);
-      this.stalledByAgent.delete(agent.id);
-      // Run ended: per-run detector state is stale — tools can no longer be
-      // "in flight", and a pending steer verification is moot (the run
-      // boundary itself is activity).
-      this.inFlightToolsByAgent.delete(agent.id);
+      this.runTracking.delete(agent.id);
       this.toolStartedAtByAgent.delete(agent.id);
       if (agent.lifecycle === "error" && agent.session?.isRuntimeAlive?.() === false) {
         this.runningSubagentsByAgent.delete(agent.id);
@@ -1921,40 +1866,11 @@ export class MissionControlService {
     seq?: number,
     timestamp?: string,
   ): void {
-    const now = Date.now();
+    // Lifecycle-untracked agents: machinery or a gated-off class.
     if (this.excludedAgentIds.has(agentId) || this.isExcludedAgent(null, agentId)) {
-      // Lifecycle-untracked agents (machinery or a gated-off class) never
-      // reach the stall machinery; only their activity is recorded.
-      if (!isMachineryRow(event) && !isToolTerminalRow(event)) {
-        this.lastActivityAtByAgent.set(agentId, now);
-      }
       return;
     }
-    const tracking = this.stallTracking.get(agentId);
-    // Turn-step bookkeeping: in-flight tool calls (the dormant detector's
-    // "working" signal) and the retained lifecycle record.
-    this.trackTurnLifecycle(agentId, event, now, tracking);
-    const machineryRow = isMachineryRow(event);
-    if (!machineryRow && !isToolTerminalRow(event)) {
-      // Any real stream event is activity: it satisfies the dormant
-      // detector's "no timeline output" signal and any pending steer
-      // delivery verification. A tool's own terminal row is deliberately
-      // excluded from the steer-verification activity signal: the tool was
-      // already in flight when the steer arrived, so its conclusion is not
-      // the steer's effect (and counting it would let a steer queued behind
-      // a long tool pass as "verified" without ever being processed).
-      this.lastActivityAtByAgent.set(agentId, now);
-    }
-    if (tracking) {
-      if (!machineryRow) {
-        // Machinery-originated rows (the status-ask steer's own timeline
-        // placeholder) are the tracker's prompts, never agent activity: they
-        // must not reset the dormant-turn silence clock. Any other timeline
-        // activity does.
-        tracking.lastStreamAt = now;
-        this.stalledByAgent.delete(agentId);
-      }
-    }
+    this.trackTurnLifecycle(agentId, event, Date.now(), this.runTracking.get(agentId));
     if (event.type === "timeline" && seq !== undefined) {
       const row: AgentTimelineRow = {
         seq,
@@ -1988,10 +1904,8 @@ export class MissionControlService {
 
   /**
    * Turn-step lifecycle bookkeeping for the managed (non-excluded)
-   * population: in-flight tool-call sets (the dormant detector's "working"
-   * signal — a non-empty set means the agent is inside a declared tool call
-   * and is NEVER flagged) plus the retained lifecycle record and greppable
-   * pino lines under component "turn-lifecycle" (module "mission-control").
+   * population: the retained lifecycle record and greppable pino lines under
+   * component "turn-lifecycle" (module "mission-control").
    *
    * Ages: runAgeMs = time since the run started; turnAgeMs = time since the
    * current turn started; toolDurationMs = the tool call's own duration.
@@ -2000,7 +1914,7 @@ export class MissionControlService {
     agentId: string,
     event: AgentStreamEvent,
     now: number,
-    tracking: StallTracking | undefined,
+    tracking: RunTracking | undefined,
   ): void {
     const runAgeMs = tracking ? now - tracking.runStartedAt : null;
     if (event.type === "turn_started") {
@@ -2026,8 +1940,7 @@ export class MissionControlService {
     ) {
       const turnAgeMs = tracking?.lastTurnStartedAt ? now - tracking.lastTurnStartedAt : null;
       // A turn boundary closes any tool rows the runtime never closed (e.g.
-      // an interrupt mid-tool call): the in-flight set is per-turn.
-      this.inFlightToolsByAgent.delete(agentId);
+      // an interrupt mid-tool call).
       this.toolStartedAtByAgent.delete(agentId);
       this.logger.info(
         { component: "turn-lifecycle", agentId, type: event.type, turnAgeMs, runAgeMs },
@@ -2049,14 +1962,8 @@ export class MissionControlService {
   }
 
   /**
-   * In-flight tool-call bookkeeping for one tool_call timeline item. A
-   * "running" row opens the call (added to the in-flight set — the dormant
-   * detector's "working" signal); a completed/failed/canceled row closes it
-   * and, when the set empties, starts the clock for any steer delivery
-   * verification that was deferred behind this tool (the omp strand happens
-   * AFTER the interruptible tool was aborted — nothing in flight, no further
-   * rows — which is exactly the state the freshly armed verification watches
-   * for).
+   * Lifecycle rows for one tool_call timeline item: a "running" row opens the
+   * call, a completed/failed/canceled row closes it with its duration.
    */
   private trackToolCallLifecycle(
     agentId: string,
@@ -2065,12 +1972,6 @@ export class MissionControlService {
     runAgeMs: number | null,
   ): void {
     if (item.status === "running") {
-      let tools = this.inFlightToolsByAgent.get(agentId);
-      if (!tools) {
-        tools = new Set();
-        this.inFlightToolsByAgent.set(agentId, tools);
-      }
-      tools.add(item.callId);
       let starts = this.toolStartedAtByAgent.get(agentId);
       if (!starts) {
         starts = new Map();
@@ -2091,7 +1992,6 @@ export class MissionControlService {
       return;
     }
     // completed | failed | canceled — closes the unmatched running row.
-    this.inFlightToolsByAgent.get(agentId)?.delete(item.callId);
     const startedAt = this.toolStartedAtByAgent.get(agentId)?.get(item.callId) ?? null;
     if (startedAt !== null) {
       this.toolStartedAtByAgent.get(agentId)?.delete(item.callId);
@@ -2120,122 +2020,9 @@ export class MissionControlService {
   }
 
   /**
-   * Stall sweep (spec 06): NO wall-clock status nudges — the silence (120s)
-   * and cadence (300s) status-ask steers are deleted, and with them the
-   * escalation path that hung off an unanswered nudge. The terminal-state
-   * guarantee (maybeApplyTerminalStatusGuarantee) is the ONLY automatic
-   * status-ask and fires at run-end transitions, never on a timer. What
-   * remains here is failure recovery, not status:
-   * - Dormant-turn detector: a running agent with NO timeline output for
-   *   > dormantTurnSeconds AND no tool call in flight has a wedged turn —
-   *   omp's loop failed to advance (live incident: agent 3a71c7bb sat 26
-   *   minutes with an unprocessed user message and NOTHING in flight). A
-   *   DECLARED tool call (an unmatched running tool_call row, e.g. a
-   *   30-minute `hub wait`) is WORKING and never flagged. A pending
-   *   permission is in-flight too (the agent is blocked on the user, not
-   *   wedged).
-   * - The dead-runtime watchdog lives in runWatchdog (unchanged).
-   * `stallDetectionEnabled` remains as the config master switch for this
-   * machinery; the status-ask path it used to gate no longer exists.
-   */
-  private sweepStalled(): void {
-    if (this.inRestartGrace()) {
-      return;
-    }
-    const now = Date.now();
-    const { dormantTurnSeconds } = this.readConfig().stall;
-    const dormantMs = dormantTurnSeconds * 1000;
-    for (const [agentId, tracking] of this.stallTracking) {
-      if (this.stalledByAgent.has(agentId)) {
-        continue;
-      }
-      // Healed runs are dead (record -> error); never recovered again.
-      if (tracking.healed) {
-        continue;
-      }
-      // User-stopped runs are Done; never recover them.
-      if (this.store.getStopOrigin(agentId) === "user") {
-        continue;
-      }
-      if (
-        tracking.dormantRecoveredAt === null &&
-        (this.inFlightToolsByAgent.get(agentId)?.size ?? 0) === 0 &&
-        !this.blockedByAgent.has(agentId) &&
-        now - tracking.lastStreamAt >= dormantMs
-      ) {
-        this.fireDormantRecovery(agentId, tracking, dormantTurnSeconds);
-      }
-    }
-  }
-
-  /** Interrupt-and-continue recovery. Callers guarantee once-per-heal/lapse. */
-  private fireRecoveryProposal(agentId: string, reason: string): void {
-    void this.deliverMachineryPrompt({
-      agentId,
-      message: "Continue whatever you were working on and post a one-line report_status.",
-      deliveryMode: "interrupt",
-      reason,
-    }).catch((error: unknown) => {
-      this.logger.warn({ err: error, component: "stall", agentId }, "Stall recovery failed");
-    });
-  }
-
-  /**
-   * Dormant-turn recovery (the hard stop): a running agent with no timeline
-   * output for >dormantTurnSeconds AND no tool call in flight has a wedged
-   * turn — omp's loop failed to advance (live incident: agent 3a71c7bb sat
-   * 26 minutes with an unprocessed user message and nothing in flight; the
-   * turn did not self-heal even when the thing it waited for completed).
-   * Force-cancel the wedged turn and start a fresh run via the proven
-   * replace-cancel escalation (interrupt delivery). Approval-gated exactly
-   * like the stall escalation; the stalled event fires regardless so the
-   * feed shows the harness bug instead of a silent paper-over. Logs loudly —
-   * this is a last-resort net, not the first line of defense.
-   */
-  private fireDormantRecovery(
-    agentId: string,
-    tracking: StallTracking,
-    dormantSeconds: number,
-  ): void {
-    tracking.dormantRecoveredAt = Date.now();
-    const minutes = Math.round(dormantSeconds / 60);
-    void this.emitEvent({
-      agentId,
-      kind: "stalled",
-      source: "system",
-      severity: "attention",
-      headline: `Dormant turn (no output, no tool in flight for ${minutes} min)`,
-      detail:
-        `No timeline output and no tool call in flight for >${dormantSeconds}s mid-run — ` +
-        "the turn loop may be wedged; recovery proposed.",
-    });
-    this.fireRecoveryProposal(
-      agentId,
-      `No output and no tool in flight for >${dormantSeconds}s — the turn loop appears wedged`,
-    );
-    this.logger.error(
-      {
-        component: "dormant-turn",
-        agentId,
-        dormantSeconds,
-        lastStreamAt: new Date(tracking.lastStreamAt).toISOString(),
-        runAgeMs: Date.now() - tracking.runStartedAt,
-      },
-      "Dormant turn detected (no output, no tool in flight); recovery interrupt proposed",
-    );
-    this.lifecycleLog.write({
-      event: "dormant_turn_detected",
-      agentId,
-      dormantSeconds,
-      lastStreamAt: new Date(tracking.lastStreamAt).toISOString(),
-      runAgeMs: Date.now() - tracking.runStartedAt,
-    });
-  }
-
-  /**
    * Reconciliation watchdog: a record stuck `running` whose provider runtime
    * is dead for >2min self-heals — record -> error, origin "system", stalled
-   * event, recovery proposal, loud log. Two layers: live tracked agents whose
+   * event, one recovery prompt, loud log. Two layers: live tracked agents whose
    * runtime reports dead (or whose live agent vanished), plus a periodic
    * record scan that backstops orphans whose live agent is gone/closed with
    * no agent_state transition — the running-daemon analogue of boot
@@ -2247,7 +2034,7 @@ export class MissionControlService {
       return;
     }
     const now = Date.now();
-    for (const [agentId, tracking] of this.stallTracking) {
+    for (const [agentId, tracking] of this.runTracking) {
       if (tracking.healed) {
         continue;
       }
@@ -2278,8 +2065,7 @@ export class MissionControlService {
         );
         continue;
       }
-      // Healed: the record flipped to error; the sweep skips healed runs and
-      // the dormant detector never double-cards this run.
+      // Healed: the record flipped to error; later passes skip this run.
       tracking.healed = true;
     }
     await this.reconcileRunningRecords(now);
@@ -2287,11 +2073,9 @@ export class MissionControlService {
 
   /**
    * Boot pass over stored records still `running`:
-   * - Runtime ALIVE → boot adoption of a surviving run (spec "Boot adoption
-   *   of surviving runs"): the run predates this daemon process, so no
-   *   lifecycle→running transition armed the stall tracker; adopt it into
-   *   tracking seeded from the record's lastActivityAt so both nudge triggers
-   *   are armed. A live runtime is neither healed nor ignored.
+   * - Runtime ALIVE → boot adoption of a surviving run: the run predates this
+   *   daemon process, so no lifecycle→running transition started tracking it.
+   *   A live runtime is neither healed nor ignored.
    * - Runtime DEAD → abrupt kill (daemon restart while the record was
    *   mid-run): arm the 2-min heal window, then self-heal to `error`.
    * Idempotent — tracked records skip, healed records flip to `error` and
@@ -2306,7 +2090,7 @@ export class MissionControlService {
         continue;
       }
       // Live tracked agents are owned by the tracked loop above.
-      if (this.stallTracking.has(record.id) || this.isExcludedAgent(null, record.id)) {
+      if (this.runTracking.has(record.id) || this.isExcludedAgent(null, record.id)) {
         this.recordDeadSince.delete(record.id);
         continue;
       }
@@ -2315,10 +2099,7 @@ export class MissionControlService {
         live !== null && live.lifecycle !== "closed" && live.session?.isRuntimeAlive?.() !== false;
       if (hasLiveRuntime) {
         this.recordDeadSince.delete(record.id);
-        // Boot adoption arms the stall nudges; verifiers and plain subagents
-        // are never stall-tracked (legitimate silence), so only stall-tracked
-        // classes adopt.
-        if (this.isStallTracked(live)) {
+        if (this.isRootAgent(live)) {
           this.adoptSurvivingRun(record);
           adopted += 1;
         }
@@ -2355,33 +2136,28 @@ export class MissionControlService {
     if (adopted > 0) {
       this.logger.info(
         { component: "stall", count: adopted },
-        "Boot adoption: adopted surviving running runs into stall tracking",
+        "Boot adoption: adopted surviving runs",
       );
     }
   }
 
   /**
-   * Adopt one surviving pre-restart run into stall tracking. The stall
-   * tracker only arms on a lifecycle→running transition, so a run that
-   * predates the daemon process is invisible to it forever (no nudge, no
-   * escalation). Seeding both nudge timers from the record's lastActivityAt
-   * arms the silence and cadence triggers from the run's real last activity.
-   * No card is emitted — the run predates this daemon, and the tracker is
-   * bookkeeping for sweep decisions only.
+   * Track one surviving pre-restart run. Tracking only starts on a
+   * lifecycle→running transition, so the watchdog would never see a run that
+   * predates the daemon process. Its start is seeded from the record's
+   * lastActivityAt. No card is emitted — the run predates this daemon.
    */
   private adoptSurvivingRun(record: { id: string; lastActivityAt?: string | null }): void {
     const parsed = record.lastActivityAt ? Date.parse(record.lastActivityAt) : NaN;
     const seededAt = Number.isFinite(parsed) ? parsed : Date.now();
-    // Same survival contract as stallTracking: a run that predates this
+    // Same survival contract as runTracking: a run that predates this
     // process must still bound "this run" for the ready-for-review predicate.
     this.runStartedAtByAgent.set(record.id, seededAt);
-    this.stallTracking.set(record.id, {
-      lastStreamAt: seededAt,
+    this.runTracking.set(record.id, {
       deadSince: null,
       healed: false,
       runStartedAt: seededAt,
       lastTurnStartedAt: null,
-      dormantRecoveredAt: null,
     });
     this.logger.info(
       {
@@ -2390,14 +2166,14 @@ export class MissionControlService {
         lastActivityAt: record.lastActivityAt ?? null,
         seededAt: new Date(seededAt).toISOString(),
       },
-      "Boot adoption: adopted a surviving running run into stall tracking",
+      "Boot adoption: adopted a surviving run",
     );
   }
 
   /**
    * Self-heal one dead-runtime run: record -> error, stop origin "system"
    * (abrupt kill — distinct from user-stopped and from a run that failed on
-   * its own error), stalled event, recovery proposal (interrupt-and-send).
+   * its own error), stalled event, one prompt that continues the run.
    */
   private async selfHealDeadRuntime(agentId: string): Promise<void> {
     const record = await this.agentStorage.get(agentId);
@@ -2421,7 +2197,15 @@ export class MissionControlService {
       severity: "attention",
       headline: "Provider runtime died; run record self-healed to error",
     });
-    this.fireRecoveryProposal(agentId, "Provider runtime died; run interrupted");
+    void this.deliverMachineryPrompt({
+      agentId,
+      message:
+        "Your agent process died before your last turn finished. Continue whatever you were working on from where it stopped, then post a one-line report_status.",
+      deliveryMode: "interrupt",
+      reason: "Provider runtime died; run interrupted",
+    }).catch((error: unknown) => {
+      this.logger.warn({ err: error, component: "stall", agentId }, "Dead-runtime recovery failed");
+    });
     this.logger.error(
       {
         component: "stall",
@@ -2464,34 +2248,23 @@ export class MissionControlService {
   }
 
   /**
-   * Whether the agent participates in the stall machinery (nudges, the
-   * dormant-turn detector, dead-runtime reconciliation). Only root agents are
-   * stall-tracked: a subagent answers to its parent and has legitimate
-   * silence, so MC must not nudge or wedge-recover it.
+   * Only root agents are asked for a status or continued after a dead runtime
+   * or a provider-side abort: a subagent answers to its parent.
    */
-  private isStallTracked(agent: { internal?: boolean; labels: Record<string, string> }): boolean {
+  private isRootAgent(agent: { internal?: boolean; labels: Record<string, string> }): boolean {
     return this.classifyAgent(agent) === "root";
   }
 
-  /**
-   * Arm the stall machinery for a run start. Only stall-tracked classes
-   * (root agents, Commander workers) participate in the dormant-turn
-   * detector and dead-runtime watchdog; verifiers and plain subagents have
-   * legitimate silence and must never be wedge-recovered by MC. Spec 06:
-   * the status-ask nudges are gone — the terminal-state guarantee is the
-   * only status-ask and lives outside this tracker.
-   */
-  private armStallTracking(agent: ManagedAgent, runStartedAt: number): void {
-    if (!this.isStallTracked(agent)) {
+  /** Track a run start for the dead-runtime watchdog. */
+  private trackRun(agent: ManagedAgent, runStartedAt: number): void {
+    if (!this.isRootAgent(agent)) {
       return;
     }
-    this.stallTracking.set(agent.id, {
-      lastStreamAt: runStartedAt,
+    this.runTracking.set(agent.id, {
       deadSince: null,
       healed: false,
       runStartedAt,
       lastTurnStartedAt: null,
-      dormantRecoveredAt: null,
     });
   }
 
@@ -2665,7 +2438,7 @@ export class MissionControlService {
     ) {
       return;
     }
-    if (agent && !this.isStallTracked(agent)) {
+    if (agent && !this.isRootAgent(agent)) {
       return;
     }
     if ((agent?.pendingPermissions?.size ?? 0) > 0) {
@@ -3049,51 +2822,9 @@ export class MissionControlService {
       );
     }
   }
-
-  private readConfig(): MissionControlServiceConfig {
-    const central = this.centralConfig.get();
-    return {
-      // v3: retention + stall thresholds are central-config driven.
-      retentionDays: central.retentionDays,
-      stall: {
-        enabled: central.stallDetectionEnabled,
-        silenceNudgeSeconds: central.silenceNudgeSeconds,
-        statusNudgeSeconds: central.statusNudgeSeconds,
-        escalateSeconds: central.escalateSeconds,
-        dormantTurnSeconds: central.dormantTurnSeconds,
-      },
-    };
-  }
 }
 
 type MissionControlCentralConfigPatch = Parameters<CentralMissionControlConfigStore["patch"]>[0];
-
-/**
- * A machinery-originated user row (the status-ask steer's own timeline
- * placeholder) is the tracker's prompt, never agent activity. Used by the
- * stream handler for the silence clock, steer verification, and the dormant
- * detector's "no timeline output" signal alike.
- */
-function isMachineryRow(event: AgentStreamEvent): boolean {
-  return (
-    event.type === "timeline" &&
-    event.item.type === "user_message" &&
-    event.item.classification === "machinery"
-  );
-}
-
-/**
- * A tool call's own terminal row (completed/failed/canceled) is the
- * conclusion of a tool that was already in flight — deliberately excluded
- * from the steer-verification activity signal: it predates the steer, so it
- * is not the steer's effect (a steer queued behind a long tool must not pass
- * as "verified" just because that tool eventually finished).
- */
-function isToolTerminalRow(event: AgentStreamEvent): boolean {
-  return (
-    event.type === "timeline" && event.item.type === "tool_call" && event.item.status !== "running"
-  );
-}
 
 /**
  * Why an agent participates in Mission Control lifecycle events. The

@@ -28,7 +28,7 @@ import {
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import { shownSidebarItems, type PluginSidebarNavItem, type SidebarPlace } from "@/sidebar-nav";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
-import { useOpenSidebarUsage } from "@/usage";
+import { SHOWS_UPSTREAM_USAGE, useOpenSidebarUsage } from "@/usage-ui";
 import { buildPluginsRoute } from "@/utils/host-routes";
 
 /** What the More sheet's rows do. The sidebar owns these. */
@@ -52,8 +52,8 @@ const helpLeading = <DensityIcon icon={CircleHelp} size="sm" color="foregroundMu
 const HELP_PAGE_ID = "help";
 
 /**
- * The More button and the sheet it opens: Usage at the top, followed by Archived and Plugins, the
- * footer plugin items its place shows, then Add project and Help.
+ * The More button and the sheet it opens: Archived and Plugins, the footer plugin items its place
+ * shows, then Add project and Help. Upstream's Usage leads them when its usage views are on.
  */
 export function PhoneMoreSheet({
   place,
@@ -115,10 +115,18 @@ export function PhoneMoreSheet({
         scrollable
         testID="sidebar-more-sheet"
       >
-        <DropdownMenuItem testID="sidebar-usage-icon" leading={usageLeading} onSelect={openUsage}>
-          {t("sidebar.footer.usage")}
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
+        {SHOWS_UPSTREAM_USAGE ? (
+          <>
+            <DropdownMenuItem
+              testID="sidebar-usage-icon"
+              leading={usageLeading}
+              onSelect={openUsage}
+            >
+              {t("sidebar.footer.usage")}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </>
+        ) : null}
         <DropdownMenuItem
           testID="sidebar-more-archived"
           leading={archivedLeading}

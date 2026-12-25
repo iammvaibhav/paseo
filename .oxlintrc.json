@@ -992,7 +992,6 @@
               "server/mission-control/naming.test.ts": ["mkdtemp", "rm"],
               "server/mission-control/review-scope.test.ts": ["mkdtemp", "rm"],
               "server/mission-control/run-records.test.ts": ["mkdtemp", "rm"],
-              "server/mission-control/stall.test.ts": ["mkdtemp", "rm"],
               "server/mission-control/store-lifecycle.test.ts": ["mkdtemp", "rm"],
               "server/mission-control/terminal-status.test.ts": ["mkdtemp", "rm"],
               "server/page-tools/tools.test.ts": ["mkdtemp", "rm"],
@@ -1454,7 +1453,8 @@
         "paseo/no-raw-pressable": "error",
         "paseo/no-raw-settings-row": "error",
         "paseo/no-raw-text-input": "error",
-        "paseo/rich-text-boundary": "error"
+        "paseo/rich-text-boundary": "error",
+        "paseo/usage-views-boundary": "error"
       }
     },
     // Styled input chrome and focus rings are owned by FormTextInput / SearchField in

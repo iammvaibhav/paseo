@@ -7,6 +7,11 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  iconButtonChromeHitSlop,
+  useIconButtonChromeGlyphSize,
+  useIconButtonChromeStyle,
+} from "@/components/ui/icon-button-chrome";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
@@ -158,7 +163,15 @@ function SelectedGroupCards({
   );
 }
 
-export function SidebarProviderUsageMenu() {
+/**
+ * The Plan usage button and what it opens: a popover on wide screens, a sheet on compact ones.
+ * `footer` is the wide sidebar's icon line, `capsule` the phone sidebar's floating controls.
+ */
+export function SidebarProviderUsageMenu({
+  variant = "footer",
+}: {
+  variant?: "footer" | "capsule";
+} = {}) {
   const hosts = useHosts();
   const isCompact = useIsCompactFormFactor();
   const serverIds = useMemo(() => hosts.map((host) => host.serverId), [hosts]);
@@ -170,6 +183,9 @@ export function SidebarProviderUsageMenu() {
     () => new Map(),
   );
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
+  const inCapsule = variant === "capsule";
+  const capsuleButtonStyle = useIconButtonChromeStyle({ size: "floating", compact: true });
+  const capsuleGlyphSize = useIconButtonChromeGlyphSize("floating", true);
 
   const handleReport = useCallback((report: HostProviderUsageReport) => {
     setReports((current) => {
@@ -248,7 +264,8 @@ export function SidebarProviderUsageMenu() {
         <TooltipTrigger asChild>
           <View>
             <DropdownMenuTrigger
-              style={styles.trigger}
+              style={inCapsule ? capsuleButtonStyle : styles.trigger}
+              hitSlop={inCapsule ? iconButtonChromeHitSlop("floating") : undefined}
               testID="sidebar-provider-usage"
               nativeID="sidebar-provider-usage"
               accessibilityRole="button"
@@ -256,8 +273,8 @@ export function SidebarProviderUsageMenu() {
             >
               {({ hovered, open: triggerOpen }) => (
                 <ThemedGauge
-                  size={ICON_SIZE.md}
-                  uniProps={hovered || triggerOpen ? foregroundMapping : mutedMapping}
+                  size={inCapsule ? capsuleGlyphSize : ICON_SIZE.md}
+                  uniProps={inCapsule || hovered || triggerOpen ? foregroundMapping : mutedMapping}
                 />
               )}
             </DropdownMenuTrigger>
