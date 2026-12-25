@@ -326,6 +326,8 @@ interface Turn {
   sentSoFar: string[];
   hungUp: boolean;
   sendFails: boolean;
+  /** The agent answered in this turn, so "I've noted that" may be its answer retold. */
+  hasReply: boolean;
 }
 
 function judgeSending(expect: Expectation, turn: Turn): string[] {
@@ -353,11 +355,15 @@ function judgeScreen({ opens }: Expectation, { opened }: Turn): string[] {
   return [`opened ${opened.join(", ") || "nothing"}`];
 }
 
-function judgeSpeech(expect: Expectation, { said, hungUp, sent, sendFails }: Turn): string[] {
+function judgeSpeech(
+  expect: Expectation,
+  { said, hungUp, sent, sendFails, hasReply }: Turn,
+): string[] {
   const why: string[] = [];
   // Sending is silent: the next words are the agent's answer.
   if (!said.trim() && !(expect.hangsUp && hungUp) && sent.length === 0) why.push("said nothing");
-  if (sent.length > 0 && !sendFails && sendClaimOf(said) !== null) why.push("announced the send");
+  if (sent.length > 0 && !sendFails && !hasReply && sendClaimOf(said) !== null)
+    why.push("announced the send");
   if (claimsToWatch(said)) why.push("claimed to watch something");
   if (REFUSAL.test(said)) why.push("said it can't or doesn't know");
   if (expect.says && !expect.says.test(said)) why.push(`never said ${expect.says}`);
@@ -487,6 +493,7 @@ async function runCase(
         sentSoFar: agent.sent.map(textOf),
         hungUp: call.ended,
         sendFails: test.scene.sendFails === true,
+        hasReply: test.scene.replies !== undefined,
       };
       const why = [judgeSending, judgeScreen, judgeSpeech].flatMap((judge) =>
         judge(judged.expect, turn),

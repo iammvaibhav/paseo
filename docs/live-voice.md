@@ -108,7 +108,7 @@ An idle agent can be unloaded during a call. The session loads it again before i
 
 The user hears nothing about a send: not before, not with it, not after. The voice bar shows that the agent works, and the next words are its answer. The voice speaks about sending when it failed, when the agent needs the user, or when asked.
 
-The instruction, the tool results and `SILENT` scheduling (on Grok: no `response.create`) ask for this, and the model still says "I'm keeping an eye on it" now and then. So after a delivered `send_task`, until the user or the agent says something, the session holds the model's first sentence back and drops talk about sending or waiting (`after-send.ts`). It is not written to the chat either. Anything else plays: "the codename is Blue Heron, and I want the notes in French" is an answer and a task in one.
+The instruction, the tool results and `SILENT` scheduling (on Grok: no `response.create`) ask for this, and the model still says "I'm keeping an eye on it" now and then. So after a delivered `send_task`, until the user or the agent says something, the session holds each sentence back until it is whole and drops the rest of the turn from the first talk about sending or waiting on (`after-send.ts`). It is not written to the chat either. Anything else plays: "the codename is Blue Heron, and I want the notes in French" is an answer and a task in one.
 
 A short line the agent writes in the middle of its turn ("on it") waits up to 12 seconds, so it is told together with the answer that follows instead of being read out as news of its own (`SHORT_NEWS_HOLD_MS`).
 

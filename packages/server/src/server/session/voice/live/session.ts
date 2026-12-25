@@ -634,7 +634,8 @@ export class LiveVoiceSession {
 
   /**
    * The model says "I'm asking the agent", "I've told it" or "I'll tell you when it is done"
-   * without calling send_task, most of all late in a call. Then it is told so, once for each thing the user says. With a task open,
+   * without calling send_task, most of all late in a call. Then it is told so, once for each thing
+   * the user says. With a task open,
    * "I've asked" may well be about that one.
    */
   private checkSendClaim(said: string): void {
