@@ -16,12 +16,11 @@ import type { Theme } from "@/styles/theme";
 import { chatEdges } from "./chat-edges.web";
 import { usePagePlaces } from "./context";
 import { selectedMessage } from "./message-selection.web";
+import { observeSelectionEnd } from "./selection-end.web";
 import { placeStartButton, type Box } from "./placement";
 
 const ThemedThread = withUnistyles(MessageSquare);
 const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
-/** A double click selects a word before a triple click selects the paragraph. */
-const SETTLE_MS = 200;
 
 /**
  * Offers a thread on the text the user finished selecting, also while another is open. Most
@@ -59,32 +58,19 @@ export function StartButton({
 
   useEffect(() => {
     let offers = 0;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let isPressed = false;
-    const settle = () => {
-      clearTimeout(timer);
-      if (readRects().length === 0) {
+    const stop = observeSelectionEnd({
+      isOwn: (target) => frameRef.current?.contains(target) === true,
+      onSelecting: (by) => {
+        // A press here leaves the page, which keeps showing its selection and cannot tell.
+        if (by === "pointer") pages?.clearSelection();
         setOffer(null);
-        return;
-      }
-      timer = setTimeout(() => {
-        if (!isPressed) setOffer(readRects().length > 0 ? ++offers : null);
-      }, SETTLE_MS);
-    };
-    const press = (event: PointerEvent) => {
-      if (event.target instanceof Node && frameRef.current?.contains(event.target)) return;
-      isPressed = true;
-      // A press here leaves the page, which keeps showing its selection and cannot tell.
-      pages?.clearSelection();
-      setOffer(null);
-    };
-    const release = (event: PointerEvent) => {
-      if (!isPressed) return;
-      isPressed = false;
-      // Where the pointer rests after the drag. It is free to move over the button later.
-      pointerRef.current = { x: event.clientX, y: event.clientY };
-      settle();
-    };
+      },
+      onSelected: (pointer) => {
+        // Where the pointer rests after the drag. It is free to move over the button later.
+        if (pointer) pointerRef.current = pointer;
+        setOffer(readRects().length > 0 ? ++offers : null);
+      },
+    });
     // A page reports a selection once it is finished.
     let inPage = pages?.selected()?.selection ?? null;
     const unsubscribe = pages?.subscribe(() => {
@@ -94,17 +80,9 @@ export function StartButton({
       pointerRef.current = selected?.pointer ?? null;
       setOffer(selected ? ++offers : null);
     });
-    document.addEventListener("selectionchange", settle);
-    document.addEventListener("pointerdown", press, true);
-    document.addEventListener("pointerup", release, true);
-    document.addEventListener("pointercancel", release, true);
     return () => {
-      clearTimeout(timer);
+      stop();
       unsubscribe?.();
-      document.removeEventListener("selectionchange", settle);
-      document.removeEventListener("pointerdown", press, true);
-      document.removeEventListener("pointerup", release, true);
-      document.removeEventListener("pointercancel", release, true);
     };
   }, [pages, readRects]);
 
@@ -168,12 +146,11 @@ export function StartButton({
   useActionHandler(
     "paseo/thread.start-offered",
     () => {
-      if (frameRef.current?.style.visibility !== "visible" || !onShortcut()) {
-        return { handled: false };
-      }
+      // The button can still be on its way.
+      if (!onShortcut()) return { handled: false };
       setOffer(null);
     },
-    { enabled: isInteractive && offer !== null },
+    { enabled: isInteractive },
   );
   const style = useMemo(
     () =>

@@ -218,7 +218,7 @@ async function sendTwoLines(page, field, [first, second]) {
  * Drags over the phrase with the mouse, which also takes the focus from the message box. An open
  * thread stays open where it stands beside the text.
  */
-async function selectPhrase(page, phrase = PHRASE) {
+async function selectPhrase(page, phrase = PHRASE, release = () => page.mouse.up()) {
   // The chat still glides for a moment after the wheel stopped.
   let top;
   await poll(
@@ -255,7 +255,27 @@ async function selectPhrase(page, phrase = PHRASE) {
   if (await page.getByTestId("thread-start").isVisible()) {
     throw new Error("The button showed before the drag ended");
   }
+  return release();
+}
+
+const PHRASE_CLICK = { x: 40, y: 8 };
+
+/** From the release of the mouse button until the start button shows, in milliseconds. */
+async function startButtonDelay(page) {
+  await page.evaluate(() => {
+    globalThis.shownAt = new Promise((resolve) => {
+      setTimeout(() => resolve(Infinity), 5_000);
+      const look = () => {
+        const button = document.querySelector('[data-testid="thread-start"]');
+        if (button?.checkVisibility({ visibilityProperty: true })) resolve(Date.now());
+        else requestAnimationFrame(look);
+      };
+      look();
+    });
+  });
+  const released = Date.now();
   await page.mouse.up();
+  return (await page.evaluate(() => globalThis.shownAt)) - released;
 }
 
 /** Scrolls up to it, as a reader does. The chat then stops following the agent. */
@@ -376,6 +396,56 @@ export const steps = [
       await ctx.page.goto(state.url);
       await ctx.page.getByText(PHRASE).last().waitFor({ timeout: UI_TIMEOUT_MS });
       return state.agentId;
+    },
+  },
+  {
+    id: "at-once",
+    label: "Tab starts a thread the moment text is selected",
+    narrate: "The user selects text and presses Tab at once. The button does not have to show.",
+    async run(ctx) {
+      const { page } = ctx;
+      await page.waitForTimeout(1_000);
+      const expectOpen = async (how) => {
+        await openBox(page)
+          .waitFor({ timeout: 2_000 })
+          .catch(() => {});
+        ctx.expect(
+          await page.evaluate(() => document.activeElement?.tagName === "TEXTAREA"),
+          `${how}, then Tab: the cursor is in the thread's field`,
+        );
+        const quote = await openBox(page).getByTestId("thread-quote").innerText();
+        await page.keyboard.press("Escape");
+        await openBox(page).waitFor({ state: "detached", timeout: UI_TIMEOUT_MS });
+        await page.waitForTimeout(400);
+        return quote.trim();
+      };
+      const text = page.getByText(PHRASE).last();
+      await selectPhrase(page);
+      await page.keyboard.press("Tab");
+      ctx.expect((await expectOpen("A drag")) === PHRASE, "The dragged text is quoted");
+      await text.click({ clickCount: 2, position: PHRASE_CLICK });
+      await page.keyboard.press("Tab");
+      const word = await expectOpen("A double click");
+      ctx.expect(!word.includes(" "), `A double click quotes a word: ${word}`);
+      await text.click({ clickCount: 3, position: PHRASE_CLICK });
+      await page.keyboard.press("Tab");
+      ctx.expect((await expectOpen("A triple click")).includes(PHRASE), "The paragraph is quoted");
+      await text.click({ clickCount: 2, position: PHRASE_CLICK });
+      await page.keyboard.down("Shift");
+      await page.keyboard.press("ArrowRight");
+      await page.keyboard.press("ArrowRight");
+      // No button follows the selection while Shift is held.
+      await page.getByTestId("thread-start").waitFor({ state: "detached", timeout: 2_000 });
+      await page.keyboard.up("Shift");
+      await page.keyboard.press("Tab");
+      ctx.expect((await expectOpen("Shift and arrows")).length > word.length, "Longer by the keys");
+      const delay = await selectPhrase(page, PHRASE, () => startButtonDelay(page));
+      ctx.expect(delay < 100, `The button shows at once: ${delay} ms`);
+      await text.click({ position: PHRASE_CLICK });
+      await page.getByTestId("thread-start").waitFor({ state: "detached", timeout: 2_000 });
+      await page.keyboard.press("Tab");
+      ctx.expect((await openBox(page).count()) === 0, "Without a selection Tab starts nothing");
+      return `the button shows after ${delay} ms`;
     },
   },
   {
@@ -1059,7 +1129,18 @@ export const steps = [
       await page.mouse.down();
       await page.mouse.move(attic.x + 100, attic.y + attic.height / 2, { steps: 12 });
       await page.mouse.up();
-      await start.waitFor({ timeout: UI_TIMEOUT_MS });
+      await page.keyboard.press("Tab");
+      const second = openBox(page).filter({ hasText: "The attic" });
+      await second.waitFor({ timeout: UI_TIMEOUT_MS });
+      await page.keyboard.press("Escape");
+      await second.waitFor({ state: "detached", timeout: UI_TIMEOUT_MS });
+      // The other thread takes over.
+      await openBox(page).filter({ hasText: "wall colour" }).waitFor({ timeout: UI_TIMEOUT_MS });
+      await page.mouse.move(attic.x + 1, attic.y + attic.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(attic.x + 100, attic.y + attic.height / 2, { steps: 12 });
+      const delay = await startButtonDelay(page);
+      ctx.expect(delay < 100, `The button shows at once: ${delay} ms`);
       // The selection took the focus into the page, which keeps its keys from the app.
       await page.keyboard.press("Escape");
       await openBox(page).waitFor({ state: "detached", timeout: UI_TIMEOUT_MS });

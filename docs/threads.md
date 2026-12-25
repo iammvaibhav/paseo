@@ -41,10 +41,14 @@ A comment on an [artifact](open-artifacts.md) is such a row too, with the same m
 
 ### Shortcuts
 
-| Keys                                  | Where                                                                                 |
-| ------------------------------------- | ------------------------------------------------------------------------------------- |
-| Tab                                   | Chats, pages, Markdown previews, while text is selected and the button shows          |
-| Cmd+Option+M (Mac), Ctrl+Alt+M (else) | Wherever a thread can be started, also in Paseo's source editor and VS Code's editors |
+| Keys                                   | Where                                                                                 |
+| -------------------------------------- | ------------------------------------------------------------------------------------- |
+| Tab                                    | Chats, pages and Markdown previews, while text is selected                            |
+| Cmd+Shift+M (Mac), Ctrl+Shift+M (else) | Wherever a thread can be started, also in Paseo's source editor and VS Code's editors |
+
+Cmd+Shift+M is taken elsewhere, and Paseo uses it only while text is selected. VS Code opens Problems with it: without a selection it still does, except in a thread's own field, where the key does nothing. Chrome opens its profile menu and Firefox its responsive view, but both ask the page first. Do not move it to Cmd+Option+M, which minimises all windows on macOS.
+
+Both read the selection when they are pressed and do not wait for the button. The button shows when the mouse button or the last held key is released (`selection-end.web.ts`), and not while the selection still changes. VS Code does not tell an extension when a drag ends, and its code lens pushes the lines below it down, so in the raw editor the lens waits until the selection has stood still for 300 ms.
 
 In an editor Tab indents the selected lines, so there only the second one works. Both go to the reply field when the same text already has an open thread; the button and VS Code's context menu always start another. VS Code offers an extension no way into a reply field, so in its text editor the shortcut opens the thread and focuses it. The bindings are in Paseo's registry and VS Code's; an inline page keeps its keys from the app, so the page kit has the two defaults of its own and ignores a rebinding.
 

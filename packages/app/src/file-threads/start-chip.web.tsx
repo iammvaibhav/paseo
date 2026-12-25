@@ -6,8 +6,9 @@ import { useActionHandler } from "@/actions";
 import { Button } from "@/components/ui/button";
 import { FloatingSurface } from "@/components/ui/floating";
 import { useEnclosingPaneFocus } from "@/panels/pane-context";
+import { observeSelectionEnd } from "@/threads/selection-end.web";
 
-const SELECTION_SETTLE_MS = 120;
+const SCROLL_SETTLE_MS = 120;
 const WIDTH = 130;
 const GAP = 6;
 
@@ -30,12 +31,12 @@ export function StartThreadChip({
   const { t } = useTranslation();
   const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
   const rangeRef = useRef<Range | null>(null);
+  const frameRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let isPressed = false;
     const update = () => {
       const root = getRoot();
-      const range = isPressed ? null : selectedRange(getContent());
+      const range = selectedRange(getContent());
       const last = range
         ? [...range.getClientRects()].findLast((rect) => rect.width > 0)
         : undefined;
@@ -48,35 +49,23 @@ export function StartThreadChip({
       const left = Math.min(last.right - origin.left, origin.width - WIDTH);
       setPlace({ left: Math.max(0, left), top: last.bottom - origin.top + GAP });
     };
-    const settle = () => {
-      clearTimeout(timer);
-      timer = setTimeout(update, SELECTION_SETTLE_MS);
-    };
-    const press = () => {
-      isPressed = true;
-    };
-    const release = () => {
-      isPressed = false;
-      settle();
-    };
+    const stop = observeSelectionEnd({
+      isOwn: (target) => frameRef.current?.contains(target) === true,
+      onSelecting: () => setPlace(null),
+      onSelected: update,
+    });
     // Text that scrolls inside the root moves away from the button.
     const scroll = (event: Event) => {
       if (event.target instanceof Node && getRoot()?.contains(event.target)) {
         setPlace(null);
-        settle();
+        clearTimeout(timer);
+        timer = setTimeout(update, SCROLL_SETTLE_MS);
       }
     };
-    document.addEventListener("selectionchange", settle);
-    document.addEventListener("pointerdown", press, true);
-    document.addEventListener("pointerup", release, true);
-    document.addEventListener("pointercancel", release, true);
     document.addEventListener("scroll", scroll, true);
     return () => {
       clearTimeout(timer);
-      document.removeEventListener("selectionchange", settle);
-      document.removeEventListener("pointerdown", press, true);
-      document.removeEventListener("pointerup", release, true);
-      document.removeEventListener("pointercancel", release, true);
+      stop();
       document.removeEventListener("scroll", scroll, true);
     };
   }, [getContent, getRoot]);
@@ -93,13 +82,11 @@ export function StartThreadChip({
   };
   const isInteractive = useEnclosingPaneFocus()?.isInteractive ?? true;
   useActionHandler("paseo/thread.start", pressKey, { enabled: isInteractive });
-  useActionHandler("paseo/thread.start-offered", pressKey, {
-    enabled: isInteractive && place !== null,
-  });
+  useActionHandler("paseo/thread.start-offered", pressKey, { enabled: isInteractive });
   const style = useMemo(() => ({ ...FRAME, ...place }), [place]);
   if (!place) return null;
   return (
-    <div style={style} onMouseDown={keepSelection}>
+    <div ref={frameRef} style={style} onMouseDown={keepSelection}>
       <FloatingSurface style={styles.chip}>
         <Button
           size="sm"

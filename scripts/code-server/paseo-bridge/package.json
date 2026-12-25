@@ -139,10 +139,16 @@
     "keybindings": [
       {
         "command": "paseo.comments.start",
-        "key": "ctrl+alt+[KeyM]",
-        "mac": "cmd+alt+[KeyM]",
+        "key": "ctrl+shift+m",
+        "mac": "cmd+shift+m",
         "args": "keyboard",
         "when": "paseo.comments && editorTextFocus && editorHasSelection"
+      },
+      {
+        "command": "noop",
+        "key": "ctrl+shift+m",
+        "mac": "cmd+shift+m",
+        "when": "commentEditorFocused && commentController == paseo || commentFocused && commentController == paseo"
       },
       {
         "command": "workbench.action.files.openFile",

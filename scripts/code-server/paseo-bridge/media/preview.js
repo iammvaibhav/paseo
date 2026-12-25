@@ -477,9 +477,10 @@
   chip.addEventListener("mousedown", (event) => event.preventDefault());
   document.body.append(chip);
   let isPressed = false;
+  let isKeyHeld = false;
 
   function showChip() {
-    const selection = isPressed ? null : currentSelection();
+    const selection = isPressed || isKeyHeld ? null : currentSelection();
     chip.hidden = !selection;
     if (!selection) {
       return;
@@ -545,20 +546,42 @@
     // The click that ends a selection clears it only after this event.
     setTimeout(showChip);
   });
+  // The chip waits until the last key is released, Shift and Cmd included. A Mac does not report
+  // the release of a letter while Cmd is down.
+  const releaseKeys = () => {
+    if (isKeyHeld) {
+      isKeyHeld = false;
+      showChip();
+    }
+  };
+  window.addEventListener("keydown", () => (isKeyHeld = true), true);
+  window.addEventListener(
+    "keyup",
+    ({ altKey, ctrlKey, metaKey, shiftKey }) =>
+      altKey || ctrlKey || metaKey || shiftKey || releaseKeys(),
+    true,
+  );
+  window.addEventListener("blur", releaseKeys);
 
   // ---- Keys, links, messages ----
 
   document.addEventListener("keydown", (event) => {
-    if (event.isComposing || event.shiftKey || chip.hidden) {
+    if (event.isComposing || event.altKey) {
       return;
     }
-    const hasModifier = event.altKey || event.ctrlKey || event.metaKey;
-    const isTab = event.key === "Tab" && !hasModifier && !event.target.closest(".paseo-thread");
-    // Option changes the character on a Mac, so the key counts by its place.
-    const isShortcut = event.code === "KeyM" && event.altKey && event.metaKey !== event.ctrlKey;
-    if (isTab || isShortcut) {
+    const hasCommand = event.metaKey !== event.ctrlKey;
+    const isInThread = Boolean(event.target.closest?.(".paseo-thread"));
+    const isTab =
+      event.key === "Tab" && !event.shiftKey && !event.metaKey && !event.ctrlKey && !isInThread;
+    const isShortcut = event.key.toLowerCase() === "m" && event.shiftKey && hasCommand;
+    // Not the chip, which can still be on its way.
+    const hasSelection = (isTab || isShortcut) && currentSelection() !== null;
+    // Without a selection the shortcut is VS Code's and opens Problems, but not from a reply field.
+    if (hasSelection || (isShortcut && isInThread)) {
       event.preventDefault();
       event.stopPropagation();
+    }
+    if (hasSelection) {
       goToThread();
     }
   });

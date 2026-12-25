@@ -289,8 +289,11 @@ class PaseoComments {
       return;
     }
     const { document, selection } = editor;
-    // The shortcut also works where VS Code offers no comments.
     if (!this.isCommentable(document)) {
+      // What the shortcut does in VS Code without this extension.
+      if (continues) {
+        await vscode.commands.executeCommand("workbench.actions.view.problems");
+      }
       return;
     }
     const { startLine, endLine } = selectedLines(selection);

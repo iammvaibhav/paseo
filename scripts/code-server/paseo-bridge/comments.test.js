@@ -239,6 +239,14 @@ test("the shortcut goes on with the thread on the same word, and starts one on a
   assert.strictEqual(views.length, 2);
 });
 
+test("the shortcut opens Problems, as usual, where no thread can start", async () => {
+  const { vscode, comments } = setUp({ request: async () => ({ threads: [] }) });
+  const document = { uri: { scheme: "output", toString: () => "output:tasks" } };
+  vscode.window.activeTextEditor = { document, selection: new Range(0, 0, 0, 3) };
+  await comments.startAtSelection(true);
+  assert.deepStrictEqual(vscode.commands.ran, [["workbench.actions.view.problems"]]);
+});
+
 test("Start thread opens VS Code's box under the selected lines, and a second one beside a thread", async () => {
   const uri = fileUri("/repo/a.py");
   const document = { uri, isDirty: false, lineAt: (line) => ({ text: "x".repeat(line + 1) }) };

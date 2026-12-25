@@ -3027,7 +3027,7 @@ export const ptBR: TranslationResources = {
     open: "Abrir conversa",
     start: "Iniciar conversa paralela",
     startHint: "Pergunte sobre o texto selecionado",
-    startOffered: "Iniciar conversa paralela enquanto o botão aparece",
+    startOffered: "Iniciar conversa paralela com texto selecionado",
     newPlaceholder: "Pergunte sobre isto",
     replyPlaceholder: "Responder",
     send: "Enviar",

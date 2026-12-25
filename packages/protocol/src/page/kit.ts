@@ -873,24 +873,35 @@ const KIT_SCRIPT = `
     return true;
   }
   if (BRIDGE === "iframe" && INLINE) {
-    var selecting = false;
-    // Not while dragging. A double click settles before a triple click selects the paragraph.
-    var settleSelection = function(){
-      clearTimeout(selectionTimer);
-      if (selecting || !document.getSelection() || document.getSelection().isCollapsed) { if (selectionSent) { selectionSent = false; post({ type: "selection", selection: null }); } }
-      if (!selecting) selectionTimer = setTimeout(sendSelection, 200);
-    };
-    document.addEventListener("selectionchange", settleSelection);
-    window.addEventListener("pointerdown", function(){ selecting = true; settleSelection(); }, true);
-    window.addEventListener("pointerup", function(event){ selecting = false; pointerAt = { x: event.clientX, y: event.clientY }; settleSelection(); }, true);
-    window.addEventListener("pointercancel", function(){ selecting = false; settleSelection(); }, true);
+    // The host's rules (packages/app/src/threads/selection-end.web.ts): told as soon as the button
+    // or the last held key is released, and not before.
+    var selecting = false, keyHeld = false, keyChanged = false;
+    var endSelection = function(){ if (!selecting && !keyHeld) sendSelection(); };
+    var hideSelection = function(){ if (selectionSent) { selectionSent = false; post({ type: "selection", selection: null }); } };
+    var releaseKeys = function(){ keyHeld = false; if (keyChanged) endSelection(); keyChanged = false; };
+    document.addEventListener("selectionchange", function(){
+      if (selecting) return;
+      if (keyHeld) { keyChanged = true; hideSelection(); }
+      else endSelection();
+    });
+    window.addEventListener("pointerdown", function(){ clearTimeout(selectionTimer); selecting = true; hideSelection(); }, true);
+    window.addEventListener("pointerup", function(event){
+      selecting = false;
+      pointerAt = { x: event.clientX, y: event.clientY };
+      // A click into the selection clears it right after this event.
+      selectionTimer = setTimeout(endSelection, 0);
+    }, true);
+    window.addEventListener("pointercancel", function(){ selecting = false; endSelection(); }, true);
+    window.addEventListener("keydown", function(){ keyHeld = true; }, true);
+    window.addEventListener("keyup", function(event){ if (!event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) releaseKeys(); }, true);
+    window.addEventListener("blur", releaseKeys);
     window.addEventListener("resize", scheduleThreads);
     window.addEventListener("scroll", scheduleThreads, true);
     window.addEventListener("keydown", function(event){
-      if (event.defaultPrevented || !event.isTrusted || event.shiftKey || event.isComposing) return;
-      var isTab = event.key === "Tab" && !event.altKey && !event.metaKey && !event.ctrlKey && selectionSent && !editing(event.target);
-      // Option changes the character, so the key counts by its place.
-      var isShortcut = event.code === "KeyM" && event.altKey && event.metaKey !== event.ctrlKey;
+      if (event.defaultPrevented || !event.isTrusted || event.isComposing || event.altKey) return;
+      var hasCommand = event.metaKey !== event.ctrlKey;
+      var isTab = event.key === "Tab" && !event.shiftKey && !event.metaKey && !event.ctrlKey && !editing(event.target);
+      var isShortcut = event.key.toLowerCase() === "m" && event.shiftKey && hasCommand;
       if ((isTab || isShortcut) && startThread()) event.preventDefault();
     });
   }
