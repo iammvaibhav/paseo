@@ -134,6 +134,7 @@ function canHostSummary(item: StreamItem): boolean {
   return (
     item.kind === "user_message" ||
     item.kind === "tool_call" ||
+    item.kind === "voice_call" ||
     (item.kind === "plugin" && isTurnTrigger(item))
   );
 }

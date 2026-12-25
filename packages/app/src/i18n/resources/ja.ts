@@ -561,10 +561,6 @@ export const ja: TranslationResources = {
     speak: {
       header: "読み上げ済み",
     },
-    voice: {
-      marker: "音声",
-      assistantLabel: "音声アシスタント",
-    },
     activity: {
       details: "詳細",
     },
@@ -3036,6 +3032,16 @@ export const ja: TranslationResources = {
     summaryRow: "スレッドの要約",
     pill_one: "{{count}} 件のスレッド",
     pill_other: "{{count}} 件のスレッド",
+  },
+  voiceCall: {
+    title: "音声通話",
+    continued: "音声通話(続き)",
+    messages_one: "{{count}} 件のメッセージ",
+    messages_other: "{{count}} 件のメッセージ",
+    you: "あなた",
+    assistant: "音声アシスタント",
+    task: "エージェントに依頼",
+    taskRow: "音声で依頼",
   },
   fileThreads: {
     open: "コメントを開く",

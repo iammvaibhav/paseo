@@ -1,8 +1,9 @@
 import { promises as fs } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
 import { createTempDir } from "../../../../test-utils/temp-dir.js";
-import { findAuthBroker, readGrokAccessToken } from "./grok-login.js";
+import { findAuthBroker, localBrokerUrl, readGrokAccessToken } from "./grok-login.js";
 
 const broker = { url: "http://broker:8770", token: "broker-secret" };
 const HOUR = 3_600_000;
@@ -50,14 +51,26 @@ describe("readGrokAccessToken", () => {
 });
 
 describe("findAuthBroker", () => {
+  test("finds a broker that listens on another address of this host than the loopback one", async () => {
+    const server = createServer().listen(0, "127.0.0.1");
+    await new Promise((resolve) => server.once("listening", resolve));
+    const { port } = server.address() as AddressInfo;
+    // Stands for the host's own address; nothing listens on the first one.
+    await expect(localBrokerUrl(port, ["::1", "127.0.0.1"])).resolves.toBe(
+      `http://127.0.0.1:${port}`,
+    );
+    server.close();
+    await expect(localBrokerUrl(1, ["::1"])).resolves.toBe("http://127.0.0.1:1");
+  });
+
   test("takes omp's broker setting, else the broker token on this host", async () => {
     const home = await createTempDir("auth-broker-");
     await expect(findAuthBroker(home)).resolves.toBeNull();
     await fs.mkdir(path.join(home, ".omp", "agent"), { recursive: true });
     await fs.writeFile(path.join(home, ".omp", "auth-broker.token"), "local-token\n");
     await fs.writeFile(path.join(home, ".omp", "agent", "config.yml"), "auth: {}\n");
-    await expect(findAuthBroker(home)).resolves.toEqual({
-      url: "http://127.0.0.1:8770",
+    await expect(findAuthBroker(home, async () => "http://here:8770")).resolves.toEqual({
+      url: "http://here:8770",
       token: "local-token",
     });
     await fs.writeFile(

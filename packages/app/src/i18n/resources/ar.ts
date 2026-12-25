@@ -562,10 +562,6 @@ export const ar: TranslationResources = {
     speak: {
       header: "تكلم",
     },
-    voice: {
-      marker: "صوت",
-      assistantLabel: "المساعد الصوتي",
-    },
     activity: {
       details: "تفاصيل",
     },
@@ -3049,6 +3045,20 @@ export const ar: TranslationResources = {
     pill_few: "المناقشات: {{count}}",
     pill_many: "المناقشات: {{count}}",
     pill_other: "المناقشات: {{count}}",
+  },
+  voiceCall: {
+    title: "مكالمة صوتية",
+    continued: "مكالمة صوتية، تتمة",
+    messages_zero: "الرسائل: {{count}}",
+    messages_one: "الرسائل: {{count}}",
+    messages_two: "الرسائل: {{count}}",
+    messages_few: "الرسائل: {{count}}",
+    messages_many: "الرسائل: {{count}}",
+    messages_other: "الرسائل: {{count}}",
+    you: "أنت",
+    assistant: "المساعد الصوتي",
+    task: "أُرسل إلى الوكيل",
+    taskRow: "طُلب صوتيًا",
   },
   fileThreads: {
     open: "فتح التعليق",

@@ -23,8 +23,14 @@ export function isVoiceMirrorItem(item: AgentTimelineItem): boolean {
   );
 }
 
-export function createVoiceMirrorItem(role: VoiceMirrorRole, text: string): AgentTimelineItem {
-  const messageId = `${VOICE_MIRROR_MESSAGE_ID_PREFIX}${randomUUID()}`;
+/** `callId` lets the app show the lines of one call as one row. */
+export function createVoiceMirrorItem(
+  role: VoiceMirrorRole,
+  text: string,
+  callId?: string,
+): AgentTimelineItem {
+  const call = callId ? `${callId}:` : "";
+  const messageId = `${VOICE_MIRROR_MESSAGE_ID_PREFIX}${call}${randomUUID()}`;
   return role === "user"
     ? { type: "user_message", text, messageId, voiceMirrorKind: "qa" }
     : { type: "assistant_message", text, messageId, voiceMirrorKind: "qa" };

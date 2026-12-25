@@ -562,10 +562,6 @@ export const es: TranslationResources = {
     speak: {
       header: "Habló",
     },
-    voice: {
-      marker: "Voz",
-      assistantLabel: "Asistente de voz",
-    },
     activity: {
       details: "Detalles",
     },
@@ -3079,6 +3075,16 @@ export const es: TranslationResources = {
     summaryRow: "Resumen del hilo",
     pill_one: "{{count}} hilo",
     pill_other: "{{count}} hilos",
+  },
+  voiceCall: {
+    title: "Llamada de voz",
+    continued: "Llamada de voz, continuación",
+    messages_one: "{{count}} mensaje",
+    messages_other: "{{count}} mensajes",
+    you: "Tú",
+    assistant: "Asistente de voz",
+    task: "Pedido al agente",
+    taskRow: "Pedido por voz",
   },
   fileThreads: {
     open: "Abrir comentario",

@@ -768,8 +768,13 @@ describe("LiveVoiceSession", () => {
     ["Okay. Sending that to Wren.", "sending"],
     ["I will make sure Mara knows to use your subscription.", "sending"],
     ["I'll make sure the agent has that.", "sending"],
+    ["I'll make sure the agent logs that schedule.", "sending"],
+    ["I'll make sure you hear it here.", null],
     ["I've told the agent.", "sent"],
     ["Letting you know as soon as it answers.", null],
+    ["I'm checking the live deployment status now. It's wrapping up.", "sending"],
+    ["I'll let you know the moment the final report is ready.", "promised"],
+    ["The status is in the transcript: it was done at four.", null],
     ["Just tell me and I will send it.", null],
   ])("reads what the voice claims to have sent in %j", (said, claim) => {
     expect(sendClaimOf(said)).toBe(claim);

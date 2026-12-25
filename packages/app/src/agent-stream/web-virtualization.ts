@@ -69,6 +69,7 @@ export function estimateStreamItemHeight({
       return COLLAPSED_TOOL_SEQUENCE_ROW_HEIGHT_ESTIMATE;
     case "thought":
     case "turn_summary":
+    case "voice_call":
       return COLLAPSED_TOOL_SEQUENCE_ROW_HEIGHT_ESTIMATE;
     case "plugin":
       // Common plugin rows (route badges, collapsed thought/tool cards, hidden markers) are mostly

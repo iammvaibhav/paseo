@@ -554,10 +554,6 @@ export const zhCN: TranslationResources = {
     speak: {
       header: "已朗读",
     },
-    voice: {
-      marker: "语音",
-      assistantLabel: "语音助手",
-    },
     activity: {
       details: "详情",
     },
@@ -2984,6 +2980,16 @@ export const zhCN: TranslationResources = {
     summaryRow: "讨论串摘要",
     pill_one: "{{count}} 个讨论串",
     pill_other: "{{count}} 个讨论串",
+  },
+  voiceCall: {
+    title: "语音通话",
+    continued: "语音通话（续）",
+    messages_one: "{{count}} 条消息",
+    messages_other: "{{count}} 条消息",
+    you: "你",
+    assistant: "语音助手",
+    task: "已交给智能体",
+    taskRow: "语音提问",
   },
   fileThreads: {
     open: "打开评论",
