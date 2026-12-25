@@ -16,7 +16,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import type { AgentMetric } from "@getpaseo/protocol/agent-types";
-import { useHostReportsUsage } from "@/usage";
+import { useHostReportsUsage } from "@/usage-ui";
 import type { Theme } from "@/styles/theme";
 import { TOOLBAR_DISC_SIZE, type ToolbarRing } from "@/components/ui/control-geometry";
 import { ContextWindowDetails } from "./context-window-details";

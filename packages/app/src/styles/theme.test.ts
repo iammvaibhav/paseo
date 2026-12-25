@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  REGISTERED_THEMES,
   darkNikusTheme,
   darkPureBlackTheme,
   darkTheme,
@@ -26,6 +27,14 @@ describe("Typography scale", () => {
 });
 
 describe("Theme catalog", () => {
+  it("gives every registered theme a value for every colour", () => {
+    // A missing one drops the property from the stylesheet, and the browser paints it black.
+    for (const [theme, { colors }] of Object.entries(REGISTERED_THEMES)) {
+      for (const [color, value] of Object.entries(colors)) {
+        expect(value, `${theme}.${color}`).toBeDefined();
+      }
+    }
+  });
   it("owns the picker and shortcut order", () => {
     expect(THEME_OPTIONS.map((option) => option.name)).toEqual([
       "light",

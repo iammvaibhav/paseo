@@ -47,6 +47,8 @@ Do **not** set `internal: true` on History Ask agents — that can hide them fro
 
 Navigation uses `buildSessionsRoute()` and the History Ask zustand store (`pendingScope`, `activeTab`).
 
+Upstream removed its History page in getpaseo/paseo#12583 and redirects `/sessions`. The fork keeps the route, `SessionsScreen` and `agent-list.tsx`: every entry point above dead-ends without them. A merge once took the redirect and nothing failed; `scripts/verify/checks/ui-history.mjs` opens the page from each entry point.
+
 ## Launch contract
 
 `launchHistoryAsk` (app-only, no new daemon RPC):

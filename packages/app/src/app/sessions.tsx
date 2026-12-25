@@ -1,11 +1,12 @@
-// COMPAT(sessionsRoute): added in v0.21.0, remove after 2027-06-08 once stored links and paseo://sessions links are retired.
-import { Redirect } from "expo-router";
 import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-boundary";
+import { SessionsScreen } from "@/screens/sessions-screen";
 
-export default function LegacySessionsRoute() {
+// Upstream removed its History page and redirects this route. The fork keeps the page: it holds the
+// transcript search and History Ask. See docs/history-ask.md.
+export default function SessionsRoute() {
   return (
     <HostRouteBootstrapBoundary>
-      <Redirect href="/" />
+      <SessionsScreen />
     </HostRouteBootstrapBoundary>
   );
 }

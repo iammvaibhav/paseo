@@ -22,7 +22,7 @@ import type { ShellIntent } from "@/shell-layout/types";
 import { ZERO_SAFE_AREA_INSETS } from "@/shell-layout/viewport-model";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { useSidebarArrangement } from "@/sidebar-nav";
-import { UsageSidebarRoot } from "@/usage";
+import { UsageSidebarRoot } from "@/usage-ui";
 
 const NOOP = () => {};
 

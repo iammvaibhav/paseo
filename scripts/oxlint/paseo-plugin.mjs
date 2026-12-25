@@ -950,6 +950,47 @@ const richTextBoundary = {
   },
 };
 
+// The app shows this fork's Plan usage. Upstream's usage views stay in the tree behind one switch,
+// packages/app/src/usage-ui.ts, and only that file may import them.
+const UPSTREAM_USAGE_DIR = "usage";
+const USAGE_SWITCH_FILE = "usage-ui.ts";
+/** Stored preferences the app settings schema reads; no views. */
+const UPSTREAM_USAGE_PREFERENCES = "usage/preferences";
+
+export const USAGE_VIEWS_BOUNDARY_MESSAGE =
+  "This wires upstream's usage views in and hides the fork's Plan usage. Import usage views from " +
+  '"@/usage-ui".';
+
+const usageViewsBoundary = {
+  create(context) {
+    const importerAppPath = appSourcePath(context.filename);
+    if (
+      importerAppPath === null ||
+      importerAppPath === USAGE_SWITCH_FILE ||
+      isWithin(importerAppPath, UPSTREAM_USAGE_DIR)
+    ) {
+      return {};
+    }
+
+    function check(node) {
+      const specifier = staticSpecifier(node.source);
+      if (specifier === null) return;
+      const target = resolveAppModule(specifier, importerAppPath);
+      if (target === null || target === UPSTREAM_USAGE_PREFERENCES) return;
+      if (isWithin(target, UPSTREAM_USAGE_DIR)) {
+        context.report({ node: node.source, message: USAGE_VIEWS_BOUNDARY_MESSAGE });
+      }
+    }
+
+    return {
+      ImportDeclaration: check,
+      ExportNamedDeclaration: check,
+      ExportAllDeclaration: check,
+      ImportExpression: check,
+    };
+  },
+};
+
 export default {
   meta: { name: "paseo" },
   rules: {
@@ -961,5 +1002,6 @@ export default {
     "no-sync-io": noSyncIo,
     "require-poll-timeout": requirePollTimeout,
     "rich-text-boundary": richTextBoundary,
+    "usage-views-boundary": usageViewsBoundary,
   },
 };

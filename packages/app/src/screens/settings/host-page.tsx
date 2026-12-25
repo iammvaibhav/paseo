@@ -60,7 +60,7 @@ import {
 } from "@/runtime/host-runtime";
 import { ProviderList } from "@/provider-settings";
 import { openProviderSettings } from "@/navigation/settings-navigation";
-import { HostUsageSection } from "@/usage";
+import { HostUsageSection } from "@/usage-ui";
 import { MetadataGenerationPage } from "@/screens/settings/metadata-generation-page";
 import { useSessionStore } from "@/stores/session-store";
 import { settingsStyles } from "@/styles/settings";

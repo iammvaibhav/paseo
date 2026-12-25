@@ -27,7 +27,7 @@ import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { useIsDefaultSidebarViewShown } from "@/plugins/sidebar-view";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import { shownSidebarItems, useSidebarArrangement, type PluginSidebarNavItem } from "@/sidebar-nav";
-import { UsageSidebarRoot } from "@/usage";
+import { UsageSidebarRoot } from "@/usage-ui";
 import {
   PhoneFloatingControls,
   phoneFloatingControlsInsets,

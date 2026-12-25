@@ -333,7 +333,7 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
     foregroundProse: tint.foregroundProse ?? tint.foreground,
     foregroundMuted: tint.foregroundMuted,
     foregroundExtraMuted: tint.foregroundExtraMuted,
-    sidebarDivider: tint.sidebarDivider ?? tint.border,
+    sidebarDivider: tint.sidebarDivider ?? borders.border,
     primaryAction: tint.primaryAction ?? tint.accent,
     primaryActionForeground: tint.primaryActionForeground ?? tint.accentForeground ?? tint.surface0,
 
@@ -490,7 +490,7 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     foregroundProse: tint.foregroundProse ?? foreground,
     foregroundMuted: tint.foregroundMuted,
     foregroundExtraMuted: tint.foregroundExtraMuted,
-    sidebarDivider: tint.sidebarDivider ?? tint.border,
+    sidebarDivider: tint.sidebarDivider ?? borders.border,
     primaryAction: tint.primaryAction ?? tint.accent,
     primaryActionForeground: tint.primaryActionForeground ?? tint.accentForeground ?? "#ffffff",
 
