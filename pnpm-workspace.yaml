@@ -33,7 +33,6 @@ allowBuilds:
   electron-winstaller: true
   esbuild: true
   expo-modules-core: true
-  lefthook: true
   mermaid: true
   msgpackr-extract: false
   node-pty: true
