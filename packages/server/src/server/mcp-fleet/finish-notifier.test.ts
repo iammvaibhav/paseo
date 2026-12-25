@@ -1119,6 +1119,33 @@ describe("createMcpFinishNotifier", () => {
     expect(await streamed("all", false)).toEqual(["paseo.agent.finished"]);
   });
 
+  it("keeps the answer to a side thread from a persistent target, not from a call's", async () => {
+    const deliveries = async (persistent: boolean, stays: boolean) => {
+      received = [];
+      await createMcpFinishNotifier({
+        resolveSecret: async (value) => value,
+        logger: pino({ level: "silent" }),
+        pollMs: 0,
+        retryDelaysMs: [0],
+        localAgents: { ...localAgents(neverStarts), staysInThreads: async () => stays },
+      }).arm({
+        client: "persistent-notify",
+        targetRef: { name: "n8n-wren" },
+        target: { url },
+        agentId: "agent-1",
+        turnId: "turn-1",
+        tool: "persistentNotify",
+        context: null,
+        ...(persistent ? { persistent: true } : {}),
+        waitForAgent: async () => result({ turnId: "turn-1", lastMessage: "Done" }),
+      });
+      return received.length;
+    };
+    expect(await deliveries(true, true)).toBe(0);
+    expect(await deliveries(true, false)).toBe(1);
+    expect(await deliveries(false, true)).toBe(1);
+  });
+
   it("signs the body with the target's vault secret into X-Paseo-Signature-256", async () => {
     await notifier().arm({
       client: "grok-bot",
@@ -1503,6 +1530,9 @@ describe("createMcpFinishLocalAgents.subscribeAssistantMessages", () => {
           return () => {
             listener = null;
           };
+        },
+        fetchTimeline: async () => {
+          throw new Error("not read");
         },
       },
       agentStorage: { get: async () => null },

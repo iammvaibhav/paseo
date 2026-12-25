@@ -7,6 +7,7 @@ import type { AgentManager } from "../agent/agent-manager.js";
 import type { AgentStorage } from "../agent/agent-storage.js";
 import type { FleetAgentWaitResult } from "../agent/tools/fleet-wait.js";
 import type { NotifyTargetConfig, NotifyTargetEvent } from "../persisted-config.js";
+import { staysInThreads } from "../doc-threads/thread-turn.js";
 import type { ResolveSecret } from "../secrets/vault-secret.js";
 import { createWatchJournal } from "../watch-journal.js";
 import {
@@ -211,6 +212,8 @@ export interface McpFinishLocalAgents {
     agentId: string,
     onMessage: (message: McpAssistantMessage) => void,
   ): () => void;
+  /** Whether all the agent has written in the turn so far is for the side threads it answers. */
+  staysInThreads?(agentId: string, turnId: string): Promise<boolean>;
 }
 
 /** An event delivered to an agent target, as a prompt. */
@@ -398,7 +401,7 @@ type JournalEntry =
   /** A peer closed the agent mid-run; the watch now waits for the run it resumes. */
   | { event: "interrupted"; ts: string; watchId: string; agentId: string; turnId: string | null }
   | { event: "gave_up"; ts: string; watchId: string; agentId: string; why: string }
-  /** The target does not take this event (its `events`); the watch is done. */
+  /** The target does not take this event (its `events`, or a side thread's answer); the watch is done. */
   | {
       event: "suppressed";
       ts: string;
@@ -927,6 +930,15 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
     }
   };
 
+  // An agent's standing targets hear what it tells the user in its chat. The user reads the answer
+  // to a side thread there. A target that a call named for the turn gets its end either way.
+  const isForThreads = async ({ armed, turnId }: ActiveWatch): Promise<boolean> => {
+    const boundTurn = turnId ?? armed.turnId;
+    if (!armed.persistent || !boundTurn) return false;
+    const stays = options.localAgents?.staysInThreads?.(armed.agentId, boundTurn);
+    return (await stays?.catch(() => false)) ?? false;
+  };
+
   const fire = async (
     watch: ActiveWatch,
     reason: NotifyReason,
@@ -935,7 +947,8 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
   ) => {
     const deliveryId = randomUUID();
     const body = buildBody(watch, reason, final, result, deliveryId);
-    if (!targetTakes(watch.binding.target, eventKind(reason, final))) {
+    const isTaken = targetTakes(watch.binding.target, eventKind(reason, final));
+    if (!isTaken || (reason === "finished" && (await isForThreads(watch)))) {
       // A non-final event the target skips leaves the watch armed; nothing to record.
       if (!final) return;
       deliveryLog?.append({
@@ -989,6 +1002,7 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
     let queue = Promise.resolve();
     const stream: MessageStream = { sentCount: 0, lastSent: null, stop: async () => {} };
     const post = async (batch: McpAssistantMessage[]) => {
+      if (await isForThreads(watch)) return;
       const deliveryId = randomUUID();
       const body = JSON.stringify({
         type: "paseo.agent.message",
@@ -1874,7 +1888,7 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
 
 /** The agents an AgentManager hosts, as a restored watch needs them. */
 export function createMcpFinishLocalAgents(deps: {
-  agentManager: Pick<AgentManager, "getAgent" | "subscribe">;
+  agentManager: Pick<AgentManager, "getAgent" | "subscribe" | "fetchTimeline">;
   agentStorage: Pick<AgentStorage, "get">;
 }): McpFinishLocalAgents {
   const { agentManager, agentStorage } = deps;
@@ -1883,6 +1897,10 @@ export function createMcpFinishLocalAgents(deps: {
     Boolean(await agentStorage.get(agentId).catch(() => null));
   return {
     hosts,
+    staysInThreads: async (agentId, turnId) => {
+      const { rows } = await agentManager.fetchTimeline(agentId, { limit: 200 });
+      return staysInThreads(rows.flatMap((row) => (row.turnId === turnId ? [row.item] : [])));
+    },
     activeTurnId: (agentId) => agentManager.getAgent(agentId)?.activeForegroundTurnId ?? null,
     waitForRunStart: (agentId, signal, notTurnId) => {
       const { promise, resolve, reject } = Promise.withResolvers<McpFinishRunStart>();

@@ -35,7 +35,7 @@ Only omp reports a tool's arguments while the model writes them, so only there t
 
 ## In the chat
 
-A thread is one row like a tool call's ("Answered in thread" and the question), grouped with its neighbours. The daemon stores that row instead of the prompt (`agent-messages/envelope.ts`), so search, live voice, transcripts and notifications never see the prompt. The app does the rest in `agent-stream/presentation.ts`: it hides the `reply_to_thread` call, folds follow-ups into the first row, and, in a turn that a thread started, leaves out what the agent writes up to each reply and one short closing line after it. Anything else the agent says or does in that turn shows.
+A thread is one row like a tool call's ("Answered in thread" and the question), grouped with its neighbours. The daemon stores that row instead of the prompt (`agent-messages/envelope.ts`), so search, live voice, transcripts and notifications never see the prompt. The app does the rest in `agent-stream/presentation.ts`: it hides the `reply_to_thread` call, folds follow-ups into the first row, and, in a turn that a thread started, leaves out what the agent writes up to each reply and one short closing line after it. Anything else the agent says or does in that turn shows. The same rule keeps such a turn from the agent's standing notify targets (`thread-turn.ts`). The prompt asks for "Done" at the end because omp retries a turn that ends without text.
 
 ### Open threads
 
