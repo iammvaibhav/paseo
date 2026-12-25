@@ -1916,14 +1916,11 @@ test.describe("Workspace navigation regression", () => {
         await expectRootLayoutUnbroken(page);
       });
 
-      await test.step("legacy /sessions and host /sessions routes redirect without an error or blank screen", async () => {
-        for (const legacyRoute of ["/sessions", `/h/${serverId}/sessions`]) {
-          await page.goto(legacyRoute);
-          await expect(page).not.toHaveURL(/\/sessions$/);
-          await expect(page.getByText("Unmatched Route")).toHaveCount(0);
-          await expectAppRoute(page, buildHostWorkspaceRoute(serverId, createdWorkspaceId!), {
-            timeout: 30_000,
-          });
+      await test.step("/sessions and the legacy host /sessions route open the fork's History page", async () => {
+        for (const route of ["/sessions", `/h/${serverId}/sessions`]) {
+          await page.goto(route);
+          await expect(page).toHaveURL(/\/sessions$/);
+          await expect(page.getByTestId("sessions-tab-control")).toBeVisible({ timeout: 30_000 });
         }
       });
     } finally {
