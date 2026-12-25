@@ -797,12 +797,24 @@ export const steps = [
     narrate: "One more thing is said by voice only, then the session ends.",
     async run(ctx) {
       await say(ctx, "q3.wav");
+      let repeated = false;
       await pollUntil(
         async () => {
           const items = await timelineItems(ctx);
-          return (
-            voiceRows(items, "user_message").find((item) => /thursday/i.test(item.text)) ?? null
+          const heard = voiceRows(items, "user_message").find((item) =>
+            /thursday/i.test(item.text),
           );
+          if (heard) return heard;
+          // Gemini now and then loses what was said; then the voice asks for it again.
+          const lost = daemonLogRecords(await ctx.readDaemonLog()).some(
+            (record) => record.msg === "live_voice.words_lost",
+          );
+          if (lost && !repeated) {
+            repeated = true;
+            await new Promise((resolve) => setTimeout(resolve, 6000));
+            await say(ctx, "q3.wav");
+          }
+          return null;
         },
         { timeoutMs: 60_000, description: "voice row mentioning Thursday" },
       );
@@ -814,7 +826,7 @@ export const steps = [
         .getByRole("button", { name: VOICE_BUTTON })
         .first()
         .waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
-      return "voice mode stopped";
+      return `voice mode stopped${repeated ? " (Gemini lost the words once; said again)" : ""}`;
     },
   },
   {
