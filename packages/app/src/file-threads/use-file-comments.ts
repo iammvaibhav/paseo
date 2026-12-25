@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
 import type { DocThread } from "@getpaseo/protocol/doc-threads/types";
-import { rangeOf, visibleThreads, type ThreadLines } from "./lines";
+import { isOnSameText, rangeOf, visibleThreads, type ThreadLines } from "./lines";
 import { useFileThreads, type FileThreads } from "./use-file-threads";
 
 /** A file's comments as its source view shows them: the threads, and the one being written. */
@@ -10,10 +10,12 @@ export interface FileComments {
   /** The lines a new comment is being written for. */
   composing: ThreadLines | null;
   compose(range: ThreadLines): void;
+  /** Opens the thread these lines and words already have, else a new one. */
+  composeOrContinue(range: ThreadLines): void;
   cancelCompose(): void;
   /** The thread last picked from the list, and the line to scroll to for it. */
-  target: { threadId: string; line: number; revision: number } | null;
-  show(thread: DocThread): void;
+  target: { threadId: string; line: number; revision: number; takesCursor: boolean } | null;
+  show(thread: DocThread, options?: { takesCursor: boolean }): void;
 }
 
 export function useFileComments(input: {
@@ -26,13 +28,25 @@ export function useFileComments(input: {
   const [composing, setComposing] = useState<ThreadLines | null>(null);
   const [target, setTarget] = useState<FileComments["target"]>(null);
   const cancelCompose = useCallback(() => setComposing(null), []);
-  const show = useCallback((thread: DocThread) => {
+  const show = useCallback((thread: DocThread, { takesCursor } = { takesCursor: false }) => {
     setTarget((previous) => ({
       threadId: thread.id,
       line: rangeOf(thread).endLine,
       revision: (previous?.revision ?? 0) + 1,
+      takesCursor,
     }));
   }, []);
+  const threads = model?.threads;
+  const composeOrContinue = useCallback(
+    (range: ThreadLines) => {
+      const existing = threads?.findLast(
+        (thread) => thread.status === "open" && isOnSameText(thread, range),
+      );
+      if (existing) show(existing, { takesCursor: true });
+      else setComposing(range);
+    },
+    [show, threads],
+  );
   return useMemo(
     () =>
       model && {
@@ -40,10 +54,11 @@ export function useFileComments(input: {
         visible: visibleThreads(model.threads, target?.threadId ?? null),
         composing,
         compose: setComposing,
+        composeOrContinue,
         cancelCompose,
         target,
         show,
       },
-    [cancelCompose, composing, model, show, target],
+    [cancelCompose, composeOrContinue, composing, model, show, target],
   );
 }

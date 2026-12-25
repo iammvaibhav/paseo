@@ -109,14 +109,21 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
   {
     id: "thread-start-cmd-shift-m-mac",
     actionId: "paseo/thread.start",
-    combo: "Cmd+Shift+M",
+    combo: "Cmd+Alt+M",
     when: { mac: true, commandCenter: false, terminal: false },
   },
   {
     id: "thread-start-ctrl-shift-m-non-mac",
     actionId: "paseo/thread.start",
-    combo: "Ctrl+Shift+M",
+    combo: "Ctrl+Alt+M",
     when: { mac: false, commandCenter: false, terminal: false },
+  },
+  {
+    id: "thread-start-offered-tab",
+    actionId: "paseo/thread.start-offered",
+    combo: "Tab",
+    // A field keeps Tab for itself: it completes, or indents the selected lines.
+    when: { commandCenter: false, terminal: false, editable: false },
   },
   {
     id: "workspace-tab-target-agent-cmd-shift-a-mac",

@@ -11,6 +11,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { isWeb } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
 import { ThreadBox, type ThreadBoxMessage } from "@/threads/thread-box";
 import { lineLabel, type ThreadLines } from "./lines";
@@ -37,6 +38,12 @@ export function NewFileThread({
   const { recipients } = model;
   const recipient = recipients.find((agent) => agent.agentId === pickedId) ?? recipients[0];
   const agentId = recipient?.agentId;
+  // Where the cursor was before this box took it.
+  const [before] = useState(() => (isWeb ? document.activeElement : null));
+  const dismiss = useCallback(() => {
+    onClose();
+    if (before instanceof HTMLElement && before.isConnected) before.focus({ preventScroll: true });
+  }, [before, onClose]);
   const send = useCallback(
     async (body: string) => {
       const thread = agentId ? await model.create({ agentId, range, body }) : null;
@@ -80,7 +87,7 @@ export function NewFileThread({
         onSend={send}
         onSendAgain={noop}
         onSetClosed={null}
-        onDismiss={onClose}
+        onDismiss={dismiss}
       />
     </FileThreadCard>
   );

@@ -43,6 +43,7 @@ function isOldSideOfDiff(vscode, uri) {
 /** The longest selection a host takes. */
 const MAX_SELECTED_CHARS = 20000;
 const SELECTED_CONTEXT_CHARS = 64;
+const UNFOLD_MS = 200;
 
 /** The quoted lines. A blank line is quoted as its line break. */
 function anchorFor(text, startLine, endLine) {
@@ -72,6 +73,12 @@ function selectedText(text, { start, end }) {
     before: all.slice(Math.max(0, from - SELECTED_CONTEXT_CHARS), from),
     after: all.slice(to, to + SELECTED_CONTEXT_CHARS),
   };
+}
+
+/** The end of what is before the text says which of several equal words of a line it is. */
+function isSameText(left, right) {
+  const before = (selected) => (selected.before ?? "").slice(-20);
+  return Boolean(left && right) && left.text === right.text && before(left) === before(right);
 }
 
 /** What VS Code shows for a thread besides its comments. */
@@ -135,7 +142,7 @@ class PaseoComments {
       command("paseo.comments.resolve", (thread) => this.setResolved(thread, true)),
       command("paseo.comments.reopen", (thread) => this.setResolved(thread, false)),
       command("paseo.comments.sendAgain", (thread) => this.sendAgain(thread)),
-      command(START_COMMAND, () => this.startAtSelection()),
+      command(START_COMMAND, (source) => this.startAtSelection(source === "keyboard")),
       command("paseo.comments.hide", () => this.hideThreads()),
       vscode.window.onDidChangeActiveTextEditor((editor) => {
         // A comment field is an editor too, of a document of its own.
@@ -169,18 +176,24 @@ class PaseoComments {
       return;
     }
     const { vscode } = this;
-    const isCommentable = (document) =>
-      documentFile(document.uri) !== null && !isOldSideOfDiff(vscode, document.uri);
     this.controller = vscode.comments.createCommentController(CONTROLLER_ID, "Paseo");
     this.controller.options = { prompt: "Reply", placeHolder: "Ask about this" };
     this.controller.commentingRangeProvider = {
       provideCommentingRanges: (document) =>
-        isCommentable(document)
+        this.isCommentable(document)
           ? [new vscode.Range(0, 0, Math.max(0, document.lineCount - 1), 0)]
           : [],
     };
-    this.lens = new StartThreadLens({ vscode, isCommentable, command: START_COMMAND });
+    this.lens = new StartThreadLens({
+      vscode,
+      isCommentable: (document) => this.isCommentable(document),
+      command: START_COMMAND,
+    });
     this.disposables.push(this.lens);
+  }
+
+  isCommentable({ uri }) {
+    return documentFile(uri) !== null && !isOldSideOfDiff(this.vscode, uri);
   }
 
   scheduleRefresh(delay) {
@@ -266,17 +279,31 @@ class PaseoComments {
 
   /**
    * Opens the comment box on the selected lines. VS Code's own command also puts the cursor into
-   * the box, but where a thread already stands it opens that thread instead.
+   * the box, but where a thread already stands it opens that thread instead. The shortcut goes on
+   * with a thread the selected text already has.
    */
-  async startAtSelection() {
+  async startAtSelection(continues = false) {
     const { vscode } = this;
     const editor = vscode.window.activeTextEditor;
     if (!editor || !this.controller) {
       return;
     }
     const { document, selection } = editor;
+    // The shortcut also works where VS Code offers no comments.
+    if (!this.isCommentable(document)) {
+      return;
+    }
     const { startLine, endLine } = selectedLines(selection);
     this.lens.use(selection);
+    const existing = continues && this.openThreadOn(document, selection);
+    if (existing) {
+      this.setExpanded(existing.view, true);
+      // VS Code passes an unfolded thread on a moment later, which would take the focus again.
+      await new Promise((resolve) => setTimeout(resolve, UNFOLD_MS));
+      // The nearest an extension gets to the thread's reply field.
+      await vscode.commands.executeCommand("workbench.action.focusCommentOnCurrentLine");
+      return;
+    }
     // The box VS Code opens knows only the lines.
     this.asked = { uri: document.uri.toString(), selection };
     const isTaken = this.inDocument(document.uri).some(
@@ -293,6 +320,24 @@ class PaseoComments {
     const view = this.controller.createCommentThread(document.uri, range, []);
     view.label = "Start thread";
     view.collapsibleState = vscode.CommentThreadCollapsibleState.Expanded;
+  }
+
+  /** The open thread on exactly this text. */
+  openThreadOn(document, selection) {
+    const uri = document.uri.toString();
+    const { startLine, endLine } = selectedLines(selection);
+    const wanted = selectedText(document.getText(), selection);
+    return [...this.shown.values()].findLast(({ view, thread }) => {
+      const at = thread && (thread.placement ?? thread.anchor);
+      return (
+        at &&
+        thread.status === "open" &&
+        view.uri.toString() === uri &&
+        at.startLine === startLine &&
+        at.endLine === endLine &&
+        isSameText(thread.anchor.selected, wanted)
+      );
+    });
   }
 
   /** Escape in the file. */
@@ -632,4 +677,4 @@ class PaseoComments {
   }
 }
 
-module.exports = { PaseoComments, anchorFor, describeThread, documentFile, selectedText };
+module.exports = { PaseoComments, anchorFor, describeThread, documentFile, isSameText };

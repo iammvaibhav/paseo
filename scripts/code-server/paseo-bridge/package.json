@@ -138,6 +138,13 @@
     },
     "keybindings": [
       {
+        "command": "paseo.comments.start",
+        "key": "ctrl+alt+[KeyM]",
+        "mac": "cmd+alt+[KeyM]",
+        "args": "keyboard",
+        "when": "paseo.comments && editorTextFocus && editorHasSelection"
+      },
+      {
         "command": "workbench.action.files.openFile",
         "key": "ctrl+o",
         "mac": "cmd+o"

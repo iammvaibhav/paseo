@@ -20,6 +20,19 @@ export function rangeOf(thread: DocThread): LineRange {
   return { startLine, endLine };
 }
 
+export function isOnSameText(thread: DocThread, lines: ThreadLines): boolean {
+  const { startLine, endLine } = rangeOf(thread);
+  const { selected } = thread.anchor;
+  return (
+    startLine === lines.startLine &&
+    endLine === lines.endLine &&
+    selected !== undefined &&
+    selected.text === lines.selected?.text &&
+    // The end of what is before it: which of several equal words in the line.
+    selected.before?.slice(-20) === lines.selected.before?.slice(-20)
+  );
+}
+
 /**
  * Threads shown next to their line: the open ones, and a resolved one the user
  * opened from the list. In file order.

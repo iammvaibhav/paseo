@@ -3003,6 +3003,7 @@ export const ja: TranslationResources = {
     open: "スレッドを開く",
     start: "スレッドを開始",
     startHint: "選択したテキストについて質問",
+    startOffered: "ボタンの表示中にスレッドを開始",
     newPlaceholder: "この部分について質問",
     replyPlaceholder: "返信",
     send: "送信",

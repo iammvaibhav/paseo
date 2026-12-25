@@ -4,6 +4,7 @@ import { Text, View } from "react-native";
 import MessageSquare from "lucide-react-native/icons/message-square-text";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { useActionHandler } from "@/actions";
 import { CHAT_ROWS_ATTRIBUTE } from "@/chat-rail/shift.web";
 import { FloatingSurface } from "@/components/ui/floating";
 import { PressHighlight } from "@/components/ui/press-highlight";
@@ -31,11 +32,16 @@ export function StartButton({
   getRoot,
   getBoxes,
   onStart,
+  onShortcut,
+  isInteractive,
 }: {
   getRoot(): HTMLElement | null;
   /** The open threads, which the button must not stand on. */
   getBoxes(): readonly Box[];
   onStart(): boolean;
+  /** As `onStart`, but goes on with a thread the text already has. */
+  onShortcut(): boolean;
+  isInteractive: boolean;
 }) {
   const { t } = useTranslation();
   const keys = useShortcutKeys("paseo/thread.start");
@@ -159,6 +165,16 @@ export function StartButton({
   const start = useCallback(() => {
     if (onStart()) setOffer(null);
   }, [onStart]);
+  useActionHandler(
+    "paseo/thread.start-offered",
+    () => {
+      if (frameRef.current?.style.visibility !== "visible" || !onShortcut()) {
+        return { handled: false };
+      }
+      setOffer(null);
+    },
+    { enabled: isInteractive && offer !== null },
+  );
   const style = useMemo(
     () =>
       ({

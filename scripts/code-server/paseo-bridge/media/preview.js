@@ -513,6 +513,26 @@
     box.root.scrollIntoView({ block: "nearest" });
   }
 
+  /** The open thread on exactly the selected text, or a new one. */
+  function goToThread() {
+    const { selected, around, block } = currentSelection();
+    const isSame = (thread) =>
+      thread.selected?.text === selected &&
+      thread.selected.before?.slice(-20) === around.before.slice(-20) &&
+      thread.startLine >= block.startLine &&
+      thread.endLine <= block.endLine;
+    const existing = threads.findLast((thread) => !thread.isResolved && isSame(thread));
+    if (!existing) {
+      startThread();
+      return;
+    }
+    window.getSelection().removeAllRanges();
+    setFolded(existing.id, false);
+    const box = boxes.get(existing.id);
+    box.reply.field.focus({ preventScroll: true });
+    box.root.scrollIntoView({ block: "nearest" });
+  }
+
   document.addEventListener("selectionchange", showChip);
   document.addEventListener("mousedown", (event) => {
     if (!chip.contains(event.target)) {
@@ -527,6 +547,21 @@
   });
 
   // ---- Keys, links, messages ----
+
+  document.addEventListener("keydown", (event) => {
+    if (event.isComposing || event.shiftKey || chip.hidden) {
+      return;
+    }
+    const hasModifier = event.altKey || event.ctrlKey || event.metaKey;
+    const isTab = event.key === "Tab" && !hasModifier && !event.target.closest(".paseo-thread");
+    // Option changes the character on a Mac, so the key counts by its place.
+    const isShortcut = event.code === "KeyM" && event.altKey && event.metaKey !== event.ctrlKey;
+    if (isTab || isShortcut) {
+      event.preventDefault();
+      event.stopPropagation();
+      goToThread();
+    }
+  });
 
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || event.isComposing || active === null) {

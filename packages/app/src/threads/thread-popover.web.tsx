@@ -69,14 +69,15 @@ export function ThreadPopover({
     name: "paseo/thread",
     onKeyDown: handleKeyDown,
   });
+  // Read while rendering: the field takes the cursor before an effect of this component runs.
+  const [before] = useState(() => document.activeElement);
   useLayoutEffect(() => {
     const frame = frameRef.current;
-    const before = document.activeElement;
     return () => {
       if (!frame?.contains(document.activeElement)) return;
       if (before instanceof HTMLElement) before.focus({ preventScroll: true });
     };
-  }, [frameRef]);
+  }, [before, frameRef]);
 
   useLayoutEffect(() => {
     const frame = frameRef.current;

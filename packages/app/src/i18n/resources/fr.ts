@@ -3065,6 +3065,7 @@ export const fr: TranslationResources = {
     open: "Ouvrir le fil",
     start: "Démarrer un fil",
     startHint: "Poser une question sur la sélection",
+    startOffered: "Démarrer un fil tant que son bouton est affiché",
     newPlaceholder: "Posez une question à ce sujet",
     replyPlaceholder: "Répondre",
     send: "Envoyer",

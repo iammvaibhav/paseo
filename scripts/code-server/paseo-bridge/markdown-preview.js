@@ -395,6 +395,7 @@ ${contributed.scripts
           id: thread.id,
           startLine,
           endLine,
+          selected: thread.anchor.selected ?? null,
           agent: thread.agentTitle ?? "Agent",
           state: threadState(thread),
           error: thread.delivery?.error ?? null,

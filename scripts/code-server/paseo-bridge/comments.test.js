@@ -216,6 +216,29 @@ test("a thread started on a word says which word of its line it is", async () =>
   assert.deepStrictEqual(created, [{ ...lines, selected }]);
 });
 
+test("the shortcut goes on with the thread on the same word, and starts one on another", async () => {
+  const uri = fileUri("/repo/a.py");
+  const document = { uri, getText: () => "two two", lineAt: () => ({ text: "two two" }) };
+  const existing = thread({
+    anchor: {
+      quote: "two two",
+      startLine: 1,
+      endLine: 1,
+      selected: { text: "two", before: "two " },
+    },
+    placement: { startLine: 1, endLine: 1, outdated: false },
+  });
+  const { vscode, views, comments } = setUp({ request: async () => ({ threads: [existing] }) });
+  await comments.refresh();
+  vscode.window.activeTextEditor = { document, selection: new Range(0, 4, 0, 7) };
+  await comments.startAtSelection(true);
+  assert.strictEqual(views.length, 1);
+  assert.deepStrictEqual(vscode.commands.ran, [["workbench.action.focusCommentOnCurrentLine"]]);
+  vscode.window.activeTextEditor.selection = new Range(0, 0, 0, 3);
+  await comments.startAtSelection(true);
+  assert.strictEqual(views.length, 2);
+});
+
 test("Start thread opens VS Code's box under the selected lines, and a second one beside a thread", async () => {
   const uri = fileUri("/repo/a.py");
   const document = { uri, isDirty: false, lineAt: (line) => ({ text: "x".repeat(line + 1) }) };

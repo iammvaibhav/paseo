@@ -71,6 +71,7 @@ describe("the native source view", () => {
           visible: [ANSWERED],
           composing,
           compose,
+          composeOrContinue: compose,
           cancelCompose: () => compose(null),
           target: null,
           show: () => {},
@@ -155,7 +156,11 @@ describe("comments in the editor", () => {
       await page.getByTestId("file-thread-add").click();
     }
     expect(added).toEqual([
-      { startLine: 2, endLine: 3 },
+      {
+        startLine: 2,
+        endLine: 3,
+        selected: { text: "two\nthree\n", before: "one\n", after: "four" },
+      },
       { startLine: 4, endLine: 4 },
     ]);
     view.destroy();
@@ -181,6 +186,7 @@ describe("comments in the editor", () => {
       visible: [ANSWERED],
       composing: null,
       compose,
+      composeOrContinue: compose,
       cancelCompose: () => {},
       target: null,
       show: () => {},
@@ -207,7 +213,11 @@ describe("comments in the editor", () => {
     view.focus();
     view.dispatch({ selection: { anchor: 8, head: 13 } });
     await page.getByTestId("file-thread-start").click();
-    expect(compose).toHaveBeenCalledWith({ startLine: 3, endLine: 3 });
+    expect(compose).toHaveBeenCalledWith({
+      startLine: 3,
+      endLine: 3,
+      selected: { text: "three", before: "one\ntwo\n", after: "\nfour" },
+    });
     act(() => root.render(null));
     view.destroy();
   });
