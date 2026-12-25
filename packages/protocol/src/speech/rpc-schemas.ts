@@ -44,6 +44,16 @@ export const SpeechSettingsSchema = z
         turnDetection: z.object({ provider: z.string().optional() }).passthrough().optional(),
       })
       .passthrough(),
+    // The voice model of live voice: "gemini" or "grok", and each one's voice. Absent from daemons
+    // that only know Gemini.
+    liveVoice: z
+      .object({
+        provider: z.string(),
+        voice: z.string(),
+        grok: z.object({ voice: z.string() }).passthrough(),
+      })
+      .passthrough()
+      .optional(),
   })
   .passthrough();
 
@@ -123,6 +133,14 @@ export const SpeechSettingsPatchSchema = z
           .object({ provider: z.string().nullable().optional() })
           .passthrough()
           .optional(),
+      })
+      .passthrough()
+      .optional(),
+    liveVoice: z
+      .object({
+        provider: z.string().nullable().optional(),
+        voice: z.string().nullable().optional(),
+        grok: z.object({ voice: z.string().nullable().optional() }).passthrough().optional(),
       })
       .passthrough()
       .optional(),

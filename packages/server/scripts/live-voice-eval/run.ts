@@ -5,6 +5,8 @@
  *   pnpm --filter @getpaseo/server eval:live-voice [-- --only id,id] [--repeat 3] [--spoken]
  *     [--concurrency 2] [--live-dir <dir>] [--out result.json] [--key <key or aside:// ref>]
  *
+ * --provider grok runs on your own Grok login, only with --spoken, one call at a time, and stops
+ * after --max-seconds of connected time (540): it counts against the weekly Grok allowance.
  * --live-dir runs another copy of session/voice/live (an older version, for a before number).
  * --spoken says the lines as audio: WAV clips made once per line with $LIVE_VOICE_TTS, a command
  * that gets the text and the output path.
@@ -24,6 +26,7 @@ import type { AgentTimelineItem } from "../../src/server/agent/agent-sdk-types.j
 import type { SessionOutboundMessage } from "../../src/server/messages.js";
 import { resolveVaultSecret } from "../../src/server/secrets/vault-secret.js";
 import { sendClaimOf } from "../../src/server/session/voice/live/claims.js";
+import { readGrokAccessToken } from "../../src/server/session/voice/live/grok-login.js";
 import type { LiveVoiceDeps, LiveVoiceSession } from "../../src/server/session/voice/live/index.js";
 import {
   CALLS,
@@ -46,6 +49,9 @@ const { values: args } = parseArgs({
     "live-dir": { type: "string" },
     out: { type: "string" },
     key: { type: "string" },
+    provider: { type: "string", default: "gemini" },
+    voice: { type: "string", default: "ara" },
+    "max-seconds": { type: "string", default: "540" },
   },
 });
 
@@ -57,7 +63,10 @@ const LIVE_DIR = path.resolve(
 const CLIPS_DIR = path.join(homedir(), ".cache", "paseo-verify", "live-voice-eval");
 /** The voice is done with a turn when nothing arrived for this long. */
 const QUIET_MS = 4_000;
+/** Grok calls cost allowance, and its turns end when their audio does. */
+const GROK_QUIET_MS = 1_500;
 const TURN_MAX_MS = 30_000;
+const ON_GROK = args.provider === "grok";
 const QUOTA_ATTEMPTS = 6;
 const QUOTA_WAIT_MS = 30_000;
 const SILENCE_RATE = 16_000;
@@ -225,6 +234,9 @@ class ScriptedAgent {
   }
 }
 
+/** Connected time on Grok in this run. */
+let grokSeconds = 0;
+
 interface CaseResult {
   id: string;
   group: EvalGroup;
@@ -327,21 +339,45 @@ async function runCase(
     loadAgent: async () => agent.record,
     dispatchPrompt: (input) => agent.dispatch(input),
     logger: pino({ level: "silent" }),
-    getConfig: () => ({ enabled: true, apiKey, model: "gemini-4-live", voice: "Puck" }),
+    getConfig: () => ({
+      enabled: true,
+      provider: ON_GROK ? "grok" : "gemini",
+      // Without a Gemini key a refusal ends the run instead of moving it to Gemini.
+      apiKey: ON_GROK ? null : apiKey,
+      model: "gemini-4-live",
+      voice: "Puck",
+      grok: { model: "grok-voice-latest", voice: args.voice },
+    }),
+    readGrokToken: () => readGrokAccessToken(),
+    recordGrokCall: async (seconds) => {
+      grokSeconds += seconds;
+      return grokSeconds;
+    },
     resolveSecret: async (value) => value,
     emit: (message: SessionOutboundMessage) => {
       if (message.type !== "audio_output" || message.payload.isLastChunk) return;
       firstAudioAt ??= Date.now();
-      lastEventAt = Date.now();
+      // Grok writes faster than it speaks: the turn is over when its audio has played.
+      const playMs = (message.payload.audio.length * 3) / 4 / 48;
+      lastEventAt = ON_GROK ? Math.max(lastEventAt, Date.now()) + playMs : Date.now();
     },
     onEnded: () => {
       call.ended = true;
     },
-    socketFactory: (url, key) => {
-      socket = new WebSocket(url, { headers: { "x-goog-api-key": key } });
+    socketFactory: (url, credentials: Record<string, string> | string) => {
+      // Older versions of the engine pass the bare Gemini key.
+      const headers =
+        typeof credentials === "string" ? { "x-goog-api-key": credentials } : credentials;
+      socket = new WebSocket(url, { headers });
       socket.on("message", (data) => {
         const message = JSON.parse(String(data));
         said += message.serverContent?.outputTranscription?.text ?? "";
+        if (message.type === "response.output_audio_transcript.delta") said += message.delta;
+        if (message.type === "response.function_call_arguments.done") {
+          tools.push(`${message.name}(${message.arguments})`);
+          lastEventAt = Math.max(lastEventAt, Date.now());
+        }
+        if (message.type === "response.done") said += " ";
         for (const { name, args: input } of message.toolCall?.functionCalls ?? []) {
           tools.push(`${name}(${JSON.stringify(input)})`);
           lastEventAt = Date.now();
@@ -359,6 +395,13 @@ async function runCase(
         session.handleAudioChunk(SILENCE, `audio/pcm;rate=${SILENCE_RATE};bits=16`, false);
       }, 100)
     : null;
+  const waitForTurn = async (askedAt: number, listenMs: number) => {
+    while (!call.ended && Date.now() - askedAt < Math.max(TURN_MAX_MS, listenMs)) {
+      await sleep(100);
+      const quiet = Date.now() - lastEventAt > (ON_GROK ? GROK_QUIET_MS : QUIET_MS);
+      if (firstAudioAt !== null && quiet && Date.now() - askedAt >= listenMs) return;
+    }
+  };
   const results: CaseResult[] = [];
   const textOf = (message: { text: string }) => message.text.split("\n\n(Your reply")[0]!;
   try {
@@ -376,11 +419,7 @@ async function runCase(
       const askedAt = Date.now();
       lastEventAt = askedAt;
       firstAudioAt = null;
-      while (!call.ended && Date.now() - askedAt < Math.max(TURN_MAX_MS, listenMs)) {
-        await sleep(100);
-        const quiet = Date.now() - lastEventAt > QUIET_MS;
-        if (firstAudioAt !== null && quiet && Date.now() - askedAt >= listenMs) break;
-      }
+      await waitForTurn(askedAt, listenMs);
       if (!said && tools.length === 0 && !call.ended && results.length === 0) return [];
       if (!judged) continue;
       const sent = agent.sent.slice(sentBefore);
@@ -440,6 +479,7 @@ async function main(): Promise<void> {
   const live = (await import(pathToFileURL(path.join(LIVE_DIR, "index.ts")).href)) as {
     LiveVoiceSession: typeof LiveVoiceSession;
   };
+  if (ON_GROK && !args.spoken) throw new Error("--provider grok needs --spoken");
   const apiKey = process.env.GEMINI_API_KEY ?? (await resolveVaultSecret(GEMINI_KEY));
   if (!apiKey) throw new Error("No Gemini key");
   const only = args.only?.split(",");
@@ -449,6 +489,10 @@ async function main(): Promise<void> {
   const results: CaseResult[] = [];
   const worker = async () => {
     for (let test = queue.shift(); test; test = queue.shift()) {
+      if (ON_GROK && grokSeconds > Number(args["max-seconds"])) {
+        console.log(`SKIPPED ${test.id}: ${Math.round(grokSeconds)} s of Grok used`);
+        continue;
+      }
       const script = test;
       const judged = await runWithinQuota(live.LiveVoiceSession, script, apiKey).catch(
         (error: Error) => {
@@ -469,7 +513,7 @@ async function main(): Promise<void> {
       }
     }
   };
-  await Promise.all(Array.from({ length: Number(args.concurrency) }, worker));
+  await Promise.all(Array.from({ length: ON_GROK ? 1 : Number(args.concurrency) }, worker));
 
   const groups = [...new Set(results.map((result) => result.group))];
   for (const group of groups) {
@@ -481,6 +525,7 @@ async function main(): Promise<void> {
   console.log(
     `median until the agent has it: ${median(results.map((result) => result.sendMs))} ms`,
   );
+  if (ON_GROK) console.log(`Grok connected for ${Math.round(grokSeconds)} s`);
   if (args.out) writeFileSync(args.out, JSON.stringify(results, null, 2));
   process.exit(0);
 }

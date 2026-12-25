@@ -5303,6 +5303,9 @@ export const VoiceLiveStatusMessageSchema = z.object({
     message: z.string().nullable().optional(),
     // COMPAT(liveVoiceModes): added 2026-12-03, remove gate after 2027-06-03.
     mode: LiveVoiceModeSchema.optional(),
+    // The voice model on the line, "gemini" or "grok". It changes when one takes over for the
+    // other in a call. Absent from older daemons, which run Gemini.
+    provider: z.string().optional(),
   }),
 });
 

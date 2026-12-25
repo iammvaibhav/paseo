@@ -558,7 +558,7 @@ export const ko: TranslationResources = {
     },
     voice: {
       marker: "음성",
-      assistantLabel: "Gemini Live",
+      assistantLabel: "음성 어시스턴트",
     },
     activity: {
       details: "세부 정보",
@@ -2870,6 +2870,7 @@ export const ko: TranslationResources = {
   realtimeVoice: {
     live: {
       title: "Gemini Live",
+      titleGrok: "Grok",
       listening: "듣는 중",
       speaking: "말하는 중",
       waitingForAgent: "에이전트를 기다리는 중…",
@@ -3629,6 +3630,15 @@ export const ko: TranslationResources = {
         info: "음성 모드는 말한 내용을 텍스트로 옮기고 에이전트의 답변을 소리 내어 읽어 줍니다.",
         enabled: "음성 모드",
         enabledHint: "손을 쓰지 않고 에이전트와 대화하세요",
+      },
+      liveVoice: {
+        title: "라이브 음성",
+        info: "음성 모델이 에이전트에 대해 대화하고 작업을 에이전트에게 넘깁니다.",
+        provider: "음성 모델",
+        grokHint:
+          "본인의 Grok 로그인을 사용합니다. 말한 내용과 에이전트의 채팅이 xAI로 전송됩니다. 통화 시간은 채팅에 표시됩니다. Grok이 거부하면 Gemini가 이어받습니다.",
+        geminiHint: "Mission Control 설정의 Gemini API 키를 사용합니다.",
+        voiceHint: "다음 통화부터 사용됩니다",
       },
       openai: {
         apiKey: "API 키",

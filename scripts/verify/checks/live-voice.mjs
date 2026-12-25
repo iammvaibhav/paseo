@@ -24,6 +24,7 @@ import path from "node:path";
 //   q10.wav "And the shape is a circle." (relay, before the second tap)
 //   q11.wav "What codename did this agent tell me?" (on the second agent)
 //   q12.wav "What does the message at the very top of my screen say?"
+// LIVE_VOICE_GROK=1 adds a short call on the Grok login of whoever runs it.
 
 const CLIPS = [
   "q1.wav",
@@ -851,6 +852,65 @@ export const steps = [
       const wav = path.join(ctx.artifactsDir, "live-voice-conversation.wav");
       writeConversationWav(wav, dump, state.videoT0, Date.now());
       return `agent: ${JSON.stringify(reply)} | conversation audio: ${wav} (${dump.inputs.length} clips in, ${dump.outputs.length} chunks out)`;
+    },
+  },
+  {
+    id: "grok",
+    label: "Grok picked in the host's voice settings answers the next call",
+    narrate:
+      "The user picks Grok and a voice for this host. The next call runs on Grok, shows how long it lasts, and leaves its length in the chat.",
+    async run(ctx) {
+      // It uses the login and the weekly allowance of whoever runs the check.
+      if (process.env.LIVE_VOICE_GROK !== "1") return "skipped; LIVE_VOICE_GROK=1 runs it";
+      const { page } = ctx;
+      const host = ctx.host();
+      const agentUrl = page.url();
+      await page.goto(
+        new URL(`/settings/hosts/${encodeURIComponent(host.serverId)}/voice`, host.httpUrl).href,
+        { waitUntil: "domcontentloaded", timeout: UI_TIMEOUT_MS },
+      );
+      const section = page.locator('[data-testid="voice-live-voice"]');
+      await section.waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
+      await section.getByText("Grok", { exact: true }).click();
+      await section.getByRole("button", { name: /^Voice: Ara/ }).click();
+      await page.getByText("Liora", { exact: true }).click();
+      await section.getByRole("button", { name: /^Voice: Liora/ }).waitFor({ state: "visible" });
+      await ctx.shot("grok-settings");
+      const config = JSON.parse(await fsp.readFile(path.join(host.home, "config.json"), "utf8"));
+      const saved = config.features?.liveVoice;
+      ctx.expect(
+        saved?.provider === "grok" && saved?.grok?.voice === "liora",
+        `the host keeps the choice (got ${JSON.stringify(saved)})`,
+      );
+      // The daemon looks at its config file every two seconds.
+      await sleep(2_500);
+
+      const before = voiceRows(await timelineItems(ctx), "assistant_message").length;
+      await page.goto(agentUrl, { waitUntil: "domcontentloaded", timeout: UI_TIMEOUT_MS });
+      await page.getByRole("button", { name: VOICE_BUTTON }).first().click();
+      const label = page.locator('[data-testid="realtime-voice-live-label"]').first();
+      await label.getByText("Grok").waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
+      await say(ctx, "q1.wav");
+      const answer = await pollUntil(
+        async () =>
+          voiceRows(await timelineItems(ctx), "assistant_message")
+            .slice(before)
+            .find((item) => /heron/i.test(item.text)),
+        { timeoutMs: 60_000, description: "Grok answers Blue Heron" },
+      );
+      const timer = await label.locator('[data-testid="realtime-voice-call-timer"]').innerText();
+      ctx.expect(/^0:(0[5-9]|[1-5]\d)$/.test(timer), `the call's length is shown (got ${timer})`);
+      await ctx.shot("grok-call");
+      await page.getByRole("button", { name: "End voice conversation" }).click();
+      const note = await pollUntil(
+        async () =>
+          (await timelineItems(ctx)).find(
+            (item) =>
+              item.type === "notification" && item.message.startsWith("Voice call with Grok"),
+          ),
+        { timeoutMs: 20_000, description: "the call's length in the chat" },
+      );
+      return `spoke: ${JSON.stringify(answer.text)} | bar ${timer} | chat: ${note.message}`;
     },
   },
 ];

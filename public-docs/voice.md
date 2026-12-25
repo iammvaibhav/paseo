@@ -192,6 +192,22 @@ Optional per-host settings:
 
 Set `enabled: false` (or `PASEO_LIVE_VOICE_ENABLED=0`) to keep a host on the local voice pipeline. Live sessions use Gemini's fast mode and resume across Gemini's ~10-minute connection limit. On a free-tier key, Google may use the audio and transcripts to improve its products.
 
+### Grok instead of Gemini
+
+Live voice can run on Grok with your own Grok Build login, without an API key. Pick it for each host under **Settings > Host > Voice > Live voice**, together with the voice, or in `~/.paseo/config.json`:
+
+```json
+{
+  "features": {
+    "liveVoice": { "provider": "grok", "grok": { "voice": "liora" } }
+  }
+}
+```
+
+It has the same abilities and modes as Gemini. What you say and the agent's chat then go to xAI, on your account. The host reads the login from the omp auth broker, set as `auth.broker` in `~/.omp/agent/config.yml`.
+
+When Grok cannot be used, Gemini takes over the call and tells you so. The voice bar shows how long the call lasts, and when it ends the chat says how long it used Grok, together with the last 7 days on that host.
+
 ## Transcription prompt
 
 With the OpenAI provider (including compatible servers), Paseo sends no transcription prompt by default. Whisper-family models treat `prompt` as transcript context, so instruction text can distort output or bias the detected language. Omitting it does not prevent every hallucination on silence or background noise.

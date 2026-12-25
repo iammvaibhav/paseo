@@ -14,13 +14,6 @@ import {
   type RelayOutcome,
   type VoiceTask,
 } from "./agent-relay.js";
-import {
-  defaultLiveSocketFactory,
-  GeminiLiveConnection,
-  SETUP_TIMEOUT_MS,
-  type LiveCloseInfo,
-  type LiveSocketFactory,
-} from "./connection.js";
 import { sendClaimOf } from "./claims.js";
 import { MISSING_LIVE_VOICE_KEY_MESSAGE, type LiveVoiceConfig } from "./config.js";
 import {
@@ -36,16 +29,7 @@ import {
   type PageReader,
   type ScreenView,
 } from "./context.js";
-import {
-  buildAudioInput,
-  buildSetupMessage,
-  buildTextInput,
-  buildToolResponse,
-  INPUT_SAMPLE_RATE,
-  scrubSecrets,
-  type GeminiFunctionCall,
-  type GeminiServerEvent,
-} from "./gemini-protocol.js";
+import { scrubSecrets } from "./gemini-protocol.js";
 import {
   DUPLICATE_TASK_OUTPUT,
   END_CALL_TOOL,
@@ -56,8 +40,21 @@ import {
   SEND_TASK_TOOL,
   taskDeliveryOutput,
 } from "./tools.js";
+import { VoiceLine, type VoiceLineDeps } from "./voice-line.js";
+import {
+  INPUT_SAMPLE_RATE,
+  type VoiceCloseInfo,
+  type VoiceFunctionCall,
+  type VoiceModelConnection,
+  type VoiceModelEvent,
+  VoiceProviderRefusedError,
+} from "./voice-model.js";
+import type { LiveSocketFactory } from "./voice-socket.js";
+import { formatCallLength } from "./voice-usage.js";
 
 export const MAX_RECONNECT_ATTEMPTS = 3;
+/** Lines of this call a stand-in provider gets, since it did not hear them. */
+const RECENT_LINES = 16;
 export const RECONNECT_BACKOFF_MS = 500;
 /** A repeat of the same send_task call within this window is not sent again. */
 export const RELAY_DEDUPE_MS = 15_000;
@@ -105,6 +102,9 @@ export interface LiveVoiceDeps {
   logger: pino.Logger;
   getConfig(): LiveVoiceConfig;
   resolveSecret: ResolveSecret;
+  readGrokToken: VoiceLineDeps["readGrokToken"];
+  /** Adds a call to the Grok times kept on this host; returns the seconds of the last week. */
+  recordGrokCall(seconds: number): Promise<number>;
   emit(message: SessionOutboundMessage): void;
   /** The session ended on its own (a fatal error mid-session): voice mode is off for the socket. */
   onEnded?: () => void;
@@ -114,8 +114,9 @@ export interface LiveVoiceDeps {
 
 type LiveState = "idle" | "starting" | "ready" | "reconnecting" | "closed";
 
+/** What went wrong, without anything that looks like a key or a token. */
 function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  return scrubSecrets(error instanceof Error ? error.message : String(error));
 }
 
 /** Which tasks a message from the agent is about, so several open ones do not get mixed up. */
@@ -149,15 +150,14 @@ function requestedPages(args: Record<string, unknown>): number[] {
   return typeof args.page === "number" ? [args.page] : [0];
 }
 
-/** One Gemini Live conversation with the user, about the agent they are on; owned by one socket. */
+/** One spoken conversation with the user, about the agent they are on; owned by one socket. */
 export class LiveVoiceSession {
   private state: LiveState = "idle";
   private agentIdValue: string | null = null;
   private modeValue: LiveVoiceMode = "assistant";
-  private apiKey = "";
-  private config: LiveVoiceConfig | null = null;
+  private line: VoiceLine | null = null;
   private systemInstruction = "";
-  private connection: GeminiLiveConnection | null = null;
+  private connection: VoiceModelConnection | null = null;
   private epoch = 0;
   private resumptionHandle: string | null = null;
   private reconnecting: Promise<void> | null = null;
@@ -165,6 +165,8 @@ export class LiveVoiceSession {
   private switching = false;
 
   private startedAt = 0;
+  /** What was said lately, for a provider that takes over in the middle of the call. */
+  private recentLines: string[] = [];
   private turns = 0;
   private tokens = 0;
 
@@ -201,7 +203,7 @@ export class LiveVoiceSession {
   /** When the audio sent for the current model turn has finished playing, about. */
   private playbackEndsAt = 0;
   /** The end_call being carried out; the call goes on when the user talks over the goodbye. */
-  private hangingUp: { epoch: number; call: GeminiFunctionCall; answered: boolean } | null = null;
+  private hangingUp: { epoch: number; call: VoiceFunctionCall; answered: boolean } | null = null;
   private hangUpTimer: ReturnType<typeof setTimeout> | undefined;
   /** The voice model is mid-utterance: it has spoken since its last turn ended. */
   private modelTurnOpen = false;
@@ -236,14 +238,14 @@ export class LiveVoiceSession {
     this.modeValue = mode;
     try {
       const config = this.deps.getConfig();
-      if (!config.apiKey) throw new Error(MISSING_LIVE_VOICE_KEY_MESSAGE);
+      if (!config.apiKey && config.provider === "gemini") {
+        throw new Error(MISSING_LIVE_VOICE_KEY_MESSAGE);
+      }
       if (!config.enabled) throw new Error("Live voice is turned off on this host");
-      this.config = config;
-      this.apiKey = (await this.resolveKey(config.apiKey)) ?? "";
-      if (!this.apiKey) throw new Error(MISSING_LIVE_VOICE_KEY_MESSAGE);
+      this.line = new VoiceLine({ ...this.deps, config });
       this.systemInstruction = await this.buildInstruction();
       this.throwIfStopped();
-      const connection = await this.openConnection(null);
+      const { connection, refusal } = await this.openOrFallBack();
       if (this.isStopped()) {
         connection.close();
         throw new Error("Live voice was stopped while starting");
@@ -252,14 +254,15 @@ export class LiveVoiceSession {
       this.state = "ready";
       this.startedAt = Date.now();
       this.emitStatus("ready");
+      if (refusal) this.announceFallback(refusal);
     } catch (error) {
       this.state = "closed";
-      throw new Error(scrubSecrets(messageOf(error), this.apiKey), { cause: error });
+      throw new Error(messageOf(error), { cause: error });
     }
   }
 
   /**
-   * Moves a running session to another mode on a fresh Gemini connection, since a mode is a
+   * Moves a running session to another mode on a fresh connection, since a mode is a
    * different system instruction and tool set. A reply the agent still owes carries over, and is
    * spoken only in assistant mode.
    */
@@ -284,17 +287,11 @@ export class LiveVoiceSession {
     this.deps.logger.info({ agentId, mode }, "live_voice.mode_switch");
     try {
       this.systemInstruction = await this.buildInstruction();
-      const connection = await this.openConnection(null);
-      if (this.isStopped()) {
-        connection.close();
-        return;
-      }
-      this.connection = connection;
-      this.state = "ready";
-      this.emitReadyOrAsking();
-      this.flushInjections();
+      const { connection, refusal } = await this.openOrFallBack();
+      if (!this.takeConnection(connection)) return;
+      if (refusal) this.announceFallback(refusal);
     } catch (error) {
-      const message = scrubSecrets(messageOf(error), this.apiKey);
+      const message = messageOf(error);
       this.fatal(`Live voice could not switch modes: ${message}`);
       throw new Error(message, { cause: error });
     } finally {
@@ -302,7 +299,8 @@ export class LiveVoiceSession {
     }
   }
 
-  private async buildInstruction(): Promise<string> {
+  /** `takingOver`: another provider had the call until now, so this one is told what was said. */
+  private async buildInstruction(takingOver = false): Promise<string> {
     const agentId = this.agentIdValue!;
     const header = this.rememberAgent(agentId, await this.deps.loadAgent(agentId));
     if (this.modeValue === "relay") return buildRelayInstruction({ header });
@@ -311,7 +309,11 @@ export class LiveVoiceSession {
       this.deps.pages ?? null,
       agentId,
     );
-    return buildSystemInstruction({ header, transcript });
+    return buildSystemInstruction({
+      header,
+      transcript,
+      saidSoFar: takingOver ? this.recentLines : [],
+    });
   }
 
   private rememberAgent(agentId: string, agent: ManagedAgent): AgentHeaderInfo {
@@ -321,7 +323,7 @@ export class LiveVoiceSession {
   }
 
   /**
-   * Moves the conversation to another agent on this host. The Gemini connection and everything
+   * Moves the conversation to another agent on this host. The connection and everything
    * said so far stay, and from now on the tools work on the new agent. What was said about the
    * previous agent is saved into its chat, and a reply it still owes is still spoken.
    */
@@ -381,7 +383,7 @@ export class LiveVoiceSession {
     }
     // End the user's turn now, then send once the words being said arrive with it.
     this.relayHold = "releasing";
-    this.connection?.send({ realtimeInput: { audioStreamEnd: true } });
+    this.connection?.endAudio();
     this.releaseTimer = setTimeout(() => this.finishRelease(), RELAY_RELEASE_SETTLE_MS);
   }
 
@@ -396,16 +398,6 @@ export class LiveVoiceSession {
     this.releaseTimer = null;
   }
 
-  private async resolveKey(value: string): Promise<string | undefined> {
-    try {
-      return await this.deps.resolveSecret(value);
-    } catch (error) {
-      throw new Error(`Could not read the Gemini API key: ${scrubSecrets(messageOf(error))}`, {
-        cause: error,
-      });
-    }
-  }
-
   private isStopped(): boolean {
     return this.state === "closed";
   }
@@ -414,26 +406,70 @@ export class LiveVoiceSession {
     if (this.isStopped()) throw new Error("Live voice was stopped while starting");
   }
 
-  private openConnection(handle: string | null): Promise<GeminiLiveConnection> {
-    const config = this.config!;
+  private async openConnection(handle: string | null): Promise<VoiceModelConnection> {
     const epoch = this.epoch + 1;
-    return GeminiLiveConnection.open({
-      factory: this.deps.socketFactory ?? defaultLiveSocketFactory,
-      apiKey: this.apiKey,
-      timeoutMs: this.deps.setupTimeoutMs ?? SETUP_TIMEOUT_MS,
-      setupMessage: buildSetupMessage({
-        model: config.model,
-        voice: config.voice,
+    const relay = this.modeValue === "relay";
+    const connection = await this.line!.connect(
+      {
         systemInstruction: this.systemInstruction,
-        tools: this.modeValue === "relay" ? [] : liveVoiceToolDeclarations(),
+        tools: relay ? [] : liveVoiceToolDeclarations(),
         resumptionHandle: handle,
-      }),
-      onEvent: (event) => this.onEvent(epoch, event),
-      onClose: (info) => this.onSocketClose(epoch, info),
-    }).then((connection) => {
-      this.epoch = epoch;
-      return connection;
-    });
+        audible: !relay,
+      },
+      {
+        onEvent: (event) => this.onEvent(epoch, event),
+        onClose: (info) => this.onSocketClose(epoch, info),
+      },
+    );
+    this.epoch = epoch;
+    return connection;
+  }
+
+  /** Opens a fresh connection; when Grok cannot be used, to Gemini, with the reason. */
+  private async openOrFallBack(): Promise<{
+    connection: VoiceModelConnection;
+    refusal: string | null;
+  }> {
+    try {
+      return { connection: await this.openConnection(null), refusal: null };
+    } catch (error) {
+      if (this.isStopped() || !this.line!.fallBack()) throw error;
+      return { connection: await this.openConnection(null), refusal: messageOf(error) };
+    }
+  }
+
+  /** The new connection carries the call from here on. False when the call ended meanwhile. */
+  private takeConnection(connection: VoiceModelConnection): boolean {
+    if (this.isStopped()) {
+      connection.close();
+      return false;
+    }
+    this.connection = connection;
+    this.state = "ready";
+    this.emitReadyOrAsking();
+    this.flushInjections();
+    return true;
+  }
+
+  /** The user picked Grok and hears Gemini: say so in the call and in the chat. */
+  private announceFallback(reason: string): void {
+    this.deps.logger.warn({ agentId: this.agentIdValue, reason }, "live_voice.fallback");
+    this.addNotice(
+      "warning",
+      `Grok voice is not available: ${reason}. Gemini took over this call.`,
+    );
+    this.inject(
+      `[Paseo] Grok voice is not available: ${reason}. You are Gemini and take over this call. Tell the user so in one short sentence.`,
+    );
+  }
+
+  /** A line about the call itself in the agent's chat. */
+  private addNotice(level: "info" | "warning", message: string): void {
+    const agentId = this.agentIdValue!;
+    const rows = this.heldRows.get(agentId) ?? [];
+    rows.push({ type: "notification", level, message });
+    this.heldRows.set(agentId, rows);
+    if (!this.isStopped()) void this.appendHeldRows(agentId, false);
   }
 
   // ---- inbound from the app -------------------------------------------------------------
@@ -442,7 +478,7 @@ export class LiveVoiceSession {
     const connection = this.connection;
     if (this.state !== "ready" || !connection) return;
     if (isLast) {
-      connection.send({ realtimeInput: { audioStreamEnd: true } });
+      connection.endAudio();
       return;
     }
     if (!format.toLowerCase().includes("pcm")) return;
@@ -461,14 +497,20 @@ export class LiveVoiceSession {
       if (resampled.length === 0) return;
       data = resampled.toString("base64");
     }
-    if (data.length > 0) connection.send(buildAudioInput(data));
+    if (data.length > 0) connection.sendAudio(data);
   }
 
-  // ---- events from Gemini ---------------------------------------------------------------
+  // ---- events from the voice model ------------------------------------------------------
 
-  private onEvent(epoch: number, event: GeminiServerEvent): void {
+  private onEvent(epoch: number, event: VoiceModelEvent): void {
     if (epoch !== this.epoch || this.isStopped() || this.switching) return;
-    if (event.usage?.totalTokenCount) this.tokens += event.usage.totalTokenCount;
+    this.tokens += event.tokens;
+    if (event.warning) {
+      this.deps.logger.warn(
+        { provider: this.line!.provider, warning: event.warning },
+        "live_voice.warning",
+      );
+    }
     if (event.resumptionHandle?.resumable) this.resumptionHandle = event.resumptionHandle.newHandle;
     if (event.goAway && this.resumptionHandle) void this.reconnect("go_away");
     if (event.voiceActivity) this.onVoiceActivity(event.voiceActivity);
@@ -491,7 +533,7 @@ export class LiveVoiceSession {
     for (const call of event.toolCalls) {
       void this.handleToolCall(epoch, call).catch((error: unknown) => {
         this.deps.logger.warn({ err: error, tool: call.name }, "live_voice.tool_call.failed");
-        this.respond(epoch, call, { error: scrubSecrets(messageOf(error), this.apiKey) });
+        this.respond(epoch, call, { error: messageOf(error) });
       });
     }
   }
@@ -507,7 +549,7 @@ export class LiveVoiceSession {
    * mode is silent: the voice model answers the user's words only to end its turn ("Sent."), which
    * is when Paseo sends them on, and that answer is never played.
    */
-  private onContent(event: GeminiServerEvent): void {
+  private onContent(event: VoiceModelEvent): void {
     if (event.audioChunks.length > 0 || event.outputTranscription) this.modelTurnOpen = true;
     if (this.modeValue === "assistant") {
       for (const chunk of event.audioChunks) this.emitAudioChunk(chunk);
@@ -576,28 +618,33 @@ export class LiveVoiceSession {
       });
   }
 
-  private onSocketClose(epoch: number, info: LiveCloseInfo): void {
+  private onSocketClose(epoch: number, info: VoiceCloseInfo): void {
     if (epoch !== this.epoch || this.isStopped() || this.switching) return;
-    if (FATAL_CLOSE_CODES.has(info.code) || !this.resumptionHandle) {
-      this.fatal(
-        `Live voice connection closed (code ${info.code}${info.reason ? `: ${info.reason}` : ""})`,
-      );
-      return;
+    const message = `Live voice connection closed (code ${info.code}${info.reason ? `: ${info.reason}` : ""})`;
+    if (!FATAL_CLOSE_CODES.has(info.code) && this.resumptionHandle) {
+      void this.reconnect("closed");
+    } else if (this.line!.fallBack()) {
+      void this.reconnect("refused", `the connection closed (code ${info.code})`);
+    } else {
+      this.fatal(message);
     }
-    void this.reconnect("closed");
   }
 
   // ---- reconnect ------------------------------------------------------------------------
 
-  private reconnect(reason: "go_away" | "closed"): Promise<void> {
+  private reconnect(
+    reason: "go_away" | "closed" | "refused",
+    refusal: string | null = null,
+  ): Promise<void> {
     if (this.reconnecting) return this.reconnecting;
-    this.reconnecting = this.runReconnect(reason).finally(() => {
+    this.reconnecting = this.runReconnect(reason, refusal).finally(() => {
       this.reconnecting = null;
     });
     return this.reconnecting;
   }
 
-  private async runReconnect(reason: "go_away" | "closed"): Promise<void> {
+  /** `refusal`: why Grok is not tried again, once the line fell back to Gemini. */
+  private async runReconnect(reason: string, refusal: string | null): Promise<void> {
     const agentId = this.agentIdValue!;
     this.state = "reconnecting";
     this.emitStatus("reconnecting");
@@ -606,31 +653,52 @@ export class LiveVoiceSession {
     previous?.close();
     this.finishAudioGroup();
     this.activityOpen = false;
+    this.modelTurnOpen = false;
     // A resumed connection is the same conversation: relay mode keeps collecting the user's words.
     if (this.modeValue === "relay") this.outputText = "";
     else void this.flushTranscripts();
     this.deps.logger.info({ agentId, reason }, "live_voice.reconnecting");
+    let lastError = refusal;
+    if (refusal === null) {
+      lastError = await this.tryReconnect();
+      if (lastError === null || this.isStopped()) return;
+    }
+    if (refusal === null && !this.line!.fallBack()) {
+      this.fatal(`Live voice could not reconnect: ${lastError}`);
+      return;
+    }
+    // Another provider did not hear the call: it starts from the transcript and what was said.
+    this.resumptionHandle = null;
+    try {
+      this.systemInstruction = await this.buildInstruction(true);
+      if (this.takeConnection(await this.openConnection(null))) {
+        this.announceFallback(lastError ?? "it did not answer");
+      }
+    } catch (error) {
+      this.fatal(`Live voice could not reconnect: ${messageOf(error)}`);
+    }
+  }
+
+  /** Resumes the conversation on a new connection; null once it runs, else the last error. */
+  private async tryReconnect(): Promise<string | null> {
     let lastError = "";
     for (let attempt = 1; attempt <= MAX_RECONNECT_ATTEMPTS; attempt++) {
       if (attempt > 1) await new Promise((resolve) => setTimeout(resolve, RECONNECT_BACKOFF_MS));
-      if (this.isStopped()) return;
+      if (this.isStopped()) return lastError;
       try {
-        const connection = await this.openConnection(this.resumptionHandle);
-        if (this.isStopped()) {
-          connection.close();
-          return;
-        }
-        this.connection = connection;
-        this.state = "ready";
-        this.emitReadyOrAsking();
-        this.flushInjections();
-        return;
+        this.takeConnection(await this.openConnection(this.resumptionHandle));
+        return null;
       } catch (error) {
-        lastError = scrubSecrets(messageOf(error), this.apiKey);
-        this.deps.logger.warn({ agentId, attempt, err: lastError }, "live_voice.reconnect_failed");
+        lastError = messageOf(error);
+        this.deps.logger.warn(
+          { agentId: this.agentIdValue, attempt, err: lastError },
+          "live_voice.reconnect_failed",
+        );
+        // A refusal stands: never knock again.
+        if (error instanceof VoiceProviderRefusedError) break;
       }
     }
-    this.fatal(`Live voice could not reconnect: ${lastError}`);
+    return lastError;
   }
 
   // ---- audio out ------------------------------------------------------------------------
@@ -686,6 +754,7 @@ export class LiveVoiceSession {
         state,
         message: message ?? null,
         mode: this.modeValue,
+        ...(this.line ? { provider: this.line.provider } : {}),
       },
     });
   }
@@ -726,8 +795,15 @@ export class LiveVoiceSession {
     this.outputText = "";
     if (!agentId) return this.appendChain;
     const rows = this.heldRows.get(agentId) ?? [];
-    if (user) rows.push(createVoiceMirrorItem("user", user));
-    if (model) rows.push(createVoiceMirrorItem("assistant", model));
+    if (user) {
+      rows.push(createVoiceMirrorItem("user", user));
+      this.recentLines.push(`User: ${user}`);
+    }
+    if (model) {
+      rows.push(createVoiceMirrorItem("assistant", model));
+      this.recentLines.push(`You: ${model}`);
+    }
+    this.recentLines = this.recentLines.slice(-RECENT_LINES);
     if (rows.length > 0) this.heldRows.set(agentId, rows);
     return this.appendHeldRows(agentId, force);
   }
@@ -783,19 +859,15 @@ export class LiveVoiceSession {
 
   private respond(
     epoch: number,
-    call: GeminiFunctionCall,
+    call: VoiceFunctionCall,
     output: Record<string, unknown>,
-    scheduling?: "WHEN_IDLE",
+    options: { nonBlocking: boolean } = { nonBlocking: false },
   ): boolean {
     if (epoch !== this.epoch) return false;
-    return (
-      this.connection?.send(
-        buildToolResponse({ id: call.id, name: call.name, output, scheduling }),
-      ) ?? false
-    );
+    return this.connection?.answerTool(call, output, options) ?? false;
   }
 
-  private async handleToolCall(epoch: number, call: GeminiFunctionCall): Promise<void> {
+  private async handleToolCall(epoch: number, call: VoiceFunctionCall): Promise<void> {
     const agentId = this.agentIdValue!;
     const shownPages = this.deps.pages ?? null;
     if (call.name === SEND_TASK_TOOL) {
@@ -869,7 +941,7 @@ export class LiveVoiceSession {
   }
 
   /** send_task: sent at once, answered at once with how it was delivered. */
-  private async handleSendTask(epoch: number, call: GeminiFunctionCall): Promise<void> {
+  private async handleSendTask(epoch: number, call: VoiceFunctionCall): Promise<void> {
     const request = typeof call.args.request === "string" ? call.args.request.trim() : "";
     if (!request) {
       this.respond(epoch, call, { error: "Nothing was sent: send_task needs a request" });
@@ -877,7 +949,7 @@ export class LiveVoiceSession {
     }
     this.actedOnWords = true;
     if (this.isRepeatedTask(request)) {
-      this.respond(epoch, call, { ...DUPLICATE_TASK_OUTPUT }, "WHEN_IDLE");
+      this.respond(epoch, call, { ...DUPLICATE_TASK_OUTPUT }, { nonBlocking: true });
       return;
     }
     // The agent gets the conversation with the task, so the user's words go into its chat first.
@@ -891,24 +963,24 @@ export class LiveVoiceSession {
       delivery = await this.sendTask(task);
     } catch (error) {
       this.lastTask = null;
-      const reason = scrubSecrets(messageOf(error), this.apiKey);
+      const reason = messageOf(error);
       this.respond(
         epoch,
         call,
         { error: `Not sent, the agent could not be reached: ${reason}. Tell the user.` },
-        "WHEN_IDLE",
+        { nonBlocking: true },
       );
       return;
     }
-    this.respond(epoch, call, taskDeliveryOutput(task.id, delivery), "WHEN_IDLE");
+    this.respond(epoch, call, taskDeliveryOutput(task.id, delivery), { nonBlocking: true });
   }
 
   /**
    * end_call: hangs up once the goodbye has played. The model may call before, while or after it
    * says goodbye, so the end of the audio sent so far is only known once its turn is over.
    */
-  private handleEndCall(epoch: number, call: GeminiFunctionCall): void {
-    const goodbyeStarted = this.outputText.trim() !== "" && this.playbackEndsAt > 0;
+  private handleEndCall(epoch: number, call: VoiceFunctionCall): void {
+    const goodbyeStarted = this.modelTurnOpen && this.playbackEndsAt > 0;
     this.hangingUp = { epoch, call, answered: !goodbyeStarted };
     if (!goodbyeStarted) {
       this.respond(epoch, call, { status: "ending", note: "Say goodbye now, in a few words." });
@@ -916,7 +988,7 @@ export class LiveVoiceSession {
     clearTimeout(this.hangUpTimer);
     this.hangUpTimer = setTimeout(
       () => this.hangUpAfterPlayback(),
-      goodbyeStarted ? 0 : GOODBYE_WAIT_MS,
+      goodbyeStarted ? GOODBYE_TAIL_MS : GOODBYE_WAIT_MS,
     );
   }
 
@@ -932,7 +1004,7 @@ export class LiveVoiceSession {
     this.hangingUp = null;
     if (!ending || ending.answered) return;
     const note = "The user went on talking, so the call goes on.";
-    this.respond(ending.epoch, ending.call, { status: "cancelled", note }, "WHEN_IDLE");
+    this.respond(ending.epoch, ending.call, { status: "cancelled", note }, { nonBlocking: true });
   }
 
   /** Ends the call the way a lost connection does, without an error to show. */
@@ -1033,7 +1105,7 @@ export class LiveVoiceSession {
     this.injectionTimer = undefined;
     // One message: a second one would interrupt the model as it speaks the first.
     const text = this.pendingInjections.join("\n\n");
-    if (this.connection?.send(buildTextInput(text))) this.pendingInjections = [];
+    if (this.connection?.say(text)) this.pendingInjections = [];
   }
 
   // ---- end of session -------------------------------------------------------------------
@@ -1071,6 +1143,7 @@ export class LiveVoiceSession {
     const connection = this.connection;
     this.connection = null;
     connection?.close();
+    const grokSeconds = this.line?.grokSeconds() ?? 0;
     // The session is ending: whatever is held goes into the timeline now. Relay mode's unsent
     // words are dropped: only a finished turn goes to the agent.
     if (this.modeValue === "relay") {
@@ -1078,6 +1151,7 @@ export class LiveVoiceSession {
       this.outputText = "";
     }
     await this.flushTranscripts(true);
+    if (grokSeconds >= 1) await this.noteGrokTime(grokSeconds);
     for (const agentId of this.heldRows.keys()) await this.appendHeldRows(agentId, true);
     for (const stopWatch of this.idleWatches.values()) stopWatch();
     this.idleWatches.clear();
@@ -1086,6 +1160,8 @@ export class LiveVoiceSession {
         {
           agentId: this.agentIdValue,
           mode: this.modeValue,
+          provider: this.line?.provider,
+          grokSeconds: Math.round(grokSeconds),
           durationMs: Date.now() - this.startedAt,
           turns: this.turns,
           totalTokens: this.tokens,
@@ -1093,5 +1169,17 @@ export class LiveVoiceSession {
         "live_voice.stopped",
       );
     }
+  }
+
+  /** The chat says how long the call used Grok, to compare with the weekly Grok allowance. */
+  private async noteGrokTime(seconds: number): Promise<void> {
+    let week = "";
+    try {
+      const total = await this.deps.recordGrokCall(seconds);
+      week = ` Grok voice on this host in the last 7 days: ${formatCallLength(total)}.`;
+    } catch (error) {
+      this.deps.logger.warn({ err: error }, "live_voice.usage_not_recorded");
+    }
+    this.addNotice("info", `Voice call with Grok: ${formatCallLength(seconds)}.${week}`);
   }
 }

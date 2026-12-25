@@ -565,7 +565,7 @@ export const ru: TranslationResources = {
     },
     voice: {
       marker: "Голос",
-      assistantLabel: "Gemini Live",
+      assistantLabel: "Голосовой помощник",
     },
     activity: {
       details: "Подробности",
@@ -2911,6 +2911,7 @@ export const ru: TranslationResources = {
   realtimeVoice: {
     live: {
       title: "Gemini Live",
+      titleGrok: "Grok",
       listening: "Слушает",
       speaking: "Говорит",
       waitingForAgent: "Ожидание агента…",
@@ -3672,6 +3673,15 @@ export const ru: TranslationResources = {
         info: "Голосовой режим расшифровывает вашу речь и зачитывает ответы агента вслух.",
         enabled: "Голосовой режим",
         enabledHint: "Общайтесь с агентами без рук",
+      },
+      liveVoice: {
+        title: "Живой голос",
+        info: "Голосовая модель говорит с вами об агенте и передаёт ему работу.",
+        provider: "Голосовая модель",
+        grokHint:
+          "Использует ваш вход в Grok: ваши слова и чат агента отправляются в xAI. Чат показывает, сколько длился каждый звонок. Если Grok откажет, разговор продолжит Gemini.",
+        geminiHint: "Использует ключ Gemini API из настроек Mission Control.",
+        voiceHint: "Действует со следующего звонка",
       },
       openai: {
         apiKey: "API-ключ",

@@ -5,11 +5,12 @@ import type { AgentManagerEvent, ManagedAgent } from "../../../agent/agent-manag
 import type { AgentTimelineItem } from "../../../agent/agent-sdk-types.js";
 import type { SessionOutboundMessage } from "../../../messages.js";
 import { MISSING_LIVE_VOICE_KEY_MESSAGE, type LiveVoiceConfig } from "./config.js";
-import type { LiveSocket } from "./connection.js";
 import type { RelayDelivery } from "./agent-relay.js";
 import { LiveVoiceSession, type LiveAgentManager, type LiveVoiceDeps } from "./session.js";
+import type { LiveSocket } from "./voice-socket.js";
 
 const API_KEY = "AIzaSyFakeFakeFakeFakeFakeFakeFake12345";
+const GROK_TOKEN = "grok-login-token-0123456789";
 const AGENT_ID = "11111111-1111-4111-8111-111111111111";
 const AGENT_B = "22222222-2222-4222-8222-222222222222";
 
@@ -20,7 +21,7 @@ class FakeSocket extends EventEmitter implements LiveSocket {
 
   constructor(
     readonly url: string,
-    readonly apiKey: string,
+    readonly headers: Record<string, string>,
     private readonly answerSetup: boolean,
   ) {
     super();
@@ -34,7 +35,12 @@ class FakeSocket extends EventEmitter implements LiveSocket {
   send(data: string): void {
     const message = JSON.parse(data) as Record<string, unknown>;
     this.sent.push(message);
-    if (message.setup && this.answerSetup) this.serverSend({ setupComplete: {} });
+    if (!this.answerSetup) return;
+    if (message.setup) this.serverSend({ setupComplete: {} });
+    if (message.type === "session.update") {
+      this.serverSend({ type: "conversation.created", conversation: { id: "conv-1" } });
+      this.serverSend({ type: "session.updated" });
+    }
   }
 
   close(code?: number): void {
@@ -102,11 +108,24 @@ class FakeAgentManager {
 }
 
 function enabledConfig(overrides: Partial<LiveVoiceConfig> = {}): LiveVoiceConfig {
-  return { enabled: true, apiKey: API_KEY, model: "gemini-4-live", voice: "Puck", ...overrides };
+  return {
+    enabled: true,
+    provider: "gemini",
+    apiKey: API_KEY,
+    model: "gemini-4-live",
+    voice: "Puck",
+    grok: { model: "grok-voice-latest", voice: "liora" },
+    ...overrides,
+  };
 }
 
 function createHarness(
-  options: { config?: LiveVoiceConfig; answerSetup?: boolean; mode?: "assistant" | "relay" } = {},
+  options: {
+    config?: LiveVoiceConfig;
+    answerSetup?: boolean;
+    mode?: "assistant" | "relay";
+    grokToken?: string | Error;
+  } = {},
 ) {
   const manager = new FakeAgentManager();
   const sockets: FakeSocket[] = [];
@@ -114,6 +133,7 @@ function createHarness(
   const dispatched: Array<{ agentId: string; prompt: string; messageId: string }> = [];
   const delivery: { value: RelayDelivery; fails: boolean } = { value: "started", fails: false };
   const loaded: string[] = [];
+  const grokCalls: number[] = [];
   const ended = vi.fn();
   const deps: LiveVoiceDeps = {
     agentManager: manager.api,
@@ -138,8 +158,16 @@ function createHarness(
     resolveSecret: async (value) => value,
     emit: (message) => emitted.push(message),
     onEnded: ended,
-    socketFactory: (url, apiKey) => {
-      const socket = new FakeSocket(url, apiKey, options.answerSetup ?? true);
+    readGrokToken: async () => {
+      if (options.grokToken instanceof Error) throw options.grokToken;
+      return options.grokToken ?? GROK_TOKEN;
+    },
+    recordGrokCall: async (seconds) => {
+      grokCalls.push(seconds);
+      return 600;
+    },
+    socketFactory: (url, headers) => {
+      const socket = new FakeSocket(url, headers, options.answerSetup ?? true);
       sockets.push(socket);
       return socket;
     },
@@ -150,7 +178,19 @@ function createHarness(
     emitted.filter((message): message is Extract<SessionOutboundMessage, { type: T }> => {
       return message.type === type;
     });
-  return { session, manager, sockets, emitted, dispatched, delivery, loaded, ended, ofType };
+  return {
+    deps,
+    session,
+    manager,
+    sockets,
+    emitted,
+    dispatched,
+    delivery,
+    loaded,
+    grokCalls,
+    ended,
+    ofType,
+  };
 }
 
 function statesOf(messages: Array<{ payload: { state: string } }>): string[] {
@@ -167,6 +207,12 @@ async function started(options: Parameters<typeof createHarness>[0] = {}) {
   return { ...harness, socket: harness.sockets[0]! };
 }
 
+function injected(socket: FakeSocket, index: number): string {
+  // The fake socket keeps what the session sent as parsed JSON.
+  const sent = socket.messagesOf("realtimeInput")[index] as { realtimeInput: { text: string } };
+  return sent.realtimeInput.text;
+}
+
 const sessions: LiveVoiceSession[] = [];
 afterEach(async () => {
   await Promise.all(sessions.splice(0).map((session) => session.stop()));
@@ -181,7 +227,7 @@ async function startedTracked(options: Parameters<typeof createHarness>[0] = {})
 describe("LiveVoiceSession", () => {
   test("opens Gemini with the fast-mode setup, tools, transcription, resumption and compression", async () => {
     const { socket, ofType } = await startedTracked();
-    expect(socket.apiKey).toBe(API_KEY);
+    expect(socket.headers).toEqual({ "x-goog-api-key": API_KEY });
     const setup = (socket.sent[0] as { setup: Record<string, unknown> }).setup;
     expect(setup.model).toBe("models/gemini-4-live");
     expect(setup).not.toHaveProperty("thinkingConfig");
@@ -433,12 +479,6 @@ describe("LiveVoiceSession", () => {
     // The fake socket keeps what the session sent as parsed JSON.
     const sent = socket.messagesOf("toolResponse")[index] as unknown as ToolResponses;
     return sent.toolResponse.functionResponses[0]!;
-  }
-
-  function injected(socket: FakeSocket, index: number): string {
-    // The fake socket keeps what the session sent as parsed JSON.
-    const sent = socket.messagesOf("realtimeInput")[index] as { realtimeInput: { text: string } };
-    return sent.realtimeInput.text;
   }
 
   function sendTask(id: string, request: string): Record<string, unknown> {
@@ -954,5 +994,194 @@ describe("LiveVoiceSession", () => {
     expect(manager.appended).toHaveLength(1);
     expect(socket.closeCode).toBe(1000);
     expect(session.isActive).toBe(false);
+  });
+});
+
+describe("LiveVoiceSession on Grok", () => {
+  const grokConfig = enabledConfig({ provider: "grok" });
+  /** 100 ms of PCM16 at 24 kHz. */
+  const TENTH = Buffer.alloc(4_800).toString("base64");
+
+  function say(socket: FakeSocket, id: string, words: string, tenths = 1): void {
+    const ids = { response_id: id, item_id: id };
+    socket.serverSend({ type: "response.created", response: { id } });
+    socket.serverSend({ type: "response.output_audio_transcript.delta", ...ids, delta: words });
+    for (let index = 0; index < tenths; index++) {
+      socket.serverSend({ type: "response.output_audio.delta", ...ids, delta: TENTH });
+    }
+  }
+
+  function done(socket: FakeSocket, id: string, status = "completed"): void {
+    socket.serverSend({ type: "response.done", response: { id, status } });
+  }
+
+  function grokCall(id: string, response: string, name: string, args: object) {
+    return {
+      type: "response.function_call_arguments.done",
+      response_id: response,
+      call_id: id,
+      name,
+      arguments: JSON.stringify(args),
+    };
+  }
+
+  const sentOf = (socket: FakeSocket, type: string) =>
+    socket.sent.filter((message) => message.type === type);
+
+  test("opens xAI's documented endpoint with the login, the shared instruction and tools", async () => {
+    const { socket, ofType } = await startedTracked({ config: grokConfig });
+    expect(socket.url).toBe("wss://api.x.ai/v1/realtime?model=grok-voice-latest");
+    expect(socket.headers).toEqual({ Authorization: `Bearer ${GROK_TOKEN}` });
+    const { session } = socket.sent[0] as {
+      session: { voice: string; instructions: string; tools: Array<Record<string, unknown>> };
+    };
+    expect(session.voice).toBe("liora");
+    expect(session.instructions).toContain("send_task");
+    expect(session.tools.map((tool) => tool.name)).toEqual([
+      "send_task",
+      "read_transcript",
+      "read_screen",
+      "search_conversations",
+      "end_call",
+    ]);
+    expect(session.tools[0]!.parameters).toMatchObject({
+      type: "object",
+      properties: { request: { type: "string" } },
+      required: ["request"],
+    });
+    expect(ofType("voice.live.status")[0]!.payload).toMatchObject({ provider: "grok" });
+    // The login stays on the host.
+    expect(JSON.stringify(ofType("voice.live.status"))).not.toContain(GROK_TOKEN);
+  });
+
+  test("a spoken task is sent and answered without a second sentence; a failed one is spoken", async () => {
+    const { socket, dispatched, delivery } = await startedTracked({ config: grokConfig });
+    socket.serverSend({
+      type: "conversation.item.input_audio_transcription.completed",
+      transcript: "Open YouTube.",
+    });
+    say(socket, "r1", "I'm asking the agent.");
+    socket.serverSend(grokCall("c1", "r1", "send_task", { request: "Open YouTube." }));
+    done(socket, "r1");
+    await vi.waitFor(() => expect(dispatched).toHaveLength(1));
+    await vi.waitFor(() => expect(sentOf(socket, "conversation.item.create")).toHaveLength(1));
+    expect(sentOf(socket, "conversation.item.create")[0]).toMatchObject({
+      item: { type: "function_call_output", call_id: "c1" },
+    });
+    expect(sentOf(socket, "response.create")).toHaveLength(0);
+
+    delivery.fails = true;
+    say(socket, "r2", "I'm telling the agent.");
+    socket.serverSend(grokCall("c2", "r2", "send_task", { request: "Restart it." }));
+    done(socket, "r2");
+    await vi.waitFor(() => expect(sentOf(socket, "response.create")).toHaveLength(1));
+  });
+
+  test("waits for every tool result before Grok goes on", async () => {
+    const { socket } = await startedTracked({ config: grokConfig });
+    socket.serverSend({ type: "response.created", response: { id: "r1" } });
+    socket.serverSend(grokCall("c1", "r1", "read_transcript", {}));
+    socket.serverSend(grokCall("c2", "r1", "read_screen", {}));
+    await vi.waitFor(() => expect(sentOf(socket, "conversation.item.create")).toHaveLength(2));
+    expect(sentOf(socket, "response.create")).toHaveLength(0);
+    done(socket, "r1");
+    await vi.waitFor(() => expect(sentOf(socket, "response.create")).toHaveLength(1));
+  });
+
+  test("talking over Grok drops its audio at once, tells it how much was heard, and saves only that", async () => {
+    const { socket, manager, ofType } = await startedTracked({ config: grokConfig });
+    say(socket, "r1", "one two three four five six seven eight nine ten", 10);
+    await vi.waitFor(() => expect(ofType("audio_output")).toHaveLength(10));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    socket.serverSend({ type: "input_audio_buffer.speech_started" });
+    await vi.waitFor(() =>
+      expect(ofType("voice_input_state").at(-1)?.payload.isSpeaking).toBe(true),
+    );
+    const [truncate] = sentOf(socket, "conversation.item.truncate");
+    expect(truncate).toMatchObject({ item_id: "r1", content_index: 0 });
+    const heardMs = truncate!.audio_end_ms as number;
+    expect(heardMs).toBeGreaterThanOrEqual(290);
+    expect(heardMs).toBeLessThan(700);
+    // Audio of the interrupted answer that is still on its way is not played.
+    const played = ofType("audio_output").length;
+    socket.serverSend({
+      type: "response.output_audio.delta",
+      response_id: "r1",
+      item_id: "r1",
+      delta: TENTH,
+    });
+    done(socket, "r1", "cancelled");
+    await vi.waitFor(() => expect(manager.appended).toHaveLength(1));
+    expect(ofType("audio_output")).toHaveLength(played);
+    const [saved] = manager.appended;
+    const words = saved && "text" in saved ? saved.text : "";
+    expect(words).toMatch(/^one two three.*…$/);
+    expect(words).not.toContain("ten");
+  });
+
+  test.each([
+    ["the login cannot be read", new Error("the Grok login has expired"), 1],
+    ["xAI turns it down", GROK_TOKEN, 2],
+  ])("Gemini takes over and says so when %s", async (_case, grokToken, connections) => {
+    const harness = createHarness({ config: grokConfig, grokToken });
+    const { deps } = harness;
+    const open = deps.socketFactory!;
+    deps.socketFactory = (url, headers) => {
+      const socket = open(url, headers) as FakeSocket;
+      if (url.includes("x.ai")) {
+        socket.removeAllListeners();
+        queueMicrotask(() => {
+          socket.emit("error", new Error("Unexpected server response: 403"));
+        });
+      }
+      return socket;
+    };
+    await harness.session.start(AGENT_ID);
+    sessions.push(harness.session);
+    expect(harness.sockets).toHaveLength(connections);
+    const gemini = harness.sockets.at(-1)!;
+    expect(gemini.headers).toEqual({ "x-goog-api-key": API_KEY });
+    await vi.waitFor(() => expect(gemini.messagesOf("realtimeInput")).toHaveLength(1));
+    expect(injected(gemini, 0)).toMatch(/^\[Paseo\] Grok voice is not available: .*You are Gemini/);
+    expect(harness.ofType("voice.live.status").at(-1)!.payload).toMatchObject({
+      state: "ready",
+      provider: "gemini",
+    });
+    await vi.waitFor(() => expect(harness.manager.appended).toHaveLength(1));
+    expect(harness.manager.appended[0]).toMatchObject({ type: "notification", level: "warning" });
+    expect(JSON.stringify(harness.emitted)).not.toContain(GROK_TOKEN);
+  });
+
+  test("a call that loses Grok goes on with Gemini, which knows what was said", async () => {
+    const { socket, sockets, session } = await startedTracked({ config: grokConfig });
+    socket.serverSend({
+      type: "conversation.item.input_audio_transcription.completed",
+      transcript: "My favourite colour is teal.",
+    });
+    say(socket, "r1", "Noted.");
+    done(socket, "r1");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    socket.serverClose(1008, "policy");
+    await vi.waitFor(() => expect(sockets).toHaveLength(2));
+    const setup = sockets[1]!.sent[0] as {
+      setup: { systemInstruction: { parts: Array<{ text: string }> } };
+    };
+    expect(setup.setup.systemInstruction.parts[0]!.text).toContain(
+      "User: My favourite colour is teal.\nYou: Noted.",
+    );
+    await vi.waitFor(() => expect(sockets[1]!.messagesOf("realtimeInput")).toHaveLength(1));
+    expect(session.isActive).toBe(true);
+  });
+
+  test("the chat says how long the call used Grok", async () => {
+    const { session, manager, grokCalls } = await started({ config: grokConfig });
+    await new Promise((resolve) => setTimeout(resolve, 1_050));
+    await session.stop();
+    expect(grokCalls).toHaveLength(1);
+    expect(manager.appended.at(-1)).toEqual({
+      type: "notification",
+      level: "info",
+      message: "Voice call with Grok: 1 s. Grok voice on this host in the last 7 days: 10 min 0 s.",
+    });
   });
 });

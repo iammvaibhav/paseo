@@ -784,6 +784,8 @@ function MessageInputOverlay({
         isMuted: boolean;
         isVoiceSwitching: boolean;
         liveStatus: VoiceLiveStatus | null;
+        liveProvider: string | null;
+        liveStartedAt: number | null;
         liveMode: LiveVoiceMode;
         relayHold: VoiceRelayHold;
         phase: VoiceRuntimePhase;
@@ -830,6 +832,8 @@ function MessageInputOverlay({
     return (
       <RealtimeVoiceOverlay
         liveStatus={voice.liveStatus}
+        liveProvider={voice.liveProvider}
+        liveStartedAt={voice.liveStartedAt}
         isAssistantSpeaking={voice.phase === "playing"}
         isMuted={voice.isMuted}
         isSwitching={voice.isVoiceSwitching}

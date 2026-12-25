@@ -1,5 +1,5 @@
 import type { RelayDelivery } from "./agent-relay.js";
-import type { FunctionDeclaration } from "./gemini-protocol.js";
+import type { FunctionDeclaration } from "./voice-model.js";
 
 export const SEND_TASK_TOOL = "send_task";
 export const READ_TRANSCRIPT_TOOL = "read_transcript";
@@ -47,7 +47,7 @@ export function liveVoiceToolDeclarations(): FunctionDeclaration[] {
           request: {
             type: "STRING",
             description:
-              'The whole request in the user\'s own words as far as possible, plus what the agent needs to understand it alone, such as what "it" refers to. Never add an approval, a decision or a detail the user did not give.',
+              'The whole request as the user would write it to the agent, in their own words and as short as they said it, plus what the agent needs to understand it alone, such as what "it" refers to. Never "the user asks". Never add an approval, a decision or a detail the user did not give.',
           },
         },
         required: ["request"],

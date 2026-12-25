@@ -46,13 +46,14 @@ export type VoiceRuntimePhase =
   | "stopping";
 
 export type VoiceSendBehavior = "interrupt" | "queue";
-/** Live voice (Gemini Live) session state; null when the session is not a live one. */
+/** Live voice (Gemini Live or Grok) session state; null when the session is not a live one. */
 export type VoiceLiveStatus = "ready" | "asking_agent" | "reconnecting";
 export interface VoiceLiveStatusPayload {
   agentId: string;
   state: VoiceLiveStatus | "error";
   message?: string | null;
   mode?: LiveVoiceMode;
+  provider?: string;
 }
 /**
  * Relay mode's hold on sending: "holding" while Space is held down, "sticky" after a tap until
@@ -76,6 +77,10 @@ export interface VoiceRuntimeSnapshot {
   activeServerId: string | null;
   activeAgentId: string | null;
   liveStatus: VoiceLiveStatus | null;
+  /** The voice model on the line, "gemini" or "grok"; null while the host has not said. */
+  liveProvider: string | null;
+  /** When the live call started, by this device's clock; null outside a live call. */
+  liveStartedAt: number | null;
 }
 
 export interface VoiceRuntimeTelemetrySnapshot {
@@ -186,6 +191,8 @@ const INITIAL_SNAPSHOT: VoiceRuntimeSnapshot = {
   activeServerId: null,
   activeAgentId: null,
   liveStatus: null,
+  liveProvider: null,
+  liveStartedAt: null,
 };
 
 const INITIAL_TELEMETRY: VoiceRuntimeTelemetrySnapshot = {
@@ -207,7 +214,9 @@ function snapshotsEqual(left: VoiceRuntimeSnapshot, right: VoiceRuntimeSnapshot)
     left.relayHold === right.relayHold &&
     left.activeServerId === right.activeServerId &&
     left.activeAgentId === right.activeAgentId &&
-    left.liveStatus === right.liveStatus
+    left.liveStatus === right.liveStatus &&
+    left.liveProvider === right.liveProvider &&
+    left.liveStartedAt === right.liveStartedAt
   );
 }
 
@@ -985,6 +994,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       patchSnapshot({
         liveStatus: payload.state,
         ...(payload.mode ? { liveMode: payload.mode } : {}),
+        ...(payload.provider ? { liveProvider: payload.provider } : {}),
       });
     },
 
@@ -1029,6 +1039,8 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
         activeServerId: serverId,
         activeAgentId: agentId,
         liveStatus: live ? "ready" : null,
+        liveProvider: null,
+        liveStartedAt: null,
       }));
 
       try {
@@ -1068,6 +1080,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
           isVoiceMode: true,
           isVoiceSwitching: false,
           phase: "listening",
+          liveStartedAt: live ? Date.now() : null,
           sendBehavior,
           isMuted: deps.engine.isMuted(),
         }));

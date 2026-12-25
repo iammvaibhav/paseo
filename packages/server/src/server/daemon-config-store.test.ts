@@ -2382,6 +2382,25 @@ describe("DaemonConfigStore speech settings", () => {
     expect(loadPersistedConfig(paseoHome).features?.voiceMode?.enabled).toBe(true);
   });
 
+  test("live voice runs on Gemini until Grok is picked, and each keeps its own voice", async () => {
+    const { paseoHome, store } = createSpeechStore();
+    expect(store.get().features?.liveVoice).toMatchObject({ provider: "gemini", voice: "Puck" });
+
+    await store.patch({ features: { liveVoice: { provider: "grok", grok: { voice: "liora" } } } });
+    const result = await store.patch({ features: { liveVoice: { voice: "Kore" } } });
+    expect(result.features?.liveVoice).toEqual({
+      provider: "grok",
+      voice: "Kore",
+      grok: { voice: "liora" },
+    });
+    expect(loadPersistedConfig(paseoHome).features?.liveVoice).toEqual({
+      provider: "grok",
+      voice: "Kore",
+      grok: { voice: "liora" },
+    });
+    await expect(store.patch({ features: { liveVoice: { provider: "other" } } })).rejects.toThrow();
+  });
+
   test("stores the OpenAI key without ever returning it", async () => {
     const { paseoHome, store, applied } = createSpeechStore();
 

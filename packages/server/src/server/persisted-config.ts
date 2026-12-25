@@ -244,13 +244,23 @@ const FeatureVoiceModeSchema = z
   })
   .strict();
 
-// Live voice (Gemini Live). The API key is not here: it comes from GEMINI_API_KEY or the central
+// Live voice. `model` and `voice` are Gemini's, `grok` holds Grok's; without a provider it runs on
+// Gemini. Grok uses the user's own Grok login, so a host only uses it when its own settings say so.
+// The Gemini API key is not here: it comes from GEMINI_API_KEY or the central
 // Mission Control `routingSecrets.geminiApiKey`, so this strict per-host schema stays old-daemon safe.
 const FeatureLiveVoiceSchema = z
   .object({
     enabled: z.boolean().optional(),
+    provider: z.enum(["gemini", "grok"]).optional(),
     model: z.string().trim().min(1).optional(),
     voice: z.string().trim().min(1).optional(),
+    grok: z
+      .object({
+        model: z.string().trim().min(1).optional(),
+        voice: z.string().trim().min(1).optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 

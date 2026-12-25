@@ -562,7 +562,7 @@ export const ptBR: TranslationResources = {
     },
     voice: {
       marker: "Voz",
-      assistantLabel: "Gemini Live",
+      assistantLabel: "Assistente de voz",
     },
     activity: {
       details: "Detalhes",
@@ -2894,6 +2894,7 @@ export const ptBR: TranslationResources = {
   realtimeVoice: {
     live: {
       title: "Gemini Live",
+      titleGrok: "Grok",
       listening: "Ouvindo",
       speaking: "Falando",
       waitingForAgent: "Aguardando o agente…",
@@ -3612,6 +3613,15 @@ export const ptBR: TranslationResources = {
         info: "O modo de voz transcreve o que você diz e lê em voz alta as respostas do agente.",
         enabled: "Modo de voz",
         enabledHint: "Converse com seus agentes sem usar as mãos",
+      },
+      liveVoice: {
+        title: "Voz ao vivo",
+        info: "Um modelo de voz conversa com você sobre o agente e passa o trabalho para ele.",
+        provider: "Modelo de voz",
+        grokHint:
+          "Usa o seu próprio login do Grok: o que você diz e o chat do agente vão para a xAI. O chat mostra quanto durou cada chamada. O Gemini assume quando o Grok recusa.",
+        geminiHint: "Usa a chave de API do Gemini das configurações do Mission Control.",
+        voiceHint: "Usada a partir da próxima chamada",
       },
       openai: {
         apiKey: "Chave de API",

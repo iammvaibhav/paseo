@@ -564,7 +564,7 @@ export const ar: TranslationResources = {
     },
     voice: {
       marker: "صوت",
-      assistantLabel: "Gemini Live",
+      assistantLabel: "المساعد الصوتي",
     },
     activity: {
       details: "تفاصيل",
@@ -2880,6 +2880,7 @@ export const ar: TranslationResources = {
   realtimeVoice: {
     live: {
       title: "Gemini Live",
+      titleGrok: "Grok",
       listening: "جارٍ الاستماع",
       speaking: "يتحدث",
       waitingForAgent: "في انتظار الوكيل…",
@@ -3632,6 +3633,15 @@ export const ar: TranslationResources = {
         info: "يحوّل وضع الصوت كلامك إلى نص ويقرأ ردود الوكيل بصوت عالٍ.",
         enabled: "وضع الصوت",
         enabledHint: "تحدّث مع وكلائك دون استخدام يديك",
+      },
+      liveVoice: {
+        title: "الصوت المباشر",
+        info: "يتحدث معك نموذج صوتي عن الوكيل ويسلّمه العمل.",
+        provider: "نموذج الصوت",
+        grokHint:
+          "يستخدم تسجيل دخولك إلى Grok: ما تقوله ومحادثة الوكيل يُرسلان إلى xAI. تعرض المحادثة مدة كل مكالمة. يتولى Gemini المكالمة عندما يرفض Grok.",
+        geminiHint: "يستخدم مفتاح Gemini API من إعدادات Mission Control.",
+        voiceHint: "يُستخدم بدءًا من المكالمة التالية",
       },
       openai: {
         apiKey: "مفتاح API",

@@ -1,20 +1,26 @@
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { loadPersistedConfigAsync, type PersistedConfig } from "../../../persisted-config.js";
+import type { VoiceProviderId } from "./voice-model.js";
 
 export const DEFAULT_LIVE_VOICE_MODEL = "gemini-4-live";
 export const DEFAULT_LIVE_VOICE_VOICE = "Puck";
+export const DEFAULT_GROK_VOICE_MODEL = "grok-voice-latest";
+export const DEFAULT_GROK_VOICE = "ara";
 
 export const MISSING_LIVE_VOICE_KEY_MESSAGE =
   "Live voice needs a Gemini API key: set GEMINI_API_KEY or routingSecrets.geminiApiKey in Mission Control settings";
 
 export interface LiveVoiceConfig {
-  /** A key is available and live voice is not switched off. */
+  /** A provider is set up and live voice is not switched off. */
   enabled: boolean;
-  /** Raw key or `aside://` vault reference; resolve with the vault resolver before use. Never log. */
+  /** Gemini unless this host's settings say Grok: calls then go to the user's own Grok account. */
+  provider: VoiceProviderId;
+  /** Raw Gemini key or `aside://` vault reference; resolve with the vault resolver before use. Never log. */
   apiKey: string | null;
   model: string;
   voice: string;
+  grok: { model: string; voice: string };
 }
 
 function parseBooleanEnv(value: string | undefined): boolean | undefined {
@@ -32,7 +38,7 @@ function nonEmpty(value: string | undefined | null): string | undefined {
 
 /**
  * The key comes from `GEMINI_API_KEY`, else the central Mission Control `routingSecrets.geminiApiKey`.
- * Per-host `features.liveVoice` only overrides the switch, model and voice.
+ * Per-host `features.liveVoice` holds the switch, the provider, and each provider's model and voice.
  */
 export function resolveLiveVoiceConfig(input: {
   env: NodeJS.ProcessEnv;
@@ -43,11 +49,17 @@ export function resolveLiveVoiceConfig(input: {
   const feature = persisted.features?.liveVoice;
   const apiKey = nonEmpty(env.GEMINI_API_KEY) ?? nonEmpty(input.centralApiKey) ?? null;
   const switchedOff = (parseBooleanEnv(env.PASEO_LIVE_VOICE_ENABLED) ?? feature?.enabled) === false;
+  const provider = feature?.provider ?? "gemini";
   return {
-    enabled: apiKey !== null && !switchedOff,
+    enabled: (apiKey !== null || provider === "grok") && !switchedOff,
+    provider,
     apiKey,
     model: nonEmpty(feature?.model) ?? DEFAULT_LIVE_VOICE_MODEL,
     voice: nonEmpty(feature?.voice) ?? DEFAULT_LIVE_VOICE_VOICE,
+    grok: {
+      model: nonEmpty(feature?.grok?.model) ?? DEFAULT_GROK_VOICE_MODEL,
+      voice: nonEmpty(feature?.grok?.voice) ?? DEFAULT_GROK_VOICE,
+    },
   };
 }
 
