@@ -147,7 +147,7 @@ interface DetailStyles {
   /** Around text that scrolls sideways: above and below, with `insetStyle` inside the scroller. */
   codeAreaStyle: StyleProp<ViewStyle>;
   /** Left and right. Also for headings and content without a box, to line up with the boxes. */
-  insetStyle: StyleProp<ViewStyle>;
+  insetStyle: typeof styles.boxInset | null;
   fullBleedContainerStyle: StyleProp<ViewStyle>;
   loadingContainerStyle: StyleProp<ViewStyle>;
   shouldFill: boolean;
