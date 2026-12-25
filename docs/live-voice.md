@@ -98,6 +98,8 @@ Replies arrive as `[Agent reply] To task 2 ("…")`, approval requests as `[Agen
 
 The model sometimes says "I'm asking the agent" or "I've told it" without calling `send_task`, most of all late in a call, and no wording of the instruction stops that fully. The session compares what was said (`claims.ts`) with what was sent and tells the model when nothing was, which makes it call.
 
+Gemini now and then writes down its own previous line as what the user said, words it never got to speak included, and the user's real words are gone: no transcript, and usually no fitting answer. They cannot be recovered. `leaked-line.ts` recognises the line, the session keeps it out of the chat, and the voice asks the user to say it again unless it had already sent the request. The daemon logs `live_voice.words_lost`.
+
 `end_call` hangs up once the goodbye has played, and stays on the line when the user talks over it. The session ends with the `error` status without a message, which every app version handles as an end without an error.
 
 An idle agent can be unloaded during a call. The session loads it again before it saves voice rows; before that, those calls left no trace in the chat.

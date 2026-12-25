@@ -4,6 +4,8 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import type { AgentManagerEvent, ManagedAgent } from "../../../agent/agent-manager.js";
 import type { AgentTimelineItem } from "../../../agent/agent-sdk-types.js";
 import type { SessionOutboundMessage } from "../../../messages.js";
+import { sendClaimOf } from "./claims.js";
+import { isLeakedLine } from "./leaked-line.js";
 import { MISSING_LIVE_VOICE_KEY_MESSAGE, type LiveVoiceConfig } from "./config.js";
 import type { RelayDelivery } from "./agent-relay.js";
 import { LiveVoiceSession, type LiveAgentManager, type LiveVoiceDeps } from "./session.js";
@@ -699,6 +701,78 @@ describe("LiveVoiceSession", () => {
     turn("Did it get that?", "Yes, I've sent it to the agent.");
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(socket.messagesOf("realtimeInput")).toHaveLength(1);
+  });
+
+  test("a line Gemini writes down as the user's though the voice said it is dropped, and the user is asked again", async () => {
+    const { socket, manager } = await startedTracked();
+    const said = (text: string) =>
+      socket.serverSend(serverContent({ outputTranscription: { text } }));
+    const heard = (text: string) =>
+      socket.serverSend(serverContent({ inputTranscription: { text } }));
+    said("I am now");
+    socket.serverSend(serverContent({ interrupted: true }));
+    socket.serverSend(serverContent({ turnComplete: true }));
+    heard("I am now connected to the Live voice check agent.");
+    said("You're welcome.");
+    socket.serverSend(serverContent({ turnComplete: true }));
+    await vi.waitFor(() => expect(socket.messagesOf("realtimeInput")).toHaveLength(1));
+    expect(injected(socket, 0)).toMatch(/^\[Paseo\] The user's last words were lost/);
+    expect(manager.appended.map((item) => ("text" in item ? item.text : ""))).toEqual([
+      "I am now",
+      "You're welcome.",
+    ]);
+  });
+
+  test("a leaked line stays out of the chat when the voice did hear the words and sent them, and nobody is asked again", async () => {
+    const { socket, manager, dispatched } = await startedTracked();
+    socket.serverSend(serverContent({ outputTranscription: { text: "I am now" } }));
+    socket.serverSend(serverContent({ interrupted: true }));
+    socket.serverSend(
+      serverContent({ inputTranscription: { text: "I am now connected to the first agent." } }),
+    );
+    socket.serverSend(sendTask("a1", "The demo is on Thursday"));
+    await vi.waitFor(() => expect(dispatched).toHaveLength(1));
+    socket.serverSend(serverContent({ outputTranscription: { text: "I've told the agent." } }));
+    socket.serverSend(serverContent({ turnComplete: true }));
+    await vi.waitFor(() => expect(manager.appended).toHaveLength(2));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(manager.appended.map((item) => ("text" in item ? item.text : ""))).toEqual([
+      "I am now",
+      "I've told the agent.",
+    ]);
+    expect(socket.messagesOf("realtimeInput")).toHaveLength(0);
+  });
+
+  test.each([
+    ["I am now connected to Wren.", { text: "I am now", cutOff: true }, true],
+    ["I am now", { text: "I am now", cutOff: true }, false],
+    ["I am late, call me later.", { text: "I am now", cutOff: true }, false],
+    ["Got it, thanks.", { text: "Got it, thanks.", cutOff: false }, false],
+    [
+      "Noise is a toolkit for creating secure protocols.",
+      { text: "NOISE is a toolkit for creating secure protocols.", cutOff: false },
+      true,
+    ],
+    [
+      "Noise is a toolkit for creating secure protocols. So what is TLS?",
+      { text: "NOISE is a toolkit for creating secure protocols.", cutOff: false },
+      false,
+    ],
+    ["Anything", null, false],
+  ])("tells the voice's own line from what the user said: %j", (heard, spoken, leaked) => {
+    expect(isLeakedLine(heard, spoken)).toBe(leaked);
+  });
+
+  test.each([
+    ["Asking Wren to think deeply about that now.", "sending"],
+    ["Okay. Sending that to Wren.", "sending"],
+    ["I will make sure Mara knows to use your subscription.", "sending"],
+    ["I'll make sure the agent has that.", "sending"],
+    ["I've told the agent.", "sent"],
+    ["Letting you know as soon as it answers.", null],
+    ["Just tell me and I will send it.", null],
+  ])("reads what the voice claims to have sent in %j", (said, claim) => {
+    expect(sendClaimOf(said)).toBe(claim);
   });
 
   test("an answer waits until the voice model has finished its sentence", async () => {

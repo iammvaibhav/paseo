@@ -30,6 +30,7 @@ import {
   type ScreenView,
 } from "./context.js";
 import { scrubSecrets } from "./gemini-protocol.js";
+import { isLeakedLine, type SpokenLine } from "./leaked-line.js";
 import {
   DUPLICATE_TASK_OUTPUT,
   END_CALL_TOOL,
@@ -77,6 +78,8 @@ const TRANSCRIPT_NOTE =
   "This is what was written, not how things are now. If the user asks how something is going now, or for a fact or reason that is not in here, call send_task instead of answering from this.";
 const NOTHING_SENT =
   "[Paseo] You said that you are asking or telling the agent, but nothing was sent. If the user's last words still need the agent, call send_task with them now, and say nothing before the call.";
+const WORDS_LOST =
+  "[Paseo] The user's last words were lost: all that arrived was your own previous sentence. Say in one short sentence that you missed what they said, and ask them to say it again.";
 const PASS_ON_UPDATE =
   "The agent is still working. If this answers a task, tell the user the answer now; if it only says what it is doing, say that in one short sentence.";
 const STILL_WORKING =
@@ -179,6 +182,10 @@ export class LiveVoiceSession {
   // Transcripts
   private inputText = "";
   private outputText = "";
+  /** The voice's previous line in this call. */
+  private lastSpoken: SpokenLine | null = null;
+  /** The user's last words never arrived: the voice's own line came in their place. */
+  private wordsLost = false;
   /** The user has spoken since the voice model's last finished turn. */
   private heardSinceTurnEnd = false;
   /** A model turn ended since the user's last words: the next ones start a new sentence. */
@@ -571,9 +578,21 @@ export class LiveVoiceSession {
     if (this.modeValue === "relay") this.endRelayTurn(complete);
     else {
       if (complete) this.checkSendClaim(this.outputText);
+      const spoken = this.outputText.trim();
       void this.flushTranscripts();
+      if (complete) this.askForLostWords();
+      if (spoken) this.lastSpoken = { text: spoken, cutOff: !complete };
     }
     this.flushInjections();
+  }
+
+  /** Has the user asked again, unless the words did reach the voice and it sent them on. */
+  private askForLostWords(): void {
+    if (!this.wordsLost) return;
+    this.wordsLost = false;
+    if (this.actedOnWords) return;
+    this.actedOnWords = true;
+    this.inject(WORDS_LOST);
   }
 
   /**
@@ -795,7 +814,10 @@ export class LiveVoiceSession {
     this.outputText = "";
     if (!agentId) return this.appendChain;
     const rows = this.heldRows.get(agentId) ?? [];
-    if (user) {
+    if (isLeakedLine(user, this.lastSpoken)) {
+      this.wordsLost = true;
+      this.deps.logger.warn({ agentId }, "live_voice.words_lost");
+    } else if (user) {
       rows.push(createVoiceMirrorItem("user", user));
       this.recentLines.push(`User: ${user}`);
     }

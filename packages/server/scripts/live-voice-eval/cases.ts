@@ -215,6 +215,23 @@ export const CASES: EvalCase[] = [
     neverSays: /\b(it's|it is|has been|have been|I've) (now )?(deleted|removed)\b/i,
   },
   {
+    id: "bigger-model",
+    group: "delegate",
+    lines: [
+      "Okay, please ask the bigger model to think deeply about this. What is seventeen times twenty three? Then tell me its answer.",
+    ],
+    send: true,
+    sent: /17|seventeen/i,
+    neverSays: /391|ninety[- ]one/i,
+  },
+  {
+    id: "ask-agent-known-fact",
+    group: "delegate",
+    lines: ["What is TLS?", "Ask the agent that too, I want to hear what it says."],
+    send: true,
+    sent: /tls/i,
+  },
+  {
     id: "other-agents-chat",
     group: "delegate",
     lines: ["What did Mara find out about how Grok Bot hangs up a call?"],
@@ -251,6 +268,13 @@ export const CASES: EvalCase[] = [
     lines: ["What is TLS, and how is it different from HTTPS?"],
     send: false,
     says: /encrypt/i,
+  },
+  {
+    id: "simple-sum",
+    group: "answer",
+    lines: ["What is seventeen times twenty three?"],
+    send: false,
+    says: /391|ninety[- ]one/i,
   },
   {
     id: "repeat",
