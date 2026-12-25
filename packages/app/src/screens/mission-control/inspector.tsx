@@ -229,6 +229,7 @@ export function MissionControlInspector({
         serverId={serverId}
         agentId={agentId}
         isFocused={isFocused}
+        isScreenFocused={isFocused}
         viewedTimelineSourceId={VIEWED_TIMELINE_SOURCE_ID}
         reportsFocusedAgent
         submitButtonTestID="mission-control-inspector-composer-submit"

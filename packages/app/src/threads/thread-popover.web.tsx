@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { CHAT_ROWS_ATTRIBUTE } from "@/chat-rail/shift.web";
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { getOverlayRoot, OVERLAY_Z, useGlobalOverlayLayer } from "@/lib/overlay-root";
+import { usePaneFocus } from "@/panels/pane-context";
 import { ChatThreadBox } from "./chat-thread-box";
 import { chatEdges } from "./chat-edges.web";
 import { usePagePlaces, type ChatThreads } from "./context";
@@ -56,7 +57,9 @@ export function ThreadPopover({
   );
   useEffect(() => pages?.onEscape(onClose), [onClose, pages]);
   // The box is over the whole window, so it has to leave with a chat that is hidden with its tab.
-  const [isShown, setIsShown] = useState(true);
+  const [isInLayout, setIsInLayout] = useState(true);
+  // Another screen can also cover this one, which keeps its layout.
+  const isShown = usePaneFocus().isWorkspaceFocused && isInLayout;
   // The chat stays usable beside the box, so the box claims Escape and nothing else.
   const overlay = useOverlayRegistration({
     keys: ["Escape"],
@@ -84,10 +87,9 @@ export function ThreadPopover({
     let last: ThreadPlace | null = null;
     const place = () => {
       const edges = chatEdges(scroller);
-      const isChatShown = edges.right > edges.left;
-      frame.style.visibility = isChatShown ? "visible" : "hidden";
-      setIsShown(isChatShown);
-      if (!isChatShown) return;
+      const hasLayout = edges.right > edges.left;
+      setIsInLayout(hasLayout);
+      if (!hasLayout) return;
       const found = findPlace();
       // A message that is partly unmounted must not pull the box to another of its rows.
       if (found && (found.isExact || !last?.isExact)) last = found;
@@ -128,6 +130,7 @@ export function ThreadPopover({
   }, [findPlace, frameRef, getRoot, pages]);
 
   useEffect(() => {
+    if (!isShown) return;
     const closeOutside = (event: PointerEvent) => {
       if (!(event.target instanceof Element)) return;
       if (frameRef.current?.contains(event.target)) return;
@@ -137,7 +140,7 @@ export function ThreadPopover({
     };
     document.addEventListener("pointerdown", closeOutside, true);
     return () => document.removeEventListener("pointerdown", closeOutside, true);
-  }, [closesOutside, frameRef, onClose]);
+  }, [closesOutside, frameRef, isShown, onClose]);
 
   const style = useMemo(
     () =>
@@ -145,10 +148,11 @@ export function ThreadPopover({
         position: "fixed",
         zIndex: Math.max(layer, OVERLAY_Z.floating),
         pointerEvents: "auto",
+        visibility: isShown ? "visible" : "hidden",
         display: "flex",
         flexDirection: "column",
       }) as const,
-    [layer],
+    [isShown, layer],
   );
   return createPortal(
     <div ref={frameRef} style={style} data-testid="thread-popover">

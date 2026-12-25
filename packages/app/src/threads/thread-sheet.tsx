@@ -23,7 +23,7 @@ export function ThreadSheet() {
       testID="thread-sheet"
     >
       {chat && box ? (
-        <ChatThreadBox key={box.key} chat={chat} box={box} autoFocus onOpenFile={close} />
+        <ChatThreadBox key={box.key} chat={chat} box={box} autoFocus closeSheet={close} />
       ) : null}
     </AdaptiveModalSheet>
   );

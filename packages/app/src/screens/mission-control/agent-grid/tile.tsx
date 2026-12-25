@@ -631,6 +631,7 @@ export const AgentGridTile = memo(function AgentGridTile({
                 serverId={serverId}
                 agentId={agentId}
                 isFocused={isFocused && (isActive || isHovered)}
+                isScreenFocused={isFocused}
                 viewedTimelineSourceId={`mission-control-agent-grid:${serverId}:${agentId}`}
                 reportsFocusedAgent={isActive}
                 chrome="compact"

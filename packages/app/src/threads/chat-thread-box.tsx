@@ -18,15 +18,16 @@ interface ChatThreadBoxProps {
   chat: ChatThreads;
   box: OpenBox;
   autoFocus: boolean;
-  /** The file of a thread opened. For a frame that would cover it. */
-  onOpenFile?(): void;
+  /** Closes the sheet around the box, which has its own button for it and would cover a file. */
+  closeSheet?(): void;
 }
 
 /** An open thread of a chat, inside whatever frame the platform gives it. */
-export function ChatThreadBox({ chat, box, autoFocus, onOpenFile }: ChatThreadBoxProps) {
+export function ChatThreadBox({ chat, box, autoFocus, closeSheet }: ChatThreadBoxProps) {
   const { minimise } = chat;
   const { key } = box;
-  const putAway = useCallback(() => minimise(key), [key, minimise]);
+  const minimiseBox = useCallback(() => minimise(key), [key, minimise]);
+  const putAway = closeSheet ? undefined : minimiseBox;
   if (box.kind === "new") {
     return <NewThreadBox chat={chat} box={box} autoFocus={autoFocus} onMinimise={putAway} />;
   }
@@ -38,7 +39,7 @@ export function ChatThreadBox({ chat, box, autoFocus, onOpenFile }: ChatThreadBo
       thread={thread}
       autoFocus={autoFocus}
       onMinimise={putAway}
-      onOpenFile={onOpenFile}
+      closeSheet={closeSheet}
     />
   );
 }
@@ -52,7 +53,7 @@ function NewThreadBox({
   chat: ChatThreads;
   box: Extract<OpenBox, { kind: "new" }>;
   autoFocus: boolean;
-  onMinimise(): void;
+  onMinimise?(): void;
 }) {
   const { key, thread } = box;
   const draftKey = newThreadDraftKey(`${chat.serverId}:${chat.agentId}`, thread);
@@ -121,13 +122,13 @@ function StartedThreadBox({
   thread,
   autoFocus,
   onMinimise,
-  onOpenFile,
+  closeSheet,
 }: {
   chat: ChatThreads;
   thread: DocThread;
   autoFocus: boolean;
-  onMinimise(): void;
-  onOpenFile?(): void;
+  onMinimise?(): void;
+  closeSheet?(): void;
 }) {
   const { t } = useTranslation();
   const { markRead, openFile, reply, sendAgain, setClosed } = chat;
@@ -160,8 +161,8 @@ function StartedThreadBox({
   );
   const showFile = useCallback(() => {
     openFile(thread);
-    onOpenFile?.();
-  }, [onOpenFile, openFile, thread]);
+    closeSheet?.();
+  }, [closeSheet, openFile, thread]);
   const messages = useMemo(
     (): ThreadBoxMessage[] =>
       sending === null

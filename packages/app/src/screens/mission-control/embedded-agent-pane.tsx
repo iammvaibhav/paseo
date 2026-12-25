@@ -32,6 +32,8 @@ export interface EmbeddedAgentPaneProps {
   agentId: string;
   /** Owning surface is visible/focused (drives Composer isPaneFocused and, with reportsFocusedAgent, the heartbeat). */
   isFocused: boolean;
+  /** Whether the screen around it is the one in front, whichever pane has the focus. */
+  isScreenFocused: boolean;
   /** Unique per mounted pane; passed to viewedTimelineSync.replaceVisibleAgentIds. Inspector keeps "mission-control-inspector". */
   viewedTimelineSourceId: string;
   /** When true (and isFocused) this pane's agent becomes the session's focusedAgentId. Inspector: true. Grid: only the active tile. */
@@ -67,6 +69,7 @@ export function EmbeddedAgentPane({
   serverId,
   agentId,
   isFocused,
+  isScreenFocused,
   viewedTimelineSourceId,
   reportsFocusedAgent,
   submitButtonTestID,
@@ -241,16 +244,15 @@ export function EmbeddedAgentPane({
     () => (compactChrome ? undefined : { paddingBottom: insets.bottom }),
     [compactChrome, insets.bottom],
   );
-  // AgentStreamView's chat find requires pane focus. This host is not a
-  // workspace tab, so isFocused is both the workspace and the pane signal.
+  // AgentStreamView's chat find requires pane focus, and this host is not a workspace tab.
   const paneFocus = useMemo(
     () =>
       createPaneFocusContextValue({
-        isWorkspaceFocused: isFocused,
+        isWorkspaceFocused: isScreenFocused,
         isPaneFocused: isFocused,
         onFocusPane: onComposerFocus,
       }),
-    [isFocused, onComposerFocus],
+    [isFocused, isScreenFocused, onComposerFocus],
   );
 
   // STE: Composer renders as a sibling below the stream. Grid tiles hide it

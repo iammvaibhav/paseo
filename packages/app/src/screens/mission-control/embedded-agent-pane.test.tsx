@@ -136,6 +136,7 @@ function renderPane(isFocused: boolean): void {
         serverId="server-1"
         agentId="agent-1"
         isFocused={isFocused}
+        isScreenFocused
         viewedTimelineSourceId="mission-control-inspector"
         reportsFocusedAgent={false}
       />,
@@ -192,6 +193,7 @@ describe("EmbeddedAgentPane pane focus", () => {
             serverId="server-1"
             agentId="agent-1"
             isFocused={true}
+            isScreenFocused
             viewedTimelineSourceId="mission-control-agent-grid:server-1:agent-1"
             reportsFocusedAgent={false}
             timelineSyncDebounceMs={150}
@@ -231,6 +233,7 @@ describe("EmbeddedAgentPane pane focus", () => {
             serverId="server-1"
             agentId="agent-1"
             isFocused={true}
+            isScreenFocused
             viewedTimelineSourceId="mission-control-agent-grid:server-1:agent-1"
             reportsFocusedAgent={false}
             timelineSyncDebounceMs={150}
