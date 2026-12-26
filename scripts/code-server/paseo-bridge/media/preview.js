@@ -11,6 +11,10 @@
   const MAX_SELECTED = 2000;
   const CONTEXT_CHARS = 64;
   const MAX_SUBJECT = 80;
+  const DOUBLE_CLICK_MS = 250;
+  /** What a click inside commented text is for already. */
+  const CONTROL =
+    "a, button, input, select, textarea, summary, label, [role=button], .paseo-thread";
   const ICONS = {
     comment: "M2.5 3h11v8H7l-3 2.5V11H2.5z",
     minus: "M3.5 8h9",
@@ -528,11 +532,48 @@
       return;
     }
     window.getSelection().removeAllRanges();
-    setFolded(existing.id, false);
-    const box = boxes.get(existing.id);
+    openThread(existing.id);
+  }
+
+  function openThread(id) {
+    setFolded(id, false);
+    const box = boxes.get(id);
     box.reply.field.focus({ preventScroll: true });
     box.root.scrollIntoView({ block: "nearest" });
   }
+
+  /** A click on commented text: the most recent thread there, then the next with every click. */
+  let clickTimer = null;
+  body.addEventListener("click", (event) => {
+    const hasModifier = event.altKey || event.ctrlKey || event.metaKey || event.shiftKey;
+    if (event.detail !== 1 || hasModifier || event.target.closest(CONTROL)) {
+      return;
+    }
+    const isHere = (block) => block.contains(event.target);
+    const found = threads
+      .filter((thread) => blocksOnLines(thread).some(isHere))
+      .map(({ id }) => id)
+      .toReversed();
+    if (found.length === 0) {
+      return;
+    }
+    const isOpen = found.every((id) => !folded.has(id));
+    // A second click selects a word, and opening a thread can move the text from under it.
+    clickTimer = setTimeout(
+      () => {
+        // After a drag, text is selected.
+        if (!window.getSelection().isCollapsed) {
+          return;
+        }
+        const at = found.indexOf(active);
+        if (at < 0 || found.length > 1) {
+          openThread(found[(at + 1) % found.length]);
+        }
+      },
+      isOpen ? 0 : DOUBLE_CLICK_MS,
+    );
+  });
+  document.addEventListener("mousedown", () => clearTimeout(clickTimer), true);
 
   document.addEventListener("selectionchange", showChip);
   document.addEventListener("mousedown", (event) => {

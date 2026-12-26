@@ -1,4 +1,5 @@
 .paseo-commented {
+  cursor: pointer;
   background-color: var(--vscode-editor-rangeHighlightBackground, rgba(127, 127, 127, 0.15));
   box-shadow: -3px 0 0 var(--vscode-focusBorder, currentColor);
 }

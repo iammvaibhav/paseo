@@ -6,7 +6,7 @@ import { getOverlayRoot, OVERLAY_Z, useGlobalOverlayLayer } from "@/lib/overlay-
 import { usePaneFocus } from "@/panels/pane-context";
 import { ChatThreadBox } from "./chat-thread-box";
 import { chatEdges } from "./chat-edges.web";
-import { usePagePlaces, type ChatThreads } from "./context";
+import { takesCursor, usePagePlaces, type ChatThreads } from "./context";
 import type { OpenBox } from "./open-threads";
 import { chooseTextSide, textBoxPosition, type Box } from "./placement";
 import { THREAD_SURFACE_WIDTH, ThreadSurface } from "./thread-surface";
@@ -40,7 +40,7 @@ export function ThreadPopover({
   /** Null when the selection is not mounted, or is not in this chat. */
   findPlace(): ThreadPlace | null;
   /** Whether a press outside puts the box away. */
-  closesOutside(): boolean;
+  closesOutside(press: PointerEvent): boolean;
   onClose(): void;
 }) {
   const pages = usePagePlaces();
@@ -137,7 +137,7 @@ export function ThreadPopover({
       if (frameRef.current?.contains(event.target)) return;
       // A menu or tooltip of the box is in the overlay root, and handles its own presses.
       if (getOverlayRoot().contains(event.target)) return;
-      if (closesOutside()) onClose();
+      if (closesOutside(event)) onClose();
     };
     document.addEventListener("pointerdown", closeOutside, true);
     return () => document.removeEventListener("pointerdown", closeOutside, true);
@@ -158,7 +158,7 @@ export function ThreadPopover({
   return createPortal(
     <div ref={frameRef} style={style} data-testid="thread-popover">
       <ThreadSurface ref={overlay.ref}>
-        <ChatThreadBox chat={chat} box={box} autoFocus />
+        <ChatThreadBox chat={chat} box={box} autoFocus={takesCursor(chat, box)} />
       </ThreadSurface>
     </div>,
     getOverlayRoot(),

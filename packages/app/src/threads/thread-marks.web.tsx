@@ -17,7 +17,7 @@ import type { Theme } from "@/styles/theme";
 import { useMessageThreads, useOpenThreadActions, type MessageThread } from "./context";
 import { spreadMarks } from "./placement";
 import { quoteRange } from "./quote-range";
-import { OPEN_THREAD_HIGHLIGHT, paintRange, THREAD_HIGHLIGHT } from "./thread-highlight.web";
+import { lightText, OPEN_THREAD_HIGHLIGHT, THREAD_HIGHLIGHT } from "./thread-highlight.web";
 import { THREAD_ROOT_SELECTOR } from "./thread-root.web";
 
 const ThemedMark = withUnistyles(MessageSquare);
@@ -52,7 +52,8 @@ function Marks({ messageId, threads }: { messageId: string; threads: readonly Me
       for (const thread of threads) {
         const range = quoteRange(rows, thread.anchor);
         if (!range || !row.contains(range.startContainer)) continue;
-        unpaint.push(paintRange(thread.isOpen ? OPEN_THREAD_HIGHLIGHT : THREAD_HIGHLIGHT, range));
+        const name = thread.isOpen ? OPEN_THREAD_HIGHLIGHT : THREAD_HIGHLIGHT;
+        unpaint.push(lightText(name, range, thread.id));
         const first = range.getClientRects()[0];
         if (first && thread.hasMark) next.set(thread.id, first.top - top + first.height / 2);
       }

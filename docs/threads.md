@@ -52,6 +52,12 @@ Both read the selection when they are pressed and do not wait for the button. Th
 
 In an editor Tab indents the selected lines, so there only the second one works. Both go to the reply field when the same text already has an open thread; the button and VS Code's context menu always start another. VS Code offers an extension no way into a reply field, so in its text editor the shortcut opens the thread and focuses it. The bindings are in Paseo's registry and VS Code's; an inline page keeps its keys from the app, so the page kit has the two defaults of its own and ignores a rebinding.
 
+### Clicking the lit text
+
+A click on a thread's text opens it and makes it the active one, like its mark. Of several threads there, the one with the latest message comes first and every further click goes to the next. The text is only painted (CSS highlights), which gives it no events and no cursor, so `thread-clicks.web.ts` compares the pointer with the painted ranges; the page kit does the same for pages. A thread that is put away opens 250 ms after the click: a double click selects a word, and opening a thread moves the chat aside. A touch opens it without the cursor, which would bring up the keyboard.
+
+Two places have no such text. The native apps light nothing in a message, only on pages. VS Code does not tell an extension about clicks in its text editor, only that the cursor moved, and opening a thread for that would get in the way of editing; there the icon beside the line opens it.
+
 ### Open threads
 
 Open threads stand in the right margin like the comments of a Google Doc, any number of them, each beside its text. The chat moves left once, by what a box needs, with CSS `translate`, so line breaks and the reading position stay. Without room beside the text only the active thread shows, under its text; on a phone it is a sheet. `placement.ts` holds those rules, `margin.ts` the ones below.

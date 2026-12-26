@@ -1120,6 +1120,18 @@ export const steps = [
       ctx.expect(Math.abs(box.y - moved.y) < 60, "The box stands at the sentence");
       ctx.expect(box.x > moved.x + 180, "And beside the page");
       await ctx.shot("page-thread");
+      await page.keyboard.press("Escape");
+      await openBox(page).waitFor({ state: "detached", timeout: UI_TIMEOUT_MS });
+      await page.waitForTimeout(400);
+      const lit = await text.boundingBox();
+      await page.mouse.click(lit.x + 90, lit.y + lit.height / 2);
+      await openBox(page).filter({ hasText: "wall colour" }).waitFor({ timeout: 3_000 });
+      ctx.expect(
+        await page.evaluate(() => document.activeElement?.tagName === "TEXTAREA"),
+        "A click on the lit text of the page opens its thread, with the cursor in it",
+      );
+      // The chat slides aside.
+      await page.waitForTimeout(400);
       const other = page
         .frameLocator('[data-testid="show-page-frame"]')
         .last()
@@ -1172,6 +1184,171 @@ export const steps = [
         "No marks left",
       );
       return `timings ${JSON.stringify(state.timings)}`;
+    },
+  },
+  {
+    id: "click",
+    label: "A click on the lit text opens its thread",
+    narrate: "Clicking text that has a thread brings the thread back, whatever kind of text it is.",
+    async run(ctx) {
+      const { page } = ctx;
+      const { client } = ctx.host();
+      const message = [
+        "The plain words stand first.",
+        "",
+        "Run `pnpm dev` now, and read [the guide](https://example.com/guide) before the long sentence that wraps onto a second line of the chat, because it goes on and on until there is no more room for it in the column and ends here.",
+        "",
+        "- a list item",
+        "",
+        "| Part | State |",
+        "| --- | --- |",
+        "| Lamp | broken bulb |",
+        "",
+        "```sh",
+        "echo lantern",
+        "```",
+      ].join("\n");
+      const agent = await client.createAgent({
+        provider: "omp",
+        model: (process.env.PASEO_VERIFY_MODEL ?? ctx.stack.commanderModel).replace(/^omp\//, ""),
+        modeId: "full",
+        cwd: state.root,
+        workspaceId: state.workspaceId,
+        title: "Lit agent",
+        initialPrompt: `Use no tools. Reply with exactly this Markdown and nothing else:\n\n${message}`,
+      });
+      await client.waitForFinish(agent.id, ANSWER_TIMEOUT_MS);
+      await page.goto(state.url.replace(state.agentId, agent.id));
+      const answer = page.locator('[data-message-text="true"]').last();
+      await answer.getByText("broken bulb").waitFor({ timeout: UI_TIMEOUT_MS });
+      const itemId = await answer.evaluate(
+        (element) => element.closest("[data-message-id]").dataset.messageId,
+      );
+      const start = async (quote) => {
+        const { error, thread } = await client.docThreadsRequest("doc_threads.create.request", {
+          cwd: "",
+          agentId: agent.id,
+          subject: { kind: "message", itemId },
+          anchor: { quote, startLine: 1, endLine: 1 },
+          body: `About ${quote}`,
+        });
+        ctx.expect(!error, `Thread create failed: ${error}`);
+        await page.getByTestId(`thread-mark-${thread.id}`).waitFor({ timeout: UI_TIMEOUT_MS });
+      };
+      /** The middle of a text in the message, on its first line. */
+      const at = (text) =>
+        answer.evaluate((element, wanted) => {
+          const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            const from = node.data.indexOf(wanted);
+            if (from < 0) continue;
+            const range = document.createRange();
+            range.setStart(node, from);
+            range.setEnd(node, from + wanted.length);
+            const [rect] = range.getClientRects();
+            return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, left: rect.x };
+          }
+          throw new Error(`"${wanted}" is not in the message`);
+        }, text);
+      const click = async (text) => {
+        const { x, y } = await at(text);
+        await page.mouse.click(x, y);
+      };
+      const active = (quote) =>
+        openBox(page).filter({ has: page.getByText(`About ${quote}`, { exact: true }) });
+      const expectActive = async (quote) => {
+        await active(quote).waitFor({ timeout: 3_000 });
+        await poll(
+          () => active(quote).evaluate((box) => box.contains(document.activeElement)),
+          Boolean,
+          `The cursor is not in the thread about "${quote}"`,
+          2_000,
+        );
+      };
+      const putAway = async () => {
+        await page.keyboard.press("Escape");
+        await openBox(page).waitFor({ state: "detached", timeout: UI_TIMEOUT_MS });
+        // The chat slides back.
+        await page.waitForTimeout(400);
+      };
+      const wrapping = "before the long sentence that wraps";
+      const long = message.slice(message.indexOf(wrapping), message.indexOf(" ends here"));
+      const quotes = {
+        "plain words": "plain words",
+        "pnpm dev": "pnpm dev",
+        "a list item": "a list item",
+        "broken bulb": "broken bulb",
+        "echo lantern": "lantern",
+        [long]: "no more room",
+      };
+      for (const quote of Object.keys(quotes)) await start(quote);
+      for (const [quote, clicked] of Object.entries(quotes)) {
+        const { x, y } = await at(clicked);
+        await page.mouse.move(x, y, { steps: 2 });
+        await page.waitForTimeout(100);
+        const cursor = await page.evaluate(
+          (point) => getComputedStyle(document.elementFromPoint(point.x, point.y)).cursor,
+          { x, y },
+        );
+        ctx.expect(cursor === "pointer", `The pointer over "${clicked}" is a hand: ${cursor}`);
+        await page.mouse.click(x, y);
+        await expectActive(quote);
+        await putAway();
+      }
+      await click("stand first");
+      await page.waitForTimeout(500);
+      ctx.expect((await openBox(page).count()) === 0, "A click beside the lit text opens nothing");
+
+      await start("words");
+      await click("words");
+      await expectActive("words");
+      await ctx.shot("click-newest");
+      await click("words");
+      await expectActive("plain words");
+      await click("words");
+      await expectActive("words");
+      await click("broken bulb");
+      await expectActive("broken bulb");
+      await click("broken bulb");
+      await page.waitForTimeout(500);
+      ctx.expect((await active("broken bulb").count()) === 1, "The active thread stays");
+      for (let left = await page.getByTestId("thread-margin-box").count(); left > 0; left -= 1) {
+        await page.keyboard.press("Escape");
+        await page.waitForTimeout(300);
+      }
+
+      const word = await at("broken");
+      await page.mouse.dblclick(word.x, word.y);
+      await page.getByTestId("thread-start").waitFor({ timeout: 2_000 });
+      await page.waitForTimeout(500);
+      const selected = () => page.evaluate(() => getSelection().toString().trim());
+      ctx.expect((await selected()) === "broken", `A double click selects: ${await selected()}`);
+      ctx.expect((await openBox(page).count()) === 0, "And opens no thread");
+      const from = await at("plain");
+      await page.mouse.move(from.left + 1, from.y);
+      await page.mouse.down();
+      await page.mouse.move(from.left + 60, from.y, { steps: 6 });
+      await page.mouse.up();
+      await page.waitForTimeout(500);
+      ctx.expect((await selected()).startsWith("plain"), `A drag selects: ${await selected()}`);
+      ctx.expect((await openBox(page).count()) === 0, "And opens no thread");
+
+      await start("the guide");
+      const popup = page.context().waitForEvent("page", { timeout: 5_000 });
+      await click("the guide");
+      await (await popup).close();
+      ctx.expect((await openBox(page).count()) === 0, "A link in lit text opens as a link");
+
+      // No room beside the chat: the thread is under its text.
+      await page.setViewportSize({ width: 1000, height: 900 });
+      await page.waitForTimeout(500);
+      await click("words");
+      await expectActive("words");
+      await click("words");
+      await expectActive("plain words");
+      await putAway();
+      await page.setViewportSize({ width: 1600, height: 900 });
+      return `${Object.keys(quotes).length} kinds of text`;
     },
   },
 ];

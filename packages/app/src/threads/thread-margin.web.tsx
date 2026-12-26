@@ -91,7 +91,7 @@ export function ThreadMargin({
   );
   useEffect(() => {
     if (focus?.isTakeover) model.takeCursor(focus.key);
-    else if (focus) model.focus(focus.key);
+    else if (focus) model.focus(focus.key, focus.leavesCursor);
   }, [focus, model]);
   const focusKey = focus?.key;
   useLayoutEffect(() => {
@@ -297,9 +297,10 @@ class MarginModel {
     if (this.cursorKey === key) this.focus(key);
   }
 
-  focus(key: string): void {
+  focus(key: string, leavesCursor = false): void {
     this.hold(key);
     this.place();
+    if (leavesCursor) return;
     const field = this.frames.get(key)?.querySelector("textarea");
     if (!field) return;
     // The chat must not scroll: the box comes to the reader.

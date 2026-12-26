@@ -135,6 +135,8 @@ export function PageFrame({
       } else if (message.type === "ready") {
         injectTheme();
         injectThreads();
+      } else if (message.type === "thread-press") {
+        threads?.onPress(message.ids, { byTouch: message.byTouch });
       } else if (message.type === "selection" && startsThreadRef.current) {
         startsThreadRef.current = false;
         threads?.onSelection(message.selection);

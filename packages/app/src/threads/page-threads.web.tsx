@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { withUnistyles } from "react-native-unistyles";
 import type { PageRect } from "@getpaseo/protocol/page/kit";
 import type { PageFrameThreads } from "@/components/page-frame/types";
-import { usePagePlaces, useMessageThreads } from "./context";
+import { useMessageThreads, useOpenThreadActions, usePagePlaces } from "./context";
 import { pagePassages, pageThreadColors } from "./page-places";
 import type { PageThreadsProps } from "./page-threads";
 import { MARK_SIZE, ThreadMark, useMarkLayer } from "./thread-marks.web";
@@ -19,6 +19,7 @@ function PageThreadsImpl({
 }: PageThreadsProps & { thread?: string; open?: string }) {
   const pages = usePagePlaces();
   const marks = useMessageThreads(itemId);
+  const { openThreadsAt } = useOpenThreadActions();
   const frameRef = useRef<HTMLDivElement>(null);
   const layerRef = useRef<HTMLDivElement>(null);
   const layerStyle = useMarkLayer(layerRef);
@@ -53,9 +54,10 @@ function PageThreadsImpl({
       colors: { thread, open },
       onSelection: handleSelection,
       onPlaces: handlePlaces,
+      onPress: openThreadsAt,
       onEscape: handleEscape,
     }),
-    [handleEscape, handlePlaces, handleSelection, marks, open, thread],
+    [handleEscape, handlePlaces, handleSelection, marks, open, openThreadsAt, thread],
   );
   const tops = useMemo(() => {
     const marked = marks.flatMap(({ hasMark, id }) => (hasMark ? [id] : []));
