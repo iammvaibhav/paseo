@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { WebSocketLike } from "@getpaseo/client/internal/daemon-client-transport-types";
+import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import type { MissionControlPeerStatus } from "@getpaseo/protocol/mission-control/types";
 import {
   buildDaemonWebSocketUrl,
@@ -332,6 +333,8 @@ export class PeerManager {
       url: resolvePeerWebSocketUrl(config.url),
       clientId: `paseo-peer:${config.name}`,
       clientType: "cli",
+      // Without it a peer leaves out its workspaces with no project, and the agents in them.
+      capabilities: { [CLIENT_CAPS.projectlessWorkspaces]: true },
       ...(this.appVersion ? { appVersion: this.appVersion } : {}),
       ...(config.password ? { password: config.password } : {}),
       connectTimeoutMs: DEFAULT_CONNECT_TIMEOUT_MS,

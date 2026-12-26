@@ -23,6 +23,7 @@ import { createPaseoDaemon, type PaseoDaemon, type PaseoDaemonConfig } from "../
 import type { AgentClient, AgentProvider } from "../agent/agent-sdk-types.js";
 import { createTestAgentClients } from "./fake-agent-client.js";
 import { DaemonClient } from "./daemon-client.js";
+import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import type { MissionControlEvent } from "@getpaseo/protocol/mission-control/types";
 
 export const FLEET_HOSTS = ["A", "B", "C"] as const;
@@ -286,6 +287,7 @@ export async function createFleetHarness(options: FleetHarnessOptions = {}): Pro
       url: `ws://127.0.0.1:${daemon.port}/ws`,
       appVersion,
       clientType: "cli",
+      capabilities: { [CLIENT_CAPS.projectlessWorkspaces]: true },
     });
     await client.connect();
     await client.fetchAgents({ subscribe: {} });

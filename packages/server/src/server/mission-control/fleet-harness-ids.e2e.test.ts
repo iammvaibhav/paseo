@@ -341,6 +341,34 @@ describe("04 meta split — peer targets", () => {
   );
 });
 
+describe("workspaces without a project", () => {
+  test("an agent in one on a peer is found by its id", { timeout: 120_000 }, async () => {
+    const harness = await createFleetHarness();
+    try {
+      const { workspace, error } = await harness.clients.C.createWorkspace({
+        source: { kind: "managed_directory" },
+      });
+      expect(error).toBeNull();
+      expect(workspace).toMatchObject({ projectId: null });
+      const { agentId } = await spawnWorker({
+        from: harness.clients.A,
+        host: "C",
+        provider: "claude/test-model",
+        initialPrompt: "No project",
+        title: "No project",
+        workspaceId: workspace!.id,
+      });
+      const { agents } = await fleetExec(harness.clients.A, "fleet_list_agents", {
+        query: agentId,
+        includeArchived: true,
+      });
+      expect(agents).toMatchObject([{ id: agentId, host: "C", workspaceId: workspace!.id }]);
+    } finally {
+      await harness.close();
+    }
+  });
+});
+
 describe("unarchive — peer targets", () => {
   test(
     "fleet_unarchive_workspace and fleet_unarchive_agent from A restore an archived workspace and agent on C",
