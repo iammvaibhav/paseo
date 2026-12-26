@@ -631,6 +631,17 @@ export const steps = [
       await box.waitFor({ state: "detached", timeout: UI_TIMEOUT_MS });
       await page.getByTestId(`file-thread-mark-${thread.id}`).click();
       await box.waitFor({ timeout: UI_TIMEOUT_MS });
+      await page.getByText("Rollout plan").click();
+      await box.waitFor({ state: "detached", timeout: UI_TIMEOUT_MS });
+      // So does a click on the passage, with the cursor in the reply field.
+      const passage = await selectText(page, "the rest of the hosts");
+      await page.evaluate(() => getSelection().removeAllRanges());
+      await page.mouse.click(passage.x, passage.y);
+      await box.waitFor({ timeout: 3_000 });
+      ctx.expect(
+        await box.evaluate((element) => element.contains(document.activeElement)),
+        "A click on the lit text puts the cursor into its thread",
+      );
       await page.getByTestId("file-mode-source").click();
       const under = await poll(
         () =>
@@ -695,7 +706,13 @@ export const steps = [
       const folded = await box.locator(".paseo-folded").innerText();
       ctx.expect(/Who is told here\?[^]*Answered/.test(folded), `Folded: ${folded}`);
       await shotVsCode(ctx, "vscode-preview-folded");
-      await box.locator(".paseo-folded").click();
+      await preview.getByText("Tell support").click();
+      await poll(
+        () => box.locator("textarea").evaluate((field) => field === document.activeElement),
+        Boolean,
+        "A click on the commented text does not open its thread",
+        3_000,
+      );
       await box.getByRole("button", { name: "Close thread" }).click();
       await box.waitFor({ state: "detached", timeout: UI_TIMEOUT_MS });
       ctx.expect(loads === 0, `The preview loaded ${loads} pages again`);

@@ -64,7 +64,7 @@ function useRendered(ref: React.RefObject<HTMLElement | null>): boolean {
 /** An agent page inline in the chat: a sandboxed iframe on the chat's own background. */
 type ThreadMessage = Extract<
   PageFrameMessage,
-  { type: "selection" | "thread-places" | "start-thread" }
+  { type: "selection" | "thread-places" | "thread-press" | "start-thread" }
 >;
 
 function receiveThreadMessage(
@@ -74,6 +74,10 @@ function receiveThreadMessage(
 ): void {
   if (message.type === "selection") threads?.onSelection(message.selection);
   else if (message.type === "thread-places") threads?.onPlaces(message.places);
+  else if (message.type === "thread-press") {
+    const { byTouch, ids } = message;
+    if (byTouch || document.activeElement === frame) threads?.onPress(ids, { byTouch });
+  }
   // Only from the page the reader is in; a page cannot take the focus by itself.
   else if (document.activeElement === frame) window.dispatchEvent(new Event(START_THREAD_EVENT));
 }

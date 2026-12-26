@@ -15,8 +15,11 @@ import type { DocThread } from "@getpaseo/protocol/doc-threads/types";
 import { Button } from "@/components/ui/button";
 import { FloatingSurface } from "@/components/ui/floating";
 import { getOverlayRoot } from "@/lib/overlay-root";
+import { useStableEvent } from "@/hooks/use-stable-event";
 import type { Theme } from "@/styles/theme";
 import { anchorOfRange } from "@/threads/quote-range";
+import { createPointTest, LIT_TEXT_STYLE, observeThreadClicks } from "@/threads/thread-clicks.web";
+import { threadToOpen } from "@/threads/thread-turns";
 import { focusReply } from "../focus-reply.web";
 import { StartThreadChip } from "../start-chip.web";
 import { ThreadView } from "../thread-view";
@@ -40,7 +43,7 @@ interface Place {
 }
 
 const HighlightStyle = withUnistyles(({ color }: { color?: string }) => (
-  <style>{`::highlight(${HIGHLIGHT}) { background-color: color-mix(in srgb, ${color} 22%, transparent); }`}</style>
+  <style>{`::highlight(${HIGHLIGHT}) { background-color: color-mix(in srgb, ${color} 22%, transparent); } ${LIT_TEXT_STYLE}`}</style>
 ));
 const accentColor = (theme: Theme) => ({ color: theme.colors.accent });
 
@@ -82,7 +85,9 @@ function CommentLayer({
     comments;
   const words = useMemo(() => sourceWords(source), [source]);
   const [openId, setOpenId] = useState<string | null>(null);
-  const places = usePlaces({ visible, composing, words, rootRef, contentRef });
+  const { places, findThreads } = usePlaces({ visible, composing, words, rootRef, contentRef });
+  /** The thread a click on its text opened, and whether its field takes the cursor. */
+  const [clicked, setClicked] = useState<{ threadId: string; byTouch: boolean } | null>(null);
 
   useEffect(() => {
     if (target) setOpenId(target.threadId);
@@ -99,6 +104,32 @@ function CommentLayer({
       setOpenId((current) => (current === threadId ? null : threadId));
     },
     [cancelCompose],
+  );
+  const openThreadsAt = useStableEvent(
+    (ids: readonly string[], { byTouch }: { byTouch: boolean }) => {
+      const found = model.threads.flatMap(({ id }) => (ids.includes(id) ? [id] : []));
+      const threadId = threadToOpen(found, (id) => !composing && id === openId);
+      if (!threadId) return;
+      cancelCompose();
+      setOpenId(threadId);
+      setClicked({ threadId, byTouch });
+    },
+  );
+  const isOpenThread = useStableEvent((id: string) => id === openId);
+  useEffect(() => {
+    const content = contentRef.current;
+    if (!content) return;
+    return observeThreadClicks({
+      element: content,
+      findThreads,
+      isOpen: isOpenThread,
+      onClick: openThreadsAt,
+    });
+  }, [contentRef, findThreads, isOpenThread, openThreadsAt]);
+  const keepsOpen = useCallback(
+    ({ clientX, clientY }: PointerEvent) =>
+      boxId !== null && findThreads(clientX, clientY).includes(boxId),
+    [boxId, findThreads],
   );
   const readLines = useCallback(
     (range: Range): ThreadLines | null => {
@@ -156,7 +187,11 @@ function CommentLayer({
           key={boxId}
           top={place.bottom + GAP}
           reveal={target?.threadId === boxId ? target?.revision : undefined}
-          takesCursor={target?.threadId === boxId && target?.takesCursor === true}
+          takesCursor={
+            (target?.threadId === boxId && target?.takesCursor === true) ||
+            (clicked?.threadId === boxId && !clicked?.byTouch)
+          }
+          keepsOpen={keepsOpen}
           onClose={close}
         >
           {composing ? (
@@ -181,9 +216,21 @@ function usePlaces(input: {
   words: ReturnType<typeof sourceWords>;
   rootRef: RefObject<HTMLElement | null>;
   contentRef: RefObject<HTMLElement | null>;
-}): ReadonlyMap<string, Place> {
+}): {
+  places: ReadonlyMap<string, Place>;
+  /** The threads whose lit text is at this point of the window. */
+  findThreads(x: number, y: number): string[];
+} {
   const { visible, composing, words, rootRef, contentRef } = input;
   const [places, setPlaces] = useState<ReadonlyMap<string, Place>>(NO_PLACES);
+  const litRef = useRef<ReadonlyArray<{ id: string; range: Range }>>([]);
+  const findThreads = useCallback((x: number, y: number) => {
+    if (litRef.current.length === 0) return [];
+    const isAt = createPointTest(x, y);
+    return litRef.current.flatMap(({ id, range }) =>
+      id !== NEW_COMMENT && isAt(range) ? [id] : [],
+    );
+  }, []);
   useLayoutEffect(() => {
     const root = rootRef.current;
     const content = contentRef.current;
@@ -203,6 +250,7 @@ function usePlaces(input: {
         const range = rendered?.rangeOf(lines);
         return range ? [{ id, range }] : [];
       });
+      litRef.current = ranges;
       clear = paint(ranges.map(({ range }) => range));
       const origin = root.getBoundingClientRect().top;
       setPlaces(
@@ -233,9 +281,10 @@ function usePlaces(input: {
       resized.disconnect();
       changed.disconnect();
       clear();
+      litRef.current = [];
     };
   }, [composing, contentRef, rootRef, visible, words]);
-  return places;
+  return { places, findThreads };
 }
 
 /** Lights the ranges until the returned function runs. Highlights change no layout. */
@@ -284,6 +333,7 @@ function CommentBox({
   top,
   reveal,
   takesCursor,
+  keepsOpen,
   onClose,
   children,
 }: {
@@ -291,6 +341,8 @@ function CommentBox({
   /** Changes when the thread is picked from the list, which scrolls to it. */
   reveal: number | undefined;
   takesCursor: boolean;
+  /** Whether a press outside leaves the box as it is: one on its own text does. */
+  keepsOpen(press: PointerEvent): boolean;
   onClose(): void;
   children: ReactNode;
 }) {
@@ -308,7 +360,7 @@ function CommentBox({
     const pressOutside = (event: PointerEvent) => {
       if (!(event.target instanceof Element) || boxRef.current?.contains(event.target)) return;
       // The box's own menu is in the overlay root. Something half written stays.
-      if (getOverlayRoot().contains(event.target) || isWriting()) return;
+      if (getOverlayRoot().contains(event.target) || isWriting() || keepsOpen(event)) return;
       onClose();
     };
     const pressEscape = (event: KeyboardEvent) => {
@@ -323,7 +375,7 @@ function CommentBox({
       document.removeEventListener("pointerdown", pressOutside);
       box?.removeEventListener("keydown", pressEscape);
     };
-  }, [onClose]);
+  }, [keepsOpen, onClose]);
   return (
     <div ref={boxRef} style={style} data-testid="file-thread-box">
       <FloatingSurface style={styles.box}>{children}</FloatingSurface>

@@ -26,6 +26,7 @@ import {
 } from "./open-threads";
 import { PagePlaces } from "./page-places";
 import type { QuoteAnchor } from "./quote-range";
+import { threadToOpen } from "./thread-turns";
 import { useAgentThreads, type AgentThreads } from "./use-agent-threads";
 
 /** The box the user acted on last. The number changes with every such act. */
@@ -36,6 +37,8 @@ export interface BoxFocus {
   reveals: boolean;
   /** The question was just sent: the started thread takes the cursor only if its box had it. */
   isTakeover?: boolean;
+  /** Opened by a touch: the cursor would bring up the keyboard. */
+  leavesCursor?: boolean;
 }
 
 export interface ChatThreads extends AgentThreads {
@@ -82,9 +85,14 @@ const OpenThreadContext = createContext<{
   toggleThread(id: string): void;
   /** Opens the box of a thread the user has yet to write. Null in a view that offers none. */
   startThread: ((thread: NewThread) => void) | null;
+  /**
+   * After a click on text with these threads: makes the most recent one the active one, then the
+   * next. The only one stays as it is when it is active.
+   */
+  openThreadsAt(ids: readonly string[], options: { byTouch: boolean }): void;
   /** Goes to the reply field of the open thread on the same text; false when there is none. */
   continueThread: ((thread: NewThread) => boolean) | null;
-}>({ toggleThread: () => {}, startThread: null, continueThread: null });
+}>({ toggleThread: () => {}, openThreadsAt: () => {}, startThread: null, continueThread: null });
 
 /** The threads of the chat around this component; null in a view that offers none. */
 export function useChatThreads(): ChatThreads | null {
@@ -174,11 +182,11 @@ export function ChatThreadsProvider({
   usePruneBoxes(model, chatKey);
 
   const act = useCallback(
-    (key: string, { reveals = false }: { reveals?: boolean } = {}) =>
+    (key: string, { reveals = false, leavesCursor }: Partial<Omit<BoxFocus, "key">> = {}) =>
       setActed((last) => ({
         chatKey,
         activeKey: key,
-        focus: { key, reveals, revision: (last?.focus?.revision ?? 0) + 1 },
+        focus: { key, reveals, leavesCursor, revision: (last?.focus?.revision ?? 0) + 1 },
       })),
     [chatKey],
   );
@@ -191,16 +199,16 @@ export function ChatThreadsProvider({
     [chatKey],
   );
   const show = useCallback(
-    (threadId: string, reveals: boolean) => {
+    (threadId: string, options?: Partial<Omit<BoxFocus, "key">>) => {
       const box = readBoxes(chatKey).find((candidate) => isBoxOf(candidate, threadId));
       if (!box) change(chatKey, (boxes) => [...boxes, { key: threadId, kind: "thread", threadId }]);
-      act(box?.key ?? threadId, { reveals });
+      act(box?.key ?? threadId, options);
     },
     [act, change, chatKey],
   );
-  const openThread = useCallback((threadId: string) => show(threadId, true), [show]);
+  const openThread = useCallback((threadId: string) => show(threadId, { reveals: true }), [show]);
   const startThread = useCallback(
-    (thread: NewThread) => {
+    (thread: NewThread, options?: Partial<Omit<BoxFocus, "key">>) => {
       const draftKey = newThreadDraftKey(chatKey, thread);
       const boxes = readBoxes(chatKey);
       const unsent = boxes.find(
@@ -212,7 +220,7 @@ export function ChatThreadsProvider({
         ...previous.filter((box) => box.key !== key),
         { key, kind: "new", thread },
       ]);
-      act(key);
+      act(key, options);
     },
     [act, change, chatKey],
   );
@@ -289,15 +297,33 @@ export function ChatThreadsProvider({
     const box = readBoxes(chatKey).find((candidate) => isBoxOf(candidate, id));
     if (box?.kind === "new" && box.isMinimised) startThread(box.thread);
     else if (box && box.key === current?.activeKey) minimise(box.key);
-    else show(id, false);
+    else show(id);
   });
+  const openThreadsAt = useStableEvent(
+    (ids: readonly string[], { byTouch }: { byTouch: boolean }) => {
+      const open = readBoxes(chatKey);
+      const active = open.find((box) => box.key === current?.activeKey);
+      // The host lists the threads by their last message; one the user has yet to send is newer.
+      const all = [
+        ...(model?.threads.map((thread) => thread.id) ?? []),
+        ...open.flatMap((box) => (box.kind === "new" ? [box.key] : [])),
+      ];
+      const found = all.filter((id) => ids.includes(id));
+      const next = threadToOpen(found, (id) => active !== undefined && isBoxOf(active, id));
+      if (!next) return;
+      const box = open.find((candidate) => isBoxOf(candidate, next));
+      const options = { leavesCursor: byTouch };
+      if (box?.kind === "new") startThread(box.thread, options);
+      else show(next, options);
+    },
+  );
   const continueThread = useStableEvent((wanted: NewThread): boolean => {
     const key = newThreadDraftKey(chatKey, wanted);
     const existing = model?.threads.findLast(
       ({ anchor, status, subject }) =>
         status === "open" && subject && newThreadDraftKey(chatKey, { anchor, subject }) === key,
     );
-    if (existing) show(existing.id, false);
+    if (existing) show(existing.id);
     return existing !== undefined;
   });
   const setModelClosed = model?.setClosed;
@@ -366,10 +392,11 @@ export function ChatThreadsProvider({
   const actions = useMemo(
     () => ({
       toggleThread,
+      openThreadsAt,
       startThread: offersThreads ? startThread : null,
       continueThread: offersThreads ? continueThread : null,
     }),
-    [continueThread, offersThreads, startThread, toggleThread],
+    [continueThread, offersThreads, openThreadsAt, startThread, toggleThread],
   );
   const [pages] = useState(() => new PagePlaces());
   return (
@@ -421,6 +448,11 @@ function unusedKey(boxes: readonly OpenBox[], wanted: string): string {
   let key = wanted;
   while (boxes.some((box) => box.key === key)) key += "+";
   return key;
+}
+
+/** Whether opening the box puts the cursor into its field. */
+export function takesCursor({ focus }: ChatThreads, box: OpenBox): boolean {
+  return focus?.key !== box.key || !focus.leavesCursor;
 }
 
 /** Whether a new thread holds something of the user's. */

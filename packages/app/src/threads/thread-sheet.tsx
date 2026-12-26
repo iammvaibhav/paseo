@@ -2,7 +2,7 @@ import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { ChatThreadBox } from "./chat-thread-box";
-import { useChatThreads } from "./context";
+import { takesCursor, useChatThreads } from "./context";
 
 /** The active thread on a phone, where nothing floats beside the text. */
 export function ThreadSheet() {
@@ -23,7 +23,13 @@ export function ThreadSheet() {
       testID="thread-sheet"
     >
       {chat && box ? (
-        <ChatThreadBox key={box.key} chat={chat} box={box} autoFocus closeSheet={close} />
+        <ChatThreadBox
+          key={box.key}
+          chat={chat}
+          box={box}
+          autoFocus={takesCursor(chat, box)}
+          closeSheet={close}
+        />
       ) : null}
     </AdaptiveModalSheet>
   );

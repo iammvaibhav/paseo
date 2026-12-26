@@ -22,13 +22,14 @@ import {
 } from "./context";
 import { MarginHostContext } from "./margin-host";
 import { selectedMessage } from "./message-selection.web";
-import type { NewThread } from "./open-threads";
+import { isBoxOf, type NewThread } from "./open-threads";
 import type { PagePlaces } from "./page-places";
 import { MARK_LANE, resolveBoxPlacement, type Box } from "./placement";
 import { anchorOfRange } from "./quote-range";
 import { START_THREAD_EVENT } from "./start-event";
 import { StartButton } from "./start-button.web";
-import { OPEN_THREAD_HIGHLIGHT, THREAD_HIGHLIGHT } from "./thread-highlight.web";
+import { LIT_TEXT_STYLE, observeThreadClicks } from "./thread-clicks.web";
+import { litThreadsAt, OPEN_THREAD_HIGHLIGHT, THREAD_HIGHLIGHT } from "./thread-highlight.web";
 import type { ThreadLayerProps } from "./thread-layer-props";
 import { ThreadMargin } from "./thread-margin.web";
 import { aboutOf, placeIdOf, ThreadPlaces } from "./thread-places.web";
@@ -56,7 +57,7 @@ function ActiveThreadLayer({
   const [host, setHost] = useState<HTMLElement | null>(null);
   const isCompact = useIsCompactFormFactor();
   const { isInteractive } = usePaneFocus();
-  const { startThread, continueThread } = useOpenThreadActions();
+  const { startThread, continueThread, openThreadsAt } = useOpenThreadActions();
   const pages = usePagePlaces();
   const streamRef = useRef(stream);
   streamRef.current = stream;
@@ -89,6 +90,19 @@ function ActiveThreadLayer({
     { enabled: isInteractive },
   );
 
+  const boxesRef = useRef(chat.boxes);
+  boxesRef.current = chat.boxes;
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    return observeThreadClicks({
+      element: root,
+      findThreads: (x, y) => litThreadsAt(root, x, y),
+      isOpen: (id) => boxesRef.current.some((box) => isBoxOf(box, id)),
+      onClick: openThreadsAt,
+    });
+  }, [openThreadsAt]);
+
   const getRoot = useCallback(() => rootRef.current, []);
   const getStream = useCallback(() => streamRef.current, []);
   const hasBoxes = chat.boxes.length > 0;
@@ -103,7 +117,7 @@ function ActiveThreadLayer({
   return (
     <MarginHostContext.Provider value={setHost}>
       <div ref={rootRef} data-thread-root="" style={DISPLAY_CONTENTS}>
-        <style>{`::highlight(${THREAD_HIGHLIGHT}) { background-color: ${styles.highlight.backgroundColor}; } ::highlight(${OPEN_THREAD_HIGHLIGHT}) { background-color: ${styles.openHighlight.backgroundColor}; }`}</style>
+        <style>{`::highlight(${THREAD_HIGHLIGHT}) { background-color: ${styles.highlight.backgroundColor}; } ::highlight(${OPEN_THREAD_HIGHLIGHT}) { background-color: ${styles.openHighlight.backgroundColor}; } ${LIT_TEXT_STYLE}`}</style>
         {children}
         {isCompact ? <ThreadSheet /> : null}
         {!isCompact && host && marginLeft !== null ? (
@@ -232,10 +246,16 @@ function ActivePopover({
   const close = useCallback(() => {
     if (activeKey) minimise(activeKey);
   }, [activeKey, minimise]);
-  const closesOutside = useCallback(() => {
-    const { current } = boxRef;
-    return current?.kind !== "new" || !isWritten(current, `${serverId}:${agentId}`);
-  }, [agentId, serverId]);
+  const closesOutside = useCallback(
+    ({ clientX, clientY }: PointerEvent) => {
+      const { current } = boxRef;
+      if (current?.kind === "thread") {
+        return !litThreadsAt(getRoot(), clientX, clientY).includes(current.threadId);
+      }
+      return current?.kind !== "new" || !isWritten(current, `${serverId}:${agentId}`);
+    },
+    [agentId, getRoot, serverId],
+  );
   if (!box) return null;
   return (
     <ThreadPopover

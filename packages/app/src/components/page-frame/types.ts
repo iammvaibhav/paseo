@@ -29,6 +29,8 @@ export interface PageFrameThreads {
    */
   onSelection(selection: PageSelection | null): void;
   onPlaces(places: Record<string, PageRect>): void;
+  /** The reader clicked or tapped the passage of these threads. */
+  onPress(threadIds: readonly string[], options: { byTouch: boolean }): void;
   /** Escape pressed in the page and not handled by it. */
   onEscape(): void;
 }

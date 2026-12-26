@@ -50,6 +50,8 @@ export type PageFrameMessage =
   | { source: typeof PAGE_FRAME_SOURCE; type: "selection"; selection: PageSelection | null }
   /** The shortcut that starts a thread was pressed in the page. */
   | { source: typeof PAGE_FRAME_SOURCE; type: "start-thread" }
+  /** A click or tap on the passage of these threads. */
+  | { source: typeof PAGE_FRAME_SOURCE; type: "thread-press"; ids: string[]; byTouch: boolean }
   /** Where the passages of a `threads` message are. A passage that is not shown has none. */
   | { source: typeof PAGE_FRAME_SOURCE; type: "thread-places"; places: Record<string, PageRect> };
 
@@ -152,19 +154,30 @@ function parsePlaces(value: unknown): Record<string, PageRect> {
   return places;
 }
 
+/** Messages that are only their type. */
+const SIGNALS = ["ready", "escape", "scroll-up", "start-thread"] as const;
+
+function parseThreadPress({ byTouch, ids }: Record<string, unknown>): PageFrameMessage {
+  return {
+    source: PAGE_FRAME_SOURCE,
+    type: "thread-press",
+    ids: Array.isArray(ids) ? ids.filter((id) => typeof id === "string") : [],
+    byTouch: byTouch === true,
+  };
+}
+
 /** Narrows an untrusted `postMessage` payload from a page. */
 export function parsePageFrameMessage(value: unknown): PageFrameMessage | null {
   if (!value || typeof value !== "object") return null;
   const record = value as Record<string, unknown>;
   if (record.source !== PAGE_FRAME_SOURCE) return null;
-  if (record.type === "ready") return { source: PAGE_FRAME_SOURCE, type: "ready" };
-  if (record.type === "escape") return { source: PAGE_FRAME_SOURCE, type: "escape" };
-  if (record.type === "scroll-up") return { source: PAGE_FRAME_SOURCE, type: "scroll-up" };
-  if (record.type === "start-thread") return { source: PAGE_FRAME_SOURCE, type: "start-thread" };
+  const signal = SIGNALS.find((type) => type === record.type);
+  if (signal) return { source: PAGE_FRAME_SOURCE, type: signal };
   if (record.type === "selection") {
     const selection = parseSelection(record.selection);
     return { source: PAGE_FRAME_SOURCE, type: "selection", selection };
   }
+  if (record.type === "thread-press") return parseThreadPress(record);
   if (record.type === "thread-places") {
     const places = parsePlaces(record.places);
     return { source: PAGE_FRAME_SOURCE, type: "thread-places", places };
@@ -766,7 +779,7 @@ const KIT_SCRIPT = `
     setTimeout(function(){ if (!event.defaultPrevented) post({ type: "escape" }); }, 0);
   });
   // Threads on the page's text. The host draws the button and the marks; the page finds the text.
-  var threads = [], openPassages = [], threadsTimer = 0, placesSent = "", selectionTimer = 0, selectionSent = false, pointerAt = null;
+  var threads = [], openPassages = [], threadsTimer = 0, placesSent = "", selectionTimer = 0, selectionSent = false, pointerAt = null, litPassages = [];
   function squash(text){ return text.replace(/\\s+/g, ""); }
   function pageText(){
     var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), runs = [], text = "", node;
@@ -815,10 +828,12 @@ const KIT_SCRIPT = `
     threadsTimer = 0;
     if (!shown()) return;
     var page = threads.length ? pageText() : null, places = {}, lit = [], open = [];
+    litPassages = [];
     for (var i = 0; i < threads.length; i++) {
       var range = findPassage(page, threads[i]);
       if (!range) continue;
       (threads[i].isOpen ? open : lit).push(range);
+      litPassages.push({ id: threads[i].id, isOpen: threads[i].isOpen, range: range });
       var rect = range.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) places[threads[i].id] = edges(rect);
     }
@@ -831,6 +846,48 @@ const KIT_SCRIPT = `
     placesSent = key;
     post({ type: "thread-places", places: places });
   }
+  // As createPointTest and observeThreadClicks in the app (packages/app/src/threads/thread-clicks.web.ts).
+  function passagesAt(x, y){
+    var caret = document.caretPositionFromPoint ? document.caretPositionFromPoint(x, y) : document.caretRangeFromPoint(x, y);
+    var node = caret && (caret.offsetNode || caret.startContainer), offset = caret && (caret.offsetNode ? caret.offset : caret.startOffset);
+    if (!node || node.nodeType !== 3) return [];
+    return litPassages.filter(function(passage){
+      var range = passage.range;
+      if (!range.isPointInRange(node, offset)) return false;
+      var part = document.createRange();
+      part.selectNodeContents(node);
+      if (node === range.startContainer) part.setStart(node, range.startOffset);
+      if (node === range.endContainer) part.setEnd(node, range.endOffset);
+      return Array.prototype.some.call(part.getClientRects(), function(rect){ return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom; });
+    });
+  }
+  if (INLINE) {
+    var pressTimer = 0, touchedAt = null;
+    var pressPassage = function(event, byTouch){
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (!event.target.closest || event.target.closest("a,button,input,select,textarea,summary,label,[onclick],[role=button],[role=link],[role=checkbox],[role=tab]")) return;
+      var pressed = passagesAt(event.clientX, event.clientY);
+      if (!pressed.length) return;
+      var atOnce = byTouch || pressed.every(function(passage){ return passage.isOpen; });
+      pressTimer = setTimeout(function(){
+        if (document.getSelection().isCollapsed) post({ type: "thread-press", ids: pressed.map(function(passage){ return passage.id; }), byTouch: byTouch });
+      }, atOnce ? 0 : 250);
+    };
+    window.addEventListener("pointerdown", function(event){
+      clearTimeout(pressTimer);
+      touchedAt = event.pointerType === "touch" ? { x: event.clientX, y: event.clientY, time: event.timeStamp } : null;
+    }, true);
+    // iOS sends no click for text that nothing marks as clickable.
+    window.addEventListener("pointerup", function(event){
+      if (!touchedAt || event.timeStamp - touchedAt.time > 400 || Math.abs(event.clientX - touchedAt.x) + Math.abs(event.clientY - touchedAt.y) > 10) return;
+      pressPassage(event, true);
+    });
+    window.addEventListener("click", function(event){ if (!touchedAt && event.detail === 1) pressPassage(event, false); });
+    window.addEventListener("pointermove", function(event){
+      if (event.pointerType !== "mouse" || event.buttons || !document.body) return;
+      document.documentElement.toggleAttribute("data-paseo-thread-text", litPassages.length > 0 && passagesAt(event.clientX, event.clientY).length > 0);
+    });
+  }
   function scheduleThreads(){ if (threads.length && !threadsTimer) threadsTimer = setTimeout(placeThreads, 60); }
   function setThreads(message){
     var before = openPassages;
@@ -841,7 +898,7 @@ const KIT_SCRIPT = `
     placesSent = "";
     var style = document.getElementById("paseo-threads") || document.head.appendChild(document.createElement("style"));
     style.id = "paseo-threads";
-    style.textContent = "::highlight(paseo-thread){background-color:" + message.colors.thread + "}::highlight(paseo-thread-open){background-color:" + message.colors.open + "}";
+    style.textContent = "::highlight(paseo-thread){background-color:" + message.colors.thread + "}::highlight(paseo-thread-open){background-color:" + message.colors.open + "}html[data-paseo-thread-text] *{cursor:pointer!important}";
     placeThreads();
   }
   function readSelection(){

@@ -20,7 +20,7 @@ function PageThreadsImpl({
   thread = "",
   open = "",
 }: PageThreadsProps & { thread?: string; open?: string }) {
-  const { startThread } = useOpenThreadActions();
+  const { openThreadsAt, startThread } = useOpenThreadActions();
   const getItems = useContext(StreamItemsContext);
   const marks = useMessageThreads(itemId);
   const threads = useMemo(
@@ -40,11 +40,12 @@ function PageThreadsImpl({
             },
             // Marks beside the page need a margin that a phone does not have.
             onPlaces: () => {},
+            onPress: openThreadsAt,
             // A phone has no Escape, and its sheet closes itself.
             onEscape: () => {},
           }
         : undefined,
-    [getItems, itemId, marks, open, startThread, thread, title],
+    [getItems, itemId, marks, open, openThreadsAt, startThread, thread, title],
   );
   return children(threads);
 }
