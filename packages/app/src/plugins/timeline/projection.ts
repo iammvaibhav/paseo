@@ -1,5 +1,6 @@
 import type { AgentTimelineItem, ToolCallTimelineItem } from "@getpaseo/protocol/agent-types";
 import type { AgentToolCallData, PluginTimelineStreamItem, StreamItem } from "@/types/stream";
+import { cloneAndFreeze } from "../freeze";
 import type { TimelineItemTransform } from "./model";
 
 type AssistantPhase = "streaming" | "complete";
@@ -9,26 +10,16 @@ const projectionCache = new WeakMap<
   WeakMap<StreamItem, Partial<Record<AssistantPhase, StreamItem[]>>>
 >();
 
-function cloneAndFreeze<T>(value: T): T {
-  if (Array.isArray(value)) {
-    return Object.freeze(value.map((entry) => cloneAndFreeze(entry))) as T;
-  }
-  if (value !== null && typeof value === "object") {
-    return Object.freeze(
-      Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, cloneAndFreeze(entry)])),
-    ) as T;
-  }
-  return value;
-}
-
 function sourceToolCallTimelineItem(data: AgentToolCallData): ToolCallTimelineItem {
-  const { callId, name, status, error, detail, metadata } = data;
+  const { callId, name, mcp, status, error, detail, metadata, agentMessage } = data;
   const base = {
     type: "tool_call" as const,
     callId,
     name,
     detail,
+    ...(mcp ? { mcp } : {}),
     ...(metadata ? { metadata } : {}),
+    ...(agentMessage ? { agentMessage } : {}),
   };
   switch (status) {
     case "running":
@@ -74,7 +65,16 @@ function sourceTimelineItem(item: StreamItem): AgentTimelineItem | null {
         ...(item.trigger ? { trigger: item.trigger } : {}),
         ...(item.preTokens !== undefined ? { preTokens: item.preTokens } : {}),
       };
-    case "plugin":
+    case "ai_review_decision":
+      return {
+        type: "ai_review_decision",
+        requestId: item.requestId,
+        decision: item.decision,
+        reason: item.reason,
+        ...(item.toolName ? { toolName: item.toolName } : {}),
+      };
+    // Plugin rows, and rows that only the presentation makes.
+    default:
       return null;
   }
 }
@@ -103,7 +103,10 @@ function transformSourceItem(
   return transformed.map((pluginItem) => {
     const projected: PluginTimelineStreamItem = {
       kind: "plugin",
-      id: `${pluginItem.pluginId}/${pluginItem.id}`,
+      // Output IDs are local to a source item. Encode each part so separators in
+      // source or output IDs cannot alias another replacement.
+      id: JSON.stringify([pluginItem.pluginId, item.id, pluginItem.id]),
+      source: item,
       timestamp: item.timestamp,
       pluginId: pluginItem.pluginId,
       pluginItemId: pluginItem.id,
@@ -111,6 +114,7 @@ function transformSourceItem(
       version: pluginItem.version,
       data: pluginItem.data,
     };
+    if (pluginItem.partOfReply) projected.partOfReply = true;
     if (item.timelineCursor) projected.timelineCursor = item.timelineCursor;
     if (item.turnId) projected.turnId = item.turnId;
     return projected;

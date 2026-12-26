@@ -1,7 +1,7 @@
 import { isReply } from "./replies.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
+import type { SessionInboundMessage, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 
 interface Source {
   socket: object;
@@ -15,9 +15,15 @@ interface Source {
 interface DeliveryOwner {
   source: Source;
   active: boolean;
+  allow?: () => boolean;
 }
 interface RequestOwner extends DeliveryOwner {
+  scope: object;
   request: SessionInboundMessage;
+}
+interface ProjectionOwner {
+  scope: object;
+  source: object;
 }
 interface RetainedOwner extends DeliveryOwner {
   cancellation: AbortController;
@@ -46,24 +52,41 @@ export interface OwnedSubscription {
   readonly signal: AbortSignal;
   emit(message: SessionOutboundMessage): void;
   emitBinary(frame: Uint8Array): void;
+  emitAndWait(message: SessionOutboundMessage): Promise<void>;
+  emitBinaryAndWait(frame: Uint8Array): Promise<void>;
   release(): Promise<void>;
 }
 
+const BINARY_REPLY_REQUESTS: ReadonlySet<string> = new Set([
+  "file_explorer_request",
+  "plugin.rpc.invoke.request",
+]);
+
+// One registration per context kind; per-session registrations outlive closed sessions in Node.
+const requests = new AsyncLocalStorage<RequestOwner>();
+const projectionSource = new AsyncLocalStorage<ProjectionOwner>();
+
 /** Source provenance and lifetimes. Domain producers own snapshots, filters and buffering. */
 export class SessionDelivery {
-  private readonly requests = new AsyncLocalStorage<RequestOwner>();
-  private readonly projectionSource = new AsyncLocalStorage<object>();
   private readonly sources = new Map<object, Source>();
   private readonly proofs = new WeakMap<object, DeliveryOwner>();
   private readonly defaultSource = {};
+  private readonly scope = {};
+  private closing?: Promise<void>;
 
   constructor(
-    private readonly send: (source: object, message: SessionOutboundMessage) => void,
-    private readonly sendBinary: (source: object, frame: Uint8Array) => void = () => {},
+    private readonly send: (
+      source: object,
+      message: SessionOutboundMessage,
+    ) => void | Promise<void>,
+    private readonly sendBinary: (
+      source: object,
+      frame: Uint8Array,
+    ) => void | Promise<void> = () => {},
     private readonly project: (
       source: object,
       message: SessionOutboundMessage,
-    ) => SessionOutboundMessage = (_source, message) => message,
+    ) => SessionOutboundMessage | null = (_source, message) => message,
     private readonly unexpectedReply: (
       request: SessionInboundMessage,
       message: SessionOutboundMessage,
@@ -71,6 +94,7 @@ export class SessionDelivery {
   ) {}
 
   attach(socket: object, modern: boolean): void {
+    if (this.closing) throw new Error("Session delivery is closed");
     const existing = this.sources.get(socket);
     if (existing) {
       if (existing.modern !== modern)
@@ -89,17 +113,25 @@ export class SessionDelivery {
   }
 
   get currentSource(): object | undefined {
-    return this.projectionSource.getStore() ?? this.requests.getStore()?.source.socket;
+    const projection = projectionSource.getStore();
+    if (projection?.scope === this.scope) return projection.source;
+    return this.currentRequest?.source.socket;
+  }
+
+  private get currentRequest(): RequestOwner | undefined {
+    const owner = requests.getStore();
+    return owner?.scope === this.scope ? owner : undefined;
   }
 
   get requestSignal(): AbortSignal {
-    const request = this.requests.getStore();
+    const request = this.currentRequest;
     if (!request) throw new Error("Operation has no requesting source");
     return request.source.cancellation.signal;
   }
 
   forSource<T>(source: object, project: () => T): T {
-    return this.projectionSource.run(source, project);
+    if (this.closing) throw new Error("Session delivery is closed");
+    return projectionSource.run({ scope: this.scope, source }, project);
   }
 
   hasLegacySources(): boolean {
@@ -133,13 +165,62 @@ export class SessionDelivery {
   }
 
   async releaseFamily(family: string): Promise<void> {
+    await this.releaseMatching((owner) => owner.family === family);
+  }
+
+  async releaseDisallowed(options?: {
+    family?: string;
+    onRevoke?: (owner: {
+      family: string;
+      responseId: string;
+      emitTerminal: (
+        message: Extract<SessionOutboundMessage, { type: "plugin.rpc.closed" }>,
+      ) => void;
+    }) => void;
+  }): Promise<void> {
+    const family = options?.family;
+    const onRevoke = options?.onRevoke;
+    await this.releaseMatching((owner) => {
+      if (
+        (family !== undefined && owner.family !== family) ||
+        owner.allow === undefined ||
+        owner.allow()
+      ) {
+        return false;
+      }
+      if (owner.active && owner.source.active && onRevoke) {
+        onRevoke({
+          family: owner.family,
+          responseId: owner.responseId,
+          emitTerminal: (message) => {
+            if (!owner.active || !owner.source.active) return;
+            // Terminal close frames must bypass the revoked allow() predicate so clients stop waiting.
+            const terminalOwner: DeliveryOwner = { source: owner.source, active: true };
+            try {
+              this.sendOwned(terminalOwner, message, { bypassProjection: true });
+            } finally {
+              terminalOwner.active = false;
+            }
+          },
+        });
+      }
+      return true;
+    });
+  }
+
+  private async releaseMatching(predicate: (owner: SubscriptionOwner) => boolean): Promise<void> {
     await Promise.all(
       [...this.sources.values()].flatMap((source) =>
         [...source.subscriptions.values()]
-          .filter((owner) => owner.family === family)
+          .filter(predicate)
           .map((owner) => this.releaseOwner(owner)),
       ),
     );
+  }
+
+  private canDeliver(owner: DeliveryOwner): boolean {
+    if (!owner.active || !owner.source.active) return false;
+    return owner.allow === undefined || owner.allow();
   }
 
   isModern(socket: object | undefined): boolean {
@@ -159,8 +240,17 @@ export class SessionDelivery {
     this.sources.delete(socket);
   }
 
-  async close(): Promise<void> {
-    await Promise.all([...this.sources.keys()].map((socket) => this.detach(socket)));
+  close(): Promise<void> {
+    this.closing ??= Promise.resolve().then(() => this.dispose());
+    return this.closing;
+  }
+
+  private async dispose(): Promise<void> {
+    const releases = [...this.sources.keys()].map((socket) => this.detach(socket));
+    const releaseResults = await Promise.allSettled(releases);
+    for (const result of releaseResults) {
+      if (result.status === "rejected") throw result.reason;
+    }
   }
 
   async request(
@@ -168,12 +258,13 @@ export class SessionDelivery {
     request: SessionInboundMessage,
     run: () => Promise<void>,
   ): Promise<void> {
+    if (this.closing) throw new Error("Session delivery is closed");
     socket ??= this.defaultSource;
     if (!this.sources.has(socket)) this.attach(socket, false);
     const source = this.sources.get(socket)!;
-    const owner: RequestOwner = { source, request, active: true };
+    const owner: RequestOwner = { scope: this.scope, source, request, active: true };
     try {
-      await this.requests.run(owner, run);
+      await requests.run(owner, run);
     } finally {
       owner.active = false;
     }
@@ -202,17 +293,23 @@ export class SessionDelivery {
     }
   }
 
-  authorizeReply(message: SessionOutboundMessage, socket: object): SessionOutboundMessage {
-    message = this.project(socket, message);
-    const owner = this.requests.getStore();
-    if (owner?.active && owner.source.socket === socket && isReply(owner.request, message))
-      this.proofs.set(message, owner);
-    return message;
+  authorizeReply(message: SessionOutboundMessage, socket: object): SessionOutboundMessage | null {
+    const projected = this.project(socket, message);
+    if (!projected) return null;
+    const owner = this.currentRequest;
+    if (
+      owner?.active &&
+      owner.source.active &&
+      owner.source.socket === socket &&
+      isReply(owner.request, projected)
+    )
+      this.proofs.set(projected, owner);
+    return projected;
   }
 
   reply(message: SessionOutboundMessage): boolean {
-    const owner = this.requests.getStore();
-    if (!owner?.active) return false;
+    const owner = this.currentRequest;
+    if (!owner) return false;
     if (!isReply(owner.request, message)) {
       if (
         "requestId" in owner.request &&
@@ -224,18 +321,35 @@ export class SessionDelivery {
       }
       return false;
     }
-    const reply = owner.source.modern ? message : legacyMessage(message);
-    this.sendOwned(owner, reply);
+    if (owner.active && owner.source.active) {
+      const reply = owner.source.modern ? message : legacyMessage(message);
+      this.sendOwned(owner, reply);
+    }
     return true;
   }
 
+  begin(
+    family: "plugin-rpc",
+    requestedId: string | undefined,
+    stop: (id: string) => void | Promise<void>,
+    legacySlot: string | undefined,
+    options: { allow: () => boolean },
+  ): OwnedSubscription;
+  begin<F extends string>(
+    family: F extends "plugin-rpc" ? never : F,
+    requestedId: string | undefined,
+    stop: (id: string) => void | Promise<void>,
+    legacySlot?: string,
+    options?: { allow?: () => boolean },
+  ): OwnedSubscription;
   begin(
     family: string,
     requestedId: string | undefined,
     stop: (id: string) => void | Promise<void>,
     legacySlot = family,
+    options?: { allow?: () => boolean },
   ): OwnedSubscription {
-    const request = this.requests.getStore();
+    const request = this.currentRequest;
     if (!request?.active || !request.source.active)
       throw new Error("Subscription source is closed");
     const source = request.source;
@@ -259,6 +373,7 @@ export class SessionDelivery {
       family,
       legacySlot,
       active: true,
+      allow: options?.allow,
       cancellation: new AbortController(),
       stop: () => stop(id),
       forget: () => {
@@ -266,25 +381,35 @@ export class SessionDelivery {
       },
     };
     source.subscriptions.set(id, owner);
+    const tagForSource = (message: SessionOutboundMessage): SessionOutboundMessage =>
+      source.modern || message.type === "fs.file.update" || message.type === "checkout_diff_update"
+        ? withSubscriptionId(message, responseId)
+        : legacyMessage(message);
     return {
       id,
       responseId,
       source: source.socket,
       signal: owner.cancellation.signal,
       emit: (message) => {
-        if (!owner.active || !source.active) return;
-        const tagged =
-          source.modern ||
-          message.type === "fs.file.update" ||
-          message.type === "checkout_diff_update"
-            ? withSubscriptionId(message, responseId)
-            : legacyMessage(message);
-        this.sendOwned(owner, tagged);
+        if (!this.canDeliver(owner)) return;
+        this.sendOwned(owner, tagForSource(message));
       },
       emitBinary: (frame) => {
-        if (!owner.active || !source.active) return;
+        if (!this.canDeliver(owner)) return;
         this.proofs.set(frame, owner);
-        this.sendBinary(source.socket, frame);
+        void Promise.resolve(this.sendBinary(source.socket, frame)).catch(() => {});
+      },
+      emitAndWait: async (message) => {
+        if (!this.canDeliver(owner)) throw new Error("Subscription source is closed");
+        const projected = this.project(source.socket, tagForSource(message));
+        if (!projected) return;
+        this.proofs.set(projected, owner);
+        await this.send(source.socket, projected);
+      },
+      emitBinaryAndWait: async (frame) => {
+        if (!this.canDeliver(owner)) throw new Error("Subscription source is closed");
+        this.proofs.set(frame, owner);
+        await this.sendBinary(source.socket, frame);
       },
       release: () => this.releaseOwner(owner),
     };
@@ -295,7 +420,7 @@ export class SessionDelivery {
     accepts: (message: SessionOutboundMessage) => boolean,
     stop: () => void | Promise<void>,
   ): OwnedOperation {
-    const request = this.requests.getStore();
+    const request = this.currentRequest;
     if (!request?.active || !request.source.active) throw new Error("Operation source is closed");
     const source = request.source;
     const owner: RetainedOwner = {
@@ -320,7 +445,7 @@ export class SessionDelivery {
   }
 
   async release(id: string): Promise<void> {
-    const source = this.requests.getStore()?.source;
+    const source = this.currentRequest?.source;
     const owner =
       source?.subscriptions.get(id) ??
       (source && !source.modern
@@ -330,7 +455,7 @@ export class SessionDelivery {
   }
 
   async releaseLegacySlot(slot: string): Promise<void> {
-    const source = this.requests.getStore()?.source;
+    const source = this.currentRequest?.source;
     if (!source) return;
     if (source.modern)
       throw new Error("Release subscriptions using the server-assigned subscription ID");
@@ -340,12 +465,13 @@ export class SessionDelivery {
     if (owner) await this.releaseOwner(owner);
   }
 
-  authorizeFileReply(frame: Uint8Array, socket: object): void {
-    const owner = this.requests.getStore();
+  /** Lets a binary frame answer the current request, for requests whose reply can be bytes. */
+  authorizeBinaryReply(frame: Uint8Array, socket: object): void {
+    const owner = this.currentRequest;
     if (
       owner?.active &&
       owner.source.socket === socket &&
-      owner.request.type === "file_explorer_request"
+      BINARY_REPLY_REQUESTS.has(owner.request.type)
     )
       this.proofs.set(frame, owner);
   }
@@ -356,7 +482,7 @@ export class SessionDelivery {
     // COMPAT(ownedSubscriptions): added in v0.8.0, remove after 2027-03-09 once client floor >= v0.8.0.
     if (!source.modern) return true;
     const owner = this.proofs.get(frame);
-    return owner?.active === true && owner.source === source;
+    return owner !== undefined && owner.source === source && this.canDeliver(owner);
   }
 
   permits(socket: object, message: SessionOutboundMessage): boolean {
@@ -373,13 +499,20 @@ export class SessionDelivery {
       return true;
     }
     const owner = this.proofs.get(message);
-    return owner?.active === true && owner.source === source;
+    return owner !== undefined && owner.source === source && this.canDeliver(owner);
   }
 
-  private sendOwned(owner: DeliveryOwner, message: SessionOutboundMessage): void {
-    const projected = this.project(owner.source.socket, message);
+  private sendOwned(
+    owner: DeliveryOwner,
+    message: SessionOutboundMessage,
+    options?: { bypassProjection?: boolean },
+  ): void {
+    const projected = options?.bypassProjection
+      ? message
+      : this.project(owner.source.socket, message);
+    if (!projected) return;
     this.proofs.set(projected, owner);
-    this.send(owner.source.socket, projected);
+    void Promise.resolve(this.send(owner.source.socket, projected)).catch(() => {});
   }
 
   private releaseOwner(owner: RetainedOwner): Promise<void> {

@@ -1,7 +1,12 @@
+import { buildDesktopFrameStyle } from "@/components/ui/combobox-frame-style";
 import { describe, expect, it } from "vitest";
+import { resolveWorkspaceTabChipBackdrop } from "@/screens/workspace/workspace-tab-chip-backdrop";
+import { darkPureBlackTheme, darkTheme, lightTheme } from "@/styles/theme";
 import {
+  workspaceTabSwitcherPopoverLayout,
+  selectWorkspaceChrome,
   computeWorkspaceTabLayout,
-  retainWorkspaceTabMeasuredWidth,
+  shouldUseCompactWorkspaceHeader,
 } from "@/screens/workspace/workspace-tab-layout";
 
 const metrics = {
@@ -9,125 +14,140 @@ const metrics = {
   actionsReservedWidth: 120,
   rowPaddingHorizontal: 8,
   tabGap: 4,
-  minTabWidth: 96,
-  maxTabWidth: 160,
-  tabIconWidth: 14,
-  tabContentGap: 4,
-  tabHorizontalPadding: 8,
-  closeButtonWidth: 0,
+  minTabWidth: 64,
 };
 
 describe("computeWorkspaceTabLayout", () => {
-  it("keeps each tab at its natural content width when space is available", () => {
+  it("fits pointer tabs without horizontal scrolling when space is available", () => {
     const result = computeWorkspaceTabLayout({
       viewportWidth: 1200,
-      tabLabelWidths: [56, 70, 49],
+      tabCount: 3,
       metrics,
+      compact: false,
     });
 
     expect(result.closeButtonPolicy).toBe("all");
     expect(result.requiresHorizontalScrollFallback).toBe(false);
-    expect(result.items).toHaveLength(3);
-    expect(result.items.every((item) => item.showLabel)).toBe(true);
-    expect(result.items.map((item) => item.width)).toEqual([96, 104, 96]);
   });
 
-  it("sizes a single tab between the minimum and maximum from its content", () => {
+  it("fits tabs at the exact clickable minimum boundary", () => {
+    // 120 (actions) + 16 (row padding) + 4*4 (tab gaps) + 4*64 (min widths) = 408
     const result = computeWorkspaceTabLayout({
-      viewportWidth: 1200,
-      tabLabelWidths: [105],
+      viewportWidth: 408,
+      tabCount: 4,
       metrics,
-    });
-
-    expect(result.requiresHorizontalScrollFallback).toBe(false);
-    expect(result.items.map((item) => item.width)).toEqual([139]);
-  });
-
-  it("shrinks natural widths proportionally without crossing the clickable minimum", () => {
-    const result = computeWorkspaceTabLayout({
-      viewportWidth: 460,
-      tabLabelWidths: [168, 84, 56],
-      metrics,
+      compact: false,
     });
 
     expect(result.closeButtonPolicy).toBe("all");
     expect(result.requiresHorizontalScrollFallback).toBe(false);
-    expect(result.items.map((item) => item.width)).toEqual([117, 103, 96]);
-    expect(result.items.every((item) => item.showLabel)).toBe(true);
   });
 
-  it("caps long tabs at the maximum width", () => {
+  it("switches to horizontal scrolling once minimums no longer fit", () => {
     const result = computeWorkspaceTabLayout({
-      viewportWidth: 1004,
-      tabLabelWidths: [280, 280, 280, 280],
-      metrics: {
-        ...metrics,
-        actionsReservedWidth: 44,
-        rowPaddingHorizontal: 0,
-        tabGap: 0,
-      },
-    });
-
-    expect(result.closeButtonPolicy).toBe("all");
-    expect(result.requiresHorizontalScrollFallback).toBe(false);
-    expect(result.items.map((item) => item.width)).toEqual([160, 160, 160, 160]);
-  });
-
-  it("keeps every tab at the clickable minimum at the exact fit boundary", () => {
-    const result = computeWorkspaceTabLayout({
-      viewportWidth: 532,
-      tabLabelWidths: [98, 98, 98, 98],
+      viewportWidth: 407,
+      tabCount: 4,
       metrics,
-    });
-
-    expect(result.closeButtonPolicy).toBe("all");
-    expect(result.requiresHorizontalScrollFallback).toBe(false);
-    expect(result.items.map((item) => item.width)).toEqual([96, 96, 96, 96]);
-    expect(result.items.every((item) => item.showLabel)).toBe(true);
-  });
-
-  it("uses horizontal scroll rather than shrinking below the clickable minimum", () => {
-    const result = computeWorkspaceTabLayout({
-      viewportWidth: 531,
-      tabLabelWidths: [98, 98, 98, 98],
-      metrics,
+      compact: false,
     });
 
     expect(result.closeButtonPolicy).toBe("all");
     expect(result.requiresHorizontalScrollFallback).toBe(true);
-    expect(result.items.map((item) => item.width)).toEqual([96, 96, 96, 96]);
-    expect(result.items.every((item) => item.showLabel)).toBe(true);
   });
 
-  it("returns empty layout details when there are no tabs", () => {
+  it("uses horizontal scrolling and no inline close on compact layouts", () => {
+    const result = computeWorkspaceTabLayout({
+      viewportWidth: 600,
+      tabCount: 3,
+      metrics,
+      compact: true,
+    });
+
+    expect(result.closeButtonPolicy).toBe("none");
+    expect(result.requiresHorizontalScrollFallback).toBe(true);
+  });
+
+  it("does not scroll when there are no tabs", () => {
     const result = computeWorkspaceTabLayout({
       viewportWidth: 1200,
-      tabLabelWidths: [],
+      tabCount: 0,
       metrics,
+      compact: false,
     });
 
     expect(result.closeButtonPolicy).toBe("all");
     expect(result.requiresHorizontalScrollFallback).toBe(false);
-    expect(result.items).toEqual([]);
-  });
-
-  it("uses rendered label width rather than character count", () => {
-    const result = computeWorkspaceTabLayout({
-      viewportWidth: 1200,
-      tabLabelWidths: [68, 104],
-      metrics,
-    });
-
-    expect(result.items.map((item) => item.width)).toEqual([102, 138]);
   });
 });
 
-describe("retainWorkspaceTabMeasuredWidth", () => {
-  it("retains the last usable width while a retained panel is hidden", () => {
-    expect(retainWorkspaceTabMeasuredWidth(720, 0)).toBe(720);
+describe("resolveWorkspaceTabChipBackdrop", () => {
+  const themes = { light: lightTheme, dark: darkTheme, pureBlack: darkPureBlackTheme };
+  const rails = {
+    sidebar: "surfaceSidebar",
+    surface: "surface0",
+  } as const;
+
+  it("paints the active chip in a colour the rail does not already use, in every theme", () => {
+    for (const [, theme] of Object.entries(themes)) {
+      for (const [rail, resting] of Object.entries(rails) as Array<
+        [keyof typeof rails, (typeof rails)[keyof typeof rails]]
+      >) {
+        const active = resolveWorkspaceTabChipBackdrop({
+          rail,
+          isActiveFocused: true,
+          isFilled: true,
+        });
+        const filled = resolveWorkspaceTabChipBackdrop({
+          rail,
+          isActiveFocused: false,
+          isFilled: true,
+        });
+        expect(theme.colors[active]).not.toBe(theme.colors[resting]);
+        expect(theme.colors[filled]).not.toBe(theme.colors[resting]);
+        expect(theme.colors[active]).not.toBe(theme.colors[filled]);
+      }
+    }
   });
 
-  it("accepts the next usable layout width", () => {
-    expect(retainWorkspaceTabMeasuredWidth(720, 640)).toBe(640);
+  it("rests on the rail surface when the chip is neither active nor hovered", () => {
+    expect(
+      resolveWorkspaceTabChipBackdrop({ rail: "sidebar", isActiveFocused: false, isFilled: false }),
+    ).toBe("surfaceSidebar");
+    expect(
+      resolveWorkspaceTabChipBackdrop({ rail: "surface", isActiveFocused: false, isFilled: false }),
+    ).toBe("surface0");
   });
+});
+
+it.each([
+  [349, true],
+  [499, true],
+  [500, false],
+  [800, false],
+])("workspace width %s selects compact=%s", (width, compact) => {
+  expect(shouldUseCompactWorkspaceHeader(width)).toBe(compact);
+});
+
+describe("desktop pane chrome", () => {
+  it("replaces the pane header and rail together at the pane width boundary", () => {
+    const full = ["workspace header", "pane tab rail"];
+    expect(selectWorkspaceChrome({ width: 440, compact: "pane dropdown", full })).toBe(
+      "pane dropdown",
+    );
+    expect(selectWorkspaceChrome({ width: 500, compact: "pane dropdown", full })).toBe(full);
+    expect(selectWorkspaceChrome({ width: null, compact: "pane dropdown", full })).toBe(full);
+  });
+});
+
+it("gives the tab switcher a readable popover width independent of its 16pt count badge", () => {
+  const frame = buildDesktopFrameStyle({
+    desktopMinWidth: workspaceTabSwitcherPopoverLayout.desktopMinWidth,
+    desktopLockWidth: false,
+    referenceWidth: 16,
+    desktopFixedHeight: undefined,
+    desktopPositionStyle: {},
+    shouldHideDesktopContent: false,
+    availableHeight: 600,
+  }) as Array<{ minWidth?: number }>;
+  expect(frame[0].minWidth).toBeGreaterThanOrEqual(320);
 });

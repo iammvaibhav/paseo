@@ -1,13 +1,20 @@
 import type { ExplorerDirectory, ExplorerEntry } from "@/stores/session-store";
 import type { SortOption } from "@/stores/panel-store/state";
-import { filterVisibleExplorerEntries } from "./visibility";
+import { DIRECTORY_LISTING_INVALIDATED, type DirectoryListingResult } from "./directory-listings";
+import { filterVisibleExplorerEntries, isHiddenExplorerPath } from "./visibility";
+import { parentExplorerPath } from "@/utils/explorer-paths";
 
 export const MAX_AUTO_EXPANDED_DIRECTORY_DEPTH = 5;
 
 export interface ExplorerTreeRow {
-  entry: ExplorerEntry;
-  depth: number;
+  readonly entry: ExplorerEntry;
+  readonly depth: number;
 }
+
+const directoryRows = new WeakMap<
+  readonly ExplorerEntry[],
+  { depth: number; sortOption: SortOption; showHiddenFiles: boolean; rows: ExplorerTreeRow[] }
+>();
 
 interface FlattenExplorerTreeInput {
   directories: ReadonlyMap<string, ExplorerDirectory>;
@@ -16,11 +23,13 @@ interface FlattenExplorerTreeInput {
   showHiddenFiles: boolean;
 }
 
+type RestoredExpandedPaths = string[] | typeof DIRECTORY_LISTING_INVALIDATED;
+
 interface RestoreExpandedDirectoriesInput {
   rootDirectory: ExplorerDirectory;
   persistedExpandedPaths: ReadonlySet<string>;
   showHiddenFiles: boolean;
-  requestDirectoryListing: (path: string) => Promise<ExplorerDirectory | null>;
+  requestDirectoryListing: (path: string) => Promise<DirectoryListingResult>;
 }
 
 interface ShowHiddenFilesAndRestoreExpandedDirectoriesInput extends Omit<
@@ -33,7 +42,7 @@ interface ShowHiddenFilesAndRestoreExpandedDirectoriesInput extends Omit<
 interface ReconcileRestoredExpandedPathsInput {
   persistedExpandedPaths: ReadonlySet<string>;
   currentExpandedPaths: ReadonlySet<string>;
-  restoredExpandedPaths: string[];
+  restoredExpandedPaths: RestoredExpandedPaths;
 }
 
 interface SetExpandedDirectoryPathInput {
@@ -54,13 +63,15 @@ export function flattenExplorerTree({
   }
 
   const rows: ExplorerTreeRow[] = [];
-  const pending = rowsForDirectory(root, 0, sortOption, showHiddenFiles).toReversed();
+  const pending = [{ rows: rowsForDirectory(root, 0, sortOption, showHiddenFiles), index: 0 }];
 
   while (pending.length > 0) {
-    const row = pending.pop();
-    if (!row) {
-      break;
+    const current = pending[pending.length - 1]!;
+    if (current.index === current.rows.length) {
+      pending.pop();
+      continue;
     }
+    const row = current.rows[current.index++]!;
     rows.push(row);
 
     const entry = row.entry;
@@ -71,10 +82,10 @@ export function flattenExplorerTree({
     if (!childDirectory) {
       continue;
     }
-    const childRows = rowsForDirectory(childDirectory, row.depth + 1, sortOption, showHiddenFiles);
-    for (let index = childRows.length - 1; index >= 0; index -= 1) {
-      pending.push(childRows[index]);
-    }
+    pending.push({
+      rows: rowsForDirectory(childDirectory, row.depth + 1, sortOption, showHiddenFiles),
+      index: 0,
+    });
   }
 
   return rows;
@@ -85,7 +96,7 @@ export async function restoreExpandedDirectories({
   persistedExpandedPaths,
   showHiddenFiles,
   requestDirectoryListing,
-}: RestoreExpandedDirectoriesInput): Promise<string[]> {
+}: RestoreExpandedDirectoriesInput): Promise<RestoredExpandedPaths> {
   const restoredPaths = ["."];
   const restoredPathSet = new Set(restoredPaths);
   let parentDirectories = [rootDirectory];
@@ -110,9 +121,11 @@ export async function restoreExpandedDirectories({
     const requestedDirectories = await Promise.all(
       pathsToRequest.map((path) => requestDirectoryListing(path)),
     );
+    if (requestedDirectories.includes(DIRECTORY_LISTING_INVALIDATED))
+      return DIRECTORY_LISTING_INVALIDATED;
     parentDirectories = [];
     for (const directory of requestedDirectories) {
-      if (!directory) {
+      if (!directory || directory === DIRECTORY_LISTING_INVALIDATED) {
         continue;
       }
       restoredPaths.push(directory.path);
@@ -128,7 +141,7 @@ export function showHiddenFilesAndRestoreExpandedDirectories({
   persistedExpandedPaths,
   showHiddenFiles,
   requestDirectoryListing,
-}: ShowHiddenFilesAndRestoreExpandedDirectoriesInput): Promise<string[]> {
+}: ShowHiddenFilesAndRestoreExpandedDirectoriesInput): Promise<RestoredExpandedPaths> {
   showHiddenFiles();
   return restoreExpandedDirectories({
     rootDirectory,
@@ -143,6 +156,8 @@ export function reconcileRestoredExpandedPaths({
   currentExpandedPaths,
   restoredExpandedPaths,
 }: ReconcileRestoredExpandedPathsInput): string[] {
+  if (restoredExpandedPaths === DIRECTORY_LISTING_INVALIDATED)
+    return Array.from(currentExpandedPaths);
   const reconciledPaths = new Set(restoredExpandedPaths);
 
   for (const path of persistedExpandedPaths) {
@@ -179,25 +194,147 @@ function rowsForDirectory(
   sortOption: SortOption,
   showHiddenFiles: boolean,
 ): ExplorerTreeRow[] {
+  const cached = directoryRows.get(directory.entries);
+  if (
+    cached?.depth === depth &&
+    cached.sortOption === sortOption &&
+    cached.showHiddenFiles === showHiddenFiles
+  ) {
+    return cached.rows;
+  }
   const visibleEntries = filterVisibleExplorerEntries(directory.entries, showHiddenFiles);
   const sortedEntries = sortExplorerEntries(visibleEntries, sortOption);
-  return sortedEntries.map((entry) => ({ entry, depth }));
+  const rows = sortedEntries.map((entry) => ({ entry, depth }));
+  directoryRows.set(directory.entries, { depth, sortOption, showHiddenFiles, rows });
+  return rows;
 }
 
-function sortExplorerEntries(entries: ExplorerEntry[], sortOption: SortOption): ExplorerEntry[] {
+function compareEntryKinds(a: ExplorerEntry, b: ExplorerEntry): number {
+  if (a.kind === b.kind) return 0;
+  return a.kind === "directory" ? -1 : 1;
+}
+
+function sortExplorerEntries(
+  entries: readonly ExplorerEntry[],
+  sortOption: SortOption,
+): ExplorerEntry[] {
+  if (sortOption === "modified") {
+    const dated = entries.map((entry) => ({ entry, modifiedAt: Date.parse(entry.modifiedAt) }));
+    dated.sort((left, right) => {
+      return compareEntryKinds(left.entry, right.entry) || right.modifiedAt - left.modifiedAt;
+    });
+    return dated.map(({ entry }) => entry);
+  }
   const sorted = [...entries];
   sorted.sort((a, b) => {
-    if (a.kind !== b.kind) {
-      return a.kind === "directory" ? -1 : 1;
-    }
+    const kindOrder = compareEntryKinds(a, b);
+    if (kindOrder) return kindOrder;
     switch (sortOption) {
       case "name":
         return a.name.localeCompare(b.name);
-      case "modified":
-        return new Date(b.modifiedAt).getTime() - new Date(a.modifiedAt).getTime();
       case "size":
         return b.size - a.size;
     }
   });
   return sorted;
+}
+
+/**
+ * Load and expand the path to a directory selected outside the tree, the directory included.
+ * Resolves false when one of those listings cannot be loaded.
+ */
+export async function revealExplorerDirectory(input: {
+  directoryPath: string;
+  requestDirectoryListing: (path: string) => Promise<DirectoryListingResult>;
+  expandPaths: (paths: string[]) => void;
+  showHiddenFiles: () => void;
+}): Promise<boolean> {
+  if (isHiddenExplorerPath(input.directoryPath)) input.showHiddenFiles();
+  const paths = ["."];
+  if (input.directoryPath !== ".") {
+    const segments = input.directoryPath.split("/").filter(Boolean);
+    for (let length = 1; length <= segments.length; length += 1) {
+      paths.push(segments.slice(0, length).join("/"));
+    }
+  }
+  for (const path of paths) {
+    const directory = await input.requestDirectoryListing(path);
+    if (!directory || directory === DIRECTORY_LISTING_INVALIDATED) return false;
+  }
+  input.expandPaths(paths);
+  return true;
+}
+
+/**
+ * Load and expand the ancestors of an entry selected outside the tree. Resolves false when the
+ * entry is not in its parent's listing.
+ */
+export async function revealExplorerEntry({
+  entryPath,
+  requestDirectoryListing,
+  expandPaths,
+  showHiddenFiles,
+}: {
+  entryPath: string;
+  requestDirectoryListing: (path: string) => Promise<DirectoryListingResult>;
+  expandPaths: (paths: string[]) => void;
+  showHiddenFiles: () => void;
+}): Promise<boolean> {
+  if (isHiddenExplorerPath(entryPath)) showHiddenFiles();
+  const parentPath = parentExplorerPath(entryPath);
+  let found = false;
+  await revealExplorerDirectory({
+    directoryPath: parentPath,
+    expandPaths,
+    showHiddenFiles,
+    requestDirectoryListing: async (path) => {
+      const directory = await requestDirectoryListing(path);
+      if (path === parentPath && directory && directory !== DIRECTORY_LISTING_INVALIDATED) {
+        found = directory.entries.some((entry) => entry.path === entryPath);
+      }
+      return directory;
+    },
+  });
+  return found;
+}
+
+/**
+ * Files Refresh: re-lists the expanded directories (and the root), and drops the cached
+ * listing of every other directory. Expanding a directory only fetches when it has no
+ * cached listing, so keeping a collapsed directory's old listing would show it as it was
+ * before the refresh.
+ */
+export async function refreshExplorerDirectories({
+  hasWorkspaceScope,
+  expandedPaths,
+  showHiddenFiles,
+  requestDirectoryListing,
+  reloadDirectoryBatch,
+  invalidateDirectoryListings,
+}: {
+  hasWorkspaceScope: boolean;
+  expandedPaths: Set<string>;
+  showHiddenFiles: boolean;
+  requestDirectoryListing: (
+    path: string,
+    opts?: { recordHistory?: boolean; setCurrentPath?: boolean },
+  ) => Promise<DirectoryListingResult>;
+  reloadDirectoryBatch: (paths: readonly string[]) => Promise<void>;
+  invalidateDirectoryListings: (retainedPaths: readonly string[]) => void;
+}): Promise<null> {
+  if (!hasWorkspaceScope) {
+    return null;
+  }
+  const directoryPaths = Array.from(expandedPaths).filter(
+    (path) => showHiddenFiles || !isHiddenExplorerPath(path),
+  );
+  if (!directoryPaths.includes(".")) {
+    directoryPaths.unshift(".");
+  }
+  invalidateDirectoryListings(directoryPaths);
+  await Promise.all([
+    requestDirectoryListing(".", { recordHistory: false, setCurrentPath: false }),
+    reloadDirectoryBatch(directoryPaths.filter((path) => path !== ".")),
+  ]);
+  return null;
 }

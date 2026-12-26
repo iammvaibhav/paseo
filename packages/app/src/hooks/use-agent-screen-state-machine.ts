@@ -1,9 +1,6 @@
 import { useRef } from "react";
-import type {
-  AgentCapabilityFlags,
-  AgentFeature,
-  AgentProvider,
-} from "@getpaseo/protocol/agent-types";
+import type { AgentCapabilityFlags, AgentProvider } from "@getpaseo/protocol/agent-types";
+import type { Agent } from "@/stores/session-store";
 import type { ViewedTimelineStatus } from "@/timeline/viewed-timeline-sync";
 
 export interface AgentScreenAgent {
@@ -17,12 +14,14 @@ export interface AgentScreenAgent {
   currentModeId?: string | null;
   model?: string | null;
   thinkingOptionId?: string | null;
+  effectiveThinkingOptionId?: string | null;
   runtimeInfo?: {
     model?: string | null;
     modeId?: string | null;
     thinkingOptionId?: string | null;
   } | null;
-  features?: readonly AgentFeature[];
+  options?: Agent["options"];
+  controls?: Agent["controls"];
   lastError?: string | null;
   projectPlacement?: {
     projectKey?: string;
@@ -45,6 +44,7 @@ export interface AgentScreenMachineInput {
   isArchived: boolean;
   missingAgentState: AgentScreenMissingState;
   isConnected: boolean;
+  isConnectionRefused?: boolean;
   isArchivingCurrentAgent: boolean;
   isHistorySyncing: boolean;
   needsAuthoritativeSync: boolean;
@@ -62,19 +62,11 @@ function hasOptimisticCreateContinuity(input: AgentScreenMachineInput): boolean 
   return input.continuity.kind === "optimistic-create";
 }
 
-function shouldBlockInitialAuthoritativeReadyState(input: AgentScreenMachineInput): boolean {
-  return (
-    !input.isArchived &&
-    !hasOptimisticCreateContinuity(input) &&
-    !input.hasHydratedHistoryBefore &&
-    (input.needsAuthoritativeSync || input.isHistorySyncing)
-  );
-}
-
 export interface AgentScreenMachineMemory {
   hasRenderedReady: boolean;
   lastReadyAgent: AgentScreenAgent | null;
   hadInitialSyncFailure: boolean;
+  hasHistory: boolean;
 }
 
 export type AgentScreenReadySyncState =
@@ -84,7 +76,7 @@ export type AgentScreenReadySyncState =
       status: "catching_up";
       ui: "overlay" | "status" | "silent";
     }
-  | { status: "sync_error"; isRetrying: boolean };
+  | { status: "sync_error"; isRetrying: boolean; message: string | null };
 
 export type AgentScreenViewState =
   | {
@@ -105,6 +97,11 @@ export type AgentScreenViewState =
       agent: AgentScreenAgent;
       source: "authoritative" | "optimistic" | "stale";
       sync: AgentScreenReadySyncState;
+      /**
+       * There is history to show, or the host said there is none. Until then the pane has nothing
+       * to put in the chat list. Stays true for the visit, so a chat on screen never goes away.
+       */
+      hasHistory: boolean;
       isArchiving: boolean;
     };
 
@@ -159,12 +156,13 @@ function resolveAgentScreenSource(args: {
 
 function resolveCatchingUpUi(args: {
   hasOptimisticCreateContinuity: boolean;
+  isFreshnessCheckPending: boolean;
   isVisibilityCatchUpPending: boolean;
   hasHydratedHistoryBefore: boolean;
   hadInitialSyncFailure: boolean;
 }): "overlay" | "status" | "silent" {
   if (args.hasOptimisticCreateContinuity) return "silent";
-  if (args.hasHydratedHistoryBefore) return "status";
+  if (args.hasHydratedHistoryBefore) return args.isFreshnessCheckPending ? "silent" : "status";
   if (args.isVisibilityCatchUpPending) return "overlay";
   if (args.hadInitialSyncFailure) return "silent";
   return "overlay";
@@ -175,28 +173,46 @@ function resolveAgentScreenSync(args: {
   hadInitialSyncFailure: boolean;
 }): AgentScreenReadySyncState {
   const { input, hadInitialSyncFailure } = args;
-  if (input.isArchived) {
+  if (
+    input.isArchived &&
+    input.visibilityCatchUpStatus !== "error" &&
+    input.visibilityCatchUpStatus !== "retrying"
+  ) {
     return { status: "idle" };
   }
-  if (!input.isConnected) {
+  if (input.isConnectionRefused) {
+    return { status: "idle" };
+  }
+  // A reconnected chat is not back until the daemon answers whether it is current.
+  if (
+    (!input.isConnected || input.visibilityCatchUpStatus === "reattaching") &&
+    !input.isArchived
+  ) {
     return { status: "reconnecting" };
   }
-  if (input.missingAgentState.kind === "error") {
-    return { status: "sync_error", isRetrying: input.visibilityCatchUpStatus === "retrying" };
-  }
-  if (input.visibilityCatchUpStatus === "error" || input.visibilityCatchUpStatus === "retrying") {
-    return { status: "sync_error", isRetrying: input.visibilityCatchUpStatus === "retrying" };
-  }
+  const lookupError =
+    input.missingAgentState.kind === "error" ? input.missingAgentState.message : null;
   if (
-    input.visibilityCatchUpStatus === "pending" ||
-    input.needsAuthoritativeSync ||
-    input.isHistorySyncing
+    lookupError !== null ||
+    input.visibilityCatchUpStatus === "error" ||
+    input.visibilityCatchUpStatus === "retrying"
   ) {
+    return {
+      status: "sync_error",
+      isRetrying: input.visibilityCatchUpStatus === "retrying",
+      message: lookupError ?? input.visibilityCatchUpError,
+    };
+  }
+  const isFreshnessCheckPending = input.visibilityCatchUpStatus === "checking";
+  const isVisibilityCatchUpPending =
+    input.visibilityCatchUpStatus === "pending" || isFreshnessCheckPending;
+  if (isVisibilityCatchUpPending || input.needsAuthoritativeSync || input.isHistorySyncing) {
     return {
       status: "catching_up",
       ui: resolveCatchingUpUi({
         hasOptimisticCreateContinuity: hasOptimisticCreateContinuity(input),
-        isVisibilityCatchUpPending: input.visibilityCatchUpStatus === "pending",
+        isFreshnessCheckPending,
+        isVisibilityCatchUpPending,
         hasHydratedHistoryBefore: input.hasHydratedHistoryBefore,
         hadInitialSyncFailure,
       }),
@@ -216,13 +232,15 @@ export function deriveAgentScreenViewState({
     hasRenderedReady: memory.hasRenderedReady,
     lastReadyAgent: memory.lastReadyAgent,
     hadInitialSyncFailure: memory.hadInitialSyncFailure,
+    // A chat being created shows the prompt that created it.
+    hasHistory:
+      memory.hasHistory || input.hasHydratedHistoryBefore || hasOptimisticCreateContinuity(input),
   };
 
   updateInitialSyncFailureMemory({ input, nextMemory });
 
   const useOptimisticCreateFlowAgent = shouldUseOptimisticCreateFlowAgent(input);
   const candidateAgent = resolveCandidateAgent({ input, useOptimisticCreateFlowAgent });
-  const shouldBlockReadyState = shouldBlockInitialAuthoritativeReadyState(input);
 
   if (input.missingAgentState.kind === "not_found") {
     return {
@@ -244,27 +262,18 @@ export function deriveAgentScreenViewState({
     };
   }
 
+  // With a known agent the chat stays up and reports the failure itself.
   if (
     input.visibilityCatchUpStatus === "error" &&
     input.visibilityCatchUpError &&
     !input.hasHydratedHistoryBefore &&
+    !candidateAgent &&
     !nextMemory.hasRenderedReady
   ) {
     return {
       state: {
         tag: "error",
         message: input.visibilityCatchUpError,
-      },
-      memory: nextMemory,
-    };
-  }
-
-  if (candidateAgent && shouldBlockReadyState) {
-    return {
-      state: {
-        tag: "boot",
-        reason: "loading",
-        source: "none",
       },
       memory: nextMemory,
     };
@@ -305,6 +314,7 @@ export function deriveAgentScreenViewState({
       agent: displayAgent,
       source,
       sync,
+      hasHistory: nextMemory.hasHistory,
       isArchiving: input.isArchivingCurrentAgent,
     },
     memory: nextMemory,
@@ -323,6 +333,7 @@ export function useAgentScreenStateMachine({
     hasRenderedReady: false,
     lastReadyAgent: null,
     hadInitialSyncFailure: false,
+    hasHistory: false,
   });
 
   if (routeKeyRef.current !== routeKey) {
@@ -331,6 +342,7 @@ export function useAgentScreenStateMachine({
       hasRenderedReady: false,
       lastReadyAgent: null,
       hadInitialSyncFailure: false,
+      hasHistory: false,
     };
   }
 

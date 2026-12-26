@@ -1,56 +1,243 @@
-import type { AssistantMessageItem, StreamItem, UserMessageItem } from "@/types/stream";
+import { isThreadQuestion, isTurnBoundary } from "./turn-membership";
+import type { ChatDisplay } from "@/hooks/use-settings";
+import type { TimelineGap } from "@/timeline/timeline-sync-plan";
 import type { TimelineItemTransform } from "@/plugins/timeline/model";
 import { projectPluginTimelineItems } from "@/plugins/timeline/projection";
-import { splitMarkdownBlocks } from "@/utils/split-markdown-blocks";
 import {
   prepareToolCallHistory,
   projectToolCallDetailLevel,
   type PreparedToolCallHistory,
   type ToolCallDetailLevel,
+  type ToolCallDetailProjection,
 } from "@/tool-calls/detail-level/projection";
+import type { AgentMessage } from "@getpaseo/protocol/agent-message";
+import { isThreadClosing, isThreadReplyTool } from "@getpaseo/protocol/doc-threads/closing";
+import { legacyAgentNotificationToolCall } from "@getpaseo/protocol/paseo-tool-presentation/index";
+import {
+  getStreamItemMessageId,
+  finalizeActiveThoughts,
+  getIncomingAgentMessage,
+  isAgentToolCallItem,
+  type AgentToolCallItem,
+  type StreamItem,
+  type UserMessageItem,
+} from "@/types/stream";
+import { artifactOfRow, isArtifactReply } from "@/threads/artifact-thread";
+import { collapseTurns, type TurnCollapse } from "./turn-collapse/model";
+import type { ReadingRowReplacements } from "./reading-anchor";
+import { createVoiceCallFold } from "./voice-call/model";
 
 interface PresentationInput {
   tail: StreamItem[];
   head: StreamItem[];
   transform: TimelineItemTransform | undefined;
-  level: ToolCallDetailLevel;
+  display: ChatDisplay;
+  autoExpandReasoning?: boolean;
+  /** User messages whose collapsed turn the reader opened. */
+  expandedTurnHostIds: ReadonlySet<string>;
+  /** User messages whose turn ended with a tool call or group open and stays as it ran. */
+  unfoldedTurnHostIds?: ReadonlySet<string>;
   isTurnActive: boolean;
+  /** Unloaded history between loaded ranges; no tool group spans one. */
+  gaps?: readonly TimelineGap[];
+  activeTurnId?: string | null;
+  hasPendingPermission?: boolean;
 }
 
-function retainItems(previous: StreamItem[], next: StreamItem[]): StreamItem[] {
-  return previous.length === next.length && previous.every((item, index) => item === next[index])
-    ? previous
-    : next;
+export interface StreamPresentation extends ToolCallDetailProjection {
+  turns: Omit<TurnCollapse, "tail">;
+  readingRowReplacements: ReadingRowReplacements;
 }
+
+function groupedRowHosts(
+  rows: readonly StreamItem[],
+  groups: ToolCallDetailProjection["groupsByHostId"],
+): ReadonlyMap<string, string> {
+  const hosts = new Map<string, string>();
+  for (const row of rows) {
+    const group = groups.get(row.id);
+    if (!group) continue;
+    for (const call of group.run.calls) {
+      if (call.id !== row.id) hosts.set(call.id, row.id);
+    }
+  }
+  return hosts;
+}
+
+/** Message id for a stream row, or the row id when the value is only row-shaped. */
+export function readStreamMessageId(item: unknown): string | undefined {
+  if (typeof item !== "object" || item === null || !("id" in item) || typeof item.id !== "string") {
+    return undefined;
+  }
+  if (!("kind" in item)) {
+    return item.id;
+  }
+  return getStreamItemMessageId(item as StreamItem);
+}
+
+/** Whether the message is this row, or one of the lines in this voice call. */
+export function rowHoldsMessage(item: unknown, messageId: string): boolean {
+  if (readStreamMessageId(item) === messageId) return true;
+  const row = item as Partial<StreamItem> | null;
+  return row?.kind === "voice_call" && row.lines!.some((line) => line.id === messageId);
+}
+const NO_HOSTS: ReadonlySet<string> = new Set();
+
+const NO_COLLAPSED_TURNS: StreamPresentation["turns"] = collapseTurns({
+  tail: [],
+  isLatestTurnOpen: false,
+  expandedHostIds: NO_HOSTS,
+  unfoldedHostIds: NO_HOSTS,
+  getGroupedCalls: () => undefined,
+  previousSummaryRowsByHostId: new Map(),
+});
+
+function isLatestTurnOpenInStream(
+  tail: readonly StreamItem[],
+  head: readonly StreamItem[],
+  isTurnActive: boolean,
+  activeTurnId: string | null | undefined,
+): boolean {
+  const last = tail.at(-1) ?? null;
+  const first = head[0] ?? null;
+  const activeTurnIsAnother = Boolean(activeTurnId && last?.turnId && activeTurnId !== last.turnId);
+  if (first) {
+    return !isTurnBoundary(last, first) && !activeTurnIsAnother;
+  }
+  return isTurnActive && (last?.turnId === undefined || activeTurnId === last.turnId);
+}
+
+function resolveThoughtActivity(input: PresentationInput) {
+  const latest = input.head.at(-1) ?? input.tail.at(-1);
+  const thoughtTurn = latest?.kind === "thought" ? latest.turnId : undefined;
+  const identified = thoughtTurn !== undefined && input.activeTurnId !== undefined;
+  const replaced = identified && thoughtTurn !== input.activeTurnId;
+  const active = input.isTurnActive && !replaced;
+  const streaming = active && !input.hasPendingPermission;
+  // Cache restore puts the former live head in history. A directory-only
+  // completion still has to reach plugins before they project those rows.
+  const retained = input.tail.at(-1);
+  const cachedThinking = retained?.kind === "thought" && retained.status === "loading";
+  const historyIsLatest = input.head.length === 0;
+  const keepLatest = streaming && cachedThinking && historyIsLatest;
+  return { active, streaming, activeHistoryThought: keepLatest ? retained : undefined };
+}
+
+function isThreadReply(item: AgentToolCallItem): boolean {
+  return isThreadReplyTool(item.payload.data.name) || isArtifactReply(item);
+}
+
+/** The thread a row is about, or null when it is about several. */
+function threadOfRow(item: AgentToolCallItem): string | null {
+  const ids: unknown = item.payload.data.metadata?.threadIds;
+  return Array.isArray(ids) && ids.length === 1 && typeof ids[0] === "string" ? ids[0] : null;
+}
+
+interface ThreadFold {
+  /** The threads that have their row already. */
+  shown: Set<string>;
+  /** What the newest question in an artifact's thread was, by thread. */
+  newest: Map<string, AgentToolCallItem>;
+  previous: StreamItem | null;
+  /**
+   * In a turn that a thread's question started: `answering` until the agent has replied in the
+   * thread, `answered` until its closing line, then `closed`. It is `working`, and what it says
+   * shows, from the first other tool it calls until it replies. Null outside such a turn, and once
+   * the agent does or says anything else after a reply.
+   */
+  phase: "answering" | "working" | "answered" | "closed" | null;
+  /** The agent has just replied in a thread, in any turn: a word that closes that is not shown. */
+  hasReplied: boolean;
+  /**
+   * The question is on an artifact. The agent often reads or changes the artifact first: that
+   * shows, and what it says stays on the artifact all the same.
+   */
+  isOnArtifact: boolean;
+}
+
+const newThreadFold = (): ThreadFold => ({
+  shown: new Set(),
+  newest: new Map(),
+  previous: null,
+  phase: null,
+  hasReplied: false,
+  isOnArtifact: false,
+});
+
+/** The agent may end such a turn with a line like "Nothing is left to do". */
+const CLOSING_LINE_CHARS = 200;
 
 /**
- * The source message a display row belongs to. Every assistant message is split into
- * Markdown blocks, so an assistant row id never equals its message id; anything that
- * addresses a message — find, scroll-to-message, history reveal — asks for this.
+ * A thread has one row in the chat, at its first question; follow-ups change that row. The thread
+ * shows the reply, so what the agent thinks and writes on the way to it stays out of the chat.
  */
-export function getStreamItemMessageId(item: StreamItem): string {
-  return item.kind === "assistant_message" ? (item.blockGroupId ?? item.id) : item.id;
+function foldThreads(rows: StreamItem[], fold: ThreadFold): StreamItem[] {
+  const kept = rows.filter((row) => {
+    const startsTurn = fold.previous === null || isTurnBoundary(fold.previous, row);
+    fold.previous = row;
+    if (isThreadQuestion(row)) {
+      // The next question can reach the agent before that turn ends, even after its closing line.
+      if (startsTurn || fold.phase) fold.phase = "answering";
+      fold.isOnArtifact = artifactOfRow(row) !== null;
+      const threadId = threadOfRow(row);
+      if (threadId === null) return true;
+      if (fold.shown.has(threadId)) {
+        // A thread in Paseo brings its newest question itself.
+        if (fold.isOnArtifact) fold.newest.set(threadId, row);
+        return false;
+      }
+      fold.shown.add(threadId);
+      return true;
+    }
+    if (startsTurn) fold.phase = null;
+    if (isAgentToolCallItem(row) && isThreadReply(row)) {
+      if (fold.phase) fold.phase = "answered";
+      fold.hasReplied = true;
+      return false;
+    }
+    const closesReply =
+      fold.hasReplied && row.kind === "assistant_message" && isThreadClosing(row.text);
+    if (row.kind !== "thought" && row.kind !== "notification") fold.hasReplied = false;
+    return !isAnswerTalk(row, fold) && !closesReply;
+  });
+  if (kept.length === rows.length) return rows;
+  return fold.newest.size === 0 ? kept : kept.map((row) => withNewestQuestion(row, fold.newest));
 }
 
-/**
- * A block is reusable only when it still stands for the same source state. Text and
- * turn are what the reader sees; cursor and timestamp are what the timeline reads back
- * through the row — a reused block carrying a pre-canonical cursor reports a stale
- * reading position and weakens fork-boundary resolution.
- */
-function isReusableBlock(block: AssistantMessageItem, source: AssistantMessageItem, id: string) {
-  return (
-    block.id === id &&
-    block.turnId === source.turnId &&
-    block.timestamp.getTime() === source.timestamp.getTime() &&
-    block.timelineCursor?.epoch === source.timelineCursor?.epoch &&
-    block.timelineCursor?.seq === source.timelineCursor?.seq
-  );
+function withNewestQuestion(
+  row: StreamItem,
+  newest: ReadonlyMap<string, AgentToolCallItem>,
+): StreamItem {
+  if (!isThreadQuestion(row)) return row;
+  const followUp = newest.get(threadOfRow(row) ?? "");
+  if (!followUp) return row;
+  const { detail } = followUp.payload.data;
+  return { ...row, payload: { source: "agent", data: { ...row.payload.data, detail } } };
 }
 
-/** Source messages reach plugins before any Markdown splitting or Overview grouping. */
+function isAnswerTalk(row: StreamItem, fold: ThreadFold): boolean {
+  if (fold.phase === null || (fold.phase === "working" && row.kind !== "tool_call")) return false;
+  if (row.kind === "thought" || (row.kind === "notification" && row.level === "info")) {
+    return fold.phase !== "closed";
+  }
+  if (row.kind === "assistant_message") {
+    if (fold.phase === "answering") return true;
+    // One short line closes the turn. More than that is about something else.
+    const closes = fold.phase === "answered" && row.text.length <= CLOSING_LINE_CHARS;
+    fold.phase = closes ? "closed" : null;
+    return closes;
+  }
+  // It can still reply in the thread after it looked something up.
+  if (row.kind === "tool_call" && !fold.isOnArtifact) {
+    fold.phase = fold.phase === "answering" || fold.phase === "working" ? "working" : null;
+  }
+  return false;
+}
+
+/** Source messages reach plugins before display projection. */
 export function createStreamPresentation() {
   const userMessageCache = new WeakMap<UserMessageItem, UserMessageItem>();
+  const legacyNotificationCache = new WeakMap<AgentToolCallItem, AgentToolCallItem>();
 
   function presentUserMessage(item: UserMessageItem): UserMessageItem {
     const cached = userMessageCache.get(item);
@@ -67,116 +254,208 @@ export function createStreamPresentation() {
     return projected;
   }
 
-  const blocksBySource = new WeakMap<AssistantMessageItem, AssistantMessageItem[]>();
-  let liveSources = new Map<string, AssistantMessageItem>();
-  let historySource: StreamItem[] | undefined;
-  let historyTransform: TimelineItemTransform | undefined;
-  let historyRows: StreamItem[] = [];
-  let displayTail: StreamItem[] = [];
-  let displayHistory: StreamItem[] | undefined;
-  let promotedRows: StreamItem[] = [];
-  let preparedTail: StreamItem[] | undefined;
-  let preparedLevel: ToolCallDetailLevel | undefined;
-  let preparedHistory: PreparedToolCallHistory | null = null;
-
-  /**
-   * One display row per Markdown block. Each block renders on its own, so a construct
-   * that needs context from another block does not resolve: `splitMarkdownBlocks` keeps
-   * link reference definitions with the block that uses them, but a reference pointing
-   * at a definition several blocks away renders as literal text. Streamed messages
-   * always behaved this way; history now matches them.
-   */
-  function nativeBlocks(item: StreamItem): StreamItem[] {
-    if (item.kind === "user_message") return [presentUserMessage(item)];
-    if (item.kind !== "assistant_message") return [item];
-    const cached = blocksBySource.get(item);
+  // COMPAT(agentNotificationMetadata): added in v0.18.1, remove after 2027-06-01.
+  function presentLegacyNotification(item: AgentToolCallItem, message: AgentMessage): StreamItem {
+    const cached = legacyNotificationCache.get(item);
     if (cached) return cached;
-    const previousSource = liveSources.get(item.id);
-    const previous = previousSource && blocksBySource.get(previousSource);
-    // Parse only the growing last block on append, as the old live reducer did.
-    // Canonical text replacements are parsed afresh instead of joining fragments.
-    const isAppend = previousSource && previous && item.text.startsWith(previousSource.text);
-    let prefix: AssistantMessageItem[] = [];
-    let growingText = item.text;
-    if (isAppend) {
-      prefix = previous.slice(0, -1);
-      growingText =
-        previous[previous.length - 1]!.text + item.text.slice(previousSource.text.length);
-    }
-    const parsed = splitMarkdownBlocks(growingText);
-    // Whitespace-only text has no block, and a message still owns exactly one row.
-    const textBlocks = parsed.length > 0 || prefix.length > 0 ? parsed : [""];
-
-    const blocks = [...prefix];
-    for (const [offset, text] of textBlocks.entries()) {
-      const index = prefix.length + offset;
-      let blockText = text;
-      if (offset === textBlocks.length - 1) {
-        const trailingNewlines = /\n+$/.exec(item.text)?.[0] ?? "";
-        blockText += trailingNewlines;
-      }
-      const existing = previous?.[index];
-      const id = `${item.id}:block:${index}`;
-      if (existing?.text === blockText && isReusableBlock(existing, item, id)) {
-        blocks.push(existing);
-        continue;
-      }
-      blocks.push({
-        ...item,
-        id,
-        blockGroupId: item.id,
-        blockIndex: index,
-        text: blockText,
-      });
-    }
-    blocksBySource.set(item, blocks);
-    return blocks;
+    const { agentMessage: _legacy, ...data } = item.payload.data;
+    const presented: AgentToolCallItem = {
+      ...item,
+      payload: { source: "agent", data: { ...data, ...legacyAgentNotificationToolCall(message) } },
+    };
+    legacyNotificationCache.set(item, presented);
+    return presented;
   }
 
-  return (input: PresentationInput) => {
-    // Retained history is not reprojected or regrouped on each live text update.
-    if (historySource !== input.tail || historyTransform !== input.transform) {
-      // One rendering path: history splits the same way the live head does, and
-      // `blocksBySource` keeps both the live block identities and the split cost
-      // from being paid again when only the tail's array identity changed.
-      historyRows = projectPluginTimelineItems(input.tail, input.transform).flatMap<StreamItem>(
-        nativeBlocks,
+  let historySource: StreamItem[] | undefined;
+  let historyThought: StreamItem | undefined;
+  let historyTransform: TimelineItemTransform | undefined;
+  let historyRows: StreamItem[] = [];
+  let historyThreads = newThreadFold();
+  const foldVoiceCalls = createVoiceCallFold();
+  let preparedTail: StreamItem[] | undefined;
+  let preparedAutoExpandReasoning: boolean | undefined;
+  let preparedLevel: ToolCallDetailLevel | undefined;
+  let preparedHistory: PreparedToolCallHistory | null = null;
+  let preparedGaps: readonly TimelineGap[] | undefined;
+  let historyGroupHosts: ReadonlyMap<string, string> = new Map();
+  let collapsedSource: StreamItem[] | undefined;
+  let collapsedIsLatestTurnOpen = false;
+  let collapsedExpandedHostIds: ReadonlySet<string> | undefined;
+  let collapsedUnfoldedHostIds: ReadonlySet<string> | undefined;
+  let collapsed: TurnCollapse | undefined;
+
+  function presentRows(item: StreamItem): StreamItem[] {
+    if (isAgentToolCallItem(item)) {
+      const message = getIncomingAgentMessage(item);
+      if (message) {
+        return [
+          {
+            kind: "user_message",
+            id: item.id,
+            turnId: item.turnId,
+            timelineCursor: item.timelineCursor,
+            timestamp: item.timestamp,
+            text: message.text,
+            sender: message.sender,
+          },
+        ];
+      }
+      const legacy = item.payload.data.agentMessage;
+      if (legacy) return [presentLegacyNotification(item, legacy)];
+    }
+    return [item.kind === "user_message" ? presentUserMessage(item) : item];
+  }
+
+  function collapse(
+    projection: ToolCallDetailProjection,
+    input: PresentationInput,
+  ): Omit<StreamPresentation, "readingRowReplacements"> {
+    if (input.display !== "collapseTurns") {
+      return { ...projection, turns: NO_COLLAPSED_TURNS };
+    }
+    const isLatestTurnOpen = isLatestTurnOpenInStream(
+      projection.tail,
+      projection.head,
+      input.isTurnActive,
+      input.activeTurnId,
+    );
+    if (
+      !collapsed ||
+      collapsedSource !== projection.tail ||
+      collapsedIsLatestTurnOpen !== isLatestTurnOpen ||
+      collapsedExpandedHostIds !== input.expandedTurnHostIds ||
+      collapsedUnfoldedHostIds !== (input.unfoldedTurnHostIds ?? NO_HOSTS)
+    ) {
+      collapsed = collapseTurns({
+        tail: projection.tail,
+        isLatestTurnOpen,
+        expandedHostIds: input.expandedTurnHostIds,
+        unfoldedHostIds: input.unfoldedTurnHostIds ?? NO_HOSTS,
+        getGroupedCalls: (itemId) => projection.groupsByHostId.get(itemId)?.run.calls,
+        previousSummaryRowsByHostId:
+          collapsed?.summaryRowsByHostId ?? NO_COLLAPSED_TURNS.summaryRowsByHostId,
+      });
+      collapsedSource = projection.tail;
+      collapsedIsLatestTurnOpen = isLatestTurnOpen;
+      collapsedExpandedHostIds = input.expandedTurnHostIds;
+      collapsedUnfoldedHostIds = input.unfoldedTurnHostIds ?? NO_HOSTS;
+    }
+    const { tail, ...turns } = collapsed;
+    if (turns.nestedItemIds.size === 0) return { ...projection, tail, turns };
+    // Opening a turn reveals its raw calls; those rows must not become group hosts again.
+    const withoutExpandedRows = (groups: StreamPresentation["groupsByHostId"]) => ({
+      size: groups.size - [...turns.nestedItemIds].filter((id) => groups.has(id)).length,
+      get: (id: string) => (turns.nestedItemIds.has(id) ? undefined : groups.get(id)),
+      has: (id: string) => !turns.nestedItemIds.has(id) && groups.has(id),
+    });
+    return {
+      ...projection,
+      tail,
+      turns,
+      groupsByHostId: withoutExpandedRows(projection.groupsByHostId),
+      historyGroupUpdatesByHostId: withoutExpandedRows(projection.historyGroupUpdatesByHostId),
+    };
+  }
+
+  return (input: PresentationInput): StreamPresentation => {
+    const level: ToolCallDetailLevel = input.display === "full" ? "detailed" : "overview";
+    const head: StreamItem[] = [];
+    const { active, streaming, activeHistoryThought } = resolveThoughtActivity(input);
+    const historyChanged = historySource !== input.tail || historyTransform !== input.transform;
+    if (historyChanged || historyThought !== activeHistoryThought) {
+      const history = finalizeActiveThoughts(input.tail, activeHistoryThought);
+      historyThreads = newThreadFold();
+      historyRows = foldThreads(
+        projectPluginTimelineItems(history, input.transform).flatMap<StreamItem>((item) =>
+          presentRows(item),
+        ),
+        historyThreads,
       );
       historySource = input.tail;
       historyTransform = input.transform;
+      historyThought = activeHistoryThought;
     }
-    const head: StreamItem[] = [];
-    const promoted: StreamItem[] = [];
-    const nextLiveSources = new Map<string, AssistantMessageItem>();
-    for (const item of projectPluginTimelineItems(input.head, input.transform, "streaming")) {
-      const blocks = nativeBlocks(item);
-      if (item.kind === "assistant_message") nextLiveSources.set(item.id, item);
-      if (item.kind === "assistant_message" && blocks.length > 1) {
-        promoted.push(...blocks.slice(0, -1));
-        head.push(blocks[blocks.length - 1]!);
-      } else {
-        head.push(...blocks);
-      }
+    let live = input.head;
+    if (!streaming) live = finalizeActiveThoughts(live);
+    for (const item of projectPluginTimelineItems(live, input.transform, "streaming")) {
+      const blocks = presentRows(item);
+      head.push(...blocks);
     }
-    liveSources = nextLiveSources;
-    const nextPromoted = retainItems(promotedRows, promoted);
-    if (displayHistory !== historyRows || nextPromoted !== promotedRows) {
-      displayTail = historyRows;
-      if (nextPromoted.length > 0) displayTail = [...historyRows, ...nextPromoted];
-      displayHistory = historyRows;
-      promotedRows = nextPromoted;
+    const voiceFold = foldVoiceCalls(
+      historyRows,
+      foldThreads(head, {
+        ...historyThreads,
+        shown: new Set(historyThreads.shown),
+        newest: new Map(),
+      }),
+    );
+    const headRows = voiceFold.head;
+    const tailRows = voiceFold.tail;
+    if (
+      preparedTail !== tailRows ||
+      preparedLevel !== level ||
+      preparedAutoExpandReasoning !== input.autoExpandReasoning ||
+      preparedGaps !== input.gaps
+    ) {
+      preparedHistory = prepareToolCallHistory(
+        level,
+        tailRows,
+        input.autoExpandReasoning,
+        input.gaps?.length ? new Set(anchorHistoryGaps(tailRows, input.gaps).keys()) : undefined,
+      );
+      historyGroupHosts = preparedHistory
+        ? groupedRowHosts(preparedHistory.grouped.tail, preparedHistory.grouped.groupsByHostId)
+        : new Map();
+      preparedTail = tailRows;
+      preparedLevel = level;
+      preparedAutoExpandReasoning = input.autoExpandReasoning;
+      preparedGaps = input.gaps;
     }
-    if (preparedTail !== displayTail || preparedLevel !== input.level) {
-      preparedHistory = prepareToolCallHistory(input.level, displayTail);
-      preparedTail = displayTail;
-      preparedLevel = input.level;
-    }
-    return projectToolCallDetailLevel({
-      level: input.level,
-      tail: displayTail,
-      head,
+    const projection = projectToolCallDetailLevel({
+      level,
+      tail: tailRows,
+      head: headRows,
       preparedHistory,
-      isTurnActive: input.isTurnActive,
+      isTurnActive: active,
     });
+    const result = collapse(projection, input);
+    // Only the trailing retained group can absorb head rows. Reuse the retained
+    // index across streaming updates rather than walking the full history again.
+    const last = projection.tail.at(-1);
+    const liveGroupHosts = groupedRowHosts(
+      last ? [last, ...projection.head] : projection.head,
+      projection.groupsByHostId,
+    );
+    const retainedGroupHosts = historyGroupHosts;
+    return {
+      ...result,
+      readingRowReplacements: {
+        get(id) {
+          if (result.turns.nestedItemIds.has(id)) return undefined;
+          const groupHost = liveGroupHosts.get(id) ?? retainedGroupHosts.get(id) ?? id;
+          return (
+            result.turns.hostIdByHiddenRowId.get(id) ??
+            result.turns.hostIdByHiddenRowId.get(groupHost) ??
+            (groupHost === id ? undefined : groupHost)
+          );
+        },
+      },
+    };
   };
+}
+
+/** Each gap belongs below the last loaded row that comes before it, keyed by row id. */
+export function anchorHistoryGaps(
+  rows: readonly StreamItem[],
+  gaps: readonly TimelineGap[],
+): ReadonlyMap<string, TimelineGap> {
+  const anchors = new Map<string, TimelineGap>();
+  for (const gap of gaps) {
+    const row = rows.findLast(
+      (item) => item.timelineCursor?.epoch === gap.epoch && item.timelineCursor.seq < gap.startSeq,
+    );
+    if (row) anchors.set(row.id, gap);
+  }
+  return anchors;
 }

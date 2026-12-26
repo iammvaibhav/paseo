@@ -1,5 +1,10 @@
 import { Buffer } from "buffer";
 import { buildAgentDeepLinkRoute } from "@getpaseo/protocol/agent-deep-link";
+import {
+  INTERNAL_SETTINGS_SECTION_SLUGS,
+  type InternalSettingsSectionSlug,
+} from "@getpaseo/protocol/internal-link";
+import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 
 type NullableString = string | null | undefined;
 const BASE64_WORKSPACE_ID_PREFIX = "b64_";
@@ -41,12 +46,16 @@ function encodeSegment(value: string): string {
   return encodeURIComponent(value);
 }
 
-function decodeSegment(value: string): string {
+export function decodeHostRouteSegment(value: string): string {
   try {
     return decodeURIComponent(value);
   } catch {
     return value;
   }
+}
+
+function decodeSegment(value: string): string {
+  return decodeHostRouteSegment(value);
 }
 
 function toBase64UrlNoPad(input: string): string {
@@ -124,7 +133,92 @@ export type WorkspaceOpenIntent =
   | { kind: "terminal"; terminalId: string }
   | { kind: "file"; path: string }
   | { kind: "draft"; draftId: string }
-  | { kind: "setup"; workspaceId: string };
+  | { kind: "setup"; workspaceId: string }
+  | { kind: "browser"; browserId: string }
+  | { kind: "commit_diff"; sha: string; repositoryPath?: string }
+  | { kind: "working_diff"; path?: string }
+  | { kind: "changes_tree" }
+  | { kind: "files" }
+  | { kind: "pull_request" }
+  | { kind: "provider_subagent"; parentAgentId: string; subagentId: string }
+  | { kind: "plugin"; pluginId: string; panelId: string };
+
+function parseSimpleWorkspaceOpenIntent(normalized: string): WorkspaceOpenIntent | null {
+  if (
+    normalized === "changes_tree" ||
+    normalized === "files" ||
+    normalized === "pull_request" ||
+    normalized === "working_diff"
+  ) {
+    return { kind: normalized };
+  }
+  return null;
+}
+
+function parseDiffWorkspaceOpenIntent(
+  kind: "commit_diff" | "working_diff",
+  payload: string,
+): WorkspaceOpenIntent {
+  if (kind === "working_diff") {
+    return { kind, path: decodeFilePathFromPathSegment(payload) ?? decodeSegment(payload) };
+  }
+  const [sha = "", repository] = payload.split(":");
+  const repositoryPath = repository ? decodeFilePathFromPathSegment(repository) : null;
+  return {
+    kind,
+    sha: decodeFilePathFromPathSegment(sha) ?? decodeSegment(sha),
+    ...(repositoryPath && { repositoryPath }),
+  };
+}
+
+function parsePayloadWorkspaceOpenIntent(
+  kind: string,
+  payload: string,
+): WorkspaceOpenIntent | null {
+  switch (kind) {
+    case "agent":
+      return { kind: "agent", agentId: payload };
+    case "terminal":
+      return { kind: "terminal", terminalId: payload };
+    case "draft":
+      return { kind: "draft", draftId: payload };
+    case "file": {
+      const decodedPath = decodeFilePathFromPathSegment(payload);
+      return decodedPath ? { kind: "file", path: decodedPath } : null;
+    }
+    case "setup": {
+      const workspaceId = decodeWorkspaceIdFromPathSegment(payload);
+      return workspaceId ? { kind: "setup", workspaceId } : null;
+    }
+    case "browser":
+      return { kind: "browser", browserId: decodeSegment(payload) };
+    case "commit_diff":
+    case "working_diff":
+      return parseDiffWorkspaceOpenIntent(kind, payload);
+    case "provider_subagent": {
+      const parts = payload.split(":");
+      return parts.length === 2 && parts[0] && parts[1]
+        ? {
+            kind: "provider_subagent",
+            parentAgentId: decodeSegment(parts[0]),
+            subagentId: decodeSegment(parts[1]),
+          }
+        : null;
+    }
+    case "plugin": {
+      const parts = payload.split(":");
+      return parts.length >= 2 && parts[0] && parts[1]
+        ? {
+            kind: "plugin",
+            pluginId: decodeSegment(parts[0]),
+            panelId: decodeSegment(parts[1]),
+          }
+        : null;
+    }
+    default:
+      return null;
+  }
+}
 
 export function parseWorkspaceOpenIntent(
   value: string | null | undefined,
@@ -132,6 +226,11 @@ export function parseWorkspaceOpenIntent(
   const normalized = trimNonEmpty(value);
   if (!normalized) {
     return null;
+  }
+
+  const simple = parseSimpleWorkspaceOpenIntent(normalized);
+  if (simple) {
+    return simple;
   }
 
   const separator = normalized.indexOf(":");
@@ -145,31 +244,7 @@ export function parseWorkspaceOpenIntent(
     return null;
   }
 
-  if (kind === "agent") {
-    return { kind: "agent", agentId: payload };
-  }
-  if (kind === "terminal") {
-    return { kind: "terminal", terminalId: payload };
-  }
-  if (kind === "draft") {
-    return { kind: "draft", draftId: payload };
-  }
-  if (kind === "file") {
-    const decodedPath = decodeFilePathFromPathSegment(payload);
-    if (!decodedPath) {
-      return null;
-    }
-    return { kind: "file", path: decodedPath };
-  }
-  if (kind === "setup") {
-    const workspaceId = decodeWorkspaceIdFromPathSegment(payload);
-    if (!workspaceId) {
-      return null;
-    }
-    return { kind: "setup", workspaceId };
-  }
-
-  return null;
+  return parsePayloadWorkspaceOpenIntent(kind, payload);
 }
 
 export function parseHostWorkspaceOpenIntentFromPathname(
@@ -371,6 +446,56 @@ export function buildHostWorkspaceOpenRoute(
   }
   return `${base}?open=${encodeURIComponent(normalizedOpenIntent)}` as const;
 }
+export function buildWorkspaceTabOpenIntent(target: WorkspaceTabTarget): string | null {
+  switch (target.kind) {
+    case "agent":
+      return `agent:${target.agentId}`;
+    case "terminal":
+      return `terminal:${target.terminalId}`;
+    case "file":
+      return `file:${encodeFilePathForPathSegment(target.path)}`;
+    case "draft":
+      return `draft:${target.draftId}`;
+    case "setup":
+      return `setup:${encodeWorkspaceIdForPathSegment(target.workspaceId)}`;
+    case "browser":
+      return `browser:${encodeSegment(target.browserId)}`;
+    case "commit_diff":
+      return [
+        "commit_diff",
+        encodeFilePathForPathSegment(target.sha),
+        ...(target.repositoryPath ? [encodeFilePathForPathSegment(target.repositoryPath)] : []),
+      ].join(":");
+    case "working_diff":
+      return target.focusPath
+        ? `working_diff:${encodeFilePathForPathSegment(target.focusPath)}`
+        : "working_diff";
+    case "changes_tree":
+      return "changes_tree";
+    case "files":
+      return "files";
+    case "pull_request":
+      return "pull_request";
+    case "provider_subagent":
+      return `provider_subagent:${encodeSegment(target.parentAgentId)}:${encodeSegment(target.subagentId)}`;
+    case "plugin":
+      return `plugin:${encodeSegment(target.pluginId)}:${encodeSegment(target.panelId)}`;
+    default:
+      return null;
+  }
+}
+
+export function buildHostWorkspaceTabRoute(
+  serverId: string,
+  workspaceId: string,
+  target: WorkspaceTabTarget,
+): string {
+  const intent = buildWorkspaceTabOpenIntent(target);
+  if (!intent) {
+    return buildHostWorkspaceRoute(serverId, workspaceId);
+  }
+  return buildHostWorkspaceOpenRoute(serverId, workspaceId, intent);
+}
 
 export function buildHostAgentDetailRoute(serverId: string, agentId: string, workspaceId?: string) {
   const normalizedWorkspaceId = trimNonEmpty(workspaceId);
@@ -404,14 +529,6 @@ export function buildHostRootRoute(serverId: string) {
   return `/h/${encodeSegment(normalized)}` as const;
 }
 
-export function buildHostOpenProjectRoute(serverId: string) {
-  const base = buildHostRootRoute(serverId);
-  if (base === "/") {
-    return "/" as const;
-  }
-  return `${base}/open-project` as const;
-}
-
 export function buildHostSessionsRoute(serverId: string) {
   const base = buildHostRootRoute(serverId);
   if (base === "/") {
@@ -424,12 +541,27 @@ export function buildSessionsRoute() {
   return "/sessions" as const;
 }
 
-export function buildSchedulesRoute() {
-  return "/schedules" as const;
+export function buildMissionControlRoute() {
+  return "/mission-control" as const;
 }
 
-export function buildOpenProjectRoute() {
-  return "/open-project" as const;
+export interface ItsaplanRouteOptions {
+  project?: string;
+  projectKey?: string;
+}
+
+export function buildItsaplanRoute(options?: ItsaplanRouteOptions) {
+  const project = trimNonEmpty(options?.projectKey ?? options?.project);
+  if (project) {
+    const params = new URLSearchParams();
+    params.set("project", project);
+    return `/itsaplan?${params.toString()}` as const;
+  }
+  return "/itsaplan" as const;
+}
+
+export function buildPluginsRoute() {
+  return "/plugins" as const;
 }
 
 interface NewWorkspaceRouteOptions {
@@ -438,6 +570,8 @@ interface NewWorkspaceRouteOptions {
   displayName?: string;
   projectId?: string;
   draftId?: string;
+  /** Starts the workspace with no project. */
+  noProject?: boolean;
 }
 
 function buildNewWorkspaceSearch(options: NewWorkspaceRouteOptions): string {
@@ -458,6 +592,9 @@ function buildNewWorkspaceSearch(options: NewWorkspaceRouteOptions): string {
   if (options.draftId) {
     params.set("draftId", options.draftId);
   }
+  if (options.noProject) {
+    params.set("noProject", "1");
+  }
   return params.toString();
 }
 
@@ -471,7 +608,7 @@ export function buildNewWorkspaceRoute(options: NewWorkspaceRouteOptions = {}) {
 
 export type KnownHostRouteResolution =
   | { kind: "render" }
-  | { kind: "redirect"; href: ReturnType<typeof buildOpenProjectRoute> | "/welcome" };
+  | { kind: "redirect"; href: ReturnType<typeof buildNewWorkspaceRoute> | "/welcome" };
 
 export function resolveKnownHostRoute(input: {
   routeServerId: string | null | undefined;
@@ -482,51 +619,62 @@ export function resolveKnownHostRoute(input: {
     return { kind: "render" };
   }
 
-  if (input.hosts.length > 0) {
-    return { kind: "redirect", href: buildOpenProjectRoute() };
+  const fallbackServerId = input.hosts[0]?.serverId;
+  if (fallbackServerId) {
+    return { kind: "redirect", href: buildNewWorkspaceRoute({ serverId: fallbackServerId }) };
   }
 
   return { kind: "redirect", href: "/welcome" };
 }
 
-export const SETTINGS_SECTION_SLUGS = [
-  "general",
-  "appearance",
-  "layout",
-  "editor",
-  "shortcuts",
-  "integrations",
-  "notifications",
-  "permissions",
-  "diagnostics",
-  "about",
-] as const;
+export const SETTINGS_SECTION_SLUGS = INTERNAL_SETTINGS_SECTION_SLUGS;
 
-export type SettingsSectionSlug = (typeof SETTINGS_SECTION_SLUGS)[number];
+export type SettingsSectionSlug = InternalSettingsSectionSlug;
+
+const LEGACY_SETTINGS_SECTION_SLUGS: Record<string, SettingsSectionSlug> = {
+  terminal: "chat",
+  browser: "chat",
+  editor: "chat",
+  files: "chat",
+  integrations: "general",
+  permissions: "notifications",
+  diagnostics: "about",
+};
 
 export function isSettingsSectionSlug(value: string): value is SettingsSectionSlug {
   return (SETTINGS_SECTION_SLUGS as readonly string[]).includes(value);
 }
 
+export function normalizeSettingsSectionSlug(value: string): SettingsSectionSlug | null {
+  if (isSettingsSectionSlug(value)) {
+    return value;
+  }
+  return LEGACY_SETTINGS_SECTION_SLUGS[value] ?? null;
+}
+
 export const HOST_SECTION_SLUGS = [
-  "projects",
-  "connections",
-  "pair-device",
-  "agents",
-  "metadata",
-  "workspaces",
   "providers",
+  "agent-profiles",
+  "tools",
+  "projects",
+  "workspaces",
+  "voice",
   "usage",
   "terminals",
   "plugins",
-  "host",
+  "devices",
+  "mcp-server",
+  "daemon",
 ] as const;
 
 export type HostSectionSlug = (typeof HOST_SECTION_SLUGS)[number];
 
 const LEGACY_HOST_SECTION_SLUGS: Record<string, HostSectionSlug> = {
-  orchestration: "agents",
-  daemon: "host",
+  "pair-device": "devices",
+  agents: "tools",
+  orchestration: "tools",
+  metadata: "workspaces",
+  host: "daemon",
 };
 
 export function isHostSectionSlug(value: string): value is HostSectionSlug {
@@ -540,6 +688,14 @@ export function normalizeHostSectionSlug(value: string): HostSectionSlug | null 
   return LEGACY_HOST_SECTION_SLUGS[value] ?? null;
 }
 
+export function isPluginsPathname(pathname: string): boolean {
+  return pathname === "/plugins" || pathname.startsWith("/plugins/");
+}
+
+export function isSettingsPathname(pathname: string | null | undefined): boolean {
+  return pathname === "/settings" || Boolean(pathname?.startsWith("/settings/"));
+}
+
 export function buildSettingsRoute() {
   return "/settings" as const;
 }
@@ -548,8 +704,20 @@ export function buildSettingsSectionRoute(section: SettingsSectionSlug) {
   return `/settings/${section}` as const;
 }
 
-export function buildSettingsAddHostRoute(intentId: string | number = "1") {
-  return `/settings/general?addHost=${encodeURIComponent(String(intentId))}` as const;
+export function buildClientHostSettingsRoute(serverId: string) {
+  const normalized = trimNonEmpty(serverId);
+  if (!normalized) {
+    throw new Error("buildClientHostSettingsRoute requires a non-empty serverId");
+  }
+  return `/settings/device-hosts/${encodeSegment(normalized)}` as const;
+}
+
+/** Whether the path is one of the settings pages about this host. */
+export function isHostSettingsPathname(pathname: string, serverId: string): boolean {
+  return (
+    pathname === buildClientHostSettingsRoute(serverId) ||
+    pathname.startsWith(`${buildSettingsHostRoute(serverId)}/`)
+  );
 }
 
 export function buildSettingsHostRoute(serverId: string) {
@@ -581,6 +749,13 @@ export function buildProjectSettingsRoute(serverId: string, projectId: string) {
     throw new Error("buildProjectSettingsRoute requires a serverId and projectId");
   }
   return `/settings/hosts/${encodeSegment(serverId)}/projects/${encodeSegment(projectId)}` as const;
+}
+
+export function buildProviderSettingsRoute(serverId: string, providerId: string) {
+  if (!serverId.trim() || !providerId.trim()) {
+    throw new Error("buildProviderSettingsRoute requires a serverId and providerId");
+  }
+  return `/settings/hosts/${encodeSegment(serverId)}/providers/${encodeSegment(providerId)}` as const;
 }
 
 export function normalizeProjectSettingsRouteId(value: string | string[] | undefined): string {

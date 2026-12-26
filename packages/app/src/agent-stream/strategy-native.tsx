@@ -1,56 +1,75 @@
 import {
-  Fragment,
   type ReactElement,
+  type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 import {
-  FlatList,
-  Platform,
   View,
   type LayoutChangeEvent,
-  type ListRenderItemInfo,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
+  type ScrollView,
+  type ScrollViewProps,
   type ViewStyle,
 } from "react-native";
+import {
+  LegendList,
+  type LegendListRef,
+  type LegendListRenderItemProps,
+  useSyncLayout,
+} from "@legendapp/list/react-native";
 import { withUnistyles } from "react-native-unistyles";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { Button } from "@/components/ui/button";
+import { useRetainedPanelActive } from "@/components/retained-panel";
+import { useNativeSplashHold } from "@/native-splash";
+import { useTranslation } from "react-i18next";
 import type { StreamItem } from "@/types/stream";
 import type { Theme } from "@/styles/theme";
 import { useStableEvent } from "@/hooks/use-stable-event";
-import { useKeyboardStreamInset } from "@/keyboard/shift";
+import { afterPaintScheduler, type AfterPaintScheduler } from "@/utils/after-paint-scheduler";
+import { useIsMobilePanelActive } from "@/mobile-panels/provider";
+import { useCenterRegionLayout, type CenterRegionGeometry } from "@/shell-layout";
+import { useFlickKeyboardDismiss } from "@/keyboard/flick-dismiss";
+import { estimateRestingDockHeight } from "@/composer/dock/resting-height";
+import { shouldAnimateNativeScrollToBottom } from "./native-scroll-animation";
 import { useRevisedHistoryRows } from "./history-row-revision";
-import { useBottomAnchorController } from "./bottom-anchor-controller";
-import { useScrollKeyboardDismiss } from "./scroll-keyboard-dismiss/use-scroll-keyboard-dismiss";
-import type { StreamRenderInput, StreamStrategy, StreamViewportHandle } from "./strategy";
+import { type BottomAnchorMode, useBottomAnchorController } from "./bottom-anchor-controller";
 import {
-  createStreamStrategy,
-  isNearBottomForStreamRenderStrategy,
-  resolveBottomAnchorTransportBehavior,
+  createNativeDisclosureHold,
+  disclosureAnchor,
+  createEndHoldDistance,
+  type EndHoldDistance,
+} from "./native-disclosure-hold";
+import { EndPinnedScrollView, getInitialEndPinMode, type EndPinMode } from "./native-end-pin";
+import { createNewRowEstimates } from "./new-row-estimates";
+import { createInitialRowEstimates } from "./initial-row-estimate";
+import { createInitialDrawDistanceExpansion } from "./initial-draw-distance";
+import type {
+  DisclosureTriggerEdge,
+  StreamRenderInput,
+  StreamStrategy,
+  StreamViewportHandle,
 } from "./strategy";
+import { createStreamStrategy, isNearBottomForStreamRenderStrategy } from "./strategy";
 import {
-  abandonHistoryStartPaginationRequest,
-  createHistoryStartPaginationState,
-  evaluateHistoryStartPagination,
   isHistoryStartLoadingOperation,
-  rearmHistoryStartPagination,
-  settleHistoryStartPagination,
+  isHistoryStartVisible,
+  isNativeHistoryVisible,
   type HistoryStartPaginationInput,
-  type HistoryStartPaginationTransition,
 } from "./history-start-pagination";
+import { useHistoryStartPagination } from "./use-history-start-pagination";
+import { nativeHistoryStartGeometry } from "./native-history-start-geometry";
+import { useStreamTopOverlayInset } from "./top-overlay";
 import {
   createHistoryStartSettleScheduler,
   type HistoryStartSettleScheduler,
 } from "./history-start-settle-scheduler";
-
-const DEFAULT_MAINTAIN_VISIBLE_CONTENT_POSITION = Object.freeze({
-  minIndexForVisible: 0,
-  autoscrollToTopThreshold: 0,
-});
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const foregroundMutedColorMapping = (theme: Theme) => ({
@@ -63,23 +82,124 @@ const historyStartSlotStyle: ViewStyle = {
   flexShrink: 0,
 };
 const HISTORY_START_SETTLE_FRAMES = 2;
+// Start with a viewport-only buffer so LegendList mounts fewer Markdown rows before first paint,
+// then expand to the full scroll reserve once onReady fires.
+const INITIAL_NATIVE_STREAM_DRAW_DISTANCE = 100;
+const NATIVE_STREAM_DRAW_DISTANCE = 2000;
+// Match the average rendered stream row height so doInitialAllocateContainers avoids allocating
+// 2-3x too many containers before layout measurements arrive.
+const ESTIMATED_NATIVE_STREAM_ITEM_SIZE = 220;
+// Following resumes after a disclosure or a user scroll only from the end, so resuming never moves
+// the rows the user is looking at. Web resumes within the same distance (strategy-web.tsx).
+const AT_END_OFFSET_PX = 1;
+// "handled" lets links, tool calls, and copy buttons act on the first tap while the keyboard is
+// open. A tap that no child claims still closes it.
+const HISTORY_KEYBOARD_PERSIST_TAPS = "handled";
+// A disclosure settles after this many frames without an item size change.
+const DISCLOSURE_QUIET_FRAMES = 2;
+const BOTTOM_ANCHOR_TRANSPORT_BEHAVIOR = Object.freeze({
+  verificationDelayFrames: 2,
+  verificationRetryMode: "recheck" as const,
+});
+
+type RowLayoutSyncRegistry = Map<string, () => void>;
+
+// A disclosure toggle changes a row from the row's own state, so LegendList's container does not
+// re-render and would learn the new height from onLayout a task later, a frame after the change
+// painted. The row's measurement trigger, called next to the toggle, batches the measurement and
+// the corrected positions into the toggle's own commit.
+function RowLayoutSync(props: {
+  rowId: string;
+  registry: RowLayoutSyncRegistry;
+  children: ReactNode;
+}) {
+  const { rowId, registry } = props;
+  const syncLayout = useSyncLayout();
+  useLayoutEffect(() => {
+    registry.set(rowId, syncLayout);
+    return () => {
+      if (registry.get(rowId) === syncLayout) {
+        registry.delete(rowId);
+      }
+    };
+  }, [registry, rowId, syncLayout]);
+  return props.children;
+}
+
+function distanceFromEnd(input: {
+  offsetY: number;
+  contentHeight: number;
+  viewportHeight: number;
+}): number {
+  return Math.max(0, input.contentHeight - input.viewportHeight - input.offsetY);
+}
+const viewportStyle: ViewStyle = { flex: 1 };
 
 function keyExtractor(item: { id: string }): string {
   return item.id;
 }
 
-function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrategy }) {
+interface SavedNativeScrollPosition {
+  offsetY: number;
+  mode: BottomAnchorMode;
+}
+
+function InitialDrawDistanceExpansion({ schedule }: { schedule: () => () => void }) {
+  const isSidebarActive = useIsMobilePanelActive("agent-list");
+  useLayoutEffect(() => {
+    if (!isSidebarActive) return schedule();
+  }, [schedule, isSidebarActive]);
+  return null;
+}
+
+export function resolveNativeReplacementIndex(
+  previousAnchorKey: string | null | undefined,
+  rowIndexById: ReadonlyMap<string, number>,
+  readingRowReplacements: StreamRenderInput["readingRowReplacements"],
+): number | undefined {
+  if (!previousAnchorKey || rowIndexById.has(previousAnchorKey)) {
+    return undefined;
+  }
+  const replacementId = readingRowReplacements?.get(previousAnchorKey);
+  return replacementId !== undefined ? rowIndexById.get(replacementId) : undefined;
+}
+
+export function computeEstimatedNativeListSize(centerLayout: CenterRegionGeometry): {
+  width: number;
+  height: number;
+} {
+  // A floating header lies over the list. Otherwise the list starts below it, and headerHeight
+  // already includes the top inset.
+  const headerHeight = centerLayout.chrome.floatingHeader ? 0 : centerLayout.chrome.headerHeight;
+  const dockHeight = estimateRestingDockHeight(centerLayout.insets.bottom);
+  return {
+    width: Math.max(0, centerLayout.width),
+    height: Math.max(0, centerLayout.height - headerHeight - dockHeight),
+  };
+}
+
+const initialRowEstimates = createInitialRowEstimates(512);
+
+function NativeStreamViewport(
+  props: StreamRenderInput & { strategy: StreamStrategy; afterPaint: AfterPaintScheduler },
+) {
   const {
+    contentMaxWidth,
+    readingRowReplacements,
     agentId,
     segments,
     historyRowRevision,
     liveHeadRowRevision,
-    boundary,
     renderers,
     listEmptyComponent,
+    pluginFooters,
     viewportRef,
     routeBottomAnchorRequest,
     isAuthoritativeHistoryReady,
+    isInitialHistoryLoading,
+    revealInitialHistory,
+    suppressInitialHide,
+    onInitialHistoryVisibilityChange,
     onNearBottomChange,
     onNearHistoryStart,
     isLoadingOlderHistory,
@@ -88,10 +208,40 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     scrollEnabled,
     listStyle,
     baseListContentContainerStyle,
+    bottomOverlayInset = 0,
     strategy,
+    topSlot,
+    afterPaint,
   } = props;
+  const isActive = useRetainedPanelActive();
+  const centerLayout = useCenterRegionLayout();
+  const estimatedListSize = useMemo(
+    () => computeEstimatedNativeListSize(centerLayout),
+    [centerLayout],
+  );
+  const [drawDistance, setDrawDistance] = useState(INITIAL_NATIVE_STREAM_DRAW_DISTANCE);
+  const [drawDistanceExpansion] = useState(() =>
+    createInitialDrawDistanceExpansion(
+      {
+        requestFrame: (callback) => requestAnimationFrame(callback),
+        cancelFrame: (id) => cancelAnimationFrame(id),
+      },
+      () => setDrawDistance(NATIVE_STREAM_DRAW_DISTANCE),
+    ),
+  );
+  const { t } = useTranslation();
   const { renderHistoryMountedRow, renderLiveHeadRow, renderLiveAuxiliary } = renderers;
-  const flatListRef = useRef<FlatList<StreamItem>>(null);
+  const listRef = useRef<LegendListRef>(null);
+  // LegendList places the rows once, behind a hidden reveal, when the list mounts. The ref records
+  // that at once. The state follows once the revealed frame is on screen, which keeps the end pin
+  // swap and the draw distance expansion off that frame.
+  const [isListPlaced, setIsListPlaced] = useState(false);
+  const isListPlacedRef = useRef(false);
+  const cancelPlacedCommitRef = useRef<(() => void) | null>(null);
+  // Cancelled on unmount only: a tab retarget keeps this list, and it reports ready just once.
+  useEffect(() => () => cancelPlacedCommitRef.current?.(), []);
+  const isActiveRef = useRef(isActive);
+  isActiveRef.current = isActive;
   const streamViewportMetricsRef = useRef({
     containerKey: "native-virtualized",
     contentHeight: 0,
@@ -101,20 +251,21 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     viewportMeasuredForKey: null as string | null,
     contentMeasuredForKey: null as string | null,
   });
-  const scrollOffsetYRef = useRef(0);
   const isUserScrollActiveRef = useRef(false);
-  const scrollKeyboardDismiss = useScrollKeyboardDismiss();
-  const streamKeyboardInset = useKeyboardStreamInset();
+  // Older messages sit at the content start.
+  const scrollKeyboardDismiss = useFlickKeyboardDismiss({ farEnd: "start" });
   const userScrollEndFrameIdRef = useRef<number | null>(null);
+  const isReleasedAtEndRef = useRef(false);
   const programmaticScrollEventBudgetRef = useRef(0);
-  const isNativeViewportSettlingRef = useRef(false);
-  const nativeViewportSettlingFrameIdRef = useRef<number | null>(null);
   const historyStartReadyRef = useRef(false);
-  const [historyStartPaginationState, setHistoryStartPaginationState] = useState(
-    createHistoryStartPaginationState,
-  );
-  const historyStartPaginationStateRef = useRef(historyStartPaginationState);
   const historyStartSettleSchedulerRef = useRef<HistoryStartSettleScheduler | null>(null);
+  // A retained panel hides with `display: none`, which collapses the scroll view. A detached
+  // reader's offset is saved when the panel hides and put back when it shows again; while that
+  // happens, layout and size changes must not move the list (docs/mobile-panels.md).
+  const wasActiveRef = useRef(isActive);
+  const savedScrollPositionRef = useRef<SavedNativeScrollPosition | null>(null);
+  const suppressStickyRestickRef = useRef(false);
+  const pendingRestoreFrameRef = useRef<number | null>(null);
 
   const historyItems = useMemo(() => {
     if (segments.historyVirtualized.length === 0) {
@@ -123,54 +274,95 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     return [...segments.historyVirtualized, ...segments.historyMounted];
   }, [segments.historyMounted, segments.historyVirtualized]);
   const historyRows = useRevisedHistoryRows(historyItems, historyRowRevision);
+  // Live rows are the tail of the list, so a row that finishes keeps its id, container and measured
+  // size when it moves into history. A fresh identity per live-head change re-renders every live
+  // row, which is how they pick up neighbour and expansion changes (`liveHeadRowRevision`).
+  const liveRows = useMemo(() => {
+    void liveHeadRowRevision;
+    return segments.liveHead.map((item) => ({ ...item }));
+  }, [segments.liveHead, liveHeadRowRevision]);
+  const liveRowIds = useMemo(() => new Set(liveRows.map((item) => item.id)), [liveRows]);
+  const [newRowEstimates] = useState(() => createNewRowEstimates<StreamItem>());
+  const rows = useMemo(() => {
+    const nextRows = [...historyRows, ...liveRows];
+    newRowEstimates.noteRows(nextRows);
+    return nextRows;
+  }, [newRowEstimates, historyRows, liveRows]);
+  const rowIndexById = useMemo(() => new Map(rows.map((item, index) => [item.id, index])), [rows]);
+  const lastReadingAnchorRef = useRef<{ key: string; offset: number } | null>(null);
+  const isEndPinnedRef = useRef(false);
+  const columnWidth = Math.min(estimatedListSize.width, contentMaxWidth ?? estimatedListSize.width);
+  const getEstimatedItemSize = useStableEvent(
+    (item: StreamItem) =>
+      newRowEstimates.estimate(item) ?? initialRowEstimates.estimate(agentId, columnWidth, item),
+  );
   const getHistoryStartPaginationInput = useStableEvent((): HistoryStartPaginationInput => {
     const metrics = streamViewportMetricsRef.current;
     const hasMeasuredViewport =
       metrics.viewportMeasuredForKey === metrics.containerKey &&
       metrics.contentMeasuredForKey === metrics.containerKey;
+    const geometry = nativeHistoryStartGeometry({
+      contentHeight: metrics.contentHeight,
+      viewportHeight: metrics.viewportHeight,
+      offsetY: metrics.offsetY,
+      topOverlayInset,
+    });
     return {
-      distanceFromHistoryStart: metrics.contentHeight - metrics.viewportHeight - metrics.offsetY,
+      ...geometry,
       hasOlderHistory,
       isLoadingOlderHistory,
-      isReady: historyStartReadyRef.current && hasMeasuredViewport,
+      // Reveal an already-filled measured viewport immediately; keep waiting on
+      // rAF before auto-fetching older pages on underfilled views.
+      isReady:
+        isActive &&
+        isAuthoritativeHistoryReady &&
+        (historyStartReadyRef.current || !geometry.isUnderfilled) &&
+        hasMeasuredViewport,
       progressKey: olderHistoryProgressKey,
     };
   });
-  const applyHistoryStartPaginationTransition = useStableEvent(
-    (transition: HistoryStartPaginationTransition) => {
-      const previousState = historyStartPaginationStateRef.current;
-      historyStartPaginationStateRef.current = transition.state;
-      if (transition.state !== previousState) {
-        setHistoryStartPaginationState(transition.state);
-      }
-      if (transition.shouldLoad) {
-        const requestedProgressKey = olderHistoryProgressKey;
-        if (requestedProgressKey === null) {
-          return;
-        }
-        void (async () => {
-          const started = await onNearHistoryStart();
-          if (started === true) {
-            return;
-          }
-          applyHistoryStartPaginationTransition({
-            state: abandonHistoryStartPaginationRequest(
-              historyStartPaginationStateRef.current,
-              requestedProgressKey,
-            ),
-            shouldLoad: false,
-          });
-        })();
-      }
-    },
+  const { state: historyStartPaginationState, controller: historyStartPagination } =
+    useHistoryStartPagination({
+      initiallyVisible: !isInitialHistoryLoading,
+      read: getHistoryStartPaginationInput,
+      load: async () => onNearHistoryStart(),
+      scheduleSettle: () => scheduleHistoryStartSettle(),
+    });
+  const evaluateHistoryStart = useStableEvent(() => historyStartPagination.update());
+  const disposeHistoryStart = useStableEvent(() => historyStartPagination.dispose());
+  const isHistoryStartSettling = useStableEvent(
+    () => historyStartPagination.state.status === "settling",
   );
-  const evaluateHistoryStart = useStableEvent(() => {
-    const transition = evaluateHistoryStartPagination(
-      historyStartPaginationStateRef.current,
-      getHistoryStartPaginationInput(),
-    );
-    applyHistoryStartPaginationTransition(transition);
+  const finishInitialFill = useStableEvent(() => historyStartPagination.reveal());
+  const lastReportedVisibilityRef = useRef<{ agentId: string; visible: boolean } | null>(null);
+  const reportInitialHistoryVisibility = useStableEvent((visible: boolean) => {
+    const previous = lastReportedVisibilityRef.current;
+    if (previous && previous.agentId === agentId && previous.visible === visible) {
+      return;
+    }
+    lastReportedVisibilityRef.current = { agentId, visible };
+    onInitialHistoryVisibilityChange?.(visible);
   });
+  const historyStartVisible = isHistoryStartVisible(
+    historyStartPaginationState.visible,
+    Boolean(revealInitialHistory),
+  );
+  useLayoutEffect(() => {
+    reportInitialHistoryVisibility(
+      isNativeHistoryVisible(
+        isListPlacedRef.current,
+        historyStartPaginationState.visible,
+        Boolean(revealInitialHistory),
+      ),
+    );
+  }, [
+    agentId,
+    isListPlaced,
+    historyStartPaginationState.visible,
+    revealInitialHistory,
+    reportInitialHistoryVisibility,
+  ]);
+  const retryHistoryStart = useStableEvent(() => historyStartPagination.rearm());
   const scheduleHistoryStartSettle = useStableEvent(() => {
     let scheduler = historyStartSettleSchedulerRef.current;
     if (!scheduler) {
@@ -178,27 +370,14 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
         settleFrames: HISTORY_START_SETTLE_FRAMES,
         requestFrame: requestAnimationFrame,
         cancelFrame: cancelAnimationFrame,
-        isSettling: () => historyStartPaginationStateRef.current.status === "settling",
+        isSettling: () => isHistoryStartSettling(),
         isLoading: () => getHistoryStartPaginationInput().isLoadingOlderHistory,
-        onSettle: () => {
-          const transition = settleHistoryStartPagination(
-            historyStartPaginationStateRef.current,
-            getHistoryStartPaginationInput(),
-          );
-          applyHistoryStartPaginationTransition(transition);
-        },
+        onSettle: () => historyStartPagination.settle(),
       });
       historyStartSettleSchedulerRef.current = scheduler;
     }
     scheduler.schedule();
   });
-
-  const clearNativeViewportSettling = useCallback(() => {
-    if (nativeViewportSettlingFrameIdRef.current !== null) {
-      cancelAnimationFrame(nativeViewportSettlingFrameIdRef.current);
-      nativeViewportSettlingFrameIdRef.current = null;
-    }
-  }, []);
 
   const clearPendingUserScrollEnd = useCallback(() => {
     if (userScrollEndFrameIdRef.current !== null) {
@@ -207,43 +386,29 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     }
   }, []);
 
-  const markNativeViewportSettling = useCallback(() => {
-    clearNativeViewportSettling();
-    isNativeViewportSettlingRef.current = true;
-    let remainingFrames = 4;
-    const tick = () => {
-      if (remainingFrames <= 0) {
-        nativeViewportSettlingFrameIdRef.current = null;
-        isNativeViewportSettlingRef.current = false;
-        return;
-      }
-      remainingFrames -= 1;
-      nativeViewportSettlingFrameIdRef.current = requestAnimationFrame(tick);
-    };
-    nativeViewportSettlingFrameIdRef.current = requestAnimationFrame(tick);
-  }, [clearNativeViewportSettling]);
-
-  const getBottomAnchorTransportBehavior = useCallback(
-    () =>
-      resolveBottomAnchorTransportBehavior({
-        strategy,
-        isViewportSettling: isNativeViewportSettlingRef.current,
-      }),
-    [strategy],
-  );
+  const getBottomAnchorTransportBehavior = useCallback(() => BOTTOM_ANCHOR_TRANSPORT_BEHAVIOR, []);
 
   const scrollToBottom = useCallback(
     (animated: boolean) => {
       programmaticScrollEventBudgetRef.current = 3;
-      flatListRef.current?.scrollToOffset({
-        offset: 0,
-        animated,
+      const metrics = streamViewportMetricsRef.current;
+      // The native scroll view finds its end from the content it has mounted, and the end pin holds
+      // it from there. LegendList's own scrollToEnd keeps re-aiming at the end its JS sizes predict
+      // until it lands, which runs ahead of the mount and scrolls the end out of view.
+      const list = listRef.current;
+      list?.cancelScroll();
+      // The scroll component is `EndPinnedScrollView`, a ScrollView.
+      (list?.getNativeScrollRef() as ScrollView | undefined)?.scrollToEnd({
+        animated:
+          animated &&
+          shouldAnimateNativeScrollToBottom({
+            distanceFromEnd: distanceFromEnd(metrics),
+            viewportHeight: metrics.viewportHeight,
+            drawDistance: NATIVE_STREAM_DRAW_DISTANCE,
+          }),
       });
-      scrollOffsetYRef.current = 0;
-      streamViewportMetricsRef.current = {
-        ...streamViewportMetricsRef.current,
-        offsetY: 0,
-      };
+      const endOffsetY = Math.max(0, metrics.contentHeight - metrics.viewportHeight);
+      streamViewportMetricsRef.current = { ...metrics, offsetY: endOffsetY };
       onNearBottomChange(true);
     },
     [onNearBottomChange],
@@ -253,7 +418,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     agentId,
     routeRequest: routeBottomAnchorRequest,
     isAuthoritativeHistoryReady,
-    renderStrategy: "inverted-stream",
+    renderStrategy: "legend-stream",
     getTransportBehavior: getBottomAnchorTransportBehavior,
     getMeasurementState: () => streamViewportMetricsRef.current,
     isNearBottom: () => {
@@ -268,52 +433,151 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     },
     scrollToBottom,
   });
-  // Android's maintainVisibleContentPosition ignores the list inversion transform and
-  // fights the controller's offset-zero correction while the live header grows.
-  const maintainVisibleContentPosition =
-    Platform.OS === "android" && bottomAnchorController.mode === "sticky-bottom"
-      ? undefined
-      : DEFAULT_MAINTAIN_VISIBLE_CONTENT_POSITION;
+
+  const [rowLayoutSyncRegistry] = useState<RowLayoutSyncRegistry>(() => new Map());
+  const isAtEnd = useStableEvent(
+    () => distanceFromEnd(streamViewportMetricsRef.current) <= AT_END_OFFSET_PX,
+  );
+  // A hold on the content end mounts the end pin while detached (`holdRow`). The release reads the
+  // tracked distance instead of the offset: the content size reaches JS before the pin's scroll does.
+  const [endHold, setEndHold] = useState<{ rowId: string; distance: EndHoldDistance } | null>(null);
+  const releaseDisclosure = useStableEvent(() => {
+    setEndHold(null);
+    bottomAnchorController.releaseDisclosure({
+      isAtEnd: endHold ? endHold.distance.current() <= AT_END_OFFSET_PX : isAtEnd(),
+    });
+  });
+  const [disclosureHold] = useState(() =>
+    createNativeDisclosureHold({
+      quietFrames: DISCLOSURE_QUIET_FRAMES,
+      requestFrame: requestAnimationFrame,
+      cancelFrame: cancelAnimationFrame,
+      onRelease: releaseDisclosure,
+    }),
+  );
+  const cancelDisclosureHold = useStableEvent(() => {
+    disclosureHold.cancel();
+    setEndHold(null);
+  });
+  useEffect(() => () => cancelDisclosureHold(), [cancelDisclosureHold]);
+  // The hold detaches the controller in the same event as `apply`, so the toggle's commit already
+  // has end following off and LegendList anchoring on the held row, or on the row below it for a
+  // trigger on the row's bottom edge. The row's measurement trigger makes that same commit carry
+  // the row's new height. While following, a bottom trigger keeps following: the end pin holds the
+  // content end, and with it the bottom of the row, in the frame the new height mounts.
+  // The last row's bottom is the content end, which LegendList cannot anchor. The end pin can, from
+  // any offset, but only once it is mounted: a pin that mounts with the new height anchors nothing.
+  // So the toggle lands a frame after the pin's commit, whose mount runs before the frame's timers.
+  const latestDisclosureAnchor = useStableEvent(
+    (rowId: string, triggerEdge: DisclosureTriggerEdge) =>
+      disclosureAnchor(rows, rowId, triggerEdge),
+  );
+  const holdRow = useStableEvent(
+    (rowId: string, apply: () => void, triggerEdge: DisclosureTriggerEdge) => {
+      const applyAndMeasure = () => {
+        apply();
+        rowLayoutSyncRegistry.get(rowId)?.();
+      };
+      if (triggerEdge === "bottom" && bottomAnchorController.mode === "sticky-bottom") {
+        applyAndMeasure();
+        return;
+      }
+      const anchor = disclosureAnchor(rows, rowId, triggerEdge);
+      bottomAnchorController.holdForDisclosure();
+      if (anchor.kind === "row" || !isListPlacedRef.current) {
+        setEndHold(null);
+        disclosureHold.hold(anchor);
+        applyAndMeasure();
+        return;
+      }
+      setEndHold({
+        rowId,
+        distance: createEndHoldDistance(distanceFromEnd(streamViewportMetricsRef.current)),
+      });
+      disclosureHold.holdNextFrame(
+        () => latestDisclosureAnchor(rowId, triggerEdge),
+        (latestAnchor) => {
+          if (latestAnchor.kind === "row") setEndHold(null);
+          applyAndMeasure();
+        },
+      );
+    },
+  );
+  const handleItemSizeChanged = useStableEvent(
+    (info: { size: number; previous: number; itemKey: string; itemData: StreamItem }) => {
+      // Later measurements include transient disclosure and expansion state.
+      if (!isListPlacedRef.current) {
+        initialRowEstimates.noteMeasured(agentId, columnWidth, info.itemData, info.size);
+      }
+      newRowEstimates.noteMeasured(info.itemData, info.size);
+      disclosureHold.noteItemSizeChanged();
+    },
+  );
+  const shouldRestorePosition = useStableEvent((item: StreamItem) => {
+    const anchorRowId = disclosureHold.anchorRowId();
+    return anchorRowId === null || item.id === anchorRowId;
+  });
+  // One owner keeps the scroll offset at any moment:
+  // - Before the list has placed its rows for the agent: when end-pinned, `EndPinnedScrollView`
+  //   pins the native offset to the end on layout (`paseo-initial-end-pin`) and LegendList settles
+  //   synchronously once sizes and `onContentSizeChange` match (`nativeInitialEndPin`). The content
+  //   does not count as measured yet (`handleContentSizeChange`).
+  // - Following the end: the end pin. Rows added, rows resized and footer changes never scroll from
+  //   JS; the pin holds the end in the frame the change mounts. The controller scrolls only for a
+  //   viewport resize (the composer growing or shrinking), which the pin cannot see, and for an
+  //   explicit jump, and both go to the native end (`scrollToBottom`). The keyboard does not resize
+  //   the viewport: it translates the list with the composer. LegendList's end keeping stays off: it
+  //   scrolls to the end its JS sizes predict, which runs ahead of the native mount, so it lands
+  //   short of the real end and the controller reads that as the user scrolling away.
+  // - A disclosure hold: the held row. The hold detaches the controller, which removes the pin, and
+  //   LegendList keeps only the held row in place, or the row below it when the trigger sits on the
+  //   held row's bottom edge. A bottom-edge hold while following leaves the end pin in charge, and
+  //   one on the last row mounts the pin for the hold: the row's bottom is the content end.
+  // - A user scroll: the finger. The controller detaches for the gesture, so streamed lines grow below
+  //   the rows the user is dragging, and resumes following if the gesture ends at the end.
+  // - Detached: the visible rows. LegendList keeps the first visible row in place, so history loading
+  //   above or rows growing below leave what the user is reading where it is.
+  const isFollowingEnd = bottomAnchorController.mode === "sticky-bottom";
+  // An end hold pins the end only while its row's bottom is the end. A reply landing below the row
+  // drops the pin in the commit that mounts the reply, so the reply grows below the held row.
+  const isEndHeld =
+    endHold !== null && disclosureAnchor(rows, endHold.rowId, "bottom").kind === "end";
+  const isEndPinned = isFollowingEnd || isEndHeld;
+  isEndPinnedRef.current = isEndPinned;
+  const usesInitialEndPin = getInitialEndPinMode() !== "none";
+  let endPinMode: EndPinMode = "off";
+  if (isEndPinned) {
+    if (isListPlaced) {
+      endPinMode = "following";
+    } else if (usesInitialEndPin) {
+      endPinMode = "initial";
+    }
+  }
+  const pinsEnd = endPinMode === "following";
+  const initialPinsEnd = endPinMode === "initial";
+  const maintainVisibleContentPosition = useMemo(
+    () => (isEndPinned ? false : { data: true, size: true, shouldRestorePosition }),
+    [isEndPinned, shouldRestorePosition],
+  );
+  // A new identity re-renders LegendList's scroll component, which is how the pin follows the mode.
+  const renderScrollComponent = useCallback(
+    (scrollProps: ScrollViewProps) => (
+      <EndPinnedScrollView {...scrollProps} endPinMode={endPinMode} />
+    ),
+    [endPinMode],
+  );
+  const topOverlayInset = useStreamTopOverlayInset();
+  // No keyboard inset: one committed after the keyboard settles moves every row when the end pin is
+  // not holding the offset (docs/agent-stream-disclosure.md).
   const listContentContainerStyle = useMemo(
     () => [
       baseListContentContainerStyle,
-      { paddingBottom: streamKeyboardInset.contentContainerPaddingBottom },
+      { paddingTop: topOverlayInset, paddingBottom: bottomOverlayInset },
     ],
-    [baseListContentContainerStyle, streamKeyboardInset.contentContainerPaddingBottom],
-  );
-  const listInsetProps = useMemo(
-    () =>
-      streamKeyboardInset.contentInset
-        ? {
-            automaticallyAdjustContentInsets: false,
-            automaticallyAdjustsScrollIndicatorInsets: false,
-            contentInsetAdjustmentBehavior: "never" as const,
-            contentInset: streamKeyboardInset.contentInset,
-            scrollIndicatorInsets: streamKeyboardInset.contentInset,
-          }
-        : {},
-    [streamKeyboardInset.contentInset],
+    [baseListContentContainerStyle, bottomOverlayInset, topOverlayInset],
   );
 
   useEffect(() => {
-    streamViewportMetricsRef.current = {
-      containerKey: "native-virtualized",
-      contentHeight: 0,
-      viewportWidth: 0,
-      viewportHeight: 0,
-      offsetY: 0,
-      viewportMeasuredForKey: null,
-      contentMeasuredForKey: null,
-    };
-    scrollOffsetYRef.current = 0;
-    isUserScrollActiveRef.current = false;
-    clearPendingUserScrollEnd();
-    clearNativeViewportSettling();
-    isNativeViewportSettlingRef.current = false;
-    historyStartReadyRef.current = false;
-    const initialHistoryStartState = createHistoryStartPaginationState();
-    historyStartPaginationStateRef.current = initialHistoryStartState;
-    setHistoryStartPaginationState(initialHistoryStartState);
     const frame = requestAnimationFrame(() => {
       historyStartReadyRef.current = true;
       evaluateHistoryStart();
@@ -321,29 +585,42 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     return () => {
       cancelAnimationFrame(frame);
       clearPendingUserScrollEnd();
+      disposeHistoryStart();
       historyStartSettleSchedulerRef.current?.cancel();
       historyStartSettleSchedulerRef.current = null;
     };
-  }, [agentId, clearNativeViewportSettling, clearPendingUserScrollEnd, evaluateHistoryStart]);
+  }, [clearPendingUserScrollEnd, disposeHistoryStart, evaluateHistoryStart]);
 
-  useEffect(() => () => clearNativeViewportSettling(), [clearNativeViewportSettling]);
-
-  useEffect(() => {
-    bottomAnchorController.prepareForStickyContentChange();
-  }, [bottomAnchorController, historyRows, segments.liveHead]);
+  // Jump to a history row (an older message the user picked). Following stops so streamed output
+  // cannot pull the list back to the end.
+  const scrollToItemId = useStableEvent((itemId: string) => {
+    const index = rows.findIndex((row) => row.id === itemId);
+    if (index < 0) {
+      return;
+    }
+    disclosureHold.cancel();
+    bottomAnchorController.detachByUser();
+    listRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0 });
+    onNearBottomChange(false);
+  });
 
   useEffect(() => {
     const handle: StreamViewportHandle = {
       scrollToBottom: (reason = "jump-to-bottom") => {
+        suppressStickyRestickRef.current = false;
         bottomAnchorController.requestLocalAnchor({
           agentId,
           reason,
         });
       },
+      scrollToMessage: scrollToItemId,
       prepareForViewportChange: () => {
+        if (suppressStickyRestickRef.current) {
+          return;
+        }
         bottomAnchorController.prepareForStickyViewportChange();
-        markNativeViewportSettling();
       },
+      holdRow,
     };
     viewportRef.current = handle;
     return () => {
@@ -351,7 +628,100 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
         viewportRef.current = null;
       }
     };
-  }, [agentId, bottomAnchorController, markNativeViewportSettling, viewportRef]);
+  }, [agentId, bottomAnchorController, holdRow, scrollToItemId, viewportRef]);
+
+  // The scroll-to-bottom button shows whenever following would not resume on its own. A detached
+  // list resumes only from the end, so the button shows anywhere short of it. While following, the
+  // offset can trail content growth for a frame, so the controller's wider threshold keeps the
+  // button from flashing.
+  const publishNearBottom = useStableEvent(() => {
+    // Before initial placement finishes, offsetY is still 0 while contentHeight is full; reporting
+    // that transient state flashes the scroll-to-bottom button for a frame on reveal.
+    if (!isListPlacedRef.current) return;
+    const metrics = streamViewportMetricsRef.current;
+    onNearBottomChange(
+      bottomAnchorController.mode === "detached"
+        ? distanceFromEnd(metrics) <= AT_END_OFFSET_PX
+        : isNearBottomForStreamRenderStrategy({
+            strategy,
+            offsetY: metrics.offsetY,
+            threshold: 32,
+            contentHeight: metrics.contentHeight,
+            viewportHeight: metrics.viewportHeight,
+          }),
+    );
+  });
+
+  // Following starts and stops without a scroll, for example when a disclosure hold begins short of
+  // the end, and the button follows it.
+  useEffect(() => {
+    publishNearBottom();
+  }, [isFollowingEnd, publishNearBottom]);
+
+  const cancelPendingScrollRestore = useCallback(() => {
+    const pendingFrame = pendingRestoreFrameRef.current;
+    if (pendingFrame !== null) {
+      pendingRestoreFrameRef.current = null;
+      cancelAnimationFrame(pendingFrame);
+    }
+  }, []);
+
+  const restoreDetachedScrollPosition = useStableEvent((offsetY: number) => {
+    programmaticScrollEventBudgetRef.current = 3;
+    listRef.current?.scrollToOffset({ offset: offsetY, animated: false });
+    streamViewportMetricsRef.current = { ...streamViewportMetricsRef.current, offsetY };
+    publishNearBottom();
+  });
+
+  const bottomAnchorModeRef = useRef(bottomAnchorController.mode);
+  bottomAnchorModeRef.current = bottomAnchorController.mode;
+
+  useLayoutEffect(() => {
+    const wasActive = wasActiveRef.current;
+    wasActiveRef.current = isActive;
+
+    if (wasActive && !isActive) {
+      cancelPendingScrollRestore();
+      suppressStickyRestickRef.current = true;
+      // From the refs: a hidden scroll view reports offset 0.
+      savedScrollPositionRef.current = {
+        offsetY: streamViewportMetricsRef.current.offsetY,
+        mode: bottomAnchorModeRef.current,
+      };
+      return;
+    }
+
+    if (wasActive || !isActive) {
+      return;
+    }
+
+    const saved = savedScrollPositionRef.current;
+    savedScrollPositionRef.current = null;
+    if (!saved || saved.mode === "sticky-bottom") {
+      suppressStickyRestickRef.current = false;
+      return;
+    }
+
+    suppressStickyRestickRef.current = true;
+    cancelPendingScrollRestore();
+    const restore = () => {
+      pendingRestoreFrameRef.current = null;
+      restoreDetachedScrollPosition(saved.offsetY);
+      pendingRestoreFrameRef.current = requestAnimationFrame(() => {
+        pendingRestoreFrameRef.current = null;
+        suppressStickyRestickRef.current = false;
+      });
+    };
+    pendingRestoreFrameRef.current = requestAnimationFrame(() => {
+      pendingRestoreFrameRef.current = requestAnimationFrame(restore);
+    });
+  }, [cancelPendingScrollRestore, isActive, restoreDetachedScrollPosition]);
+
+  useEffect(() => {
+    return () => {
+      cancelPendingScrollRestore();
+    };
+  }, [cancelPendingScrollRestore]);
 
   const isScrollEventNearBottom = useStableEvent(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -366,10 +736,47 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     },
   );
 
-  const handleScroll = useStableEvent((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+  const isScrollEventAtEnd = useStableEvent((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
-    const previousOffsetY = scrollOffsetYRef.current;
-    scrollOffsetYRef.current = contentOffset.y;
+    return (
+      distanceFromEnd({
+        offsetY: contentOffset.y,
+        contentHeight: contentSize.height,
+        viewportHeight: layoutMeasurement.height,
+      }) <= AT_END_OFFSET_PX
+    );
+  });
+
+  useLayoutEffect(() => {
+    if (isEndPinned || !isListPlacedRef.current || disclosureHold.anchorRowId() !== null) {
+      lastReadingAnchorRef.current =
+        isEndPinned || !isListPlacedRef.current
+          ? null
+          : (listRef.current?.anchorVisibleContent({ hold: false }) ?? null);
+      return;
+    }
+    const previousAnchor = lastReadingAnchorRef.current;
+    const targetIndex = resolveNativeReplacementIndex(
+      previousAnchor?.key,
+      rowIndexById,
+      readingRowReplacements,
+    );
+    if (targetIndex !== undefined) {
+      void listRef.current?.scrollToIndex({
+        index: targetIndex,
+        animated: false,
+        viewPosition: 0,
+      });
+    }
+    lastReadingAnchorRef.current = listRef.current?.anchorVisibleContent({ hold: false }) ?? null;
+  }, [disclosureHold, isEndPinned, readingRowReplacements, rowIndexById, rows]);
+
+  const handleScroll = useStableEvent((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (!isActiveRef.current) {
+      return;
+    }
+    const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+    const previousOffsetY = streamViewportMetricsRef.current.offsetY;
     scrollKeyboardDismiss.onScroll(event);
 
     streamViewportMetricsRef.current = {
@@ -383,14 +790,28 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     };
 
     const nearBottom = isScrollEventNearBottom(event);
-    onNearBottomChange(nearBottom);
+    publishNearBottom();
+    if (!isEndPinnedRef.current && isListPlacedRef.current) {
+      lastReadingAnchorRef.current = listRef.current?.anchorVisibleContent({ hold: false }) ?? null;
+    }
 
     evaluateHistoryStart();
+
+    // Ignore placement-time scroll events (e.g. initial end-pin clamping an overestimate) so they
+    // cannot detach end-following before the list settles. Real user drags detach in
+    // `handleScrollBeginDrag`.
+    if (!isListPlacedRef.current) {
+      return;
+    }
 
     if (
       !isUserScrollActiveRef.current &&
       programmaticScrollEventBudgetRef.current > 0 &&
-      contentOffset.y <= 8
+      distanceFromEnd({
+        offsetY: contentOffset.y,
+        contentHeight: contentSize.height,
+        viewportHeight: layoutMeasurement.height,
+      }) <= 8
     ) {
       programmaticScrollEventBudgetRef.current -= 1;
     } else {
@@ -403,29 +824,42 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   });
 
   const handleScrollBeginDrag = useStableEvent((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    finishInitialFill();
     clearPendingUserScrollEnd();
     isUserScrollActiveRef.current = true;
     scrollKeyboardDismiss.onScrollBeginDrag(event);
+    // The gesture takes the viewport from a disclosure hold. Size changes from a streaming row can
+    // keep the hold's quiet frames from ever passing, and a held row that scrolls away would leave
+    // no row LegendList may anchor a history page on. The gesture's end decides following.
+    cancelDisclosureHold();
     bottomAnchorController.beginUserScroll();
-    const rearmed = rearmHistoryStartPagination(historyStartPaginationStateRef.current);
-    if (rearmed !== historyStartPaginationStateRef.current) {
-      historyStartPaginationStateRef.current = rearmed;
-      setHistoryStartPaginationState(rearmed);
-      evaluateHistoryStart();
-    }
+    historyStartPagination.rearm();
+    // The reserve follows the gesture. Expanding the buffer here shifted the measured
+    // content and returned the viewport to the end during an Android fling.
+    drawDistanceExpansion.pauseForScroll();
   });
 
-  // Defer drag end so momentum can take ownership, but capture the terminal
-  // gesture position now because layout may move the viewport in the meantime.
+  useEffect(() => {
+    if (revealInitialHistory) finishInitialFill();
+  }, [finishInitialFill, revealInitialHistory]);
+
+  // A gesture ends at the end when the finger lifts at or past it, or when its momentum stops there.
+  // A release past the end bounces back to it on iOS, and lines that land during the bounce scroll
+  // in as they do while following. Momentum stopping short of the end, or output that arrived below
+  // the viewport before the decision, leaves the list detached.
+  // Drag end is deferred a frame so momentum can take ownership.
   const handleScrollEndDrag = useStableEvent((event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    const isNearBottom = isScrollEventNearBottom(event);
     scrollKeyboardDismiss.onScrollEndDrag(event);
+    isReleasedAtEndRef.current = isScrollEventAtEnd(event);
 
     clearPendingUserScrollEnd();
     userScrollEndFrameIdRef.current = requestAnimationFrame(() => {
       userScrollEndFrameIdRef.current = null;
       isUserScrollActiveRef.current = false;
-      bottomAnchorController.endUserScroll({ isNearBottom });
+      bottomAnchorController.endUserScroll({
+        isAtEnd: isReleasedAtEndRef.current || isAtEnd(),
+      });
+      drawDistanceExpansion.resumeAfterScroll();
     });
   });
 
@@ -440,21 +874,30 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
       if (!isUserScrollActiveRef.current) {
         return;
       }
-      const isNearBottom = isScrollEventNearBottom(event);
       clearPendingUserScrollEnd();
       isUserScrollActiveRef.current = false;
-      bottomAnchorController.endUserScroll({ isNearBottom });
+      bottomAnchorController.endUserScroll({
+        isAtEnd: isReleasedAtEndRef.current || isScrollEventAtEnd(event),
+      });
+      drawDistanceExpansion.resumeAfterScroll();
     },
   );
 
   const handleListLayout = useStableEvent((event: LayoutChangeEvent) => {
+    if (!isActive || suppressStickyRestickRef.current) {
+      streamViewportMetricsRef.current = {
+        ...streamViewportMetricsRef.current,
+        containerKey: "native-virtualized",
+        viewportWidth: Math.max(0, event.nativeEvent.layout.width),
+        viewportHeight: Math.max(0, event.nativeEvent.layout.height),
+        viewportMeasuredForKey: "native-virtualized",
+      };
+      return;
+    }
     const previousViewportWidth = streamViewportMetricsRef.current.viewportWidth;
     const previousViewportHeight = streamViewportMetricsRef.current.viewportHeight;
     const viewportWidth = Math.max(0, event.nativeEvent.layout.width);
     const viewportHeight = Math.max(0, event.nativeEvent.layout.height);
-    const viewportChanged =
-      (previousViewportWidth > 0 && previousViewportWidth !== viewportWidth) ||
-      (previousViewportHeight > 0 && previousViewportHeight !== viewportHeight);
     streamViewportMetricsRef.current = {
       ...streamViewportMetricsRef.current,
       containerKey: "native-virtualized",
@@ -462,9 +905,6 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
       viewportHeight,
       viewportMeasuredForKey: "native-virtualized",
     };
-    if (viewportChanged) {
-      markNativeViewportSettling();
-    }
     bottomAnchorController.handleViewportMetricsChange({
       previousViewportWidth,
       viewportWidth,
@@ -475,146 +915,227 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   });
 
   const handleContentSizeChange = useStableEvent((_width: number, height: number) => {
-    const previousContentHeight = streamViewportMetricsRef.current.contentHeight;
     const nextContentHeight = Math.max(0, height);
     streamViewportMetricsRef.current = {
       ...streamViewportMetricsRef.current,
       containerKey: "native-virtualized",
       contentHeight: nextContentHeight,
+      contentMeasuredForKey: isListPlacedRef.current ? "native-virtualized" : null,
+    };
+    endHold?.distance.noteContentSize(streamViewportMetricsRef.current);
+    if (!isActive || suppressStickyRestickRef.current) {
+      return;
+    }
+    bottomAnchorController.handleContentSizeChange();
+    // Content growing below a detached viewport moves the end away without a scroll event.
+    if (
+      bottomAnchorController.mode === "detached" &&
+      streamViewportMetricsRef.current.viewportHeight > 0
+    ) {
+      publishNearBottom();
+    }
+    evaluateHistoryStart();
+    if (isHistoryStartSettling()) {
+      scheduleHistoryStartSettle();
+    }
+  });
+
+  const handleListPlaced = useStableEvent(() => {
+    isListPlacedRef.current = true;
+    cancelPlacedCommitRef.current?.();
+    cancelPlacedCommitRef.current = afterPaint.schedule(() => setIsListPlaced(true));
+    const metrics = streamViewportMetricsRef.current;
+    // LegendList records the authoritative settled offset before firing `onReady`; read it
+    // directly when native initial end-pinning settles without an `onScroll` event.
+    const settledScroll = usesInitialEndPin ? listRef.current?.getState().scroll : undefined;
+    const nextOffsetY =
+      settledScroll !== undefined &&
+      Number.isFinite(settledScroll) &&
+      !isUserScrollActiveRef.current
+        ? settledScroll
+        : metrics.offsetY;
+    streamViewportMetricsRef.current = {
+      ...metrics,
+      offsetY: nextOffsetY,
       contentMeasuredForKey: "native-virtualized",
     };
-    bottomAnchorController.handleContentSizeChange({
-      previousContentHeight,
-      contentHeight: nextContentHeight,
-    });
+    bottomAnchorController.handleContentSizeChange();
     evaluateHistoryStart();
-    if (historyStartPaginationStateRef.current.status === "settling") {
-      scheduleHistoryStartSettle();
+    // Report readiness immediately when the list finishes placing rows so compact switches lift
+    // their cover without waiting on extra layout-effect commits.
+    if (
+      isNativeHistoryVisible(
+        true,
+        historyStartPagination.state.visible,
+        Boolean(revealInitialHistory),
+      )
+    ) {
+      reportInitialHistoryVisibility(true);
     }
   });
 
   useEffect(() => {
     evaluateHistoryStart();
-    if (historyStartPaginationStateRef.current.status === "settling") {
+    if (isHistoryStartSettling()) {
       scheduleHistoryStartSettle();
     }
   }, [
     evaluateHistoryStart,
     hasOlderHistory,
+    isActive,
+    isAuthoritativeHistoryReady,
     isLoadingOlderHistory,
     olderHistoryProgressKey,
     scheduleHistoryStartSettle,
+    isHistoryStartSettling,
   ]);
 
+  // LegendList re-renders a mounted row only when its item or `extraData` changes, not when
+  // renderItem does. Item identity carries content and display changes (`useRevisedHistoryRows`);
+  // `extraData` carries the history renderer, whose identity changes with the history layout (a
+  // reply gaining its completed footer when the next prompt arrives) and keeps its row's item.
+  // StreamRow's memo limits that pass to the rows whose layout item changed.
   const renderItem = useStableEvent(
-    ({ item, index }: ListRenderItemInfo<StreamItem>): ReactElement | null => {
-      const rendered = renderHistoryMountedRow(item, index, historyItems);
-      return (rendered ?? null) as ReactElement | null;
-    },
+    ({ item, index }: LegendListRenderItemProps<StreamItem>): ReactElement => (
+      <RowLayoutSync rowId={item.id} registry={rowLayoutSyncRegistry}>
+        {liveRowIds.has(item.id)
+          ? renderLiveHeadRow(item, index - historyRows.length, segments.liveHead)
+          : renderHistoryMountedRow(item, index, historyItems)}
+      </RowLayoutSync>
+    ),
   );
 
-  const liveHeaderContent = useMemo(() => {
-    // Stable render events read the latest expansion state; this revision makes
-    // the memo invoke them again when that state changes.
-    void liveHeadRowRevision;
-    const liveHeadRows = segments.liveHead.map((item, index) => (
-      <Fragment key={item.id}>{renderLiveHeadRow(item, index, segments.liveHead)}</Fragment>
-    ));
+  const liveAuxiliaryContent = useMemo(() => {
     const liveAuxiliary = renderLiveAuxiliary();
-    if (
-      liveHeadRows.length === 0 &&
-      !liveAuxiliary &&
-      !boundary.hasMountedHistory &&
-      !boundary.hasVirtualizedHistory
-    ) {
-      return (listEmptyComponent ?? null) as ReactElement | null;
+    if (!pluginFooters && !liveAuxiliary) {
+      return undefined;
     }
     return (
-      <Fragment>
-        {liveHeadRows}
+      <View>
+        {pluginFooters}
         {liveAuxiliary}
-      </Fragment>
+      </View>
     );
-  }, [
-    boundary,
-    listEmptyComponent,
-    liveHeadRowRevision,
-    renderLiveAuxiliary,
-    renderLiveHeadRow,
-    segments.liveHead,
-  ]);
+  }, [pluginFooters, renderLiveAuxiliary]);
 
-  const historyFooterContent = useMemo(() => {
+  const historyStartContent = useMemo(() => {
     const isLoadingOperation = isHistoryStartLoadingOperation(historyStartPaginationState);
-    return (
+    const historyStartSlot = (
       <View style={historyStartSlotStyle} testID="older-history-slot">
-        {isLoadingOperation ? (
+        {isLoadingOperation && (
           <View testID="load-older-history-spinner">
             <ThemedLoadingSpinner size="small" uniProps={foregroundMutedColorMapping} />
           </View>
-        ) : null}
+        )}
+        {!isLoadingOperation &&
+          historyStartPaginationState.status === "failed" &&
+          hasOlderHistory && (
+            <Button variant="ghost" size="sm" onPress={retryHistoryStart}>
+              {t("paneFind.retry")}
+            </Button>
+          )}
       </View>
     );
-  }, [historyStartPaginationState]);
+    // A caller-supplied top slot (e.g. "Show earlier") sits above the history-start slot.
+    return topSlot === undefined ? (
+      historyStartSlot
+    ) : (
+      <View>
+        {topSlot}
+        {historyStartSlot}
+      </View>
+    );
+  }, [historyStartPaginationState, hasOlderHistory, retryHistoryStart, t, topSlot]);
 
-  // RN's FlatList strictMode keeps its internal renderItem wrapper stable when
-  // data or the live header changes, preserving the row identities above.
+  // The launch splash stays up until the visible conversation has placed its rows. A hidden first
+  // fill means the cache had no history, so it waits on the host and shows its own loading state.
+  useNativeSplashHold(isActive && !isListPlaced);
+  const canExpandDrawDistance =
+    drawDistance < NATIVE_STREAM_DRAW_DISTANCE && isActive && isListPlaced && historyStartVisible;
   return (
-    <FlatList
-      {...listInsetProps}
-      ref={flatListRef}
-      data={historyRows}
-      renderItem={renderItem}
-      keyExtractor={keyExtractor}
-      strictMode
-      testID="agent-chat-scroll"
-      nativeID="agent-chat-scroll-native-virtualized"
-      ListHeaderComponent={liveHeaderContent ?? undefined}
-      ListFooterComponent={historyFooterContent ?? undefined}
-      contentContainerStyle={listContentContainerStyle}
-      style={listStyle}
-      onLayout={handleListLayout}
-      onScroll={handleScroll}
-      onScrollBeginDrag={handleScrollBeginDrag}
-      onScrollEndDrag={handleScrollEndDrag}
-      onMomentumScrollBegin={handleMomentumScrollBegin}
-      onMomentumScrollEnd={handleMomentumScrollEnd}
-      scrollEventThrottle={16}
-      onContentSizeChange={handleContentSizeChange}
-      maintainVisibleContentPosition={maintainVisibleContentPosition}
-      initialNumToRender={12}
-      windowSize={10}
-      removeClippedSubviews={false}
-      scrollEnabled={scrollEnabled}
-      showsVerticalScrollIndicator
-      inverted
-    />
+    <View style={viewportStyle}>
+      <LegendList<StreamItem>
+        ref={listRef}
+        data={rows}
+        renderItem={renderItem}
+        extraData={renderHistoryMountedRow}
+        keyExtractor={keyExtractor}
+        testID="agent-chat-scroll"
+        nativeID="agent-chat-scroll-native-virtualized"
+        ListHeaderComponent={historyStartContent}
+        ListEmptyComponent={(listEmptyComponent ?? undefined) as ReactElement | undefined}
+        ListFooterComponent={liveAuxiliaryContent}
+        contentContainerStyle={listContentContainerStyle}
+        automaticallyAdjustContentInsets={false}
+        automaticallyAdjustsScrollIndicatorInsets={false}
+        contentInsetAdjustmentBehavior="never"
+        style={[listStyle, { opacity: historyStartVisible ? 1 : 0 }]}
+        onLayout={handleListLayout}
+        onScroll={handleScroll}
+        onScrollBeginDrag={handleScrollBeginDrag}
+        onScrollEndDrag={handleScrollEndDrag}
+        onMomentumScrollBegin={handleMomentumScrollBegin}
+        onMomentumScrollEnd={handleMomentumScrollEnd}
+        scrollEventThrottle={16}
+        keyboardDismissMode={scrollKeyboardDismiss.keyboardDismissMode}
+        keyboardShouldPersistTaps={HISTORY_KEYBOARD_PERSIST_TAPS}
+        onContentSizeChange={handleContentSizeChange}
+        onItemSizeChanged={handleItemSizeChanged}
+        onReady={handleListPlaced}
+        maintainVisibleContentPosition={maintainVisibleContentPosition}
+        // EndPinnedScrollView pins the native scroll offset on the UI thread; project LegendList's
+        // virtual window to the new end in the same commit so bottom rows mount before teleport.
+        projectWindowToEnd={pinsEnd}
+        nativeInitialEndPin={initialPinsEnd}
+        renderScrollComponent={renderScrollComponent}
+        // Keep per-item mounts: rows are heterogeneous (without getItemType) and hold local
+        // useState/useRef (PlanCard, TodoListCard, MarkdownRenderer, LabelShimmer); LegendList
+        // still reuses off-screen container slots (`normalCandidates`) while keying by itemKey.
+        recycleItems={false}
+        alignItemsAtEnd
+        initialScrollAtEnd
+        estimatedListSize={estimatedListSize}
+        suppressInitialHide={suppressInitialHide}
+        estimatedItemSize={ESTIMATED_NATIVE_STREAM_ITEM_SIZE}
+        drawDistance={drawDistance}
+        getEstimatedItemSize={getEstimatedItemSize}
+        scrollEnabled={scrollEnabled}
+        showsVerticalScrollIndicator
+      />
+      {canExpandDrawDistance ? (
+        <InitialDrawDistanceExpansion schedule={drawDistanceExpansion.schedule} />
+      ) : null}
+    </View>
   );
 }
 
-export function createNativeStreamStrategy(): StreamStrategy {
+export function createNativeStreamStrategy({
+  afterPaint = afterPaintScheduler,
+}: { afterPaint?: AfterPaintScheduler } = {}): StreamStrategy {
   const strategy = createStreamStrategy({
-    render: (renderInput) => <NativeStreamViewport {...renderInput} strategy={strategy} />,
-    orderTailReverse: true,
-    orderHeadReverse: true,
-    assistantTurnTraversalStep: 1,
-    edgeSlot: "header",
-    historyLiveBoundaryEdge: "first",
-    liveHeadHistoryBoundaryEdge: "last",
-    frameChildOrder: "footer-then-content",
-    flatListInverted: true,
-    overlayScrollbarInverted: true,
-    maintainVisibleContentPosition: DEFAULT_MAINTAIN_VISIBLE_CONTENT_POSITION,
-    bottomAnchorTransportBehavior: {
-      verificationDelayFrames: 2,
-      verificationRetryMode: "recheck",
-    },
+    // Native renders only agent stream rows, which carry the `id` and `kind` its row estimates
+    // and disclosure holds key on; the generic `T` serves the web viewport's other callers.
+    render: (renderInput) => (
+      <NativeStreamViewport
+        {...(renderInput as unknown as StreamRenderInput)}
+        strategy={strategy}
+        afterPaint={afterPaint}
+      />
+    ),
+    orderTailReverse: false,
+    orderHeadReverse: false,
+    assistantTurnTraversalStep: -1,
+    edgeSlot: "footer",
+    historyLiveBoundaryEdge: "last",
+    liveHeadHistoryBoundaryEdge: "first",
+    frameChildOrder: "content-then-footer",
+    bottomAnchorTransportBehavior: BOTTOM_ANCHOR_TRANSPORT_BEHAVIOR,
     disableParentScrollOnInlineDetailsExpansion: false,
     anchorBottomOnContentSizeChange: false,
     animateManualScrollToBottom: true,
     useVirtualizedList: true,
-    isNearBottom: (input) => input.offsetY <= input.threshold,
-    getBottomOffset: () => 0,
+    isNearBottom: (input) => distanceFromEnd(input) <= input.threshold,
+    getBottomOffset: (metrics) => Math.max(0, metrics.contentHeight - metrics.viewportHeight),
   });
   return strategy;
 }

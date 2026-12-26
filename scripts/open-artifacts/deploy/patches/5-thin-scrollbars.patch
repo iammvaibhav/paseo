@@ -1,0 +1,114 @@
+diff --git a/packages/protocol/src/index.ts b/packages/protocol/src/index.ts
+index 6104391..242f216 100644
+--- a/packages/protocol/src/index.ts
++++ b/packages/protocol/src/index.ts
+@@ -82,6 +82,7 @@ export * from './skill.ts';
+ export * from './settings.ts';
+ export * from './mcp.ts';
+ export * from './mcp-card.ts';
++export * from './scrollbars.ts';
+ export * from './mcp-modern.ts';
+ export * from './mcp-events.ts';
+ export * from './mcp-feedback.ts';
+diff --git a/packages/protocol/src/scrollbars.ts b/packages/protocol/src/scrollbars.ts
+new file mode 100644
+index 0000000..72b8f95
+--- /dev/null
++++ b/packages/protocol/src/scrollbars.ts
+@@ -0,0 +1,13 @@
++/**
++ * Scrollbars for people whose system always shows them (a mouse on a Mac, Windows, Linux). `:where()` weighs nothing, so
++ * whatever a page or an editor says about its own scrollbars wins.
++ */
++
++/** A page that sets no `color-scheme` gets a white bar on its dark background: this one suits both. */
++export const PAGE_SCROLLBARS = '<style>:where(html){scrollbar-color:rgb(128 128 128/.5) transparent}:where(*){scrollbar-width:thin}</style>';
++
++/** An editor's bars have the right colors already. No color here: with one set, Chrome drops the rules that hide a bar. */
++export const EDITOR_SCROLLBARS = '<style>:where(main,.overflow-y-auto,.overflow-auto){scrollbar-width:thin}</style>';
++
++/** What goes into a page's head: nothing for one that draws its bars with `::-webkit-scrollbar`, which these would switch off. */
++export const pageScrollbars = (html: string): string => (html.includes('::-webkit-scrollbar') ? '' : PAGE_SCROLLBARS);
+diff --git a/packages/server-sdk/src/frame/core.ts b/packages/server-sdk/src/frame/core.ts
+index 079a554..bfad980 100644
+--- a/packages/server-sdk/src/frame/core.ts
++++ b/packages/server-sdk/src/frame/core.ts
+@@ -45,6 +45,7 @@ import {
+   type TypeApiSampleRequest,
+   type TypeApiMediaRequest,
+ } from '@openartifactsai/protocol';
++import { PAGE_SCROLLBARS, pageScrollbars } from '@openartifactsai/protocol';
+ import type { ArtifactRef, ServerAction } from '../serve.ts';
+ import { AGENT_AUTHOR, COMMENTS_FILE, CommentStore, agentView, pageAnnotation, type AgentViewOptions, type Author, type Thread } from './comments.ts';
+ import { compileDbRules, dbAllows, meets, topicLevel, uploadLevel, userScopes, type DbRules } from './access.ts';
+@@ -189,6 +190,7 @@ const SAMPLE_UNSERVED = 'tools_unavailable';
+  */
+ export function withoutFrameRuntime(html: string): string {
+   return html
++    .replace(PAGE_SCROLLBARS, '')
+     .replace(/<script>window\.__FRAME_PREAMBLE=[^<]*<\/script>/g, '')
+     .replace(new RegExp(`<script src="(?:${[RUNTIME_SRC, LEGACY_RUNTIME_SRC, PAGE_SRC].map((src) => src.replace(/[.]/g, '\\.')).join('|')})"></script>`, 'g'), '');
+ }
+@@ -1877,7 +1879,8 @@ export class FrameCore {
+     const safe = (v: unknown): string => JSON.stringify(v).replace(/[<\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+     const inject =
+       `<script>window.__FRAME_PREAMBLE=${safe({ origins: [shell] })};window.__OPEN_ARTIFACTS_FRAME=${safe(boot)};</script>` +
+-      `<script src="${RUNTIME_SRC}"></script><script src="${PAGE_SRC}"></script>`;
++      `<script src="${RUNTIME_SRC}"></script><script src="${PAGE_SRC}"></script>` +
++      pageScrollbars(html);
+     const head = /<head\b[^>]*>/i.exec(html);
+     const out = head ? html.slice(0, head.index + head[0].length) + inject + html.slice(head.index + head[0].length) : inject + html;
+     const body = Buffer.from(out, 'utf8');
+diff --git a/packages/server-sdk/test/frame-page.test.ts b/packages/server-sdk/test/frame-page.test.ts
+index dd6e3fa..a25dc0b 100644
+--- a/packages/server-sdk/test/frame-page.test.ts
++++ b/packages/server-sdk/test/frame-page.test.ts
+@@ -322,6 +322,10 @@ describe('frame-host page mode', () => {
+     const again = (await index(BARE)).text;
+     assert.equal(again.split('/_runtime/open-artifacts-frame.js').length - 1, 1, 'one runtime tag');
+     assert.equal(again.split('__FRAME_PREAMBLE').length - 1, 1, 'one boot script');
++    assert.equal(again.split('scrollbar-width:thin').length - 1, 1, 'one scrollbar default');
++    const drawn = await capCall(BARE, 'artifact', 'publish', { html: own('x').replace('</head>', '<style>::-webkit-scrollbar{width:4px}</style></head>'), ver: out.result.version });
++    assert.ok(!drawn.error, JSON.stringify(drawn));
++    assert.doesNotMatch((await index(BARE)).text, /scrollbar-width:thin/, 'a page that draws its own bars keeps them');
+   });
+ 
+   it("the page's <title> becomes the artifact's title, with no author", async () => {
+diff --git a/packages/shell/src/styles.css b/packages/shell/src/styles.css
+index 04adcc6..7504a8c 100644
+--- a/packages/shell/src/styles.css
++++ b/packages/shell/src/styles.css
+@@ -1,6 +1,11 @@
+ @import "@openartifactsai/ui/styles.css";
+ @source "./";
+ 
++/* Thin bars where the system always shows them (protocol/src/scrollbars.ts). */
++:where(main, .overflow-y-auto, .overflow-auto) {
++  scrollbar-width: thin;
++}
++
+ /* The second line of a row in the Share dialogs, their headings and their notes. */
+ @theme {
+   --text-note: 13px;
+diff --git a/packages/type-server/src/server.ts b/packages/type-server/src/server.ts
+index 42d17c1..c6e146d 100644
+--- a/packages/type-server/src/server.ts
++++ b/packages/type-server/src/server.ts
+@@ -34,7 +34,7 @@
+  * loopback listener `listen()` opens, behind the Bearer secret.
+  */
+ 
+-import { ARTIFACT_ID, ARTIFACT_INFO_MAX_LINKS, DATA_REFRESH_ACTION, mediaMetadata, OpenArtifactsError, PREVIEW_ACTION, SHELL_PARAMS, shellComputer, shellPath, withCardPageReady, type ShellBoot, type TypeApiArtifactInfo } from '@openartifactsai/protocol';
++import { ARTIFACT_ID, ARTIFACT_INFO_MAX_LINKS, DATA_REFRESH_ACTION, EDITOR_SCROLLBARS, mediaMetadata, OpenArtifactsError, PREVIEW_ACTION, SHELL_PARAMS, shellComputer, shellPath, withCardPageReady, type ShellBoot, type TypeApiArtifactInfo } from '@openartifactsai/protocol';
+ import { loopbackHostPort } from '@openartifactsai/protocol/local-names';
+ import { MAX_TITLE_CHARS as MAX_FILM_TITLE } from '@openartifactsai/motion-core';
+ import { dataPeerState, refreshDataSnapshot } from './data.ts';
+@@ -3255,7 +3255,7 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
+           `The ${artifact.type} editor is missing from this Open Artifacts installation. Rebuild or reinstall Open Artifacts.`,
+         );
+       }
+-      const page = withStableAssets(html, artifact.type);
++      const page = withStableAssets(html, artifact.type).replace('</head>', () => `${EDITOR_SCROLLBARS}</head>`);
+       const pageHeaders: Record<string, string> = { 'content-security-policy': `${pageAncestors ? `frame-ancestors ${pageAncestors}; ` : ''}object-src 'none'` };
+       // A guest's page is plain http at a LAN address: not a secure context (see `withShim`).
+       if (who.role !== 'owner') return send(res, 200, withShim(framed ? withCardPageReady(page) : page), mimeOf(file), { ...pageHeaders, 'cache-control': 'private, no-store', vary: 'Cookie' });

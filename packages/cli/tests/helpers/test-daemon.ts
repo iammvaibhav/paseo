@@ -18,7 +18,8 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { fileURLToPath } from "url";
 import { ChildProcess, spawn } from "child_process";
-import { getAvailablePort } from "./network.ts";
+import { readDaemonInstance } from "@getpaseo/server/daemon-control";
+import { envWithoutPaseo, TEST_DAEMON_ENV_DEFAULTS } from "./daemon-env.ts";
 
 export interface TestDaemonContext {
   /** Available local port for test daemon (never 6767) */
@@ -37,12 +38,6 @@ export interface TestDaemonContext {
   stop: () => Promise<void>;
 }
 
-const TEST_DAEMON_ENV_DEFAULTS: Record<string, string> = {
-  PASEO_RELAY_ENABLED: "false",
-  PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD: process.env.PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD ?? "0",
-  PASEO_DICTATION_ENABLED: process.env.PASEO_DICTATION_ENABLED ?? "0",
-  PASEO_VOICE_MODE_ENABLED: process.env.PASEO_VOICE_MODE_ENABLED ?? "0",
-};
 const TEST_DAEMON_HOST = "127.0.0.1";
 const TSX_ENTRY = fileURLToPath(import.meta.resolve("tsx/cli"));
 
@@ -173,19 +168,14 @@ async function probeDaemonReady(
   port: number,
   paseoHome: string,
   env?: NodeJS.ProcessEnv,
+  viaHome = false,
 ): Promise<boolean> {
   try {
     const { exitCode } = await runPaseoCli(
-      {
-        port,
-        wsUrl: `ws://${TEST_DAEMON_HOST}:${port}`,
-        paseoHome,
-        workDir: "",
-        process: null,
-        isReady: false,
-        stop: async () => {},
-      },
-      ["agent", "ls", "--host", `${TEST_DAEMON_HOST}:${port}`],
+      { paseoHome, workDir: "" },
+      viaHome
+        ? ["agent", "ls", "--home", paseoHome]
+        : ["agent", "ls", "--host", `${TEST_DAEMON_HOST}:${port}`],
       { env },
     );
     return exitCode === 0;
@@ -195,17 +185,21 @@ async function probeDaemonReady(
 }
 
 async function waitForDaemonReady(
-  port: number,
   paseoHome: string,
   timeout = 30000,
   env?: NodeJS.ProcessEnv,
-): Promise<void> {
+  viaHome = false,
+): Promise<number> {
   const deadline = Date.now() + timeout;
 
-  async function poll(): Promise<void> {
-    if (await probeDaemonReady(port, paseoHome, env)) return;
+  async function poll(): Promise<number> {
+    const instance = await readDaemonInstance(paseoHome);
+    if (instance?.listen) {
+      const port = Number(new URL(`http://${instance.listen}`).port);
+      if (await probeDaemonReady(port, paseoHome, env, viaHome)) return port;
+    }
     if (Date.now() >= deadline) {
-      throw new Error(`Daemon failed to become ready on port ${port} within ${timeout}ms`);
+      throw new Error(`Daemon failed to publish a ready endpoint within ${timeout}ms`);
     }
     await sleep(100);
     return poll();
@@ -228,17 +222,21 @@ export async function startTestDaemon(options?: {
   port?: number;
   paseoHome?: string;
   workDir?: string;
+  cwd?: string;
   timeout?: number;
+  /** Probe readiness over the owner socket, for daemons that reject unpaired remote clients. */
+  probeViaHome?: boolean;
+  /** Environment to inherit before applying test defaults and explicit overrides. */
+  baseEnv?: NodeJS.ProcessEnv;
   env?: NodeJS.ProcessEnv;
 }): Promise<TestDaemonContext> {
-  const port = options?.port ?? (await getAvailablePort());
+  // Let the listening process allocate its port, without a reserve/release race.
+  const requestedPort = options?.port ?? 0;
   const { paseoHome, workDir } =
     options?.paseoHome && options?.workDir
       ? { paseoHome: options.paseoHome, workDir: options.workDir }
       : await createTempDirs();
   const timeout = options?.timeout ?? 30000;
-
-  const wsUrl = `ws://${TEST_DAEMON_HOST}:${port}`;
 
   // Find the CLI entry point - use the source file directly with tsx
   const cliDir = join(import.meta.dirname, "..", "..");
@@ -246,13 +244,12 @@ export async function startTestDaemon(options?: {
 
   // Start daemon process using tsx to run TypeScript directly
   const daemonProcess = spawn(process.execPath, [TSX_ENTRY, cliSrcPath, "daemon", "run"], {
+    cwd: options?.cwd,
     env: {
-      ...Object.fromEntries(
-        Object.entries(process.env).filter(([key]) => !key.startsWith("PASEO_")),
-      ),
+      ...envWithoutPaseo(options?.baseEnv),
       ...TEST_DAEMON_ENV_DEFAULTS,
       PASEO_HOME: paseoHome,
-      PASEO_LISTEN: `${TEST_DAEMON_HOST}:${port}`,
+      PASEO_LISTEN: `${TEST_DAEMON_HOST}:${requestedPort}`,
       // Force no TTY to prevent QR code output
       CI: "true",
       ...options?.env,
@@ -312,20 +309,18 @@ export async function startTestDaemon(options?: {
     }
   });
 
-  const ctx: TestDaemonContext = {
-    port,
-    wsUrl,
-    paseoHome,
-    workDir,
-    process: daemonProcess,
-    isReady: false,
-    stop: cleanup,
-  };
-
   // Wait for daemon to be ready
   try {
-    await waitForDaemonReady(port, paseoHome, timeout, options?.env);
-    ctx.isReady = true;
+    const port = await waitForDaemonReady(paseoHome, timeout, options?.env, options?.probeViaHome);
+    return {
+      port,
+      wsUrl: `ws://${TEST_DAEMON_HOST}:${port}`,
+      paseoHome,
+      workDir,
+      process: daemonProcess,
+      isReady: true,
+      stop: cleanup,
+    };
   } catch (err) {
     // Daemon failed to start - clean up and rethrow
     await cleanup();
@@ -335,8 +330,6 @@ export async function startTestDaemon(options?: {
       { cause: err },
     );
   }
-
-  return ctx;
 }
 
 /**
@@ -346,12 +339,18 @@ export async function startTestDaemon(options?: {
  * to point at the test daemon.
  */
 export async function runPaseoCli(
-  ctx: TestDaemonContext,
+  ctx: Pick<TestDaemonContext, "paseoHome" | "workDir">,
   args: string[],
   options?: {
     timeout?: number;
     cwd?: string;
     env?: NodeJS.ProcessEnv;
+    /** Close the reading end of the CLI's stdout, as a launcher that discards output does. */
+    closedStdout?: boolean;
+    /** Observe captured stdout when a streaming command reports readiness. */
+    onStdout?: (output: string) => void;
+    /** Observe captured stderr when a streaming command reports readiness. */
+    onStderr?: (output: string) => void;
   },
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const timeout = options?.timeout ?? 60000;
@@ -363,9 +362,7 @@ export async function runPaseoCli(
   return new Promise((resolve, reject) => {
     const proc = spawn(process.execPath, [TSX_ENTRY, cliSrcPath, ...args], {
       env: {
-        ...Object.fromEntries(
-          Object.entries(process.env).filter(([key]) => !key.startsWith("PASEO_")),
-        ),
+        ...envWithoutPaseo(),
         ...TEST_DAEMON_ENV_DEFAULTS,
         PASEO_HOME: ctx.paseoHome,
         ...options?.env,
@@ -380,12 +377,18 @@ export async function runPaseoCli(
     const stdout = createOutputCapture();
     const stderr = createOutputCapture();
 
+    if (options?.closedStdout) {
+      proc.stdout?.destroy();
+    }
+
     proc.stdout?.on("data", (data) => {
       appendOutputCapture(stdout, data);
+      options?.onStdout?.(formatOutputCapture(stdout));
     });
 
     proc.stderr?.on("data", (data) => {
       appendOutputCapture(stderr, data);
+      options?.onStderr?.(formatOutputCapture(stderr));
     });
 
     const timeoutId = setTimeout(() => {
@@ -419,6 +422,7 @@ export async function runPaseoCli(
  */
 export async function createE2ETestContext(options?: {
   timeout?: number;
+  baseEnv?: NodeJS.ProcessEnv;
   env?: NodeJS.ProcessEnv;
 }): Promise<
   TestDaemonContext & {
@@ -433,7 +437,7 @@ export async function createE2ETestContext(options?: {
     }>;
   }
 > {
-  const ctx = await startTestDaemon({ timeout: options?.timeout, env: options?.env });
+  const ctx = await startTestDaemon(options);
 
   const paseo = (
     args: string[],

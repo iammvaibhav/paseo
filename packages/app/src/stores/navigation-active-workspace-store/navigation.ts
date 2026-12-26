@@ -1,128 +1,89 @@
-import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
-import { pickAttentionAgent } from "@/utils/agent-attention";
-import {
-  buildHostWorkspaceOpenRoute,
-  buildHostWorkspaceRoute,
-  decodeWorkspaceIdFromPathSegment,
-  parseHostWorkspaceRouteFromPathname,
-} from "@/utils/host-routes";
-import {
-  normalizeWorkspaceOpaqueId,
-  resolveWorkspaceMapKeyByIdentity,
-} from "@/utils/workspace-identity";
+import type { WorkspaceDescriptor } from "@/stores/session-store";
+import { buildHostWorkspaceRoute } from "@/utils/host-routes";
+import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { prepareWorkspaceTab, type PrepareWorkspaceTabDeps } from "@/utils/prepare-workspace-tab";
+import type { OpenWorkspaceTabInput } from "@/stores/workspace-layout-store";
 import type { WorkspaceTabPlacement } from "@/stores/workspace-layout-actions";
-
-export interface RouteSelectionInput {
-  pathname: string;
-  params: {
-    serverId?: string | string[];
-    workspaceId?: string | string[];
-  };
-}
 
 export interface NavigateToWorkspaceInput {
   serverId: string;
   workspaceId: string;
   target?: WorkspaceTabTarget;
+  surface?: "sidebar";
   pin?: boolean;
   placement?: WorkspaceTabPlacement;
+  asTab?: boolean;
 }
 
 export interface NavigateToWorkspaceDeps extends PrepareWorkspaceTabDeps {
   getSessionWorkspaces: (serverId: string) => Map<string, WorkspaceDescriptor> | null | undefined;
-  getSessionAgents: (serverId: string) => Iterable<Agent>;
   isWorkspaceLayoutHydrated: () => boolean;
-  rememberLastWorkspace: (selection: ActiveWorkspaceSelection) => void;
+  deferOpenTab: (input: OpenWorkspaceTabInput) => null;
   navigateToRoute: (route: string) => void;
+  revealTab: (workspaceKey: string, tabId: string | null) => void;
+  revealWorkspace: (workspaceKey: string, surface?: "sidebar") => void;
+  clearSettingsSidebarReturn?: () => void;
+  beforeNavigate?: () => void;
 }
 
 export interface NavigateToLastWorkspaceDeps extends NavigateToWorkspaceDeps {
   getLastWorkspaceSelection: () => ActiveWorkspaceSelection | null;
 }
 
-function getParamValue(value: string | string[] | undefined): string {
-  if (typeof value === "string") {
-    return value.trim();
-  }
-  if (Array.isArray(value)) {
-    const firstValue = value[0];
-    return typeof firstValue === "string" ? firstValue.trim() : "";
-  }
-  return "";
-}
-
-function parseWorkspaceSelectionFromRouteParams(params: {
-  serverId?: string | string[];
-  workspaceId?: string | string[];
-}): ActiveWorkspaceSelection | null {
-  const serverId = getParamValue(params.serverId);
-  const workspaceValue = getParamValue(params.workspaceId);
-  const workspaceId = workspaceValue ? decodeWorkspaceIdFromPathSegment(workspaceValue) : null;
-  if (!serverId || !workspaceId) {
-    return null;
-  }
-  return { serverId, workspaceId };
-}
-
-export function parseActiveWorkspaceSelection(
-  input: RouteSelectionInput,
-): ActiveWorkspaceSelection | null {
-  const routeSelection = parseHostWorkspaceRouteFromPathname(input.pathname);
-  if (routeSelection) {
-    return routeSelection;
-  }
-
-  if (input.pathname !== "/" && input.pathname !== "") {
-    return null;
-  }
-
-  return parseWorkspaceSelectionFromRouteParams(input.params);
-}
-
 export function navigateToWorkspace(
   input: NavigateToWorkspaceInput,
   deps: NavigateToWorkspaceDeps,
 ): string {
+  deps.beforeNavigate?.();
+  if (input.surface !== "sidebar") {
+    deps.clearSettingsSidebarReturn?.();
+  }
   const workspaces = deps.getSessionWorkspaces(input.serverId);
   const resolvedWorkspaceId = resolveWorkspaceMapKeyByIdentity({
     workspaces,
     workspaceId: input.workspaceId,
   });
-  const shouldDeferAgentOpen = Boolean(
-    input.target?.kind === "agent" && (!resolvedWorkspaceId || !deps.isWorkspaceLayoutHydrated()),
-  );
+  const shouldDeferOpen = !resolvedWorkspaceId || !deps.isWorkspaceLayoutHydrated();
+  const openTab: NavigateToWorkspaceDeps["openTab"] = (request) => {
+    if (shouldDeferOpen) return deps.deferOpenTab(request);
+    const tabId = deps.openTab(request);
+    deps.revealTab(request.workspaceKey, tabId);
+    return tabId;
+  };
   if (input.target) {
-    if (!shouldDeferAgentOpen) {
-      prepareWorkspaceTab({ ...input, target: input.target }, deps);
-    }
+    prepareWorkspaceTab({ ...input, target: input.target }, { openTab });
   } else {
-    const workspaceAgents = resolvedWorkspaceId
-      ? Array.from(deps.getSessionAgents(input.serverId)).filter(
-          (agent) => normalizeWorkspaceOpaqueId(agent.workspaceId) === resolvedWorkspaceId,
-        )
-      : [];
-    const attentionAgentId = pickAttentionAgent(workspaceAgents);
-    if (attentionAgentId && resolvedWorkspaceId) {
-      deps.openTab({
-        workspaceKey: `${input.serverId}:${resolvedWorkspaceId}`,
-        target: { kind: "agent", agentId: attentionAgentId },
-        intent: "reveal",
-      });
-    }
+    deps.revealWorkspace(
+      `${input.serverId}:${resolvedWorkspaceId ?? input.workspaceId}`,
+      input.surface,
+    );
   }
 
-  const route =
-    input.target?.kind === "agent" && shouldDeferAgentOpen
-      ? buildHostWorkspaceOpenRoute(
-          input.serverId,
-          input.workspaceId,
-          `agent:${input.target.agentId}`,
-        )
-      : buildHostWorkspaceRoute(input.serverId, input.workspaceId);
-  deps.rememberLastWorkspace({ serverId: input.serverId, workspaceId: input.workspaceId });
+  const route = buildHostWorkspaceRoute(input.serverId, input.workspaceId);
+  deps.navigateToRoute(route);
+  return route;
+}
+
+export interface NavigateToWorkspaceTabInput {
+  serverId: string;
+  workspaceId: string;
+  workspaceKey: string;
+  tabId: string;
+}
+
+/**
+ * Shows one exact, existing tab, switching workspace when needed. Unlike
+ * `navigateToWorkspace` it never picks a tab for the user (no attention agent),
+ * which is what tab history needs to land on the tab it recorded.
+ */
+export function navigateToWorkspaceTab(
+  input: NavigateToWorkspaceTabInput,
+  deps: Pick<NavigateToWorkspaceDeps, "revealTab" | "navigateToRoute">,
+): string {
+  deps.revealTab(input.workspaceKey, input.tabId);
+  const route = buildHostWorkspaceRoute(input.serverId, input.workspaceId);
   deps.navigateToRoute(route);
   return route;
 }

@@ -1,8 +1,11 @@
 import appPackage from "../../../package.json";
 import { describe, expect, it, vi } from "vitest";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { pluginExecutionApprovals } from "../execution-approval";
 import { pluginRegistry } from "../registry";
 import { panelTargetSupportsHost, resolvePluginPanelOpenLocation } from "./locations";
+
+const audio = { play: async () => 0 };
 
 vi.mock("../navigation", () => ({
   createPluginNavigation: () => ({}),
@@ -32,11 +35,13 @@ function install(locations: readonly ("workspace" | "explorer")[]) {
       return function() {};
     }};
   })`;
+  pluginExecutionApprovals.setDecision("host-1", "review", "approved");
   pluginRegistry.installCatalog(
     "host-1",
     [{ id: "review", requirements: { paseo: `>=${appPackage.version}` }, clientBundle: bundle }],
     {
       client: {} as DaemonClient,
+      audio,
     },
   );
   return pluginRegistry.getSnapshot()[0]!;

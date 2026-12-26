@@ -9,7 +9,7 @@ import {
   type TextStyle,
   type ViewStyle,
 } from "react-native";
-import { ChevronDown } from "lucide-react-native";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { extraMutedIconColorMapping } from "@/components/ui/icon-button-chrome";
 
@@ -45,6 +45,9 @@ export function ToolbarLabelTriggerIcon({ children }: { children: ReactNode }) {
 
 interface ToolbarLabelSelectTriggerProps extends Omit<PressableProps, "children" | "style"> {
   label: string;
+  leading?: ReactNode;
+  /** A short count after the label that calls for attention. */
+  badge?: string;
   open?: boolean;
 }
 
@@ -52,7 +55,7 @@ const ThemedChevronDown = withUnistyles(ChevronDown);
 
 /** The shared current/base branch geometry. Disabled keeps the frame but has no interaction. */
 export const ToolbarLabelSelectTrigger = forwardRef<View, ToolbarLabelSelectTriggerProps>(
-  function ToolbarLabelSelectTrigger({ label, open = false, ...props }, ref) {
+  function ToolbarLabelSelectTrigger({ label, leading, badge, open = false, ...props }, ref) {
     const triggerStyle = useCallback(
       (state: ToolbarLabelTriggerState) => toolbarLabelTriggerStyle({ ...state, open }),
       [open],
@@ -63,9 +66,11 @@ export const ToolbarLabelSelectTrigger = forwardRef<View, ToolbarLabelSelectTrig
           const highlighted = isToolbarLabelTriggerHighlighted({ ...state, open });
           return (
             <>
+              {leading ? <ToolbarLabelTriggerIcon>{leading}</ToolbarLabelTriggerIcon> : null}
               <Text style={toolbarLabelTriggerTextStyle(highlighted)} numberOfLines={1}>
                 {label}
               </Text>
+              {badge ? <Text style={styles.badge}>{badge}</Text> : null}
               <ToolbarLabelTriggerIcon>
                 <ThemedChevronDown size={12} uniProps={extraMutedIconColorMapping} />
               </ToolbarLabelTriggerIcon>
@@ -97,6 +102,11 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
     fontWeight: theme.fontWeight.normal,
+  },
+  badge: {
+    flexShrink: 0,
+    fontSize: theme.fontSize.xs,
+    color: theme.colors.statusWarning,
   },
   labelHighlighted: {
     color: theme.colors.foreground,

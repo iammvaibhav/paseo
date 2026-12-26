@@ -1,0 +1,19 @@
+{
+  "name": "@getpaseo/builtin-plugins",
+  "version": "0.22.4",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "sh ../scripts/cpu-slot.sh typecheck tsgo -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@getpaseo/plugin": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "20.19.43",
+    "react-i18next": "17.0.13",
+    "vitest": "4.1.12"
+  }
+}

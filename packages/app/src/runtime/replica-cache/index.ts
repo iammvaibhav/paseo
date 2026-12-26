@@ -1,7 +1,17 @@
+import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import { findMountedWindowStart } from "@/agent-stream/history-window";
 import { z } from "zod";
 import {
+  AgentBackgroundWorkSummarySchema,
+  AgentMetricSchema,
+  AgentModeSchema,
+  AgentOptionControlSchema,
+  AgentRuntimeInfoSchema,
   AgentStatusSchema,
   AgentTimelineItemPayloadSchema,
+  ForgeWebSchema,
+  ProviderOptionsSchema,
+  UserMessageAuthorSchema,
   WorkspaceGitHubRuntimePayloadSchema,
 } from "@getpaseo/protocol/messages";
 import { AgentProviderSchema } from "@getpaseo/protocol/provider-manifest";
@@ -18,15 +28,20 @@ import {
   isUnreconciledLocalUserMessage,
   type AgentToolCallData,
   type StreamItem,
+  type TimelinePosition,
 } from "@/types/stream";
+import type { UnsettledTurn } from "@/timeline/turn-liveness";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import { clearLegacyReplicaCache } from "./legacy-cleanup";
+import { createHostMutationTracker } from "./host-mutation-tracker";
+import { replicaPayloadBytes } from "./payload-bytes";
 import {
   REPLICA_SINGLETON_ROW_ID,
   type ReplicaRow,
   type ReplicaRowChanges,
   type ReplicaRowKey,
   type ReplicaRowKind,
+  type ReplicaRowSize,
   type ReplicaRowStore,
 } from "./row-store";
 
@@ -66,6 +81,8 @@ export interface CachedTimeline {
   items: StreamItem[];
   range: AgentTimelineCursorState | null;
   hasOlder: boolean;
+  /** Set when these messages were captured while a turn was open and not yet caught up. */
+  unsettledTurn?: UnsettledTurn;
 }
 
 const PERSIST_DELAY_MS = 1_000;
@@ -75,7 +92,15 @@ const IsoDateSchema = z.iso.datetime();
 const TimelinePositionSchema = z.strictObject({
   epoch: z.string(),
   seq: z.number().int().nonnegative(),
+  // COMPAT(timelineRewindOperations): absent on caches written before rows were anchored, added in
+  // v0.18.0, remove after 2027-05-25. Such a cache is not restored; the chat loads its tail instead.
+  anchorSeq: z.number().int().nonnegative().optional(),
 });
+type StoredTimelinePosition = z.infer<typeof TimelinePositionSchema>;
+
+function isAnchored(position: StoredTimelinePosition | undefined): boolean {
+  return position === undefined || position.anchorSeq !== undefined;
+}
 const PluginTimelineDataSchema: z.ZodType<PluginTimelineData> = z.lazy(() =>
   z.union([
     z.null(),
@@ -90,6 +115,7 @@ const PluginTimelineDataSchema: z.ZodType<PluginTimelineData> = z.lazy(() =>
 const TimelineItemBaseShape = {
   id: z.string(),
   timelineCursor: TimelinePositionSchema.optional(),
+  turnMetrics: z.array(AgentMetricSchema).optional(),
   // COMPAT(active-turn-membership): absent on caches written before turn membership.
   turnId: z.string().optional(),
   timestamp: IsoDateSchema,
@@ -118,6 +144,7 @@ const StoredTimelineItemSchema = z.discriminatedUnion("kind", [
     clientMessageId: z.string().optional(),
     messageId: z.string().optional(),
     text: z.string(),
+    author: UserMessageAuthorSchema.optional(),
   }),
   z.strictObject({
     ...TimelineItemBaseShape,
@@ -155,6 +182,31 @@ const StoredTimelineItemSchema = z.discriminatedUnion("kind", [
   }),
   z.strictObject({
     ...TimelineItemBaseShape,
+    kind: z.literal("ai_review_decision"),
+    requestId: z.string(),
+    decision: z.enum(["allow", "deny", "escalate"]),
+    reason: z.string(),
+    toolName: z.string().optional(),
+  }),
+  z.strictObject({
+    ...TimelineItemBaseShape,
+    kind: z.literal("provider_switch"),
+    fromProvider: AgentProviderSchema,
+    toProvider: AgentProviderSchema,
+    fromModel: z.string().nullable().optional(),
+    toModel: z.string().nullable().optional(),
+    fromSessionId: z.string().nullable().optional(),
+    toSessionId: z.string().nullable().optional(),
+    context: z.strictObject({
+      includedItems: z.number().int().nonnegative(),
+      truncated: z.boolean(),
+      charCount: z.number().int().nonnegative(),
+      budgetChars: z.number().int().positive(),
+      omittedReasons: z.array(z.string()).optional(),
+    }),
+  }),
+  z.strictObject({
+    ...TimelineItemBaseShape,
     kind: z.literal("tool_call"),
     provider: AgentProviderSchema,
     item: AgentTimelineItemPayloadSchema.refine((item) => item.type === "tool_call"),
@@ -181,6 +233,8 @@ const AgentCapabilitiesSchema = z.strictObject({
   supportsRewindConversation: z.boolean().optional(),
   supportsRewindFiles: z.boolean().optional(),
   supportsRewindBoth: z.boolean().optional(),
+  // COMPAT(supportsActiveTurnSteering): written by v0.21.1 caches, remove after 2027-06-16.
+  supportsActiveTurnSteering: z.boolean().optional(),
 });
 
 const StoredProjectCheckoutSchema = z.union([
@@ -226,11 +280,15 @@ const StoredAgentSnapshotSchema = z.strictObject({
   cwd: z.string(),
   workspaceId: z.string().optional(),
   model: z.string().nullable(),
+  options: ProviderOptionsSchema.optional(),
+  controls: z.array(AgentOptionControlSchema).optional(),
   thinkingOptionId: z.string().nullable().optional(),
   createdAt: IsoDateSchema,
   updatedAt: IsoDateSchema,
   lastUserMessageAt: IsoDateSchema.nullable(),
   status: AgentStatusSchema,
+  backgroundWork: AgentBackgroundWorkSummarySchema.optional(),
+  waitingOn: z.number().int().nonnegative().optional(),
   activeTurn: z
     .strictObject({
       turnId: z.string(),
@@ -240,15 +298,21 @@ const StoredAgentSnapshotSchema = z.strictObject({
     .optional(),
   capabilities: AgentCapabilitiesSchema,
   currentModeId: z.string().nullable(),
-  availableModes: z.array(z.never()).max(0),
+  availableModes: z.array(AgentModeSchema),
   pendingPermissions: z.array(z.never()).max(0),
   persistence: z.null(),
+  runtimeInfo: AgentRuntimeInfoSchema.optional(),
   lastError: z.string().optional(),
   title: z.string().nullable(),
   labels: z.record(z.string(), z.string()),
+  // Require metadata so older rows invalidate the agent cursor and refetch from the daemon.
+  metadata: z.record(z.string(), z.unknown() as z.ZodType<JsonValue>),
+  // Optional: clients without background_agents never received a background agent to cache.
+  background: z.boolean().optional(),
   requiresAttention: z.boolean().optional(),
   attentionReason: z.enum(["finished", "error", "permission"]).nullable().optional(),
   attentionTimestamp: IsoDateSchema.nullable().optional(),
+  bucket: z.enum(["needs_you", "running", "ready", "done", "idle"]).nullable().optional(),
   archivedAt: IsoDateSchema.nullable().optional(),
 });
 
@@ -264,7 +328,8 @@ const StoredAgentSchema = z.strictObject({
       }),
     ])
     .optional(),
-  projectPlacement: StoredProjectPlacementSchema.nullable(),
+  // Null: the agent's workspace belongs to no project. Absent: no placement has arrived yet.
+  projectPlacement: StoredProjectPlacementSchema.nullable().optional(),
   lastActivityAt: IsoDateSchema,
 });
 
@@ -296,25 +361,38 @@ const WorkspaceGitRuntimeSchema = z
   .optional();
 
 const StoredWorkspaceSchema = z.strictObject({
+  parentWorkspaceId: z.string().optional(),
+  // Require both keys: a cursor without these values would preserve the wrong sort on reconnect.
+  createdAt: IsoDateSchema.nullable(),
+  lastUserMessageAt: IsoDateSchema.nullable(),
   id: z.string(),
-  projectId: z.string(),
-  projectDisplayName: z.string(),
+  // Null on a workspace that belongs to no project.
+  projectId: z.string().nullable(),
+  projectDisplayName: z.string().nullable(),
   projectCustomName: z.string().nullable(),
   projectCustomIconRevision: z.string().nullable(),
-  projectRootPath: z.string(),
+  projectRootPath: z.string().nullable(),
   workspaceDirectory: z.string(),
   worktreeSlug: z.string().optional(),
-  projectKind: z.enum(["git", "non_git", "directory"]),
+  projectKind: z.enum(["git", "non_git", "directory"]).nullable(),
   workspaceKind: z.enum(["directory", "local_checkout", "checkout", "worktree"]),
+  // Require the flag so older rows that lost background visibility invalidate the workspace cursor.
+  background: z.boolean(),
   name: z.string(),
   title: z.string().nullable(),
+  branch: z.string().nullable().optional(),
   pinnedAt: z.string().nullable(),
   // Optional because entries written before labels existed have none. A cached workspace that
   // dropped them painted its row without its chips and stayed that way: the directory cursor is
   // current on reconnect, so the daemon has nothing newer to send back.
   labels: z.array(z.string()).optional(),
-  status: z.enum(["needs_input", "failed", "running", "attention", "done"]),
+  // Require metadata so older rows written before metadata was cached invalidate the workspace cursor.
+  metadata: z.record(z.string(), z.unknown() as z.ZodType<JsonValue>),
+  status: z.enum(["needs_input", "failed", "running", "waiting", "attention", "done"]),
   statusEnteredAt: IsoDateSchema.nullable(),
+  // Required, with null for a daemon that does not send it: a row cached without the key would
+  // restore as "waiting on nothing" and the current cursor would never bring the count back.
+  waitingOn: z.number().int().nonnegative().nullable(),
   activityAt: z.null(),
   archivingAt: z.string().nullable(),
   diffStat: z.strictObject({ additions: z.number(), deletions: z.number() }).nullable(),
@@ -322,6 +400,7 @@ const StoredWorkspaceSchema = z.strictObject({
   gitRuntime: WorkspaceGitRuntimeSchema,
   githubRuntime: WorkspaceGitHubRuntimePayloadSchema,
   forge: z.string().optional(),
+  forgeWeb: ForgeWebSchema.optional(),
 });
 
 const StoredProjectSchema = z.strictObject({
@@ -343,9 +422,13 @@ const StoredTimelineSchema = z.strictObject({
       epoch: z.string(),
       startSeq: z.number().int().nonnegative(),
       endSeq: z.number().int().nonnegative(),
+      activeSegmentStartSeq: z.number().int().nonnegative().optional(),
     })
     .nullable(),
   hasOlder: z.boolean(),
+  unsettledTurn: z
+    .strictObject({ turnId: z.string().nullable(), startedAt: IsoDateSchema.nullable() })
+    .optional(),
 });
 
 type StoredAgent = z.infer<typeof StoredAgentSchema>;
@@ -378,8 +461,35 @@ const DirectoryCheckpointSchema = z.strictObject({
   agents: DirectoryCursorSchema.optional(),
 });
 
+// A checkpoint is trusted only when this version wrote it. Earlier writers could store one for a
+// directory the cache no longer held: unversioned ones after an overlapping refresh, version 1
+// after an eviction, version 2 after another tab evicted the host. Version 3 was written before
+// the app received workspaces with no project: the daemon left them out of those responses but
+// still advanced the cursor past them, so catching up from it would never send them. Version 4 was
+// written before asleep agents persisted modes, controls, options, and runtimeInfo (and before the
+// daemon persisted asleep modes and capabilities). Rejecting them revalidates directory contents
+// once without evicting cached rows or timelines.
+const DIRECTORY_CHECKPOINT_VERSION = 5;
+
+const StoredDirectoryCheckpointSchema = z.strictObject({
+  version: z.literal(DIRECTORY_CHECKPOINT_VERSION),
+  cursors: DirectoryCheckpointSchema,
+});
+
+function serializeDirectoryCheckpoint(cursors: DirectoryCheckpoint) {
+  return { version: DIRECTORY_CHECKPOINT_VERSION, cursors };
+}
+
+function deserializeDirectoryCheckpoint(payload: string): DirectoryCheckpoint {
+  return parseStoredPayload(StoredDirectoryCheckpointSchema, payload).cursors;
+}
+
 function deserializeTimeline(stored: StoredTimeline | null): CachedTimeline | null {
   if (!stored) {
+    return null;
+  }
+  // A rewind retires rows by anchor, so an unanchored row could not be retired.
+  if (!stored.items.every((item) => isAnchored(item.timelineCursor))) {
     return null;
   }
   return {
@@ -387,6 +497,16 @@ function deserializeTimeline(stored: StoredTimeline | null): CachedTimeline | nu
     items: stored.items.map(deserializeTimelineItem),
     range: stored.range,
     hasOlder: stored.hasOlder,
+    ...(stored.unsettledTurn
+      ? {
+          unsettledTurn: {
+            turnId: stored.unsettledTurn.turnId,
+            startedAt: stored.unsettledTurn.startedAt
+              ? new Date(stored.unsettledTurn.startedAt)
+              : null,
+          },
+        }
+      : {}),
   };
 }
 
@@ -395,6 +515,7 @@ function timelineBase(item: StreamItem) {
     id: item.id,
     ...(item.timelineCursor ? { timelineCursor: item.timelineCursor } : {}),
     ...(item.turnId ? { turnId: item.turnId } : {}),
+    ...(item.turnMetrics ? { turnMetrics: item.turnMetrics } : {}),
     timestamp: item.timestamp.toISOString(),
   };
 }
@@ -405,7 +526,9 @@ function serializeAgentToolCall(data: AgentToolCallData): StoredToolCall {
     callId: data.callId,
     name: data.name,
     detail: data.detail,
+    ...(data.mcp ? { mcp: data.mcp } : {}),
     ...(data.metadata ? { metadata: data.metadata } : {}),
+    ...(data.agentMessage ? { agentMessage: data.agentMessage } : {}),
   };
   switch (data.status) {
     case "running":
@@ -417,6 +540,27 @@ function serializeAgentToolCall(data: AgentToolCallData): StoredToolCall {
   }
 }
 
+function serializeProviderSwitchItem(
+  base: ReturnType<typeof timelineBase>,
+  item: Extract<StreamItem, { kind: "provider_switch" }>,
+): StoredTimelineItem | null {
+  if (!item.context || item.pendingClientMessageId !== undefined) {
+    return null;
+  }
+  return {
+    ...base,
+    kind: item.kind,
+    fromProvider: item.fromProvider,
+    toProvider: item.toProvider,
+    ...(item.fromModel !== undefined ? { fromModel: item.fromModel } : {}),
+    ...(item.toModel !== undefined ? { toModel: item.toModel } : {}),
+    ...(item.fromSessionId !== undefined ? { fromSessionId: item.fromSessionId } : {}),
+    ...(item.toSessionId !== undefined ? { toSessionId: item.toSessionId } : {}),
+    context: item.context,
+  };
+}
+
+// eslint-disable-next-line complexity -- one case per stored row kind, the fork's and upstream's
 function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
   const base = timelineBase(item);
   switch (item.kind) {
@@ -427,6 +571,7 @@ function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
         ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
         ...(item.messageId ? { messageId: item.messageId } : {}),
         text: item.text,
+        ...(item.author ? { author: item.author } : {}),
       };
     case "assistant_message":
       return {
@@ -461,6 +606,17 @@ function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
         ...(item.trigger ? { trigger: item.trigger } : {}),
         ...(item.preTokens !== undefined ? { preTokens: item.preTokens } : {}),
       };
+    case "ai_review_decision":
+      return {
+        ...base,
+        kind: item.kind,
+        requestId: item.requestId,
+        decision: item.decision,
+        reason: item.reason,
+        ...(item.toolName ? { toolName: item.toolName } : {}),
+      };
+    case "provider_switch":
+      return serializeProviderSwitchItem(base, item);
     case "tool_call":
       if (item.payload.source !== "agent") return null;
       return {
@@ -479,15 +635,29 @@ function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
         version: item.version,
         data: item.data,
       };
+    // A folded turn's summary and a voice call's row are presentation, not timeline.
+    case "turn_summary":
+    case "voice_call":
+      return null;
   }
+}
+
+function anchoredPosition(position: StoredTimelinePosition | undefined): {
+  timelineCursor?: TimelinePosition;
+} {
+  if (!position || position.anchorSeq === undefined) return {};
+  return {
+    timelineCursor: { epoch: position.epoch, seq: position.seq, anchorSeq: position.anchorSeq },
+  };
 }
 
 function deserializeTimelineItem(item: StoredTimelineItem): StreamItem {
   if (item.kind === "plugin") {
     return {
       id: item.id,
-      ...(item.timelineCursor ? { timelineCursor: item.timelineCursor } : {}),
+      ...anchoredPosition(item.timelineCursor),
       ...(item.turnId ? { turnId: item.turnId } : {}),
+      ...(item.turnMetrics ? { turnMetrics: item.turnMetrics } : {}),
       timestamp: new Date(item.timestamp),
       kind: item.kind,
       pluginId: item.pluginId,
@@ -500,23 +670,51 @@ function deserializeTimelineItem(item: StoredTimelineItem): StreamItem {
   return deserializeBuiltinTimelineItem(item);
 }
 
+// COMPAT(userMessageRowId): added in v0.18.2, remove after 2027-06-01.
+// Earlier builds stored batched user rows under the shared provider messageId instead of clientMessageId.
+function storedUserMessageRowId(
+  item: Extract<StoredTimelineItem, { kind: "user_message" }>,
+): string {
+  return item.clientMessageId && item.id === item.messageId ? item.clientMessageId : item.id;
+}
+
+function deserializeProviderSwitchItem(
+  base: { id: string; timelineCursor?: TimelinePosition; turnId?: string; timestamp: Date },
+  item: Extract<StoredTimelineItem, { kind: "provider_switch" }>,
+): StreamItem {
+  return {
+    ...base,
+    kind: item.kind,
+    fromProvider: item.fromProvider,
+    toProvider: item.toProvider,
+    ...(item.fromModel !== undefined ? { fromModel: item.fromModel } : {}),
+    ...(item.toModel !== undefined ? { toModel: item.toModel } : {}),
+    ...(item.fromSessionId !== undefined ? { fromSessionId: item.fromSessionId } : {}),
+    ...(item.toSessionId !== undefined ? { toSessionId: item.toSessionId } : {}),
+    context: item.context,
+  };
+}
+
 function deserializeBuiltinTimelineItem(
   item: Exclude<StoredTimelineItem, { kind: "plugin" }>,
 ): StreamItem {
   const base = {
     id: item.id,
-    ...(item.timelineCursor ? { timelineCursor: item.timelineCursor } : {}),
+    ...anchoredPosition(item.timelineCursor),
     ...(item.turnId ? { turnId: item.turnId } : {}),
+    ...(item.turnMetrics ? { turnMetrics: item.turnMetrics } : {}),
     timestamp: new Date(item.timestamp),
   };
   switch (item.kind) {
     case "user_message":
       return {
         ...base,
+        id: storedUserMessageRowId(item),
         kind: item.kind,
         ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
         ...(item.messageId ? { messageId: item.messageId } : {}),
         text: item.text,
+        ...(item.author ? { author: item.author } : {}),
       };
     case "assistant_message":
       return {
@@ -543,6 +741,15 @@ function deserializeBuiltinTimelineItem(
         level: item.level,
         message: item.message,
       };
+    case "ai_review_decision":
+      return {
+        ...base,
+        kind: item.kind,
+        requestId: item.requestId,
+        decision: item.decision,
+        reason: item.reason,
+        ...(item.toolName ? { toolName: item.toolName } : {}),
+      };
     case "compaction":
       return {
         ...base,
@@ -551,41 +758,88 @@ function deserializeBuiltinTimelineItem(
         ...(item.trigger ? { trigger: item.trigger } : {}),
         ...(item.preTokens !== undefined ? { preTokens: item.preTokens } : {}),
       };
-    case "tool_call": {
-      const tool = item.item;
-      if (tool.type !== "tool_call") {
-        throw new Error("Stored tool call contains a non-tool timeline item");
-      }
+    case "provider_switch":
+      return deserializeProviderSwitchItem(base, item);
+    case "tool_call":
       return {
         ...base,
         kind: item.kind,
-        payload: {
-          source: "agent",
-          data: {
-            provider: item.provider,
-            callId: tool.callId,
-            name: tool.name,
-            status: tool.status,
-            error: tool.error,
-            detail: tool.detail,
-            ...(tool.metadata ? { metadata: tool.metadata } : {}),
-          },
-        },
+        payload: { source: "agent", data: deserializeAgentToolCall(item) },
       };
-    }
   }
 }
 
-function serializeProjectPlacement(agent: Agent): StoredAgent["projectPlacement"] {
-  return agent.projectPlacement ?? null;
+function deserializeAgentToolCall(
+  stored: Extract<StoredTimelineItem, { kind: "tool_call" }>,
+): AgentToolCallData {
+  const tool = stored.item;
+  if (tool.type !== "tool_call") {
+    throw new Error("Stored tool call contains a non-tool timeline item");
+  }
+  return {
+    provider: stored.provider,
+    callId: tool.callId,
+    name: tool.name,
+    status: tool.status,
+    error: tool.error,
+    detail: tool.detail,
+    ...(tool.mcp ? { mcp: tool.mcp } : {}),
+    ...(tool.metadata ? { metadata: tool.metadata } : {}),
+    ...(tool.agentMessage ? { agentMessage: tool.agentMessage } : {}),
+  };
 }
 
 function serializeAgentTurn(agent: Agent): NonNullable<StoredAgent["turn"]> {
-  if (agent.turn.phase === "idle") return { phase: "idle" };
+  if (agent.turn.phase !== "open") return { phase: "idle" };
   return {
     phase: "open",
     turnId: agent.turn.turnId,
     startedAt: agent.turn.startedAt?.toISOString() ?? null,
+  };
+}
+
+function serializeAgentCapabilities(
+  capabilities: Agent["capabilities"],
+): StoredAgent["snapshot"]["capabilities"] {
+  return {
+    supportsStreaming: capabilities.supportsStreaming,
+    supportsSessionPersistence: capabilities.supportsSessionPersistence,
+    ...(capabilities.supportsSessionListing !== undefined
+      ? { supportsSessionListing: capabilities.supportsSessionListing }
+      : {}),
+    supportsDynamicModes: capabilities.supportsDynamicModes,
+    supportsMcpServers: capabilities.supportsMcpServers,
+    supportsReasoningStream: capabilities.supportsReasoningStream,
+    supportsToolInvocations: capabilities.supportsToolInvocations,
+    ...(capabilities.supportsRewindConversation !== undefined
+      ? { supportsRewindConversation: capabilities.supportsRewindConversation }
+      : {}),
+    ...(capabilities.supportsRewindFiles !== undefined
+      ? { supportsRewindFiles: capabilities.supportsRewindFiles }
+      : {}),
+    ...(capabilities.supportsRewindBoth !== undefined
+      ? { supportsRewindBoth: capabilities.supportsRewindBoth }
+      : {}),
+  };
+}
+
+function serializeActiveTurn(turn: Agent["turn"]): Pick<StoredAgent["snapshot"], "activeTurn"> {
+  if (turn.phase !== "open" || !turn.turnId) return {};
+  return {
+    activeTurn: {
+      turnId: turn.turnId,
+      startedAt: turn.startedAt?.toISOString() ?? null,
+    },
+  };
+}
+
+/** Mission Control identity and lifecycle fields; each is omitted while unset. */
+function serializeMissionControlFields(agent: Agent) {
+  return {
+    ...(agent.name ? { name: agent.name } : {}),
+    ...(agent.shortDescription ? { shortDescription: agent.shortDescription } : {}),
+    ...(agent.stoppedBy ? { stoppedBy: agent.stoppedBy } : {}),
+    ...(agent.bucket ? { bucket: agent.bucket } : {}),
   };
 }
 
@@ -596,47 +850,29 @@ function serializeAgent(agent: Agent): StoredAgent {
     cwd: agent.cwd,
     ...(agent.workspaceId ? { workspaceId: agent.workspaceId } : {}),
     model: agent.model,
+    ...(agent.options !== undefined ? { options: agent.options } : {}),
+    ...(agent.controls !== undefined ? { controls: agent.controls } : {}),
     thinkingOptionId: agent.thinkingOptionId ?? null,
     createdAt: agent.createdAt.toISOString(),
     updatedAt: agent.updatedAt.toISOString(),
     lastUserMessageAt: agent.lastUserMessageAt?.toISOString() ?? null,
     status: agent.status,
-    ...(agent.turn.phase === "open" && agent.turn.turnId
-      ? {
-          activeTurn: {
-            turnId: agent.turn.turnId,
-            startedAt: agent.turn.startedAt?.toISOString() ?? null,
-          },
-        }
-      : {}),
-    capabilities: {
-      supportsStreaming: agent.capabilities.supportsStreaming,
-      supportsSessionPersistence: agent.capabilities.supportsSessionPersistence,
-      ...(agent.capabilities.supportsSessionListing !== undefined
-        ? { supportsSessionListing: agent.capabilities.supportsSessionListing }
-        : {}),
-      supportsDynamicModes: agent.capabilities.supportsDynamicModes,
-      supportsMcpServers: agent.capabilities.supportsMcpServers,
-      supportsReasoningStream: agent.capabilities.supportsReasoningStream,
-      supportsToolInvocations: agent.capabilities.supportsToolInvocations,
-      ...(agent.capabilities.supportsRewindConversation !== undefined
-        ? { supportsRewindConversation: agent.capabilities.supportsRewindConversation }
-        : {}),
-      ...(agent.capabilities.supportsRewindFiles !== undefined
-        ? { supportsRewindFiles: agent.capabilities.supportsRewindFiles }
-        : {}),
-      ...(agent.capabilities.supportsRewindBoth !== undefined
-        ? { supportsRewindBoth: agent.capabilities.supportsRewindBoth }
-        : {}),
-    },
+    ...serializeActiveTurn(agent.turn),
+    capabilities: serializeAgentCapabilities(agent.capabilities),
     currentModeId: agent.currentModeId,
-    availableModes: [],
+    availableModes: agent.availableModes,
     pendingPermissions: [],
     persistence: null,
+    ...(agent.runtimeInfo !== undefined ? { runtimeInfo: agent.runtimeInfo } : {}),
     ...(agent.lastError ? { lastError: agent.lastError } : {}),
     title: agent.title,
+    ...serializeMissionControlFields(agent),
     labels: agent.labels,
+    metadata: agent.metadata ?? {},
+    ...(agent.background ? { background: true } : {}),
     requiresAttention: agent.requiresAttention ?? false,
+    backgroundWork: agent.backgroundWork,
+    waitingOn: agent.waitingOn,
     attentionReason: agent.attentionReason ?? null,
     attentionTimestamp: agent.attentionTimestamp?.toISOString() ?? null,
     archivedAt: agent.archivedAt?.toISOString() ?? null,
@@ -644,13 +880,18 @@ function serializeAgent(agent: Agent): StoredAgent {
   return {
     snapshot,
     turn: serializeAgentTurn(agent),
-    projectPlacement: serializeProjectPlacement(agent),
+    projectPlacement: agent.projectPlacement,
     lastActivityAt: agent.lastActivityAt.toISOString(),
   };
 }
 
 function deserializeAgent(serverId: string, stored: StoredAgent): Agent {
-  const normalized = normalizeAgentSnapshot(stored.snapshot, serverId);
+  // `bucket` is persisted as nullable, but the snapshot payload treats absence
+  // as `undefined` — coerce so a cached null does not become an invalid bucket.
+  const normalized = normalizeAgentSnapshot(
+    { ...stored.snapshot, bucket: stored.snapshot.bucket ?? undefined },
+    serverId,
+  );
   let turn = normalized.turn;
   if (stored.turn?.phase === "idle") turn = { phase: "idle", cancellationRequestId: null };
   if (stored.turn?.phase === "open") {
@@ -669,8 +910,19 @@ function deserializeAgent(serverId: string, stored: StoredAgent): Agent {
   };
 }
 
+function restoreWorkspace(stored: StoredWorkspace): WorkspaceDescriptor {
+  return normalizeWorkspaceDescriptor({
+    ...stored,
+    createdAt: stored.createdAt ?? undefined,
+    waitingOn: stored.waitingOn ?? undefined,
+  });
+}
+
 function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
   return {
+    parentWorkspaceId: workspace.parentWorkspaceId,
+    createdAt: workspace.createdAt?.toISOString() ?? null,
+    lastUserMessageAt: workspace.lastUserMessageAt?.toISOString() ?? null,
     id: workspace.id,
     projectId: workspace.projectId,
     projectDisplayName: workspace.projectDisplayName,
@@ -681,12 +933,18 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
     worktreeSlug: workspace.worktreeSlug,
     projectKind: workspace.projectKind,
     workspaceKind: workspace.workspaceKind,
+    background: workspace.background ?? false,
     name: workspace.name,
     title: workspace.title ?? null,
+    branch: workspace.branch ?? null,
     pinnedAt: workspace.pinnedAt ?? null,
     labels: workspace.labels,
+    metadata: workspace.metadata ?? {},
     status: workspace.status,
     statusEnteredAt: workspace.statusEnteredAt?.toISOString() ?? null,
+    waitingOn: workspace.waitingOn ?? null,
+    // Replica cache deliberately drops activity timestamps — they churn and
+    // blow the size budget without helping cold-start restore.
     activityAt: null,
     archivingAt: workspace.archivingAt,
     diffStat: workspace.diffStat,
@@ -698,6 +956,7 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
       ...(script.localProxyUrl !== undefined ? { localProxyUrl: script.localProxyUrl } : {}),
       ...(script.publicProxyUrl !== undefined ? { publicProxyUrl: script.publicProxyUrl } : {}),
       proxyUrl: script.proxyUrl,
+      ...(script.tunnel !== undefined ? { tunnel: script.tunnel } : {}),
       lifecycle: script.lifecycle,
       health: script.health,
       exitCode: script.exitCode,
@@ -706,6 +965,7 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
     gitRuntime: workspace.gitRuntime,
     githubRuntime: workspace.githubRuntime,
     forge: workspace.forge,
+    forgeWeb: workspace.forgeWeb,
   };
 }
 
@@ -737,12 +997,18 @@ function serializeTimeline(timeline: CachedTimeline): StoredTimeline | null {
   const canonicalItems = timeline.items.filter(
     (item) => item.kind !== "user_message" || !isUnreconciledLocalUserMessage(item),
   );
-  const items = canonicalItems.map(serializeTimelineItem).filter((item) => item !== null);
+  const start = findMountedWindowStart({
+    items: canonicalItems,
+    minMountedCount: MAX_TIMELINE_ITEMS,
+  });
+  const items = canonicalItems
+    .slice(start)
+    .map(serializeTimelineItem)
+    .filter((item) => item !== null);
   const range = timeline.range;
   const canPersistCoverage =
     range !== null &&
     range.retainedRanges === undefined &&
-    canonicalItems.length <= MAX_TIMELINE_ITEMS &&
     items.length === canonicalItems.length &&
     canonicalItems.every(
       (item) =>
@@ -754,11 +1020,26 @@ function serializeTimeline(timeline: CachedTimeline): StoredTimeline | null {
     canonicalItems.some((item) => item.timelineCursor?.seq === range.endSeq);
   return {
     agentId: timeline.agentId,
-    items: items.slice(-MAX_TIMELINE_ITEMS),
+    items,
     range: canPersistCoverage
-      ? { epoch: range.epoch, startSeq: range.startSeq, endSeq: range.endSeq }
+      ? {
+          epoch: range.epoch,
+          startSeq: range.startSeq,
+          endSeq: range.endSeq,
+          ...(range.activeSegmentStartSeq !== undefined
+            ? { activeSegmentStartSeq: range.activeSegmentStartSeq }
+            : {}),
+        }
       : null,
     hasOlder: canPersistCoverage ? timeline.hasOlder : false,
+    ...(timeline.unsettledTurn
+      ? {
+          unsettledTurn: {
+            turnId: timeline.unsettledTurn.turnId,
+            startedAt: timeline.unsettledTurn.startedAt?.toISOString() ?? null,
+          },
+        }
+      : {}),
   };
 }
 
@@ -770,31 +1051,27 @@ function pendingRowKey(key: ReplicaRowKey): string {
   return `${key.serverId}\u0000${rowKey(key)}`;
 }
 
-// Budget accounting runs over every stored row of a touched host on each persist. Rows are
-// immutable once stored, so their size is computed once. The count itself avoids the JS Buffer
-// polyfill, which materialises the whole byte array just to measure it.
-const rowBytesCache = new WeakMap<ReplicaRow, number>();
+// A write is sized twice, once to fit the budget and once when it is stored. Sizing walks the
+// whole payload, so each written row is measured once.
+const writtenRowSizes = new WeakMap<ReplicaRow, ReplicaRowSize>();
 
-function utf8ByteLength(text: string): number {
-  let bytes = 0;
-  for (let index = 0; index < text.length; index += 1) {
-    const code = text.charCodeAt(index);
-    if (code < 0x80) bytes += 1;
-    else if (code < 0x800) bytes += 2;
-    else if (code >= 0xd800 && code <= 0xdbff) {
-      bytes += 4;
-      index += 1;
-    } else bytes += 3;
+function rowSize(row: ReplicaRow): ReplicaRowSize {
+  let size = writtenRowSizes.get(row);
+  if (!size) {
+    size = {
+      serverId: row.serverId,
+      kind: row.kind,
+      id: row.id,
+      bytes: replicaPayloadBytes(row.payload),
+    };
+    writtenRowSizes.set(row, size);
   }
-  return bytes;
+  return size;
 }
 
-function rowBytes(row: ReplicaRow): number {
-  let bytes = rowBytesCache.get(row);
-  if (bytes === undefined) {
-    bytes = utf8ByteLength(row.payload);
-    rowBytesCache.set(row, bytes);
-  }
+function sumBytes(rows: Iterable<ReplicaRowSize>): number {
+  let bytes = 0;
+  for (const row of rows) bytes += row.bytes;
   return bytes;
 }
 
@@ -808,6 +1085,12 @@ function parseStoredPayload<Value>(schema: z.ZodType<Value>, payload: string): V
   return parsed.data;
 }
 
+function parseTimelineRow(row: ReplicaRow, agentId: string): CachedTimeline | null {
+  const stored = parseStoredPayload(StoredTimelineSchema, row.payload);
+  if (stored.agentId !== agentId) return null;
+  return deserializeTimeline(stored);
+}
+
 interface DirectoryReadAccumulator {
   agents: Map<string, Agent>;
   workspaces: Map<string, WorkspaceDescriptor>;
@@ -815,10 +1098,52 @@ interface DirectoryReadAccumulator {
   checkpoint?: DirectoryCheckpoint;
 }
 
-interface PendingReplicaChanges {
-  upserts: StructuredReplicaUpsert[];
-  deletes: ReplicaRowKey[];
+interface PendingReplicaBatch {
+  upserts: Map<string, StructuredReplicaUpsert>;
+  deletes: Map<string, ReplicaRowKey>;
   baselines: Set<string>;
+}
+
+function createPendingBatch(): PendingReplicaBatch {
+  return { upserts: new Map(), deletes: new Map(), baselines: new Set() };
+}
+
+function isPendingBatchEmpty(batch: PendingReplicaBatch): boolean {
+  return batch.upserts.size === 0 && batch.deletes.size === 0 && batch.baselines.size === 0;
+}
+
+function dropBatchHost(batch: PendingReplicaBatch, serverId: string): void {
+  batch.baselines.delete(serverId);
+  for (const [key, row] of batch.upserts) {
+    if (row.serverId === serverId) batch.upserts.delete(key);
+  }
+  for (const [key, row] of batch.deletes) {
+    if (row.serverId === serverId) batch.deletes.delete(key);
+  }
+}
+
+function hasBatchChangesForRead(batch: PendingReplicaBatch, read: ReplicaRead): boolean {
+  if (batch.baselines.has(read.serverId) && read.kinds.some((kind) => kind !== "timeline")) {
+    return true;
+  }
+  for (const row of batch.upserts.values()) {
+    if (matchesReplicaRead(read, row)) return true;
+  }
+  for (const row of batch.deletes.values()) {
+    if (matchesReplicaRead(read, row)) return true;
+  }
+  return false;
+}
+
+function hasBatchHostChanges(batch: PendingReplicaBatch, serverId: string): boolean {
+  if (batch.baselines.has(serverId)) return true;
+  for (const row of batch.upserts.values()) {
+    if (row.serverId === serverId) return true;
+  }
+  for (const row of batch.deletes.values()) {
+    if (row.serverId === serverId) return true;
+  }
+  return false;
 }
 
 function applyDirectoryRow(
@@ -836,7 +1161,7 @@ function applyDirectoryRow(
     case "workspace": {
       const stored = parseStoredPayload(StoredWorkspaceSchema, row.payload);
       if (stored.id !== row.id) throw new Error("Replica workspace row id mismatch");
-      result.workspaces.set(row.id, normalizeWorkspaceDescriptor(stored));
+      result.workspaces.set(row.id, restoreWorkspace(stored));
       return;
     }
     case "project": {
@@ -849,7 +1174,7 @@ function applyDirectoryRow(
       if (row.id !== REPLICA_SINGLETON_ROW_ID) {
         throw new Error("Replica checkpoint row id mismatch");
       }
-      result.checkpoint = parseStoredPayload(DirectoryCheckpointSchema, row.payload);
+      result.checkpoint = deserializeDirectoryCheckpoint(row.payload);
       return;
     default:
       return;
@@ -863,21 +1188,41 @@ function directoryEntityForRow(row: ReplicaRow): keyof DirectoryCheckpoint | und
   return undefined;
 }
 
+interface ReplicaRead {
+  serverId: string;
+  kinds: readonly ReplicaRowKind[];
+  ids?: readonly string[];
+  invalidated: boolean;
+}
+
+function matchesReplicaRead(read: ReplicaRead, row: ReplicaRowKey): boolean {
+  return (
+    read.serverId === row.serverId &&
+    read.kinds.includes(row.kind) &&
+    (!read.ids || read.ids.includes(row.id))
+  );
+}
+
 export class ReplicaCache {
   private readonly activeServerIds = new Set<string>();
-  private readonly hostRevisions = new Map<string, number>();
-  private readonly storedRows = new Map<string, Map<string, ReplicaRow>>();
+  private readonly activeReads = new Set<ReplicaRead>();
+  // Key and size of every stored row, by host. Payloads stay in the row store.
+  private readonly storedRows = new Map<string, Map<string, ReplicaRowSize>>();
   private readonly hostBytes = new Map<string, number>();
   private readonly hostWriteOrder = new Map<string, true>();
-  private pendingUpserts = new Map<string, StructuredReplicaUpsert>();
-  private pendingDeletes = new Map<string, ReplicaRowKey>();
-  private pendingBaselines = new Set<string>();
+  private pending = createPendingBatch();
+  // Drained batch held only while a persist() write executes, so sync/async reads see in-flight
+  // changes without blocking on unrelated keys or retaining payloads after flush.
+  private inFlightBatch: PendingReplicaBatch | null = null;
+  private readonly hostMutations = createHostMutationTracker();
+  // Hosts whose stored directory was evicted. Only a baseline stores their directory again.
   private readonly invalidatedHosts = new Set<string>();
   private readonly maxBytes: number;
   private totalBytes = 0;
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
   private writeQueue: Promise<void> = Promise.resolve();
   private preparePromise: Promise<void> | null = null;
+  private storePrepared = false;
   private storedIndexPromise: Promise<void> | null = null;
 
   constructor(
@@ -911,12 +1256,15 @@ export class ReplicaCache {
     try {
       const stored = parseStoredPayload(StoredWorkspaceSchema, workspaceRow.payload);
       if (stored.id !== workspaceRow.id) throw new Error("Replica workspace row id mismatch");
-      workspace = normalizeWorkspaceDescriptor(stored);
+      workspace = restoreWorkspace(stored);
     } catch {
       await this.deleteInvalidRow(workspaceRow);
       return undefined;
     }
 
+    if (workspace.projectId === null) {
+      return { workspace };
+    }
     let project: ProjectDescriptor | undefined;
     const projectRow = (await this.readRows(serverId, ["project"], [workspace.projectId]))[0];
     if (projectRow) {
@@ -965,11 +1313,69 @@ export class ReplicaCache {
     const row = rows[0];
     if (!row) return undefined;
     try {
-      const stored = parseStoredPayload(StoredTimelineSchema, row.payload);
-      if (stored.agentId !== agentId) return undefined;
-      return deserializeTimeline(stored) ?? undefined;
+      return parseTimelineRow(row, agentId) ?? undefined;
     } catch {
       await this.deleteInvalidRow(row);
+      return undefined;
+    }
+  }
+
+  /**
+   * Reads a cached timeline synchronously without retaining payloads in memory. Returns:
+   * - `CachedTimeline` when present in pending writes or SQLite,
+   * - `null` when definitely absent (removed host, pending delete, or SQLite miss),
+   * - `undefined` when unavailable (store not open, no sync read support, host mutation in flight,
+   *   store returned `undefined` / threw, or stored row is unreadable) so callers fall back to
+   *   `readTimeline()`.
+   */
+  readTimelineSync(serverId: string, agentId: string): CachedTimeline | null | undefined {
+    if (!this.storePrepared || typeof this.rowStore.readSync !== "function") return undefined;
+    if (!this.activeServerIds.has(serverId)) return null;
+
+    const key = pendingRowKey({ serverId, kind: "timeline", id: agentId });
+    const pendingMatch = this.readTimelineFromBatch(this.pending, key);
+    if (pendingMatch.found) return pendingMatch.value;
+
+    if (this.hostMutations.has(serverId)) return undefined;
+
+    if (this.inFlightBatch) {
+      const inFlightMatch = this.readTimelineFromBatch(this.inFlightBatch, key);
+      if (inFlightMatch.found) return inFlightMatch.value;
+    }
+
+    let rows: ReplicaRow[] | undefined;
+    try {
+      rows = this.rowStore.readSync(serverId, ["timeline"], [agentId]);
+    } catch {
+      return undefined;
+    }
+    if (rows === undefined) return undefined;
+    const row = rows[0];
+    if (!row) return null;
+    try {
+      return parseTimelineRow(row, agentId) ?? undefined;
+    } catch {
+      // Leave invalid-row deletion to the async read path.
+      return undefined;
+    }
+  }
+
+  private readTimelineFromBatch(
+    batch: PendingReplicaBatch,
+    key: string,
+  ): { found: true; value: CachedTimeline | null | undefined } | { found: false } {
+    if (batch.deletes.has(key)) return { found: true, value: null };
+    const upsert = batch.upserts.get(key);
+    if (upsert?.kind === "timeline") {
+      return { found: true, value: this.parsePendingTimeline(upsert.value) };
+    }
+    return { found: false };
+  }
+
+  private parsePendingTimeline(timeline: CachedTimeline): CachedTimeline | null | undefined {
+    try {
+      return deserializeTimeline(serializeTimeline(timeline));
+    } catch {
       return undefined;
     }
   }
@@ -983,10 +1389,28 @@ export class ReplicaCache {
     try {
       await this.prepareStore();
       while (this.activeServerIds.has(serverId)) {
-        await this.flush();
-        const revision = this.hostRevisions.get(serverId) ?? 0;
-        const rows = await this.rowStore.read(serverId, kinds, ids);
-        if (this.canReadHostRevision(serverId, revision)) return rows;
+        // A read may only answer from rows the store already holds, so it waits only for
+        // overlapping accepted commits or host mutations to land. A store that rejects them will
+        // keep rejecting them: fail closed rather than re-attempt the write on every pass. A
+        // write rejected for another host leaves this host's stored rows readable.
+        const read: ReplicaRead = { serverId, kinds, ids, invalidated: false };
+        this.activeReads.add(read);
+        try {
+          const canRead = await this.waitForReadVisibility(read);
+          if (!canRead) return [];
+          if (read.invalidated || this.hasPendingReadChanges(read)) continue;
+          const rows = await this.rowStore.read(serverId, kinds, ids);
+          if (
+            this.activeServerIds.has(serverId) &&
+            !read.invalidated &&
+            !this.hasPendingReadChanges(read) &&
+            !this.hasInFlightReadChanges(read)
+          ) {
+            return rows;
+          }
+        } finally {
+          this.activeReads.delete(read);
+        }
       }
       return [];
     } catch {
@@ -994,14 +1418,21 @@ export class ReplicaCache {
     }
   }
 
+  private async waitForReadVisibility(read: ReplicaRead): Promise<boolean> {
+    if (this.hasPendingReadChanges(read)) {
+      const persisted = await this.syncPending();
+      return persisted || !this.hasPendingHostChanges(read.serverId);
+    }
+    if (this.hasInFlightReadChanges(read) || this.hostMutations.has(read.serverId)) {
+      await this.waitForQueuedWrites();
+    }
+    return true;
+  }
+
   private async deleteInvalidRow(row: ReplicaRow): Promise<void> {
     const invalidEntity = directoryEntityForRow(row);
     if (!invalidEntity) {
-      const changes = { upserts: [], deletes: [row] } satisfies ReplicaRowChanges;
-      await this.queueOperation(async () => {
-        await this.rowStore.apply(changes);
-        this.applyStoredChanges(changes);
-      });
+      await this.applyRepair(row.serverId, { upserts: [], deletes: [row] });
       return;
     }
 
@@ -1011,7 +1442,7 @@ export class ReplicaCache {
     let checkpoint: DirectoryCheckpoint | undefined;
     if (checkpointRow) {
       try {
-        checkpoint = parseStoredPayload(DirectoryCheckpointSchema, checkpointRow.payload);
+        checkpoint = deserializeDirectoryCheckpoint(checkpointRow.payload);
         checkpoint = { ...checkpoint };
         delete checkpoint[invalidEntity];
       } catch {
@@ -1027,15 +1458,12 @@ export class ReplicaCache {
                 serverId: row.serverId,
                 kind: "checkpoint",
                 id: REPLICA_SINGLETON_ROW_ID,
-                payload: JSON.stringify(checkpoint),
+                payload: JSON.stringify(serializeDirectoryCheckpoint(checkpoint)),
               },
             ]
           : [],
     };
-    await this.queueOperation(async () => {
-      await this.rowStore.apply(changes);
-      this.applyStoredChanges(changes);
-    });
+    await this.applyRepair(row.serverId, changes);
   }
 
   private async repairInvalidDirectoryRows(
@@ -1053,14 +1481,22 @@ export class ReplicaCache {
                 serverId,
                 kind: "checkpoint",
                 id: REPLICA_SINGLETON_ROW_ID,
-                payload: JSON.stringify(checkpoint),
+                payload: JSON.stringify(serializeDirectoryCheckpoint(checkpoint)),
               },
             ]
           : [],
     };
-    await this.queueOperation(async () => {
-      await this.rowStore.apply(changes);
-      this.applyStoredChanges(changes);
+    await this.applyRepair(serverId, changes);
+  }
+
+  // A repair is queued behind writes that can evict its host. If one did, the host has no
+  // directory left for the repaired checkpoint to describe, so only the deletes still apply.
+  // A shared store also rejects the repair when another connection rewrote the directory.
+  private applyRepair(serverId: string, changes: ReplicaRowChanges): Promise<void> {
+    return this.queueOperation(async () => {
+      const applied = this.invalidatedHosts.has(serverId) ? { ...changes, upserts: [] } : changes;
+      const accepted = await this.rowStore.apply(applied, { directoryBaselines: new Set() });
+      this.applyStoredChanges(accepted ?? applied);
     });
   }
 
@@ -1070,8 +1506,6 @@ export class ReplicaCache {
     checkpoint?: DirectoryCheckpoint,
   ): void {
     if (!this.activeServerIds.has(serverId)) return;
-    if (this.invalidatedHosts.has(serverId)) return;
-    this.advanceHostRevision(serverId);
     for (const mutation of mutations) {
       if (mutation.type === "delete") {
         this.queueEntityDelete(serverId, mutation.kind, mutation.id);
@@ -1097,15 +1531,15 @@ export class ReplicaCache {
 
   replaceDirectoryBaseline(serverId: string, directory: CachedDirectory): void {
     if (!this.activeServerIds.has(serverId)) return;
-    this.advanceHostRevision(serverId);
+    this.invalidateHostReads(serverId, ["agent", "workspace", "project", "checkpoint"]);
     // Replacing the directory must not discard independently accepted timeline changes.
-    for (const [key, row] of this.pendingUpserts) {
-      if (row.serverId === serverId && row.kind !== "timeline") this.pendingUpserts.delete(key);
+    for (const [key, row] of this.pending.upserts) {
+      if (row.serverId === serverId && row.kind !== "timeline") this.pending.upserts.delete(key);
     }
-    for (const [key, row] of this.pendingDeletes) {
-      if (row.serverId === serverId && row.kind !== "timeline") this.pendingDeletes.delete(key);
+    for (const [key, row] of this.pending.deletes) {
+      if (row.serverId === serverId && row.kind !== "timeline") this.pending.deletes.delete(key);
     }
-    this.pendingBaselines.add(serverId);
+    this.pending.baselines.add(serverId);
     for (const [id, value] of directory.agents) {
       this.queueUpsert({ serverId, kind: "agent", id, value });
     }
@@ -1129,7 +1563,6 @@ export class ReplicaCache {
   commitTimeline(serverId: string, agentId: string, timeline: CachedTimeline): void {
     if (!this.activeServerIds.has(serverId)) return;
     if (timeline.agentId !== agentId) throw new Error("Timeline cache key does not match payload");
-    this.advanceHostRevision(serverId);
     this.queueUpsert({ serverId, kind: "timeline", id: agentId, value: timeline });
     this.schedulePersist();
   }
@@ -1138,29 +1571,29 @@ export class ReplicaCache {
     const next = new Set(serverIds);
     const removed = [...this.activeServerIds].filter((serverId) => !next.has(serverId));
     const added = [...next].filter((serverId) => !this.activeServerIds.has(serverId));
-    for (const serverId of [...removed, ...added]) this.advanceHostRevision(serverId);
+    for (const serverId of [...removed, ...added]) this.invalidateHostReads(serverId);
     this.activeServerIds.clear();
     for (const serverId of next) this.activeServerIds.add(serverId);
     for (const serverId of removed) {
       this.removeStoredHost(serverId);
       this.dropPendingHostChanges(serverId);
       this.invalidatedHosts.delete(serverId);
-      this.queueOperation(() => this.rowStore.deleteHost(serverId));
+      this.queueHostMutation([serverId], () => this.rowStore.deleteHost(serverId));
     }
   }
 
   reconcileServerId(oldServerId: string, newServerId: string): void {
-    this.advanceHostRevision(oldServerId);
-    this.advanceHostRevision(newServerId);
+    this.invalidateHostReads(oldServerId);
+    this.invalidateHostReads(newServerId);
     const rows = this.storedRows.get(oldServerId);
     if (rows) {
-      const newRows = this.storedRows.get(newServerId) ?? new Map<string, ReplicaRow>();
+      const newRows = this.storedRows.get(newServerId) ?? new Map<string, ReplicaRowSize>();
       this.totalBytes -=
         (this.hostBytes.get(oldServerId) ?? 0) + (this.hostBytes.get(newServerId) ?? 0);
       this.storedRows.delete(oldServerId);
       for (const [key, row] of rows) newRows.set(key, { ...row, serverId: newServerId });
       this.storedRows.set(newServerId, newRows);
-      const bytes = [...newRows.values()].reduce((sum, row) => sum + rowBytes(row), 0);
+      const bytes = sumBytes(newRows.values());
       this.hostBytes.delete(oldServerId);
       this.hostBytes.set(newServerId, bytes);
       this.totalBytes += bytes;
@@ -1169,48 +1602,66 @@ export class ReplicaCache {
     }
     this.renamePendingHostChanges(oldServerId, newServerId);
     if (this.activeServerIds.delete(oldServerId)) this.activeServerIds.add(newServerId);
-    this.queueOperation(() => this.rowStore.renameHost(oldServerId, newServerId));
+    const affectedHosts = oldServerId === newServerId ? [oldServerId] : [oldServerId, newServerId];
+    this.queueHostMutation(affectedHosts, () => this.rowStore.renameHost(oldServerId, newServerId));
   }
 
   async flush(): Promise<void> {
-    await this.persist();
-    await this.writeQueue.catch(() => undefined);
+    await this.syncPending();
+  }
+
+  /** Resolves to whether every pending change reached the store. */
+  private async syncPending(): Promise<boolean> {
+    const persisted = await this.persist();
+    await this.waitForQueuedWrites();
+    return persisted;
+  }
+
+  private waitForQueuedWrites(): Promise<void> {
+    return this.writeQueue.catch(() => undefined);
   }
 
   private async flushPending(): Promise<void> {
     await this.persist();
   }
 
-  private async persist(): Promise<void> {
+  private async persist(): Promise<boolean> {
     if (this.persistTimer) {
       clearTimeout(this.persistTimer);
       this.persistTimer = null;
     }
-    if (!this.hasPendingChanges()) return;
-    const write = this.writeQueue
-      .catch(() => undefined)
-      .then(async () => {
-        const pending = this.drainPendingChanges();
-        try {
-          await this.prepareStore();
-          await this.ensureStoredIndex();
-          const changes = this.materializePendingChanges(pending);
-          const { changes: boundedChanges, evicted } = await this.fitChangesToBudget(changes);
-          if (boundedChanges.upserts.length > 0 || boundedChanges.deletes.length > 0) {
-            await this.rowStore.apply(boundedChanges);
-            this.applyStoredChanges(boundedChanges);
-          }
-          for (const serverId of pending.baselines) {
-            if (!evicted.has(serverId)) this.invalidatedHosts.delete(serverId);
-          }
-        } catch {
-          this.restorePendingChanges(pending);
-          if (this.hasPendingChanges()) this.schedulePersist();
+    if (!this.hasPendingChanges()) return true;
+    return this.enqueueWrite(async () => {
+      const batch = this.drainPendingChanges();
+      this.inFlightBatch = batch;
+      try {
+        await this.prepareStore();
+        await this.ensureStoredIndex();
+        const changes = this.materializePendingChanges(batch);
+        const boundedChanges = await this.fitChangesToBudget(changes, batch);
+        const baselines = new Set(batch.baselines);
+        if (
+          baselines.size > 0 ||
+          boundedChanges.upserts.length > 0 ||
+          boundedChanges.deletes.length > 0
+        ) {
+          const accepted = await this.rowStore.apply(boundedChanges, {
+            directoryBaselines: baselines,
+          });
+          this.applyStoredChanges(accepted ?? boundedChanges);
         }
-        return undefined;
-      });
-    this.writeQueue = write;
-    await write;
+        for (const serverId of baselines) {
+          this.invalidatedHosts.delete(serverId);
+        }
+      } catch {
+        this.restorePendingChanges(batch);
+        if (this.hasPendingChanges()) this.schedulePersist();
+        return false;
+      } finally {
+        this.inFlightBatch = null;
+      }
+      return true;
+    });
   }
 
   private queueEntityDelete(serverId: string, kind: ReplicaRowKind, id: string): void {
@@ -1218,67 +1669,81 @@ export class ReplicaCache {
   }
 
   private queueUpsert(row: StructuredReplicaUpsert): void {
+    this.invalidateRowReads(row);
     const key = pendingRowKey(row);
-    this.pendingDeletes.delete(key);
-    this.pendingUpserts.set(key, row);
+    this.pending.deletes.delete(key);
+    this.pending.upserts.set(key, row);
   }
 
   private queueDelete(key: ReplicaRowKey): void {
+    this.invalidateRowReads(key);
     const pendingKey = pendingRowKey(key);
-    this.pendingUpserts.delete(pendingKey);
-    this.pendingDeletes.set(pendingKey, key);
+    this.pending.upserts.delete(pendingKey);
+    this.pending.deletes.set(pendingKey, key);
   }
 
   private hasPendingChanges(): boolean {
-    return (
-      this.pendingUpserts.size > 0 || this.pendingDeletes.size > 0 || this.pendingBaselines.size > 0
-    );
+    return !isPendingBatchEmpty(this.pending);
   }
 
-  private canReadHostRevision(serverId: string, revision: number): boolean {
-    return (
-      this.activeServerIds.has(serverId) &&
-      (this.hostRevisions.get(serverId) ?? 0) === revision &&
-      !this.hasPendingHostChanges(serverId)
-    );
+  private hasPendingReadChanges(read: ReplicaRead): boolean {
+    return hasBatchChangesForRead(this.pending, read);
+  }
+
+  private hasInFlightReadChanges(read: ReplicaRead): boolean {
+    return this.inFlightBatch ? hasBatchChangesForRead(this.inFlightBatch, read) : false;
+  }
+
+  private queueHostMutation(serverIds: readonly string[], operation: () => Promise<void>): void {
+    void this.hostMutations.track(serverIds, () => this.queueOperation(operation));
+  }
+
+  private invalidateRowReads(row: ReplicaRowKey): void {
+    for (const read of this.activeReads) {
+      if (matchesReplicaRead(read, row)) read.invalidated = true;
+    }
+  }
+
+  private invalidateHostReads(serverId: string, kinds?: readonly ReplicaRowKind[]): void {
+    for (const read of this.activeReads) {
+      if (
+        read.serverId === serverId &&
+        (!kinds || kinds.some((kind) => read.kinds.includes(kind)))
+      ) {
+        read.invalidated = true;
+      }
+    }
   }
 
   private hasPendingHostChanges(serverId: string): boolean {
-    if (this.pendingBaselines.has(serverId)) return true;
-    for (const row of this.pendingUpserts.values()) {
-      if (row.serverId === serverId) return true;
+    return hasBatchHostChanges(this.pending, serverId);
+  }
+
+  private drainPendingChanges(): PendingReplicaBatch {
+    const batch = this.pending;
+    this.pending = createPendingBatch();
+    return batch;
+  }
+
+  private materializePendingChanges(batch: PendingReplicaBatch): ReplicaRowChanges {
+    // Decided here, inside the serialized write, because eviction happens there too. A mutation
+    // queued before its host was evicted would otherwise store a checkpoint without its directory.
+    const isStorable = (row: ReplicaRowKey): boolean =>
+      row.kind === "timeline" ||
+      !this.invalidatedHosts.has(row.serverId) ||
+      batch.baselines.has(row.serverId);
+    const deletes = new Map<string, ReplicaRowKey>();
+    for (const row of batch.deletes.values()) {
+      if (isStorable(row)) deletes.set(pendingRowKey(row), row);
     }
-    for (const row of this.pendingDeletes.values()) {
-      if (row.serverId === serverId) return true;
-    }
-    return false;
-  }
-
-  private advanceHostRevision(serverId: string): void {
-    this.hostRevisions.set(serverId, (this.hostRevisions.get(serverId) ?? 0) + 1);
-  }
-
-  private drainPendingChanges(): PendingReplicaChanges {
-    const changes = {
-      upserts: [...this.pendingUpserts.values()],
-      deletes: [...this.pendingDeletes.values()],
-      baselines: this.pendingBaselines,
-    };
-    this.pendingUpserts = new Map();
-    this.pendingDeletes = new Map();
-    this.pendingBaselines = new Set();
-    return changes;
-  }
-
-  private materializePendingChanges(pending: PendingReplicaChanges): ReplicaRowChanges {
-    const deletes = new Map(pending.deletes.map((row) => [pendingRowKey(row), row]));
     const upserts: ReplicaRow[] = [];
-    for (const upsert of pending.upserts) {
+    for (const upsert of batch.upserts.values()) {
+      if (!isStorable(upsert)) continue;
       const row = this.materializeUpsert(upsert);
       if (row) upserts.push(row);
       else deletes.set(pendingRowKey(upsert), upsert);
     }
-    for (const serverId of pending.baselines) {
+    for (const serverId of batch.baselines) {
       const replacementKeys = new Set(
         upserts.filter((row) => row.serverId === serverId && row.kind !== "timeline").map(rowKey),
       );
@@ -1308,7 +1773,7 @@ export class ReplicaCache {
         if (!value) return null;
         break;
       case "checkpoint":
-        value = upsert.value;
+        value = serializeDirectoryCheckpoint(upsert.value);
         break;
     }
     return {
@@ -1319,26 +1784,26 @@ export class ReplicaCache {
     };
   }
 
-  private restorePendingChanges(changes: PendingReplicaChanges): void {
-    for (const serverId of changes.baselines) {
-      if (this.activeServerIds.has(serverId)) this.pendingBaselines.add(serverId);
+  private restorePendingChanges(batch: PendingReplicaBatch): void {
+    for (const serverId of batch.baselines) {
+      if (this.activeServerIds.has(serverId)) this.pending.baselines.add(serverId);
     }
-    for (const key of changes.deletes) {
+    for (const key of batch.deletes.values()) {
       const pendingKey = pendingRowKey(key);
       if (
         this.activeServerIds.has(key.serverId) &&
-        !this.pendingUpserts.has(pendingKey) &&
-        !this.pendingDeletes.has(pendingKey)
+        !this.pending.upserts.has(pendingKey) &&
+        !this.pending.deletes.has(pendingKey)
       ) {
         this.queueDelete(key);
       }
     }
-    for (const row of changes.upserts) {
+    for (const row of batch.upserts.values()) {
       const pendingKey = pendingRowKey(row);
       if (
         this.activeServerIds.has(row.serverId) &&
-        !this.pendingUpserts.has(pendingKey) &&
-        !this.pendingDeletes.has(pendingKey)
+        !this.pending.upserts.has(pendingKey) &&
+        !this.pending.deletes.has(pendingKey)
       ) {
         this.queueUpsert(row);
       }
@@ -1352,17 +1817,17 @@ export class ReplicaCache {
       const previous = rows?.get(rowKey(key));
       if (previous) {
         rows?.delete(rowKey(key));
-        this.adjustHostBytes(key.serverId, -rowBytes(previous));
+        this.adjustHostBytes(key.serverId, -previous.bytes);
       }
       touchedServerIds.add(key.serverId);
     }
     for (const row of changes.upserts) {
-      const rows = this.storedRows.get(row.serverId) ?? new Map<string, ReplicaRow>();
+      const rows = this.storedRows.get(row.serverId) ?? new Map<string, ReplicaRowSize>();
       const previous = rows.get(rowKey(row));
-      const previousBytes = previous ? rowBytes(previous) : 0;
-      rows.set(rowKey(row), row);
+      const size = rowSize(row);
+      rows.set(rowKey(row), size);
       this.storedRows.set(row.serverId, rows);
-      this.adjustHostBytes(row.serverId, rowBytes(row) - previousBytes);
+      this.adjustHostBytes(row.serverId, size.bytes - (previous?.bytes ?? 0));
       touchedServerIds.add(row.serverId);
     }
     for (const serverId of touchedServerIds) {
@@ -1386,12 +1851,13 @@ export class ReplicaCache {
 
   private async fitChangesToBudget(
     changes: ReplicaRowChanges,
-  ): Promise<{ changes: ReplicaRowChanges; evicted: Set<string> }> {
+    batch: PendingReplicaBatch,
+  ): Promise<ReplicaRowChanges> {
     const touchedServerIds = new Set<string>();
     for (const key of changes.deletes) touchedServerIds.add(key.serverId);
     for (const row of changes.upserts) touchedServerIds.add(row.serverId);
 
-    const projectedRows = new Map<string, Map<string, ReplicaRow>>();
+    const projectedRows = new Map<string, Map<string, ReplicaRowSize>>();
     const projectedBytes = new Map(this.hostBytes);
     for (const serverId of touchedServerIds) {
       projectedRows.set(serverId, new Map(this.storedRows.get(serverId)));
@@ -1400,13 +1866,10 @@ export class ReplicaCache {
       projectedRows.get(key.serverId)?.delete(rowKey(key));
     }
     for (const row of changes.upserts) {
-      projectedRows.get(row.serverId)?.set(rowKey(row), row);
+      projectedRows.get(row.serverId)?.set(rowKey(row), rowSize(row));
     }
     for (const [serverId, rows] of projectedRows) {
-      projectedBytes.set(
-        serverId,
-        [...rows.values()].reduce((sum, row) => sum + rowBytes(row), 0),
-      );
+      projectedBytes.set(serverId, sumBytes(rows.values()));
     }
 
     const writeOrder = [...this.hostWriteOrder.keys()].filter(
@@ -1422,17 +1885,21 @@ export class ReplicaCache {
       projectedTotal -= bytes;
       projectedBytes.delete(serverId);
       evicted.add(serverId);
+      if (this.storedRows.has(serverId)) {
+        await this.hostMutations.track([serverId], () => this.rowStore.deleteHost(serverId));
+      }
+      // Only after the delete commits: a failed eviction leaves the rows stored, and writers that
+      // check this set must keep their checkpoint in step with those rows.
       this.invalidatedHosts.add(serverId);
-      if (this.storedRows.has(serverId)) await this.rowStore.deleteHost(serverId);
+      // Drop the evicted host immediately so neither sync reads nor retry on a later apply()
+      // failure reintroduce rows or baselines that were already evicted.
+      dropBatchHost(batch, serverId);
       this.removeStoredHost(serverId);
     }
 
     return {
-      changes: {
-        upserts: changes.upserts.filter((row) => !evicted.has(row.serverId)),
-        deletes: changes.deletes.filter((key) => !evicted.has(key.serverId)),
-      },
-      evicted,
+      upserts: changes.upserts.filter((row) => !evicted.has(row.serverId)),
+      deletes: changes.deletes.filter((key) => !evicted.has(key.serverId)),
     };
   }
 
@@ -1444,25 +1911,19 @@ export class ReplicaCache {
   }
 
   private dropPendingHostChanges(serverId: string): void {
-    this.pendingBaselines.delete(serverId);
-    for (const [key, row] of this.pendingUpserts) {
-      if (row.serverId === serverId) this.pendingUpserts.delete(key);
-    }
-    for (const [key, row] of this.pendingDeletes) {
-      if (row.serverId === serverId) this.pendingDeletes.delete(key);
-    }
+    dropBatchHost(this.pending, serverId);
   }
 
   private renamePendingHostChanges(oldServerId: string, newServerId: string): void {
     const changes = this.drainPendingChanges();
-    for (const key of changes.deletes) {
+    for (const key of changes.deletes.values()) {
       this.queueDelete(key.serverId === oldServerId ? { ...key, serverId: newServerId } : key);
     }
-    for (const row of changes.upserts) {
+    for (const row of changes.upserts.values()) {
       this.queueUpsert(row.serverId === oldServerId ? { ...row, serverId: newServerId } : row);
     }
     for (const serverId of changes.baselines) {
-      this.pendingBaselines.add(serverId === oldServerId ? newServerId : serverId);
+      this.pending.baselines.add(serverId === oldServerId ? newServerId : serverId);
     }
     if (this.invalidatedHosts.delete(oldServerId)) this.invalidatedHosts.add(newServerId);
   }
@@ -1472,12 +1933,13 @@ export class ReplicaCache {
       await this.rowStore.open();
       // COMPAT(replica-blob-cache): remove after 2026-11
       await this.clearLegacyCache().catch(() => undefined);
+      this.storePrepared = true;
     })();
     return this.preparePromise;
   }
 
   private ensureStoredIndex(): Promise<void> {
-    this.storedIndexPromise ??= this.rowStore.readAll().then(async (hosts) => {
+    this.storedIndexPromise ??= this.rowStore.readIndex().then(async (hosts) => {
       this.storedRows.clear();
       this.hostBytes.clear();
       this.hostWriteOrder.clear();
@@ -1488,7 +1950,7 @@ export class ReplicaCache {
           continue;
         }
         const rows = new Map(host.rows.map((row) => [rowKey(row), row]));
-        const bytes = host.rows.reduce((sum, row) => sum + rowBytes(row), 0);
+        const bytes = sumBytes(host.rows);
         this.storedRows.set(host.serverId, rows);
         this.hostBytes.set(host.serverId, bytes);
         this.totalBytes += bytes;
@@ -1499,16 +1961,21 @@ export class ReplicaCache {
     return this.storedIndexPromise;
   }
 
+  private enqueueWrite<Result>(operation: () => Promise<Result>): Promise<Result> {
+    const task = this.writeQueue.catch(() => undefined).then(operation);
+    // The queue only sequences writes; every consumer decides for itself what a failure means.
+    this.writeQueue = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    return task;
+  }
+
   private queueOperation(operation: () => Promise<void>): Promise<void> {
-    this.writeQueue = this.writeQueue
-      .catch(() => undefined)
-      .then(async () => {
-        await this.prepareStore();
-        await operation();
-        return undefined;
-      })
-      .catch(() => undefined);
-    return this.writeQueue;
+    return this.enqueueWrite(async () => {
+      await this.prepareStore();
+      await operation();
+    }).catch(() => undefined);
   }
 
   private schedulePersist(): void {

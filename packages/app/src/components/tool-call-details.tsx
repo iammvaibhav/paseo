@@ -1,55 +1,155 @@
-import React, { useMemo, type ReactNode } from "react";
+import { MarkdownRenderer } from "@/components/markdown/renderer";
+import { useToolCallImageSource } from "@/tool-calls/image-source-context";
+import { useCallback, useMemo, useRef, type ReactNode } from "react";
 import {
   View,
   Text,
   ScrollView as RNScrollView,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
   type StyleProp,
   type ViewStyle,
+  type ScrollViewProps,
 } from "react-native";
 import { ScrollView as GHScrollView } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
+import { Image as ExpoImage } from "expo-image";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
-import type { ToolCallDetail } from "@getpaseo/protocol/agent-types";
+import type { ToolCallDetail, McpToolIdentity } from "@getpaseo/protocol/agent-types";
+import { fleetToolLeafName } from "@getpaseo/protocol/tool-call-display";
 import {
   buildPaseoToolDetailSections,
   type PaseoToolDetailSection,
-} from "@getpaseo/protocol/paseo-tool-call-detail";
+} from "@getpaseo/protocol/paseo-tool-presentation/index";
 import { buildLineDiff, parseUnifiedDiff, type DiffLine } from "@/utils/tool-call-parsers";
-import { highlightDiffLines } from "@/utils/diff-highlight";
+import { useHighlightedDiffLines } from "@/utils/diff-highlight";
 import { hasMeaningfulToolCallDetail } from "@/utils/tool-call-detail-state";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
-import { extensionFromPath, highlightToKeyedLines } from "@/utils/highlight-cache";
+import { plainToKeyedLines, useKeyedHighlightedLines } from "@/utils/highlight-cache";
+import { parseEvalToolCallDetail, type EvalCell, type EvalDetailModel } from "@/utils/eval-detail";
+import { parseWebSearchToolCallDetail, type WebSearchDetailModel } from "@/utils/web-search-detail";
+import { parseHubToolCallDetail, type HubDetailModel } from "@/utils/hub-detail";
+import { parsePreviewPageToolCallDetail } from "@/utils/preview-page-detail";
+import { parseToolHiveToolCallDetail } from "@/utils/toolhive-detail";
+import { ToolHiveDetail } from "./toolhive-tool-details";
+import { PreviewPageDetail } from "./preview-page-detail";
 import { HighlightedLines } from "./highlighted-content";
 import { DiffViewer } from "./diff-viewer";
 import { getCodeInsets } from "./code-insets";
 import { isWeb } from "@/constants/platform";
+import { ScrollView } from "@/components/ui/scroll-view";
+import { FleetToolCallDetailBody } from "@/screens/mission-control/fleet-tool-details";
 
-const ScrollView = isWeb ? RNScrollView : GHScrollView;
+// Horizontal code scrolls through the shared ScrollView, which keeps its swipes from the mobile
+// panels. Vertical section scrolling keeps its own scroller.
+const SectionScrollView = isWeb ? RNScrollView : GHScrollView;
+
+// expo-image is not a unistyles-aware component, so its box comes from the
+// parent View and it only fills that box.
+const EVAL_IMAGE_FILL = { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 } as const;
+// A capped detail scrolls as a whole. Only full-height sheets need section scrollers.
+function DetailSectionBody({
+  fillAvailableHeight,
+  style,
+  contentContainerStyle,
+  children,
+  ...scrollProps
+}: ScrollViewProps & { fillAvailableHeight: boolean }) {
+  const bodyStyle = useMemo(() => [style, contentContainerStyle], [style, contentContainerStyle]);
+  if (fillAvailableHeight) {
+    return (
+      <SectionScrollView
+        {...scrollProps}
+        style={style}
+        contentContainerStyle={contentContainerStyle}
+      >
+        {children}
+      </SectionScrollView>
+    );
+  }
+  return <View style={bodyStyle}>{children}</View>;
+}
 
 // ---- Content Component ----
 
 interface ToolCallDetailsContentProps {
+  /** Under a row of the timeline: text stands on a filled box, in line with the row's label. */
+  borderless?: boolean;
   toolName?: string;
+  mcp?: McpToolIdentity;
   detail?: ToolCallDetail;
   errorText?: string;
   maxHeight?: number;
   fillAvailableHeight?: boolean;
   showLoadingSkeleton?: boolean;
+  resolveHost?: (host: string) => string;
+  /** The text is still streaming in: keep long text scrolled to its newest line. */
+  followTail?: boolean;
+}
+
+/** How close to the bottom (px) still counts as "at the bottom" for tail following. */
+const FOLLOW_TAIL_SLOP = 24;
+
+/**
+ * The whole disclosure. A capped one scrolls as a whole and, while `followTail` is set, keeps its
+ * newest line in view; scrolling up to reread stops the following, scrolling back down resumes it.
+ */
+function DetailBody({
+  maxHeight,
+  followTail,
+  style,
+  children,
+}: {
+  maxHeight: number | undefined;
+  followTail: boolean;
+  style: StyleProp<ViewStyle>;
+  children: ReactNode;
+}) {
+  const scrollRef = useRef<RNScrollView>(null);
+  const atBottomRef = useRef(true);
+  const handleScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const { contentOffset, layoutMeasurement, contentSize } = event.nativeEvent;
+    atBottomRef.current =
+      contentOffset.y + layoutMeasurement.height >= contentSize.height - FOLLOW_TAIL_SLOP;
+  }, []);
+  const handleContentSizeChange = useCallback(() => {
+    if (followTail && atBottomRef.current) scrollRef.current?.scrollToEnd({ animated: false });
+  }, [followTail]);
+  if (maxHeight === undefined) {
+    return <View style={style}>{children}</View>;
+  }
+  return (
+    <ScrollView
+      ref={scrollRef as never}
+      onScroll={followTail ? handleScroll : undefined}
+      scrollEventThrottle={16}
+      onContentSizeChange={handleContentSizeChange}
+      style={inlineUnistylesStyle({ maxHeight })}
+      contentContainerStyle={style}
+      nestedScrollEnabled
+    >
+      {children}
+    </ScrollView>
+  );
 }
 
 interface DetailStyles {
+  fillAvailableHeight: boolean;
   sectionFillStyle: StyleProp<ViewStyle>;
   codeBlockFillStyle: StyleProp<ViewStyle>;
   codeVerticalScrollStyle: StyleProp<ViewStyle>;
   scrollAreaFillStyle: StyleProp<ViewStyle>;
   scrollAreaStyle: StyleProp<ViewStyle>;
-  jsonScrollCombined: StyleProp<ViewStyle>;
-  jsonScrollErrorCombined: StyleProp<ViewStyle>;
+  /** Around text that wraps, on the box itself. */
+  textInsetStyle: StyleProp<ViewStyle>;
+  /** Around text that scrolls sideways: above and below, with `insetStyle` inside the scroller. */
+  codeAreaStyle: StyleProp<ViewStyle>;
+  /** Left and right. Also for headings and content without a box, to line up with the boxes. */
+  insetStyle: typeof styles.boxInset | null;
   fullBleedContainerStyle: StyleProp<ViewStyle>;
   loadingContainerStyle: StyleProp<ViewStyle>;
-  resolvedMaxHeight: number | undefined;
   shouldFill: boolean;
   isFullBleed: boolean;
 }
@@ -61,19 +161,28 @@ function resolveIsFullBleed(detail: ToolCallDetail | undefined): boolean {
 function resolveShouldFill(
   detail: ToolCallDetail | undefined,
   fillAvailableHeight: boolean,
+  isEval: boolean,
 ): boolean {
   if (!fillAvailableHeight) return false;
+  if (isEval) return true;
   const t = detail?.type;
-  return t === "shell" || t === "edit" || t === "write" || t === "read" || t === "sub_agent";
+  return t === "shell" || t === "edit" || t === "write" || t === "read";
 }
 
-function useDetailStyles(
-  detail: ToolCallDetail | undefined,
-  resolvedMaxHeight: number | undefined,
-  fillAvailableHeight: boolean,
-): DetailStyles {
+function useDetailStyles({
+  detail,
+  fillAvailableHeight,
+  borderless,
+  isEval,
+}: {
+  detail: ToolCallDetail | undefined;
+  fillAvailableHeight: boolean;
+  borderless: boolean;
+  /** Eval, web search, hub and ToolHive details fill the sheet like a full-bleed body. */
+  isEval: boolean;
+}): DetailStyles {
   const isFullBleed = resolveIsFullBleed(detail);
-  const shouldFill = resolveShouldFill(detail, fillAvailableHeight);
+  const shouldFill = resolveShouldFill(detail, fillAvailableHeight, isEval);
   const codeBlockStyle = isFullBleed ? styles.fullBleedBlock : styles.diffContainer;
 
   const sectionFillStyle = useMemo(
@@ -85,30 +194,16 @@ function useDetailStyles(
     [codeBlockStyle, shouldFill],
   );
   const codeVerticalScrollStyle = useMemo(
-    () => [
-      styles.codeVerticalScroll,
-      resolvedMaxHeight !== undefined && inlineUnistylesStyle({ maxHeight: resolvedMaxHeight }),
-      shouldFill && styles.fillHeight,
-    ],
-    [resolvedMaxHeight, shouldFill],
+    () => [styles.codeVerticalScroll, shouldFill && styles.fillHeight],
+    [shouldFill],
   );
+  const scrollAreaStyle = borderless ? styles.borderless : styles.scrollArea;
   const scrollAreaFillStyle = useMemo(
-    () => [
-      styles.scrollArea,
-      resolvedMaxHeight !== undefined && inlineUnistylesStyle({ maxHeight: resolvedMaxHeight }),
-      shouldFill && styles.fillHeight,
-    ],
-    [resolvedMaxHeight, shouldFill],
+    () => [scrollAreaStyle, shouldFill && styles.fillHeight],
+    [scrollAreaStyle, shouldFill],
   );
-  const scrollAreaStyle = useMemo(
-    () => [
-      styles.scrollArea,
-      resolvedMaxHeight !== undefined && inlineUnistylesStyle({ maxHeight: resolvedMaxHeight }),
-    ],
-    [resolvedMaxHeight],
-  );
-  const jsonScrollCombined = styles.jsonScroll;
-  const jsonScrollErrorCombined = [styles.jsonScroll, styles.jsonScrollError];
+  // Boxes and sheets have edges to keep clear of. A permission card's text stands on the card.
+  const isInset = borderless || fillAvailableHeight;
   const fullBleedContainerStyle = useMemo(
     () => [
       isFullBleed ? styles.fullBleedContainer : styles.paddedContainer,
@@ -122,29 +217,59 @@ function useDetailStyles(
   );
 
   return {
+    fillAvailableHeight,
     sectionFillStyle,
     codeBlockFillStyle,
     codeVerticalScrollStyle,
     scrollAreaFillStyle,
     scrollAreaStyle,
-    jsonScrollCombined,
-    jsonScrollErrorCombined,
+    textInsetStyle: isInset ? styles.boxText : styles.scrollContent,
+    codeAreaStyle: isInset ? styles.boxCodeArea : styles.scrollContent,
+    insetStyle: isInset ? styles.boxInset : null,
     fullBleedContainerStyle,
     loadingContainerStyle,
-    resolvedMaxHeight,
     shouldFill,
     isFullBleed,
   };
 }
 
-function useDiffLines(detail: ToolCallDetail | undefined): DiffLine[] | undefined {
-  return useMemo(() => {
-    if (!detail || detail.type !== "edit") return undefined;
-    const diffLines = detail.unifiedDiff
-      ? parseUnifiedDiff(detail.unifiedDiff)
-      : buildLineDiff(detail.oldString ?? "", detail.newString ?? "");
-    return highlightDiffLines(diffLines, detail.filePath);
+function useEditDiffLines(detail: Extract<ToolCallDetail, { type: "edit" }>): DiffLine[] {
+  const baseDiffLines = useMemo(() => {
+    if (detail.unifiedDiff) {
+      return parseUnifiedDiff(detail.unifiedDiff);
+    }
+    return buildLineDiff(detail.oldString ?? "", detail.newString ?? "");
   }, [detail]);
+  return useHighlightedDiffLines(baseDiffLines, detail.filePath);
+}
+
+/** Text that scrolls sideways. Its inset scrolls along, so long lines run to the box's edges. */
+function CodeScroll({ ds, children }: { ds: DetailStyles; children: ReactNode }) {
+  return (
+    <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator>
+      <View style={ds.insetStyle}>{children}</View>
+    </ScrollView>
+  );
+}
+
+function CodeBoxSection({ text, ds }: { text: string; ds: DetailStyles }) {
+  return (
+    <View style={styles.section}>
+      <DetailSectionBody
+        fillAvailableHeight={ds.fillAvailableHeight}
+        style={ds.scrollAreaStyle}
+        contentContainerStyle={ds.codeAreaStyle}
+        nestedScrollEnabled
+        showsVerticalScrollIndicator
+      >
+        <CodeScroll ds={ds}>
+          <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
+            {text}
+          </Text>
+        </CodeScroll>
+      </DetailSectionBody>
+    </View>
+  );
 }
 
 interface ShellDetailProps {
@@ -157,15 +282,85 @@ function ShellDetailSection({ command, output, ds }: ShellDetailProps) {
   const normalizedCommand = command.replace(/\n+$/, "");
   const commandOutput = (output ?? "").replace(/^\n+/, "");
   const hasOutput = commandOutput.length > 0;
+  // Laid out like a file read: plain lines on the row's own surface, no boxed block.
   return (
     <View style={ds.sectionFillStyle}>
-      <View style={ds.codeBlockFillStyle}>
-        <ScrollView
-          style={ds.codeVerticalScrollStyle}
-          contentContainerStyle={styles.codeVerticalContent}
-          nestedScrollEnabled
-          showsVerticalScrollIndicator
-        >
+      <DetailSectionBody
+        fillAvailableHeight={ds.fillAvailableHeight}
+        style={ds.scrollAreaFillStyle}
+        contentContainerStyle={ds.codeAreaStyle}
+        nestedScrollEnabled
+        showsVerticalScrollIndicator
+      >
+        <CodeScroll ds={ds}>
+          <View dataSet={CODE_SURFACE_DATASET}>
+            <Text selectable style={styles.scrollText}>
+              <Text style={styles.shellPrompt}>$ </Text>
+              {normalizedCommand}
+              {hasOutput ? `\n\n${commandOutput}` : ""}
+            </Text>
+          </View>
+        </CodeScroll>
+      </DetailSectionBody>
+    </View>
+  );
+}
+
+function EvalCellMeta({ cell }: { cell: EvalCell }) {
+  const parts: string[] = [];
+  if (cell.durationMs !== null) {
+    parts.push(
+      cell.durationMs >= 1000 ? `${(cell.durationMs / 1000).toFixed(1)}s` : `${cell.durationMs}ms`,
+    );
+  }
+  if (cell.exitCode !== null && cell.exitCode !== 0) {
+    parts.push(`exit ${cell.exitCode}`);
+  }
+  if (cell.status === "running" || cell.status === "pending") {
+    parts.push(cell.status);
+  }
+  if (parts.length === 0) {
+    return null;
+  }
+  return (
+    <Text style={[styles.evalMetaText, cell.status === "error" && styles.errorText]}>
+      {parts.join(" · ")}
+    </Text>
+  );
+}
+
+function EvalCellBlock({ cell }: { cell: EvalCell }) {
+  const keyedLines = useKeyedHighlightedLines(cell.code, cell.highlightExtension);
+  return (
+    <View style={styles.evalCell}>
+      <View style={styles.evalCellHeader}>
+        <Text style={styles.evalLanguageText}>{cell.languageLabel}</Text>
+        {cell.title ? (
+          <Text style={styles.evalTitleText} numberOfLines={1}>
+            {cell.title}
+          </Text>
+        ) : null}
+        <View style={styles.evalHeaderSpacer} />
+        <EvalCellMeta cell={cell} />
+      </View>
+      <ScrollView
+        horizontal
+        nestedScrollEnabled
+        showsHorizontalScrollIndicator
+        contentContainerStyle={styles.codeHorizontalContent}
+      >
+        <View style={styles.codeLine} dataSet={CODE_SURFACE_DATASET}>
+          {keyedLines ? (
+            <HighlightedLines lines={keyedLines} />
+          ) : (
+            <Text selectable style={styles.scrollText}>
+              {cell.code}
+            </Text>
+          )}
+        </View>
+      </ScrollView>
+      {cell.output ? (
+        <View style={styles.evalOutput}>
           <ScrollView
             horizontal
             nestedScrollEnabled
@@ -174,255 +369,171 @@ function ShellDetailSection({ command, output, ds }: ShellDetailProps) {
           >
             <View style={styles.codeLine} dataSet={CODE_SURFACE_DATASET}>
               <Text selectable style={styles.scrollText}>
-                <Text style={styles.shellPrompt}>$ </Text>
-                {normalizedCommand}
-                {hasOutput ? `\n\n${commandOutput}` : ""}
+                {cell.output}
               </Text>
             </View>
           </ScrollView>
-        </ScrollView>
-      </View>
-    </View>
-  );
-}
-
-interface WorktreeSetupDetailProps {
-  log: string;
-  branchName: string;
-  worktreePath: string;
-  ds: DetailStyles;
-}
-
-function WorktreeSetupDetailSection({
-  log,
-  branchName,
-  worktreePath,
-  ds,
-}: WorktreeSetupDetailProps) {
-  const setupLog = log.replace(/^\n+/, "");
-  const hasLog = setupLog.length > 0;
-  return (
-    <View style={ds.sectionFillStyle}>
-      <View style={ds.codeBlockFillStyle}>
-        <ScrollView
-          style={ds.codeVerticalScrollStyle}
-          contentContainerStyle={styles.codeVerticalContent}
-          nestedScrollEnabled
-          showsVerticalScrollIndicator
-        >
-          <ScrollView
-            horizontal
-            nestedScrollEnabled
-            showsHorizontalScrollIndicator
-            contentContainerStyle={styles.codeHorizontalContent}
-          >
-            <View style={styles.codeLine} dataSet={CODE_SURFACE_DATASET}>
-              <Text selectable style={styles.scrollText}>
-                {hasLog ? setupLog : `Preparing worktree ${branchName} at ${worktreePath}`}
-              </Text>
-            </View>
-          </ScrollView>
-        </ScrollView>
-      </View>
-    </View>
-  );
-}
-
-function resolveSubAgentFallbackHeader(
-  subAgentType: string | null | undefined,
-  description: string | null | undefined,
-  fallbackText: string,
-): string {
-  if (subAgentType && description) {
-    return `${subAgentType}: ${description}`;
-  }
-  return subAgentType ?? description ?? fallbackText;
-}
-
-interface SubAgentDetailProps {
-  log: string;
-  childSessionId: string | null | undefined;
-  subAgentType: string | null | undefined;
-  description: string | null | undefined;
-  ds: DetailStyles;
-}
-
-interface SubAgentActivityRow {
-  index: number;
-  toolName: string;
-  summary?: string;
-}
-
-interface ParsedSubAgentLog {
-  actions: SubAgentActivityRow[];
-  remainingLog: string;
-}
-
-function parseBracketedSubAgentLine(line: string, index: number): SubAgentActivityRow | null {
-  const match = line.match(/^\[([^\]]+)\](?:\s+(.*))?$/);
-  if (!match) {
-    return null;
-  }
-  const toolName = match[1]?.trim();
-  if (!toolName) {
-    return null;
-  }
-  const summary = match[2]?.trim();
-  return {
-    index,
-    toolName,
-    ...(summary ? { summary } : {}),
-  };
-}
-
-function parseSubAgentLog(log: string): ParsedSubAgentLog {
-  const actions: SubAgentActivityRow[] = [];
-  const remainingLines: string[] = [];
-  for (const line of log.replace(/^\n+/, "").split("\n")) {
-    const normalizedLine = line.trim();
-    if (!normalizedLine) {
-      continue;
-    }
-    const parsedAction = parseBracketedSubAgentLine(normalizedLine, actions.length + 1);
-    if (parsedAction) {
-      actions.push(parsedAction);
-    } else {
-      remainingLines.push(line);
-    }
-  }
-  return {
-    actions,
-    remainingLog: remainingLines.join("\n").replace(/^\n+/, ""),
-  };
-}
-
-function SubAgentActionRow({ action }: { action: SubAgentActivityRow }) {
-  return (
-    <View style={styles.subAgentActionRow}>
-      <Text selectable style={styles.subAgentActionTool}>
-        {formatSubAgentToolName(action.toolName)}
-      </Text>
-      {action.summary ? (
-        <Text selectable style={styles.subAgentActionSummary}>
-          {action.summary}
-        </Text>
+        </View>
       ) : null}
     </View>
   );
 }
 
-function formatSubAgentToolName(toolName: string): string {
-  const trimmed = toolName.trim();
-  if (!trimmed) {
-    return toolName;
-  }
-  return trimmed
-    .replace(/[._-]+/g, " ")
-    .split(" ")
-    .filter((segment) => segment.length > 0)
-    .map((segment) => `${segment[0]?.toUpperCase() ?? ""}${segment.slice(1)}`)
-    .join(" ");
-}
-
-function SubAgentLogText({
-  activityLog,
-  fallbackHeader,
-  hasActions,
-}: {
-  activityLog: string;
-  fallbackHeader: string;
-  hasActions: boolean;
-}) {
-  if (activityLog.length > 0) {
-    return (
-      <Text selectable style={styles.scrollText}>
-        {activityLog}
-      </Text>
-    );
-  }
-  if (!hasActions) {
-    return (
-      <Text selectable style={styles.scrollText}>
-        {fallbackHeader}
-      </Text>
-    );
-  }
-  return null;
-}
-
-function SubAgentDetailSection({
-  log,
-  childSessionId,
-  subAgentType,
-  description,
-  ds,
-}: SubAgentDetailProps) {
-  const { t } = useTranslation();
-  const { actions, remainingLog } = useMemo(() => parseSubAgentLog(log), [log]);
-  const fallbackHeader = resolveSubAgentFallbackHeader(
-    subAgentType,
-    description,
-    t("toolCallDetails.subAgentActivity"),
-  );
-  const hasActions = actions.length > 0;
+function EvalDetailSection({ model, ds }: { model: EvalDetailModel; ds: DetailStyles }) {
   return (
     <View style={ds.sectionFillStyle}>
-      <View style={ds.codeBlockFillStyle}>
-        <ScrollView
-          style={ds.codeVerticalScrollStyle}
-          contentContainerStyle={styles.codeVerticalContent}
-          nestedScrollEnabled
-          showsVerticalScrollIndicator
-        >
-          <ScrollView
-            horizontal
-            nestedScrollEnabled
-            showsHorizontalScrollIndicator
-            contentContainerStyle={styles.codeHorizontalContent}
-          >
-            <View style={styles.codeLine} dataSet={CODE_SURFACE_DATASET}>
-              {childSessionId ? (
-                <Text selectable style={styles.subAgentSessionText}>
-                  session {childSessionId}
+      <DetailSectionBody
+        fillAvailableHeight={ds.fillAvailableHeight}
+        style={ds.codeVerticalScrollStyle}
+        contentContainerStyle={styles.evalStack}
+        nestedScrollEnabled
+        showsVerticalScrollIndicator
+      >
+        {model.notice ? <Text style={styles.evalNoticeText}>{model.notice}</Text> : null}
+        {model.cells.map((cell) => (
+          <EvalCellBlock key={cell.key} cell={cell} />
+        ))}
+        {model.displayOutputs.map((output, position) => (
+          <View key={output.key} style={styles.evalCell}>
+            <View style={styles.evalCellHeader}>
+              <Text style={styles.evalLanguageText}>{`display[${position + 1}]`}</Text>
+            </View>
+            <ScrollView
+              horizontal
+              nestedScrollEnabled
+              showsHorizontalScrollIndicator
+              contentContainerStyle={styles.codeHorizontalContent}
+            >
+              <View style={styles.codeLine} dataSet={CODE_SURFACE_DATASET}>
+                <Text selectable style={styles.scrollText}>
+                  {output.text}
                 </Text>
-              ) : null}
-              {hasActions ? (
-                <View style={styles.subAgentActions}>
-                  {actions.map((action) => (
-                    <SubAgentActionRow key={action.index} action={action} />
-                  ))}
-                </View>
-              ) : null}
-              <SubAgentLogText
-                activityLog={remainingLog}
-                fallbackHeader={fallbackHeader}
-                hasActions={hasActions}
+              </View>
+            </ScrollView>
+          </View>
+        ))}
+        {model.images.map((image, position) => (
+          <View key={image.key} style={styles.evalCell}>
+            <View style={styles.evalCellHeader}>
+              <Text style={styles.evalLanguageText}>{`image[${position + 1}]`}</Text>
+            </View>
+            <View style={styles.evalImage}>
+              <ExpoImage
+                source={image.source}
+                style={EVAL_IMAGE_FILL}
+                contentFit="contain"
+                contentPosition="left"
               />
             </View>
-          </ScrollView>
-        </ScrollView>
-      </View>
+          </View>
+        ))}
+      </DetailSectionBody>
+    </View>
+  );
+}
+function WebSearchDetailSection({ model, ds }: { model: WebSearchDetailModel; ds: DetailStyles }) {
+  return (
+    <View style={ds.sectionFillStyle}>
+      <DetailSectionBody
+        fillAvailableHeight={ds.fillAvailableHeight}
+        style={ds.codeVerticalScrollStyle}
+        contentContainerStyle={styles.evalStack}
+        nestedScrollEnabled
+        showsVerticalScrollIndicator
+      >
+        <View style={styles.evalCell}>
+          <View style={styles.evalCellHeader}>
+            <Text style={styles.evalLanguageText}>query</Text>
+            <Text style={styles.evalTitleText} numberOfLines={2} selectable>
+              {model.query}
+            </Text>
+          </View>
+          {model.intent && model.intent !== model.query ? (
+            <View style={styles.webSearchIntentBox}>
+              <Text style={styles.evalLanguageText}>intent</Text>
+              <Text style={styles.plainText} selectable>
+                {model.intent}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+
+        {model.webResults && model.webResults.length > 0 ? (
+          <View style={styles.evalCell}>
+            <View style={styles.evalCellHeader}>
+              <Text style={styles.evalLanguageText}>results</Text>
+            </View>
+            <View style={styles.webSearchResultsStack}>
+              {model.webResults.map((result, idx) => (
+                <View key={result.url || idx} style={styles.webSearchResultRow}>
+                  <Text selectable style={styles.webResultTitle}>
+                    {result.title || result.url}
+                  </Text>
+                  {result.url ? (
+                    <Text selectable style={styles.webResultUrl}>
+                      {result.url}
+                    </Text>
+                  ) : null}
+                  {result.snippet ? (
+                    <Text selectable style={styles.webResultSnippet}>
+                      {result.snippet}
+                    </Text>
+                  ) : null}
+                </View>
+              ))}
+            </View>
+          </View>
+        ) : null}
+
+        {model.content ? (
+          <View style={styles.evalCell}>
+            <View style={styles.evalCellHeader}>
+              <Text style={styles.evalLanguageText}>content</Text>
+            </View>
+            <ScrollView
+              horizontal
+              nestedScrollEnabled
+              showsHorizontalScrollIndicator
+              contentContainerStyle={styles.codeHorizontalContent}
+            >
+              <View style={styles.codeLine} dataSet={CODE_SURFACE_DATASET}>
+                <Text selectable style={styles.scrollText}>
+                  {model.content}
+                </Text>
+              </View>
+            </ScrollView>
+          </View>
+        ) : null}
+
+        {model.annotations && model.annotations.length > 0 ? (
+          <View style={styles.evalCell}>
+            <View style={styles.evalCellHeader}>
+              <Text style={styles.evalLanguageText}>annotations</Text>
+            </View>
+            <View style={styles.scrollContent}>
+              <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
+                {model.annotations.join("\n\n")}
+              </Text>
+            </View>
+          </View>
+        ) : null}
+      </DetailSectionBody>
     </View>
   );
 }
 
 interface EditDetailProps {
-  diffLines: DiffLine[] | undefined;
+  detail: Extract<ToolCallDetail, { type: "edit" }>;
   ds: DetailStyles;
 }
 
-function EditDetailSection({ diffLines, ds }: EditDetailProps) {
+function EditDetailSection({ detail, ds }: EditDetailProps) {
+  const diffLines = useEditDiffLines(detail);
   return (
     <View style={ds.sectionFillStyle}>
-      {diffLines ? (
-        <View style={ds.codeBlockFillStyle}>
-          <DiffViewer
-            diffLines={diffLines}
-            maxHeight={ds.resolvedMaxHeight}
-            fillAvailableHeight={ds.shouldFill}
-          />
-        </View>
-      ) : null}
+      <View style={ds.codeBlockFillStyle}>
+        <DiffViewer diffLines={diffLines} fillAvailableHeight={ds.shouldFill} />
+      </View>
     </View>
   );
 }
@@ -443,18 +554,23 @@ function ScrollableTextSection({
   filePath,
   startLine,
 }: ScrollableContentProps) {
-  const keyedLines = useMemo(
-    () => (filePath ? highlightToKeyedLines(content, extensionFromPath(filePath)) : null),
-    [content, filePath],
-  );
+  const highlighted = useKeyedHighlightedLines(content, filePath);
+  const keyedLines = useMemo(() => {
+    if (highlighted) return highlighted;
+    // Preserve line-number gutters on file-backed Read blocks while syntax highlighting loads or
+    // when it is unavailable, keeping the MAX_HIGHLIGHT_CHARS cap enforced inside plainToKeyedLines.
+    if (!filePath || startLine === undefined) return null;
+    return plainToKeyedLines(content);
+  }, [content, filePath, highlighted, startLine]);
   const body = (
-    <ScrollView
+    <DetailSectionBody
+      fillAvailableHeight={ds.fillAvailableHeight}
       style={ds.scrollAreaFillStyle}
-      contentContainerStyle={styles.scrollContent}
+      contentContainerStyle={ds.codeAreaStyle}
       nestedScrollEnabled
       showsVerticalScrollIndicator={true}
     >
-      <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={true}>
+      <CodeScroll ds={ds}>
         {keyedLines ? (
           <HighlightedLines lines={keyedLines} startLine={startLine} />
         ) : (
@@ -462,8 +578,8 @@ function ScrollableTextSection({
             {content}
           </Text>
         )}
-      </ScrollView>
-    </ScrollView>
+      </CodeScroll>
+    </DetailSectionBody>
   );
   if (!wrapInSectionFill) return body;
   return <View style={ds.sectionFillStyle}>{body}</View>;
@@ -478,18 +594,19 @@ interface FetchDetailProps {
 function FetchDetailSection({ url, result, ds }: FetchDetailProps) {
   return (
     <View style={ds.sectionFillStyle}>
-      <ScrollView
+      <DetailSectionBody
+        fillAvailableHeight={ds.fillAvailableHeight}
         style={ds.scrollAreaFillStyle}
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={ds.codeAreaStyle}
         nestedScrollEnabled
         showsVerticalScrollIndicator
       >
-        <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator>
+        <CodeScroll ds={ds}>
           <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
             {result ? `${url}\n\n${result}` : url}
           </Text>
-        </ScrollView>
-      </ScrollView>
+        </CodeScroll>
+      </DetailSectionBody>
     </View>
   );
 }
@@ -497,16 +614,18 @@ function FetchDetailSection({ url, result, ds }: FetchDetailProps) {
 function ScrollablePlainTextSection({ text, ds }: { text: string; ds: DetailStyles }) {
   return (
     <View style={styles.section}>
-      <ScrollView
+      <DetailSectionBody
+        fillAvailableHeight={ds.fillAvailableHeight}
         style={ds.scrollAreaStyle}
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={ds.textInsetStyle}
         nestedScrollEnabled
         showsVerticalScrollIndicator
       >
         <Text selectable style={styles.plainText}>
-          {text}
+          {/* Models end thoughts with runs of blank lines; they would render as dead space. */}
+          {text.replace(/^\s*\n/, "").trimEnd()}
         </Text>
-      </ScrollView>
+      </DetailSectionBody>
     </View>
   );
 }
@@ -520,51 +639,21 @@ interface SearchDetail {
 }
 
 function buildSearchSections(detail: SearchDetail, ds: DetailStyles): ReactNode[] {
+  const texts = [
+    { key: "search-content", text: detail.content },
+    { key: "search-files", text: detail.filePaths?.join("\n") },
+    {
+      key: "search-web-results",
+      text: detail.webResults?.map((entry) => `${entry.title}\n${entry.url}`).join("\n\n"),
+    },
+    { key: "search-annotations", text: detail.annotations?.join("\n\n") },
+  ];
   const out: ReactNode[] = [];
-  if (detail.content) {
-    out.push(
-      <View key="search-content" style={styles.section}>
-        <ScrollView
-          style={ds.scrollAreaStyle}
-          contentContainerStyle={styles.scrollContent}
-          nestedScrollEnabled
-          showsVerticalScrollIndicator
-        >
-          <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator>
-            <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
-              {detail.content}
-            </Text>
-          </ScrollView>
-        </ScrollView>
-      </View>,
-    );
+  for (const { key, text } of texts) {
+    if (text) out.push(<CodeBoxSection key={key} text={text} ds={ds} />);
   }
-  if (detail.filePaths && detail.filePaths.length > 0) {
-    out.push(
-      <View key="search-files" style={styles.section}>
-        <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
-          {detail.filePaths.join("\n")}
-        </Text>
-      </View>,
-    );
-  }
-  if (detail.webResults && detail.webResults.length > 0) {
-    out.push(
-      <View key="search-web-results" style={styles.section}>
-        <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
-          {detail.webResults.map((entry) => `${entry.title}\n${entry.url}`).join("\n\n")}
-        </Text>
-      </View>,
-    );
-  }
-  if (detail.annotations && detail.annotations.length > 0) {
-    out.push(
-      <View key="search-annotations" style={styles.section}>
-        <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
-          {detail.annotations.join("\n\n")}
-        </Text>
-      </View>,
-    );
+  if (out.length === 0 && detail.query) {
+    return [<ScrollablePlainTextSection key="search-query" text={detail.query} ds={ds} />];
   }
   return out;
 }
@@ -608,25 +697,11 @@ function buildUnknownSections(detail: UnknownDetail, ds: DetailStyles, t: TFunct
       continue;
     }
     out.push(
-      <View key={`${section.title}-header`} style={styles.groupHeader}>
+      <View key={`${section.title}-header`} style={[styles.groupHeader, ds.insetStyle]}>
         <Text style={styles.groupHeaderText}>{section.title}</Text>
       </View>,
     );
-    out.push(
-      <View key={`${section.title}-value`} style={styles.section}>
-        <ScrollView
-          horizontal
-          nestedScrollEnabled
-          style={ds.jsonScrollCombined}
-          contentContainerStyle={styles.jsonContent}
-          showsHorizontalScrollIndicator={true}
-        >
-          <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
-            {value}
-          </Text>
-        </ScrollView>
-      </View>,
-    );
+    out.push(<CodeBoxSection key={`${section.title}-value`} text={value} ds={ds} />);
   }
   return out;
 }
@@ -657,52 +732,122 @@ function PaseoDetailSection({ section }: { section: PaseoToolDetailSection }) {
 
 function buildPaseoUnknownSections(
   toolName: string | undefined,
+  mcp: McpToolIdentity | undefined,
   detail: UnknownDetail,
 ): ReactNode[] | null {
   if (!toolName) return null;
-  const sections = buildPaseoToolDetailSections(toolName, detail.input, detail.output);
+  const sections = buildPaseoToolDetailSections(toolName, detail.input, detail.output, mcp);
   if (!sections) return null;
   return sections.map((section) => <PaseoDetailSection key={section.title} section={section} />);
+}
+function HubDetailSection({ model, ds }: { model: HubDetailModel; ds: DetailStyles }) {
+  return (
+    <View style={[ds.sectionFillStyle, ds.insetStyle]} testID="hub-tool-details">
+      <View style={styles.section}>
+        <View style={styles.groupHeader}>
+          <Text style={styles.groupHeaderText}>
+            {[
+              `Hub · ${model.op}`,
+              model.target,
+              model.timeoutMs !== undefined
+                ? `${Math.round(model.timeoutMs / 1000)}s timeout`
+                : undefined,
+            ]
+              .filter((part): part is string => Boolean(part && part.length > 0))
+              .join(" · ")}
+          </Text>
+        </View>
+        <View style={styles.section}>
+          {model.application ? (
+            <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
+              {`application: ${model.application}`}
+            </Text>
+          ) : null}
+          {model.args && model.args.length > 0 ? (
+            <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
+              {`args: ${model.args.join(" ")}`}
+            </Text>
+          ) : null}
+          {model.to ? (
+            <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
+              {`to: ${model.to}`}
+            </Text>
+          ) : null}
+          {model.from ? (
+            <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
+              {`from: ${model.from}`}
+            </Text>
+          ) : null}
+          {model.pattern ? (
+            <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
+              {`pattern: ${model.pattern}`}
+            </Text>
+          ) : null}
+          {model.text ? (
+            <Text selectable style={styles.plainText}>
+              {model.text}
+            </Text>
+          ) : null}
+        </View>
+      </View>
+      {model.jobs.map((job) => (
+        <View key={job.key} style={styles.section}>
+          <Text selectable style={styles.sectionTitle}>
+            {[job.id, job.status].filter((part) => part.length > 0).join(" · ")}
+          </Text>
+          {job.label ? (
+            <Text selectable style={styles.scrollText} dataSet={CODE_SURFACE_DATASET}>
+              {job.label}
+            </Text>
+          ) : null}
+          {job.type || job.durationMs !== undefined ? (
+            <Text style={styles.rangeText}>
+              {[
+                job.type ? `[${job.type}]` : undefined,
+                job.durationMs !== undefined ? `${Math.round(job.durationMs / 1000)}s` : undefined,
+              ]
+                .filter((part): part is string => Boolean(part))
+                .join(" · ")}
+            </Text>
+          ) : null}
+        </View>
+      ))}
+      {model.notice ? (
+        <View style={styles.section}>
+          <Text selectable style={styles.plainText}>
+            {model.notice}
+          </Text>
+        </View>
+      ) : null}
+    </View>
+  );
 }
 
 function buildDetailSections(
   toolName: string | undefined,
+  mcp: McpToolIdentity | undefined,
   detail: ToolCallDetail | undefined,
-  diffLines: DiffLine[] | undefined,
   ds: DetailStyles,
   t: TFunction,
+  evalModel: EvalDetailModel | null,
+  webSearchModel: WebSearchDetailModel | null,
+  hubModel: HubDetailModel | null,
 ): ReactNode[] {
   if (!detail) return [];
+  if (evalModel) {
+    return [<EvalDetailSection key="eval" model={evalModel} ds={ds} />];
+  }
+  if (webSearchModel) {
+    return [<WebSearchDetailSection key="web-search" model={webSearchModel} ds={ds} />];
+  }
   if (detail.type === "shell") {
     return [
       <ShellDetailSection key="shell" command={detail.command} output={detail.output} ds={ds} />,
     ];
   }
-  if (detail.type === "worktree_setup") {
-    return [
-      <WorktreeSetupDetailSection
-        key="worktree-setup"
-        log={detail.log}
-        branchName={detail.branchName}
-        worktreePath={detail.worktreePath}
-        ds={ds}
-      />,
-    ];
-  }
-  if (detail.type === "sub_agent") {
-    return [
-      <SubAgentDetailSection
-        key="sub-agent"
-        log={detail.log}
-        childSessionId={detail.childSessionId}
-        subAgentType={detail.subAgentType}
-        description={detail.description}
-        ds={ds}
-      />,
-    ];
-  }
+  if (detail.type === "worktree_setup" || detail.type === "sub_agent") return [];
   if (detail.type === "edit") {
-    return [<EditDetailSection key="edit" diffLines={diffLines} ds={ds} />];
+    return [<EditDetailSection key="edit" detail={detail} ds={ds} />];
   }
   if (detail.type === "write") {
     return [
@@ -719,16 +864,7 @@ function buildDetailSections(
     ];
   }
   if (detail.type === "read") {
-    if (!detail.content) return [];
-    return [
-      <ScrollableTextSection
-        key="read"
-        content={detail.content}
-        ds={ds}
-        filePath={detail.filePath}
-        startLine={detail.offset ?? 1}
-      />,
-    ];
+    return buildReadSections(detail, ds);
   }
   if (detail.type === "search") {
     return buildSearchSections(detail, ds);
@@ -740,32 +876,72 @@ function buildDetailSections(
     if (!detail.text) return [];
     return [<ScrollablePlainTextSection key="plain-text" text={detail.text} ds={ds} />];
   }
+  if (hubModel) {
+    return [<HubDetailSection key="hub" model={hubModel} ds={ds} />];
+  }
   if (detail.type === "unknown") {
-    return buildPaseoUnknownSections(toolName, detail) ?? buildUnknownSections(detail, ds, t);
+    return buildPaseoUnknownSections(toolName, mcp, detail) ?? buildUnknownSections(detail, ds, t);
   }
   return [];
+}
+
+function buildReadSections(
+  detail: Extract<ToolCallDetail, { type: "read" }>,
+  ds: DetailStyles,
+): ReactNode[] {
+  if (IMAGE_FILE_PATTERN.test(detail.filePath)) {
+    return [<ReadImageSection key="read-image" filePath={detail.filePath} ds={ds} />];
+  }
+  if (!detail.content) return [];
+  return [
+    <ScrollableTextSection
+      key="read"
+      content={detail.content}
+      ds={ds}
+      filePath={detail.filePath}
+      startLine={detail.offset ?? 1}
+    />,
+  ];
+}
+
+const IMAGE_FILE_PATTERN = /\.(png|jpe?g|gif|webp|bmp|avif)$/i;
+
+/** A read of an image file shows the image itself, loaded from the agent's host. */
+function ReadImageSection({ filePath, ds }: { filePath: string; ds: DetailStyles }) {
+  const source = useToolCallImageSource();
+  // Angle brackets keep spaces and parentheses in the path inside the image destination.
+  const markdown = useMemo(() => `![${filePath}](<${filePath}>)`, [filePath]);
+  return (
+    <View style={[styles.readImage, ds.insetStyle]}>
+      <MarkdownRenderer
+        text={markdown}
+        compact
+        client={source?.client}
+        serverId={source?.serverId}
+        workspaceRoot={source?.workspaceRoot}
+      />
+    </View>
+  );
 }
 
 function ErrorSection({ errorText, ds }: { errorText: string; ds: DetailStyles }) {
   const { t } = useTranslation();
   return (
     <View style={styles.section}>
-      <Text style={[styles.sectionTitle, styles.errorText]}>{t("toolCallDetails.error")}</Text>
-      <ScrollView
-        horizontal
-        nestedScrollEnabled
-        style={ds.jsonScrollErrorCombined}
-        contentContainerStyle={styles.jsonContent}
-        showsHorizontalScrollIndicator={true}
-      >
-        <Text
-          selectable
-          style={[styles.scrollText, styles.errorText]}
-          dataSet={CODE_SURFACE_DATASET}
-        >
-          {errorText}
-        </Text>
-      </ScrollView>
+      <Text style={[styles.sectionTitle, styles.errorText, ds.insetStyle]}>
+        {t("toolCallDetails.error")}
+      </Text>
+      <View style={[ds.scrollAreaStyle, ds.codeAreaStyle]}>
+        <CodeScroll ds={ds}>
+          <Text
+            selectable
+            style={[styles.scrollText, styles.errorText]}
+            dataSet={CODE_SURFACE_DATASET}
+          >
+            {errorText}
+          </Text>
+        </CodeScroll>
+      </View>
     </View>
   );
 }
@@ -780,23 +956,155 @@ function LoadingSkeleton({ containerStyle }: { containerStyle: StyleProp<ViewSty
   );
 }
 
-export function ToolCallDetailsContent({
+interface SpecialDetailBodyProps<Model> {
+  model: Model;
+  ds: DetailStyles;
+  errorText: string | undefined;
+  maxHeight: number | undefined;
+  followTail: boolean;
+}
+
+function PreviewPageDetailBody({
+  model,
+  ds,
+  errorText,
+  maxHeight,
+  followTail,
+}: SpecialDetailBodyProps<NonNullable<ReturnType<typeof parsePreviewPageToolCallDetail>>>) {
+  const { t } = useTranslation();
+  return (
+    <DetailBody maxHeight={maxHeight} followTail={followTail} style={ds.fullBleedContainerStyle}>
+      <View style={ds.insetStyle}>
+        <PreviewPageDetail model={model} />
+      </View>
+      {model.html ? (
+        <View style={styles.section}>
+          <Text style={[styles.previewSourceTitle, ds.insetStyle]}>
+            {t("toolCallDetails.previewPage.source")}
+          </Text>
+          <ScrollableTextSection content={model.html} ds={ds} filePath="page.html" />
+        </View>
+      ) : null}
+      {errorText ? <ErrorSection errorText={errorText} ds={ds} /> : null}
+    </DetailBody>
+  );
+}
+
+function ToolHiveDetailBody({
+  model,
+  ds,
+  errorText,
+  maxHeight,
+  followTail,
+}: SpecialDetailBodyProps<NonNullable<ReturnType<typeof parseToolHiveToolCallDetail>>>) {
+  return (
+    <DetailBody maxHeight={maxHeight} followTail={followTail} style={ds.fullBleedContainerStyle}>
+      <ToolHiveDetail
+        model={model}
+        fillStyle={ds.sectionFillStyle}
+        scrollStyle={ds.codeVerticalScrollStyle}
+      />
+      {errorText ? <ErrorSection errorText={errorText} ds={ds} /> : null}
+    </DetailBody>
+  );
+}
+
+/**
+ * Boxes start left of the row's label by their own inset, so the text in them lines up with it.
+ */
+export function ToolCallDetailsContent(props: ToolCallDetailsContentProps) {
+  if (!props.borderless) return <DetailsContent {...props} />;
+  return (
+    <View style={styles.boxOutdent}>
+      <DetailsContent {...props} />
+    </View>
+  );
+}
+
+function DetailsContent({
   toolName,
+  mcp,
   detail,
   errorText,
   maxHeight,
+  borderless = false,
   fillAvailableHeight = false,
   showLoadingSkeleton = false,
+  resolveHost,
+  followTail = false,
 }: ToolCallDetailsContentProps) {
   const { t } = useTranslation();
   const resolvedMaxHeight = fillAvailableHeight ? undefined : (maxHeight ?? 300);
-  const ds = useDetailStyles(detail, resolvedMaxHeight, fillAvailableHeight);
-  const diffLines = useDiffLines(detail);
+  const evalModel = useMemo(() => parseEvalToolCallDetail(detail), [detail]);
+  const webSearchModel = useMemo(
+    () => parseWebSearchToolCallDetail(detail, toolName),
+    [detail, toolName],
+  );
+  const hubModel = useMemo(() => parseHubToolCallDetail(detail, toolName), [detail, toolName]);
+  const previewPageModel = useMemo(
+    () => parsePreviewPageToolCallDetail(detail, toolName),
+    [detail, toolName],
+  );
+  const toolHiveModel = useMemo(
+    () => parseToolHiveToolCallDetail(detail, toolName),
+    [detail, toolName],
+  );
+  // The allowance belongs to the whole disclosure, rather than each section.
+  const ds = useDetailStyles({
+    detail,
+    fillAvailableHeight,
+    borderless,
+    isEval:
+      evalModel !== null || webSearchModel !== null || hubModel !== null || toolHiveModel !== null,
+  });
 
-  const sections: ReactNode[] = buildDetailSections(toolName, detail, diffLines, ds, t);
+  if (previewPageModel) {
+    return (
+      <PreviewPageDetailBody
+        model={previewPageModel}
+        ds={ds}
+        errorText={errorText}
+        maxHeight={resolvedMaxHeight}
+        followTail={followTail}
+      />
+    );
+  }
+  if (toolHiveModel) {
+    return (
+      <ToolHiveDetailBody
+        model={toolHiveModel}
+        ds={ds}
+        errorText={errorText}
+        maxHeight={resolvedMaxHeight}
+        followTail={followTail}
+      />
+    );
+  }
 
+  const sections: ReactNode[] = buildDetailSections(
+    toolName,
+    mcp,
+    detail,
+    ds,
+    t,
+    evalModel,
+    webSearchModel,
+    hubModel,
+  );
   if (errorText) {
     sections.push(<ErrorSection key="error" errorText={errorText} ds={ds} />);
+  }
+
+  // The fleet body renders ONLY for fleet dispatch tools. A JSX element is
+  // always truthy, so the old `toolName ? <FleetToolCallDetailBody/> : null`
+  // guard let `fleetBody !== null` pass for every tool call and swallowed the
+  // standard sections (thought cards expanded to an empty body).
+  const fleetBody =
+    toolName && fleetToolLeafName(toolName) ? (
+      <FleetToolCallDetailBody toolName={toolName} detail={detail} resolveHost={resolveHost} />
+    ) : null;
+  if (fleetBody !== null) {
+    return <View style={ds.fullBleedContainerStyle}>{fleetBody}</View>;
   }
 
   if (sections.length === 0) {
@@ -806,7 +1114,15 @@ export function ToolCallDetailsContent({
     return <Text style={styles.emptyStateText}>{t("toolCallDetails.empty")}</Text>;
   }
 
-  return <View style={ds.fullBleedContainerStyle}>{sections}</View>;
+  return (
+    <DetailBody
+      maxHeight={resolvedMaxHeight}
+      followTail={followTail}
+      style={ds.fullBleedContainerStyle}
+    >
+      {sections}
+    </DetailBody>
+  );
 }
 
 // ---- Styles ----
@@ -827,10 +1143,7 @@ const styles = StyleSheet.create((theme) => {
       flexDirection: "row",
       alignItems: "center",
       gap: theme.spacing[2],
-      paddingHorizontal: theme.spacing[3],
-      paddingVertical: theme.spacing[2],
-      borderBottomWidth: theme.borderWidth[1],
-      borderBottomColor: theme.colors.border,
+      paddingTop: theme.spacing[2],
     },
     groupHeaderText: {
       color: theme.colors.foregroundMuted,
@@ -839,10 +1152,15 @@ const styles = StyleSheet.create((theme) => {
     },
     paseoSection: {
       gap: theme.spacing[3],
-      paddingHorizontal: theme.spacing[4],
+      paddingHorizontal: insets.padding,
       paddingVertical: theme.spacing[4],
       borderBottomWidth: theme.borderWidth[1],
       borderBottomColor: theme.colors.border,
+    },
+    previewSourceTitle: {
+      fontSize: theme.fontSize.sm,
+      fontWeight: theme.fontWeight.medium,
+      color: theme.colors.foregroundMuted,
     },
     paseoSectionTitle: {
       color: theme.colors.foreground,
@@ -880,6 +1198,9 @@ const styles = StyleSheet.create((theme) => {
     section: {
       gap: theme.spacing[2],
     },
+    readImage: {
+      maxWidth: 480,
+    },
     fillHeight: {
       flex: 1,
       minHeight: 0,
@@ -887,7 +1208,7 @@ const styles = StyleSheet.create((theme) => {
     plainText: {
       fontFamily: theme.fontFamily.ui,
       fontSize: theme.fontSize.base,
-      color: theme.colors.foreground,
+      color: theme.colors.foregroundMuted,
       lineHeight: 22,
       overflowWrap: "anywhere",
     },
@@ -928,14 +1249,29 @@ const styles = StyleSheet.create((theme) => {
       paddingHorizontal: insets.padding,
       paddingVertical: insets.padding,
     },
-    scrollArea: {
-      borderWidth: theme.borderWidth[1],
-      borderColor: theme.colors.border,
-      borderRadius: theme.borderRadius.base,
+    borderless: {
       backgroundColor: theme.colors.surface2,
     },
+    // Plain text and raw output read as text under the row's label, not as a boxed panel.
+    scrollArea: {},
     scrollContent: {
-      padding: insets.padding,
+      paddingVertical: theme.spacing[1],
+    },
+    // One inset for every detail, the one diffs, Eval cells and ToolHive details have.
+    boxOutdent: {
+      marginLeft: -insets.padding,
+      flexShrink: 1,
+      minWidth: 0,
+    },
+    boxInset: {
+      paddingHorizontal: insets.padding,
+    },
+    boxCodeArea: {
+      paddingVertical: theme.spacing[2],
+    },
+    boxText: {
+      paddingHorizontal: insets.padding,
+      paddingVertical: theme.spacing[2],
     },
     scrollText: {
       fontFamily: theme.fontFamily.mono,
@@ -952,50 +1288,94 @@ const styles = StyleSheet.create((theme) => {
     shellPrompt: {
       color: theme.colors.foregroundMuted,
     },
-    subAgentSessionText: {
-      fontFamily: theme.fontFamily.mono,
-      fontSize: theme.fontSize.code,
-      color: theme.colors.foregroundMuted,
-      lineHeight: 18,
-      marginBottom: theme.spacing[2],
-    },
-    subAgentActions: {
-      gap: theme.spacing[1],
-      marginBottom: theme.spacing[2],
-    },
-    subAgentActionRow: {
-      flexDirection: "row",
-      alignItems: "center",
+    evalStack: {
       gap: theme.spacing[2],
+      paddingBottom: insets.extraBottom,
     },
-    subAgentActionTool: {
-      fontFamily: theme.fontFamily.mono,
-      fontSize: theme.fontSize.code,
-      color: theme.colors.foregroundMuted,
-      lineHeight: 18,
-    },
-    subAgentActionSummary: {
-      fontFamily: theme.fontFamily.mono,
-      fontSize: theme.fontSize.code,
-      color: theme.colors.foreground,
-      lineHeight: 18,
-    },
-    jsonScroll: {
+    evalCell: {
       borderWidth: theme.borderWidth[1],
       borderColor: theme.colors.border,
       borderRadius: theme.borderRadius.base,
+      overflow: "hidden",
       backgroundColor: theme.colors.surface2,
     },
-    jsonScrollError: {
-      borderColor: theme.colors.destructive,
+    evalCellHeader: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: theme.spacing[2],
+      paddingHorizontal: theme.spacing[3],
+      paddingVertical: theme.spacing[2],
+      borderBottomWidth: theme.borderWidth[1],
+      borderBottomColor: theme.colors.border,
     },
-    jsonContent: {
-      padding: insets.padding,
+    evalHeaderSpacer: {
+      flex: 1,
+    },
+    evalLanguageText: {
+      fontFamily: theme.fontFamily.mono,
+      fontSize: theme.fontSize.xs,
+      color: theme.colors.foregroundMuted,
+    },
+    evalTitleText: {
+      flexShrink: 1,
+      fontSize: theme.fontSize.xs,
+      color: theme.colors.foreground,
+    },
+    evalMetaText: {
+      fontFamily: theme.fontFamily.mono,
+      fontSize: theme.fontSize.xs,
+      color: theme.colors.foregroundMuted,
+    },
+    evalOutput: {
+      borderTopWidth: theme.borderWidth[1],
+      borderTopColor: theme.colors.border,
+      backgroundColor: theme.colors.surface1,
+    },
+    evalNoticeText: {
+      fontSize: theme.fontSize.xs,
+      color: theme.colors.foregroundMuted,
+    },
+    evalImage: {
+      width: "100%",
+      height: 220,
+      borderRadius: theme.borderRadius.base,
+      backgroundColor: theme.colors.surface2,
+    },
+    webSearchIntentBox: {
+      paddingHorizontal: theme.spacing[3],
+      paddingVertical: theme.spacing[2],
+      gap: theme.spacing[1],
+      borderTopWidth: theme.borderWidth[1],
+      borderTopColor: theme.colors.border,
+      backgroundColor: theme.colors.surface1,
+    },
+    webSearchResultsStack: {
+      padding: theme.spacing[3],
+      gap: theme.spacing[3],
+    },
+    webSearchResultRow: {
+      gap: theme.spacing[1],
+    },
+    webResultTitle: {
+      fontSize: theme.fontSize.sm,
+      fontWeight: theme.fontWeight.medium,
+      color: theme.colors.foreground,
+    },
+    webResultUrl: {
+      fontFamily: theme.fontFamily.mono,
+      fontSize: theme.fontSize.xs,
+      color: theme.colors.foregroundMuted,
+    },
+    webResultSnippet: {
+      fontSize: theme.fontSize.xs,
+      color: theme.colors.foreground,
+      lineHeight: 18,
     },
     errorText: {
       color: theme.colors.destructive,
     },
     emptyStateText: {
+      padding: insets.padding,
       color: theme.colors.foregroundMuted,
       fontSize: theme.fontSize.base,
       fontStyle: "italic",

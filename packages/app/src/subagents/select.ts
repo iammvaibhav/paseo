@@ -1,13 +1,19 @@
+import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { useEffect, useMemo } from "react";
-import { usePendingArchiveAgentIds } from "@/hooks/use-archive-agent";
+import { usePendingArchiveAgentKeys } from "@/hooks/use-archive-agent";
+import { useRunAfterWorkspaceSwitch } from "@/mobile-panels/switch-cover";
 import equal from "fast-deep-equal";
 import { useStoreWithEqualityFn } from "zustand/traditional";
+import { selectSubagentBucket } from "@/stores/session-agent-index";
 import { useSessionStore, type Agent } from "@/stores/session-store";
+import { parentPrefix, type ProviderDescriptors } from "./provider-index";
 import { refreshProviderSubagents, useProviderSubagentStore } from "./provider-store";
 import type { ProviderSubagentDescriptorPayload } from "@getpaseo/protocol/messages";
+import { isSelectionAskAgent } from "@getpaseo/protocol/agent-labels";
 
 export interface PaseoSubagentRow {
   kind: "paseo";
+  address: AgentAddress;
   id: Agent["id"];
   provider: Agent["provider"];
   title: Agent["title"];
@@ -15,6 +21,10 @@ export interface PaseoSubagentRow {
   description: null;
   subtitle: null;
   status: Agent["status"];
+  /** Absent from older daemons. Lets a row find the workspace the agent runs in. */
+  workspaceId?: Agent["workspaceId"];
+  backgroundWork?: Agent["backgroundWork"];
+  waitingOn?: Agent["waitingOn"];
   turn: Agent["turn"];
   requiresAttention: Agent["requiresAttention"];
   createdAt: Agent["createdAt"];
@@ -40,7 +50,12 @@ export interface ProviderSubagentRow {
 export type SubagentRow = PaseoSubagentRow | ProviderSubagentRow;
 
 type SessionStoreSnapshot = ReturnType<typeof useSessionStore.getState>;
-type ProviderSubagentStoreSnapshot = ReturnType<typeof useProviderSubagentStore.getState>;
+type ProviderSubagentStoreSnapshot = Pick<
+  ReturnType<typeof useProviderSubagentStore.getState>,
+  "pendingArchivedIds" | "hiddenFromTrack"
+> & {
+  descriptors: Pick<ProviderDescriptors, "get">;
+};
 
 interface SelectSubagentsParams {
   serverId: string;
@@ -55,38 +70,52 @@ const EMPTY_PROVIDER_SUBAGENT_ROWS: ProviderSubagentRow[] = [];
 function toSubagentRow(agent: Agent): SubagentRow {
   return {
     kind: "paseo",
+    address: { serverId: agent.serverId, agentId: agent.id },
     id: agent.id,
     provider: agent.provider,
     title: agent.title,
     description: null,
     subtitle: null,
     status: agent.status,
+    workspaceId: agent.workspaceId,
+    backgroundWork: agent.backgroundWork,
+    waitingOn: agent.waitingOn,
     turn: agent.turn,
     requiresAttention: agent.requiresAttention,
     createdAt: agent.createdAt,
   };
 }
 
-export function selectSubagentsForParent(
+type SubagentBucket = ReadonlyMap<string, Agent> | undefined;
+
+/** Each host's direct subagents of this parent. */
+function selectSubagentBuckets(
   state: SessionStoreSnapshot,
   params: SelectSubagentsParams,
+): Array<[string, SubagentBucket]> {
+  const parent = { serverId: params.serverId, agentId: params.parentAgentId };
+  return Object.entries(state.sessions).map(([serverId, session]) => [
+    serverId,
+    selectSubagentBucket(session.agentIndex, parent),
+  ]);
+}
+
+function toSubagentRows(
+  buckets: Array<[string, SubagentBucket]>,
   pendingArchiveIds: ReadonlySet<string>,
 ): SubagentRow[] {
-  const agents = state.sessions[params.serverId]?.agents;
-  if (!agents || agents.size === 0) {
-    return EMPTY_SUBAGENT_ROWS;
-  }
-
   const rows: SubagentRow[] = [];
-  for (const agent of agents.values()) {
-    if (
-      agent.archivedAt ||
-      pendingArchiveIds.has(agent.id) ||
-      agent.parentAgentId !== params.parentAgentId
-    ) {
-      continue;
+  for (const [serverId, bucket] of buckets) {
+    for (const agent of bucket?.values() ?? []) {
+      if (
+        agent.archivedAt ||
+        agent.background ||
+        pendingArchiveIds.has(`${serverId}:${agent.id}`) ||
+        isSelectionAskAgent(agent)
+      )
+        continue;
+      rows.push(toSubagentRow(agent));
     }
-    rows.push(toSubagentRow(agent));
   }
 
   if (rows.length === 0) {
@@ -95,6 +124,46 @@ export function selectSubagentsForParent(
 
   rows.sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime());
   return rows;
+}
+
+export function selectSubagentsForParent(
+  state: SessionStoreSnapshot,
+  params: SelectSubagentsParams,
+  pendingArchiveIds: ReadonlySet<string>,
+): SubagentRow[] {
+  return toSubagentRows(selectSubagentBuckets(state, params), pendingArchiveIds);
+}
+
+// Session-store selectors run on every store update. Reuse the previous rows until one of this
+// parent's buckets changes, and keep them when a recompute yields equal rows so the hook's
+// equality check stays O(1).
+export function createSubagentsForParentSelector(
+  params: SelectSubagentsParams,
+  pendingArchiveIds: ReadonlySet<string>,
+): (state: SessionStoreSnapshot) => SubagentRow[] {
+  let previousBuckets: Array<[string, SubagentBucket]> = [];
+  let previousRows: SubagentRow[] | null = null;
+
+  return (state) => {
+    const buckets = selectSubagentBuckets(state, params);
+    if (
+      previousRows &&
+      buckets.length === previousBuckets.length &&
+      buckets.every(
+        ([serverId, bucket], index) =>
+          previousBuckets[index]?.[0] === serverId && previousBuckets[index]?.[1] === bucket,
+      )
+    ) {
+      return previousRows;
+    }
+
+    const rows = toSubagentRows(buckets, pendingArchiveIds);
+    previousBuckets = buckets;
+    if (!previousRows || !equal(previousRows, rows)) {
+      previousRows = rows;
+    }
+    return previousRows;
+  };
 }
 
 export function selectProviderSubagentsForParent(
@@ -106,9 +175,16 @@ export function selectProviderSubagentsForParent(
   if (!supported) return EMPTY_PROVIDER_SUBAGENT_ROWS;
   if (params.providerParentSubagentId && !nestingSupported) return EMPTY_PROVIDER_SUBAGENT_ROWS;
   const rows: ProviderSubagentRow[] = [];
-  const prefix = `${params.serverId}\0${params.parentAgentId}\0`;
-  for (const [key, subagent] of state.descriptors) {
-    if (!key.startsWith(prefix) || state.hiddenFromTrack.has(key)) continue;
+  const bucket = state.descriptors.get(parentPrefix(params.serverId, params.parentAgentId));
+  if (!bucket) return EMPTY_PROVIDER_SUBAGENT_ROWS;
+  for (const [key, subagent] of bucket) {
+    if (
+      subagent.archivedAt != null ||
+      state.pendingArchivedIds.has(key) ||
+      state.hiddenFromTrack.has(key)
+    ) {
+      continue;
+    }
     if (
       nestingSupported &&
       (subagent.parentSubagentId ?? null) !== (params.providerParentSubagentId ?? null)
@@ -133,12 +209,13 @@ export function selectProviderSubagentsForParent(
 }
 
 export function useSubagentsForParent(params: SelectSubagentsParams): SubagentRow[] {
-  const pendingArchiveIds = usePendingArchiveAgentIds(params.serverId);
-  const paseoRows = useStoreWithEqualityFn(
-    useSessionStore,
-    (state) => selectSubagentsForParent(state, params, pendingArchiveIds),
-    equal,
+  const { serverId, parentAgentId } = params;
+  const pendingArchiveIds = usePendingArchiveAgentKeys();
+  const selectPaseoRows = useMemo(
+    () => createSubagentsForParentSelector({ serverId, parentAgentId }, pendingArchiveIds),
+    [serverId, parentAgentId, pendingArchiveIds],
   );
+  const paseoRows = useStoreWithEqualityFn(useSessionStore, selectPaseoRows, equal);
   const supported = useSessionStore(
     (state) => state.sessions[params.serverId]?.serverInfo?.features?.providerSubagents === true,
   );
@@ -153,12 +230,16 @@ export function useSubagentsForParent(params: SelectSubagentsParams): SubagentRo
   );
   const client = useSessionStore((state) => state.sessions[params.serverId]?.client ?? null);
 
+  const runAfterSwitch = useRunAfterWorkspaceSwitch();
+
   useEffect(() => {
     if (!client || !supported) return;
-    void refreshProviderSubagents(client, params.serverId, params.parentAgentId).catch(
-      () => undefined,
-    );
-  }, [client, params.parentAgentId, params.serverId, supported]);
+    return runAfterSwitch(() => {
+      void refreshProviderSubagents(client, params.serverId, params.parentAgentId).catch(
+        () => undefined,
+      );
+    });
+  }, [client, params.parentAgentId, params.serverId, supported, runAfterSwitch]);
 
   return useMemo(() => {
     if (params.providerParentSubagentId) return providerRows;

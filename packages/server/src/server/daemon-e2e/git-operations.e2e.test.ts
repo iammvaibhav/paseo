@@ -1,74 +1,24 @@
 import { test, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, writeFileSync, existsSync, rmSync, readFileSync, realpathSync } from "fs";
-import { tmpdir } from "os";
+import { writeFileSync, existsSync, readFileSync, realpathSync, mkdirSync, symlinkSync } from "fs";
+import { execFileSync } from "node:child_process";
 import path from "path";
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
-import { createMessageCollector, type MessageCollector } from "../test-utils/message-collector.js";
+import { createGitFixture, type GitFixture } from "../../test-utils/git-fixture.js";
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { withTimeout } from "../../utils/promise-timeout.js";
 import { deriveWorktreeProjectHash } from "../../utils/worktree.js";
 import { isPlatform } from "../../test-utils/platform.js";
-import type { AgentTimelineItem } from "../agent/agent-sdk-types.js";
-import type { SessionOutboundMessage } from "../messages.js";
 
 function tmpCwd(): string {
-  return mkdtempSync(path.join(tmpdir(), "daemon-e2e-"));
+  return createTempDirSync("daemon-e2e-");
 }
 
-function findTimelineToolCall(
-  messages: SessionOutboundMessage[],
-  agentId: string,
-  predicate: (item: AgentTimelineItem) => boolean,
-): AgentTimelineItem | null {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const msg = messages[i];
-    if (msg?.type !== "agent_stream") {
-      continue;
-    }
-    if (msg.payload.agentId !== agentId) {
-      continue;
-    }
-    const event = msg.payload.event as { type?: string; item?: AgentTimelineItem };
-    if (event?.type !== "timeline") {
-      continue;
-    }
-    const item = event.item as AgentTimelineItem;
-    if (item?.type === "tool_call" && predicate(item)) {
-      return item;
-    }
+async function commitFiles(repo: GitFixture, files: Record<string, string>): Promise<void> {
+  for (const [name, content] of Object.entries(files)) {
+    writeFileSync(path.join(repo.dir, name), content);
   }
-  return null;
-}
-
-async function waitForTimelineToolCall(
-  messages: SessionOutboundMessage[],
-  agentId: string,
-  predicate: (item: AgentTimelineItem) => boolean,
-  timeoutMs = 10000,
-): Promise<Extract<AgentTimelineItem, { type: "tool_call" }>> {
-  const startTime = Date.now();
-  while (Date.now() - startTime < timeoutMs) {
-    const existing = findTimelineToolCall(messages, agentId, predicate);
-    if (existing && existing.type === "tool_call") {
-      return existing;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  const recentToolCalls: Array<{ name: string; status?: string; callId?: string }> = [];
-  for (let i = messages.length - 1; i >= 0 && recentToolCalls.length < 10; i -= 1) {
-    const msg = messages[i];
-    if (msg?.type !== "agent_stream") continue;
-    if (msg.payload.agentId !== agentId) continue;
-    const event = msg.payload.event as { type?: string; item?: AgentTimelineItem };
-    if (event?.type !== "timeline") continue;
-    const item = event.item as AgentTimelineItem;
-    if (item?.type !== "tool_call") continue;
-    recentToolCalls.push({ name: item.name, status: item.status, callId: item.callId });
-  }
-  throw new Error(
-    `Timed out waiting for timeline tool_call (${agentId}). Recent tool_calls: ${JSON.stringify(
-      recentToolCalls,
-    )}`,
-  );
+  await repo.git(["add", "."]);
+  await repo.git(["commit", "-m", "add test files"]);
 }
 
 async function waitForPathExists(options: {
@@ -112,63 +62,85 @@ async function withShell<T>(shell: string, run: () => Promise<T>): Promise<T> {
   }
 }
 
-interface WorktreeTerminalBootstrapEntry {
-  name: string | null;
-  command: string;
-  status: "started" | "failed";
-  terminalId: string | null;
-  error: string | null;
-}
-
-function getWorktreeTerminalBootstrapEntries(
-  item: Extract<AgentTimelineItem, { type: "tool_call" }>,
-): WorktreeTerminalBootstrapEntry[] | null {
-  const detail = item.detail;
-  if (!detail || detail.type !== "unknown" || !detail.output) {
-    return null;
-  }
-  const output = detail.output as Record<string, unknown>;
-  const terminals = output.terminals;
-  if (!Array.isArray(terminals)) {
-    return null;
-  }
-  return terminals as WorktreeTerminalBootstrapEntry[];
-}
-
 // Use gpt-5.4-mini with low thinking preset for faster test execution
 const CODEX_TEST_MODEL = "gpt-5.4-mini";
 const CODEX_TEST_THINKING_OPTION_ID = "low";
 
 let ctx: DaemonTestContext;
-let collector: MessageCollector;
 
 beforeEach(async () => {
   ctx = await createDaemonTestContext();
-  collector = createMessageCollector(ctx.client);
 });
 
 afterEach(async () => {
-  collector.unsubscribe();
   await ctx.cleanup();
 }, 60000);
 
+interface GitCommandOptions {
+  cwd: string;
+  args: string[];
+}
+
+async function mergeFeatureIntoBaseWorktree(baseName: string): Promise<void> {
+  const directory = tmpCwd();
+  const base = path.join(directory, baseName);
+  const feature = path.join(directory, "feature");
+  function git({ cwd, args }: GitCommandOptions): string {
+    return execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" });
+  }
+  mkdirSync(base);
+  git({ cwd: base, args: ["init", "-b", "main"] });
+  git({ cwd: base, args: ["config", "user.name", "Paseo Test"] });
+  git({ cwd: base, args: ["config", "user.email", "test@paseo.local"] });
+  git({ cwd: base, args: ["config", "commit.gpgsign", "false"] });
+  git({ cwd: base, args: ["config", "core.autocrlf", "false"] });
+  git({ cwd: base, args: ["commit", "--allow-empty", "-m", "base"] });
+  git({ cwd: base, args: ["worktree", "add", "-b", "feature", feature] });
+  writeFileSync(path.join(feature, "feature.txt"), "feature payload\n");
+  git({ cwd: feature, args: ["add", "feature.txt"] });
+  git({ cwd: feature, args: ["commit", "-m", "feature"] });
+  const featureCommit = git({ cwd: feature, args: ["rev-parse", "HEAD"] }).trim();
+
+  const merged = await ctx.client.checkoutMerge(feature, { baseRef: "main" });
+  expect(merged).toMatchObject({ success: true, error: null });
+  expect(git({ cwd: base, args: ["rev-parse", "HEAD"] }).trim()).toBe(featureCommit);
+  expect(readFileSync(path.join(base, "feature.txt"), "utf8")).toBe("feature payload\n");
+  expect(git({ cwd: feature, args: ["symbolic-ref", "--short", "HEAD"] }).trim()).toBe("feature");
+}
+
+test.skipIf(isPlatform("win32")).each(["base\ncheckout", "base "])(
+  "merges into a base worktree whose path preserves %j",
+  mergeFeatureIntoBaseWorktree,
+);
+
+test.each(["base checkout", "中文 checkout"])(
+  "merges into a base worktree named %j",
+  mergeFeatureIntoBaseWorktree,
+);
+
+test("merges into a local base branch without another worktree", async () => {
+  const repo = await createGitFixture();
+  const cwd = repo.dir;
+  function git(args: string[]): string {
+    return execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" });
+  }
+  git(["checkout", "-b", "feature"]);
+  writeFileSync(path.join(cwd, "feature.txt"), "feature payload\n");
+  git(["add", "feature.txt"]);
+  git(["commit", "-m", "feature"]);
+  const featureCommit = git(["rev-parse", "HEAD"]).trim();
+
+  const merged = await ctx.client.checkoutMerge(cwd, { baseRef: "main" });
+  expect(merged).toMatchObject({ success: true, error: null });
+  expect(git(["rev-parse", "main"]).trim()).toBe(featureCommit);
+  expect(git(["symbolic-ref", "--short", "HEAD"]).trim()).toBe("feature");
+});
+
 test("returns diff for modified file in git repo", async () => {
-  const cwd = tmpCwd();
-
-  // Initialize git repo
-  const { execSync } = await import("child_process");
-  execSync("git init -b main", { cwd, stdio: "pipe" });
-  execSync("git config user.email 'test@test.com'", { cwd, stdio: "pipe" });
-  execSync("git config user.name 'Test'", { cwd, stdio: "pipe" });
-
-  // Create and commit a file
+  const repo = await createGitFixture();
+  const cwd = repo.dir;
   const testFile = path.join(cwd, "test.txt");
-  writeFileSync(testFile, "original content\n");
-  execSync("git add test.txt", { cwd, stdio: "pipe" });
-  execSync("git -c commit.gpgsign=false commit -m 'Initial commit'", {
-    cwd,
-    stdio: "pipe",
-  });
+  await commitFiles(repo, { "test.txt": "original content\n" });
 
   // Modify the file (creates unstaged changes)
   writeFileSync(testFile, "modified content\n");
@@ -179,33 +151,15 @@ test("returns diff for modified file in git repo", async () => {
   const file = result.files.find((entry) => entry.path === "test.txt");
   expect(file).toBeTruthy();
   expect(file?.hunks.length).toBeGreaterThan(0);
-  rmSync(cwd, { recursive: true, force: true });
 }, 60000); // 1 minute timeout
 
 test("returns empty diff when no changes", async () => {
-  const cwd = tmpCwd();
-
-  // Initialize git repo with clean state
-  const { execSync } = await import("child_process");
-  execSync("git init -b main", { cwd, stdio: "pipe" });
-  execSync("git config user.email 'test@test.com'", { cwd, stdio: "pipe" });
-  execSync("git config user.name 'Test'", { cwd, stdio: "pipe" });
-
-  // Create and commit a file
-  const testFile = path.join(cwd, "test.txt");
-  writeFileSync(testFile, "content\n");
-  execSync("git add test.txt", { cwd, stdio: "pipe" });
-  execSync("git -c commit.gpgsign=false commit -m 'Initial commit'", {
-    cwd,
-    stdio: "pipe",
-  });
+  const { dir: cwd } = await createGitFixture();
 
   const result = await ctx.client.getCheckoutDiff(cwd, { mode: "uncommitted" });
 
   expect(result.error).toBeNull();
   expect(result.files).toEqual([]);
-
-  rmSync(cwd, { recursive: true, force: true });
 }, 60000); // 1 minute timeout
 
 test("returns error for non-git directory", async () => {
@@ -217,15 +171,18 @@ test("returns error for non-git directory", async () => {
   expect(result.files).toEqual([]);
   expect(result.error).toBeTruthy();
   expect(result.error?.code).toBe("NOT_GIT_REPO");
-
-  rmSync(cwd, { recursive: true, force: true });
 }, 60000); // 1 minute timeout
 
 // POSIX-only: asserts repo-root containment across macOS /var symlink normalization.
 test.skipIf(isPlatform("win32"))(
   "returns repo info for git repo with branch and dirty state",
   async () => {
-    const cwd = tmpCwd();
+    const root = tmpCwd();
+    const repoDir = path.join(root, "repo");
+    mkdirSync(repoDir);
+    // Reach the repo through a symlink so root resolution is exercised on every POSIX host.
+    const cwd = path.join(root, "alias");
+    symlinkSync(repoDir, cwd, "dir");
 
     // Initialize git repo
     const { execSync } = await import("child_process");
@@ -263,35 +220,18 @@ test.skipIf(isPlatform("win32"))(
     // Verify repo info returned without error
     expect(result.error).toBeNull();
     expect(result.isGit).toBe(true);
-    // macOS symlinks /var to /private/var, so we check containment
-    expect(result.repoRoot).toContain("daemon-e2e-");
+    expect(result.repoRoot).toBe(repoDir);
     expect(result.currentBranch).toBeTruthy();
     expect(result.isDirty).toBe(true);
 
     // Cleanup
     await ctx.client.deleteAgent(agent.id);
-    rmSync(cwd, { recursive: true, force: true });
   },
   60000,
 ); // 1 minute timeout
 
 test("returns clean state when no uncommitted changes", async () => {
-  const cwd = tmpCwd();
-
-  // Initialize git repo with clean state
-  const { execSync } = await import("child_process");
-  execSync("git init -b main", { cwd, stdio: "pipe" });
-  execSync("git config user.email 'test@test.com'", { cwd, stdio: "pipe" });
-  execSync("git config user.name 'Test'", { cwd, stdio: "pipe" });
-
-  // Create and commit a file (no uncommitted changes)
-  const testFile = path.join(cwd, "test.txt");
-  writeFileSync(testFile, "content\n");
-  execSync("git add test.txt", { cwd, stdio: "pipe" });
-  execSync("git -c commit.gpgsign=false commit -m 'Initial commit'", {
-    cwd,
-    stdio: "pipe",
-  });
+  const { dir: cwd } = await createGitFixture();
 
   // Create agent in the git repo
   const agent = await ctx.client.createAgent({
@@ -314,7 +254,6 @@ test("returns clean state when no uncommitted changes", async () => {
 
   // Cleanup
   await ctx.client.deleteAgent(agent.id);
-  rmSync(cwd, { recursive: true, force: true });
 }, 60000); // 1 minute timeout
 
 test("returns isGit false for non-git directory", async () => {
@@ -339,38 +278,16 @@ test("returns isGit false for non-git directory", async () => {
 
   // Cleanup
   await ctx.client.deleteAgent(agent.id);
-  rmSync(cwd, { recursive: true, force: true });
 }, 60000); // 1 minute timeout
 
-test("runs paseo.json setup asynchronously and reports status via timeline tool_call", async () => {
-  const repoRoot = tmpCwd();
-
-  const { execSync } = await import("child_process");
-  execSync("git init -b main", { cwd: repoRoot, stdio: "pipe" });
-  execSync("git config user.email 'test@test.com'", {
-    cwd: repoRoot,
-    stdio: "pipe",
-  });
-  execSync("git config user.name 'Test'", { cwd: repoRoot, stdio: "pipe" });
-
-  writeFileSync(path.join(repoRoot, "file.txt"), "hello\n");
-  execSync("git add .", { cwd: repoRoot, stdio: "pipe" });
-  execSync("git -c commit.gpgsign=false commit -m 'initial'", {
-    cwd: repoRoot,
-    stdio: "pipe",
-  });
-  execSync("git branch -M main", { cwd: repoRoot, stdio: "pipe" });
-
+test("runs paseo.json setup asynchronously and reports workspace status", async () => {
+  const repo = await createGitFixture();
+  const repoRoot = repo.dir;
   const setupCommand =
     'while [ ! -f "$PASEO_WORKTREE_PATH/allow-setup" ]; do sleep 0.05; done; echo "done" > "$PASEO_WORKTREE_PATH/setup-done.txt"';
-  writeFileSync(
-    path.join(repoRoot, "paseo.json"),
-    JSON.stringify({ worktree: { setup: [setupCommand] } }),
-  );
-  execSync("git add paseo.json", { cwd: repoRoot, stdio: "pipe" });
-  execSync("git -c commit.gpgsign=false commit -m 'add paseo.json'", {
-    cwd: repoRoot,
-    stdio: "pipe",
+  await commitFiles(repo, {
+    "file.txt": "hello\n",
+    "paseo.json": JSON.stringify({ worktree: { setup: [setupCommand] } }),
   });
 
   const agent = await withTimeout({
@@ -380,13 +297,7 @@ test("runs paseo.json setup asynchronously and reports status via timeline tool_
       thinkingOptionId: CODEX_TEST_THINKING_OPTION_ID,
       cwd: repoRoot,
       title: "Async Worktree Setup Test",
-      git: {
-        createWorktree: true,
-        createNewBranch: true,
-        baseBranch: "main",
-        newBranchName: "async-setup-test",
-        worktreeSlug: "async-setup-test",
-      },
+      worktree: { mode: "branch-off", newBranch: "async-setup-test", base: "main" },
     }),
     timeoutMs: 2500,
     label: "createAgent should not block on setup",
@@ -397,50 +308,25 @@ test("runs paseo.json setup asynchronously and reports status via timeline tool_
 
   writeFileSync(path.join(agent.cwd, "allow-setup"), "ok\n");
 
-  const completed = await waitForTimelineToolCall(
-    collector.messages,
-    agent.id,
-    (item) => item.name === "paseo_worktree_setup" && item.status === "completed",
-    20000,
-  );
-
-  expect(completed.callId).toBeTruthy();
-  expect(completed.detail.type).toBe("worktree_setup");
-  if (completed.detail.type === "worktree_setup") {
-    expect(completed.detail.commands.length).toBeGreaterThan(0);
-    expect(completed.detail.log.length).toBeGreaterThan(0);
-  }
+  const completed = await waitForWorkspaceSetup(agent.workspaceId!, "completed");
+  expect(completed.detail.log).toBe("");
+  expect(completed.detail.commands).toEqual([
+    expect.objectContaining({ status: "completed", exitCode: 0 }),
+  ]);
   expect(existsSync(path.join(agent.cwd, "setup-done.txt"))).toBe(true);
 
   await ctx.client.deleteAgent(agent.id);
-  rmSync(repoRoot, { recursive: true, force: true });
 }, 60000);
 
 test("bootstraps configured worktree terminals after setup succeeds", async () => {
   await withShell("/bin/sh", async () => {
-    const repoRoot = tmpCwd();
-
-    const { execSync } = await import("child_process");
-    execSync("git init -b main", { cwd: repoRoot, stdio: "pipe" });
-    execSync("git config user.email 'test@test.com'", {
-      cwd: repoRoot,
-      stdio: "pipe",
-    });
-    execSync("git config user.name 'Test'", { cwd: repoRoot, stdio: "pipe" });
-
-    writeFileSync(path.join(repoRoot, "file.txt"), "hello\n");
-    execSync("git add .", { cwd: repoRoot, stdio: "pipe" });
-    execSync("git -c commit.gpgsign=false commit -m 'initial'", {
-      cwd: repoRoot,
-      stdio: "pipe",
-    });
-    execSync("git branch -M main", { cwd: repoRoot, stdio: "pipe" });
-
+    const repo = await createGitFixture();
+    const repoRoot = repo.dir;
     const setupCommand =
       'while [ ! -f "$PASEO_WORKTREE_PATH/allow-setup" ]; do sleep 0.05; done; echo "done" > "$PASEO_WORKTREE_PATH/setup-done.txt"; echo "$PASEO_WORKTREE_PORT" > "$PASEO_WORKTREE_PATH/setup-port.txt"';
-    writeFileSync(
-      path.join(repoRoot, "paseo.json"),
-      JSON.stringify({
+    await commitFiles(repo, {
+      "file.txt": "hello\n",
+      "paseo.json": JSON.stringify({
         worktree: {
           setup: [setupCommand],
           terminals: [
@@ -454,11 +340,6 @@ test("bootstraps configured worktree terminals after setup succeeds", async () =
           ],
         },
       }),
-    );
-    execSync("git add paseo.json", { cwd: repoRoot, stdio: "pipe" });
-    execSync("git -c commit.gpgsign=false commit -m 'add setup and terminals'", {
-      cwd: repoRoot,
-      stdio: "pipe",
     });
 
     const agent = await withTimeout({
@@ -468,13 +349,7 @@ test("bootstraps configured worktree terminals after setup succeeds", async () =
         thinkingOptionId: CODEX_TEST_THINKING_OPTION_ID,
         cwd: repoRoot,
         title: "Async Worktree Setup + Terminals Test",
-        git: {
-          createWorktree: true,
-          createNewBranch: true,
-          baseBranch: "main",
-          newBranchName: "async-setup-terminals-test",
-          worktreeSlug: "async-setup-terminals-test",
-        },
+        worktree: { mode: "branch-off", newBranch: "async-setup-terminals-test", base: "main" },
       }),
       timeoutMs: 2500,
       label: "createAgent should not block on setup",
@@ -487,25 +362,12 @@ test("bootstraps configured worktree terminals after setup succeeds", async () =
 
     writeFileSync(path.join(agent.cwd, "allow-setup"), "ok\n");
 
-    await waitForTimelineToolCall(
-      collector.messages,
-      agent.id,
-      (item) => item.name === "paseo_worktree_setup" && item.status === "completed",
-      20000,
-    );
-    const terminalsBootstrapToolCall = await waitForTimelineToolCall(
-      collector.messages,
-      agent.id,
-      (item) => item.name === "paseo_worktree_terminals" && item.status === "completed",
-      30000,
-    );
-    const bootstrappedTerminals = getWorktreeTerminalBootstrapEntries(terminalsBootstrapToolCall);
-    expect(bootstrappedTerminals).toBeTruthy();
-    expect(bootstrappedTerminals?.length ?? 0).toBeGreaterThanOrEqual(2);
-    const failedBootstraps =
-      bootstrappedTerminals?.filter((terminal) => terminal.status === "failed") ?? [];
-    expect(failedBootstraps).toEqual([]);
-
+    await waitForWorkspaceSetup(agent.workspaceId!, "completed");
+    await expect
+      .poll(async () => (await ctx.client.listTerminals(agent.cwd)).terminals.length, {
+        timeout: 30000,
+      })
+      .toBe(2);
     const list = await ctx.client.listTerminals(agent.cwd);
     expect(list.error).toBeUndefined();
     expect(list.terminals.some((terminal) => terminal.name === "Dev Server")).toBe(true);
@@ -554,34 +416,17 @@ test("bootstraps configured worktree terminals after setup succeeds", async () =
     expect(manualTerminalPort).toBe(setupPort);
 
     await ctx.client.deleteAgent(agent.id);
-    rmSync(repoRoot, { recursive: true, force: true });
   });
 }, 60000);
 
-test("reports failures via timeline tool_call without deleting the created worktree", async () => {
-  const repoRoot = tmpCwd();
-
-  const { execSync } = await import("child_process");
-  execSync("git init -b main", { cwd: repoRoot, stdio: "pipe" });
-  execSync("git config user.email 'test@test.com'", {
-    cwd: repoRoot,
-    stdio: "pipe",
-  });
-  execSync("git config user.name 'Test'", { cwd: repoRoot, stdio: "pipe" });
-
-  writeFileSync(path.join(repoRoot, "file.txt"), "hello\n");
-  execSync("git add .", { cwd: repoRoot, stdio: "pipe" });
-  execSync("git -c commit.gpgsign=false commit -m 'initial'", {
-    cwd: repoRoot,
-    stdio: "pipe",
-  });
-  execSync("git branch -M main", { cwd: repoRoot, stdio: "pipe" });
-
+test("reports workspace setup failures without deleting the created worktree", async () => {
+  const repo = await createGitFixture();
+  const repoRoot = repo.dir;
   const setupCommand =
     'echo "started" > "$PASEO_WORKTREE_PATH/setup-start.txt"; sleep 0.1; echo "boom" 1>&2; exit 7';
-  writeFileSync(
-    path.join(repoRoot, "paseo.json"),
-    JSON.stringify({
+  await commitFiles(repo, {
+    "file.txt": "hello\n",
+    "paseo.json": JSON.stringify({
       worktree: {
         setup: [setupCommand],
         terminals: [
@@ -592,11 +437,6 @@ test("reports failures via timeline tool_call without deleting the created workt
         ],
       },
     }),
-  );
-  execSync("git add paseo.json", { cwd: repoRoot, stdio: "pipe" });
-  execSync("git -c commit.gpgsign=false commit -m 'add failing setup'", {
-    cwd: repoRoot,
-    stdio: "pipe",
   });
 
   const agent = await withTimeout({
@@ -606,13 +446,7 @@ test("reports failures via timeline tool_call without deleting the created workt
       thinkingOptionId: CODEX_TEST_THINKING_OPTION_ID,
       cwd: repoRoot,
       title: "Async Worktree Setup Failure Test",
-      git: {
-        createWorktree: true,
-        createNewBranch: true,
-        baseBranch: "main",
-        newBranchName: "async-setup-failure-test",
-        worktreeSlug: "async-setup-failure-test",
-      },
+      worktree: { mode: "branch-off", newBranch: "async-setup-failure-test", base: "main" },
     }),
     timeoutMs: 2500,
     label: "createAgent should not block on failing setup",
@@ -621,23 +455,7 @@ test("reports failures via timeline tool_call without deleting the created workt
   expect(agent.cwd).toContain(path.join(".paseo", "worktrees"));
   expect(existsSync(agent.cwd)).toBe(true);
 
-  const started = await waitForTimelineToolCall(
-    collector.messages,
-    agent.id,
-    (item) => item.name === "paseo_worktree_setup" && item.status === "running",
-    10000,
-  );
-
-  const failed = await waitForTimelineToolCall(
-    collector.messages,
-    agent.id,
-    (item) =>
-      item.name === "paseo_worktree_setup" &&
-      item.callId === started.callId &&
-      item.status === "failed",
-    20000,
-  );
-
+  const failed = await waitForWorkspaceSetup(agent.workspaceId!, "failed");
   expect(existsSync(path.join(agent.cwd, "setup-start.txt"))).toBe(true);
   expect(existsSync(path.join(agent.cwd, "should-not-run.txt"))).toBe(false);
 
@@ -645,29 +463,16 @@ test("reports failures via timeline tool_call without deleting the created workt
   if (failed.detail.type === "worktree_setup") {
     expect(Array.isArray(failed.detail.commands)).toBe(true);
     expect(failed.detail.commands[0]?.exitCode).toBe(7);
-    expect(failed.detail.log).toContain("Exit 7");
+    expect(failed.detail.log).toBe("");
+    expect(failed.detail.commands[0]?.log).toContain("boom");
   }
 
   await ctx.client.deleteAgent(agent.id);
-  rmSync(repoRoot, { recursive: true, force: true });
 }, 60000);
 
 test("creates agent in ~/.paseo/worktrees/{hash} when worktree is requested", async () => {
-  const cwd = tmpCwd();
+  const { dir: cwd } = await createGitFixture();
   const projectHash = await deriveWorktreeProjectHash(cwd);
-
-  const { execSync } = await import("child_process");
-  execSync("git init -b main", { cwd, stdio: "pipe" });
-  execSync("git config user.email 'test@test.com'", { cwd, stdio: "pipe" });
-  execSync("git config user.name 'Test'", { cwd, stdio: "pipe" });
-
-  const testFile = path.join(cwd, "test.txt");
-  writeFileSync(testFile, "content\n");
-  execSync("git add test.txt", { cwd, stdio: "pipe" });
-  execSync("git -c commit.gpgsign=false commit -m 'Initial commit'", {
-    cwd,
-    stdio: "pipe",
-  });
 
   const agent = await ctx.client.createAgent({
     provider: "codex",
@@ -675,13 +480,7 @@ test("creates agent in ~/.paseo/worktrees/{hash} when worktree is requested", as
     thinkingOptionId: CODEX_TEST_THINKING_OPTION_ID,
     cwd,
     title: "Worktree Agent Test",
-    git: {
-      createWorktree: true,
-      createNewBranch: true,
-      newBranchName: "worktree-test",
-      worktreeSlug: "worktree-test",
-      baseBranch: "main",
-    },
+    worktree: { mode: "branch-off", newBranch: "worktree-test", base: "main" },
   });
 
   expect(agent.id).toBeTruthy();
@@ -692,32 +491,15 @@ test("creates agent in ~/.paseo/worktrees/{hash} when worktree is requested", as
   expect(existsSync(agent.cwd)).toBe(true);
 
   await ctx.client.deleteAgent(agent.id);
-  rmSync(cwd, { recursive: true, force: true });
 }, 60000);
 
-test("archiving a worktree shuts down its terminals but leaves the worktree on disk", async () => {
-  const repoRoot = tmpCwd();
-
-  const { execSync } = await import("child_process");
-  execSync("git init -b main", { cwd: repoRoot, stdio: "pipe" });
-  execSync("git config user.email 'test@test.com'", {
-    cwd: repoRoot,
-    stdio: "pipe",
-  });
-  execSync("git config user.name 'Test'", { cwd: repoRoot, stdio: "pipe" });
-
-  writeFileSync(path.join(repoRoot, "file.txt"), "hello\n");
-  execSync("git add .", { cwd: repoRoot, stdio: "pipe" });
-  execSync("git -c commit.gpgsign=false commit -m 'initial'", {
-    cwd: repoRoot,
-    stdio: "pipe",
-  });
-  execSync("git branch -M main", { cwd: repoRoot, stdio: "pipe" });
-
+test("archiving a worktree shuts down terminals and removes its final workspace backing", async () => {
+  const repo = await createGitFixture();
+  const repoRoot = repo.dir;
   const teardownMarkerPath = path.join(repoRoot, "teardown-marker.txt");
-  writeFileSync(
-    path.join(repoRoot, "paseo.json"),
-    JSON.stringify({
+  await commitFiles(repo, {
+    "file.txt": "hello\n",
+    "paseo.json": JSON.stringify({
       worktree: {
         terminals: [
           {
@@ -728,11 +510,6 @@ test("archiving a worktree shuts down its terminals but leaves the worktree on d
         teardown: [`echo "$PASEO_WORKTREE_PATH" > "${teardownMarkerPath}"`],
       },
     }),
-  );
-  execSync("git add paseo.json", { cwd: repoRoot, stdio: "pipe" });
-  execSync("git -c commit.gpgsign=false commit -m 'add worktree terminal + teardown'", {
-    cwd: repoRoot,
-    stdio: "pipe",
   });
 
   const agent = await withTimeout({
@@ -742,13 +519,7 @@ test("archiving a worktree shuts down its terminals but leaves the worktree on d
       thinkingOptionId: CODEX_TEST_THINKING_OPTION_ID,
       cwd: repoRoot,
       title: "Worktree Archive Cleanup Test",
-      git: {
-        createWorktree: true,
-        createNewBranch: true,
-        baseBranch: "main",
-        newBranchName: "archive-cleanup-test",
-        worktreeSlug: "archive-cleanup-test",
-      },
+      worktree: { mode: "branch-off", newBranch: "archive-cleanup-test", base: "main" },
     }),
     timeoutMs: 2500,
     label: "createAgent should not block on setup",
@@ -777,14 +548,21 @@ test("archiving a worktree shuts down its terminals but leaves the worktree on d
   expect(archive.success).toBe(true);
   expect(archive.removedAgents).toContain(agent.id);
 
-  // Archiving tears down the workspace's terminals but never deletes the
-  // worktree from disk and never runs teardown commands — on-disk removal is a
-  // separate, explicit step.
-  expect(existsSync(agent.cwd)).toBe(true);
-  expect(existsSync(teardownMarkerPath)).toBe(false);
+  // The final workspace reference owns teardown and backing-worktree removal.
+  expect(existsSync(agent.cwd)).toBe(false);
+  expect(readFileSync(teardownMarkerPath, "utf8").trim()).toBe(agent.cwd);
 
   const afterArchiveDirectories = ctx.daemon.daemon.terminalManager.listDirectories();
   expect(afterArchiveDirectories).not.toContain(agent.cwd);
-
-  rmSync(repoRoot, { recursive: true, force: true });
 }, 60000);
+
+async function waitForWorkspaceSetup(workspaceId: string, status: "completed" | "failed") {
+  await expect
+    .poll(async () => (await ctx.client.fetchWorkspaceSetupStatus(workspaceId)).snapshot?.status, {
+      timeout: 20000,
+    })
+    .toBe(status);
+  const snapshot = (await ctx.client.fetchWorkspaceSetupStatus(workspaceId)).snapshot;
+  if (!snapshot) throw new Error("Expected workspace setup snapshot");
+  return snapshot;
+}

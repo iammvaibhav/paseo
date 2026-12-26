@@ -1,6 +1,7 @@
 # Build output
 dist/
-release/
+/release
+/release.noindex/
 
 # Dependencies
 node_modules/

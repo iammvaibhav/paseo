@@ -1,11 +1,18 @@
-import { describe, expect, test } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { describe, expect, onTestFinished, test } from "vitest";
 import {
   DaemonSelfUpdateInProgressError,
   DaemonSelfUpdater,
   type DaemonSelfUpdateRuntime,
   type DaemonSelfUpdatePhase,
 } from "./daemon-self-updater.js";
-import type { CommandResult, NpmGlobalPaseoInstall } from "./npm-global-cli.js";
+import {
+  DefaultNpmGlobalPaseoCli,
+  type CommandResult,
+  type NpmGlobalPaseoInstall,
+} from "./npm-global-cli.js";
 
 interface TestLogger {
   errors: Array<{ obj: object; msg?: string }>;
@@ -15,7 +22,7 @@ interface TestLogger {
 }
 
 type Inspection = NpmGlobalPaseoInstall | Error;
-type RuntimeCall = "inspect" | "installLatest";
+type RuntimeCall = "inspect" | "install";
 
 const globalRoot = "/global/lib";
 const globalNodeModules = `${globalRoot}/node_modules`;
@@ -68,8 +75,8 @@ function createRuntime(input: {
         }
         return inspection;
       },
-      async installLatest() {
-        calls.push("installLatest");
+      async install() {
+        calls.push("install");
         return input.installResult ?? { exitCode: 0, stdout: "changed 42 packages", stderr: "" };
       },
     },
@@ -100,6 +107,83 @@ async function runUpdate(input: {
 }
 
 describe("DaemonSelfUpdater", () => {
+  test("probes and updates the running install's prefix when npm defaults elsewhere", async () => {
+    const prefix = mkdtempSync(path.join(tmpdir(), "custom npm prefix "));
+    onTestFinished(() => rmSync(prefix, { recursive: true, force: true }));
+    const root = process.platform === "win32" ? prefix : path.join(prefix, "lib");
+    const packagePath = path.join(root, "node_modules", "@getpaseo", "cli");
+    mkdirSync(packagePath, { recursive: true });
+    const commands: string[][] = [];
+    let version = "0.1.15";
+    const npm = new DefaultNpmGlobalPaseoCli(async (_command, args) => {
+      commands.push(args);
+      if (args[args.indexOf("--prefix") + 1] !== prefix) {
+        return { exitCode: 1, stdout: "{}", stderr: "No CLI in npm's default prefix" };
+      }
+      if (args.includes("install")) version = "0.1.96";
+      return {
+        exitCode: 0,
+        stderr: "",
+        stdout: JSON.stringify({
+          path: root,
+          dependencies: { "@getpaseo/cli": { version, path: packagePath } },
+        }),
+      };
+    });
+    const { result } = await runUpdate({
+      runtime: {
+        npm,
+        installOrigin: {
+          resolveCurrentServerPackageRoot: () =>
+            path.join(packagePath, "node_modules", "@getpaseo", "server"),
+        },
+      },
+    });
+    expect(result).toEqual({ success: true, error: null, newVersion: "0.1.96" });
+    expect(commands).toHaveLength(3);
+    expect(commands.map((args) => args.slice(-2))).toEqual([
+      ["--prefix", prefix],
+      ["--prefix", prefix],
+      ["--prefix", prefix],
+    ]);
+  });
+
+  test("keeps a Nightly install on npm's nightly dist-tag and a Stable one on latest", async () => {
+    const prefix = mkdtempSync(path.join(tmpdir(), "paseo-npm-prefix-"));
+    onTestFinished(() => rmSync(prefix, { recursive: true, force: true }));
+    const root = process.platform === "win32" ? prefix : path.join(prefix, "lib");
+    const packagePath = path.join(root, "node_modules", "@getpaseo", "cli");
+    mkdirSync(packagePath, { recursive: true });
+    const installs: string[] = [];
+    for (const version of ["0.21.4-nightly.20261214.1", "0.21.3"]) {
+      const npm = new DefaultNpmGlobalPaseoCli(async (_command, args) => {
+        if (args.includes("install")) {
+          installs.push(args[2]);
+        }
+        return {
+          exitCode: 0,
+          stderr: "",
+          stdout: JSON.stringify({
+            path: root,
+            dependencies: { "@getpaseo/cli": { version, path: packagePath } },
+          }),
+        };
+      });
+      const { result } = await runUpdate({
+        runtime: {
+          npm,
+          installOrigin: {
+            resolveCurrentServerPackageRoot: () =>
+              path.join(packagePath, "node_modules", "@getpaseo", "server"),
+          },
+        },
+        daemonVersion: version,
+      });
+      expect(result).toMatchObject({ success: true, error: null });
+    }
+    expect(installs).toEqual(["@getpaseo/cli@nightly", "@getpaseo/cli@latest"]);
+  });
+
   test("refuses a Desktop-managed daemon without touching npm", async () => {
     const calls: RuntimeCall[] = [];
     const runtime = createRuntime({ calls, inspections: [] });
@@ -130,7 +214,7 @@ describe("DaemonSelfUpdater", () => {
       newVersion: "0.1.96",
     });
     expect(phases).toEqual(["starting", "downloading", "installing", "complete"]);
-    expect(calls).toEqual(["inspect", "installLatest", "inspect"]);
+    expect(calls).toEqual(["inspect", "install", "inspect"]);
   });
 
   test("does not run install when npm global cli is missing", async () => {
@@ -212,8 +296,8 @@ describe("DaemonSelfUpdater", () => {
           calls.push("inspect");
           return npmGlobalPaseoInstall("0.1.15");
         },
-        async installLatest() {
-          calls.push("installLatest");
+        async install() {
+          calls.push("install");
           installStartedResolve?.();
           return new Promise<CommandResult>((resolve) => {
             resolveInstall = resolve;
@@ -248,6 +332,6 @@ describe("DaemonSelfUpdater", () => {
 
     resolveInstall?.({ exitCode: 0, stdout: "updated", stderr: "" });
     await expect(firstUpdate).resolves.toMatchObject({ success: true });
-    expect(calls).toEqual(["inspect", "installLatest", "inspect"]);
+    expect(calls).toEqual(["inspect", "install", "inspect"]);
   });
 });

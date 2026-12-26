@@ -2,9 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import {
   getTerminalVirtualKeyboardControlId,
+  resolveTerminalVirtualKeyboardRows,
+  shouldShowTerminalVirtualKeyBar,
   shouldShowTerminalFloatingCopyAction,
   shouldShowTerminalPasteAction,
   TERMINAL_VIRTUAL_KEYBOARD_ROWS,
+  TERMINAL_VIRTUAL_KEYBOARD_THREE_COLUMN_ROWS,
+  TERMINAL_VIRTUAL_KEYBOARD_WIDE_ROWS,
   type TerminalVirtualKeyboardControl,
 } from "./terminal-virtual-keyboard";
 
@@ -41,6 +45,46 @@ function controlsByType(
 }
 
 describe("terminal virtual keyboard policy", () => {
+  it("keeps terminal controls on wide software-keyboard screens and compact windows", () => {
+    expect(shouldShowTerminalVirtualKeyBar({ hasSoftwareKeyboard: true, isCompact: false })).toBe(
+      true,
+    );
+    expect(shouldShowTerminalVirtualKeyBar({ hasSoftwareKeyboard: true, isCompact: true })).toBe(
+      true,
+    );
+    expect(shouldShowTerminalVirtualKeyBar({ hasSoftwareKeyboard: false, isCompact: true })).toBe(
+      true,
+    );
+    expect(shouldShowTerminalVirtualKeyBar({ hasSoftwareKeyboard: false, isCompact: false })).toBe(
+      false,
+    );
+  });
+
+  it("selects the same controls in narrow and wide row arrangements", () => {
+    const ids = (rows: readonly (readonly TerminalVirtualKeyboardControl[])[]) =>
+      rows.flatMap((row) => row.map(getTerminalVirtualKeyboardControlId));
+    expect([...ids(TERMINAL_VIRTUAL_KEYBOARD_WIDE_ROWS)].sort()).toEqual(
+      [...ids(TERMINAL_VIRTUAL_KEYBOARD_ROWS)].sort(),
+    );
+    expect([...ids(TERMINAL_VIRTUAL_KEYBOARD_THREE_COLUMN_ROWS)].sort()).toEqual(
+      [...ids(TERMINAL_VIRTUAL_KEYBOARD_ROWS)].sort(),
+    );
+    expect(resolveTerminalVirtualKeyboardRows({ isCompact: false, availableWidth: 0 })).toBe(
+      TERMINAL_VIRTUAL_KEYBOARD_ROWS,
+    );
+    expect(resolveTerminalVirtualKeyboardRows({ isCompact: false, availableWidth: 515 })).toBe(
+      TERMINAL_VIRTUAL_KEYBOARD_ROWS,
+    );
+    expect(resolveTerminalVirtualKeyboardRows({ isCompact: false, availableWidth: 160 })).toBe(
+      TERMINAL_VIRTUAL_KEYBOARD_THREE_COLUMN_ROWS,
+    );
+    expect(resolveTerminalVirtualKeyboardRows({ isCompact: false, availableWidth: 698 })).toBe(
+      TERMINAL_VIRTUAL_KEYBOARD_WIDE_ROWS,
+    );
+    expect(resolveTerminalVirtualKeyboardRows({ isCompact: true, availableWidth: 700 })).toBe(
+      TERMINAL_VIRTUAL_KEYBOARD_ROWS,
+    );
+  });
   it("does not expose redundant Space or Backspace controls", () => {
     expect(controlIds()).toEqual([
       "terminal-key-esc",
@@ -80,29 +124,29 @@ describe("terminal virtual keyboard policy", () => {
     expect(controlIds()).not.toContain("terminal-copy");
   });
 
-  it("shows Copy only as a native selection affordance", () => {
+  it("shows Copy only as a software-keyboard selection affordance", () => {
     expect(
       shouldShowTerminalFloatingCopyAction({
         hasSelection: false,
-        isNative: true,
+        hasSoftwareKeyboard: true,
       }),
     ).toBe(false);
     expect(
       shouldShowTerminalFloatingCopyAction({
         hasSelection: true,
-        isNative: false,
+        hasSoftwareKeyboard: false,
       }),
     ).toBe(false);
     expect(
       shouldShowTerminalFloatingCopyAction({
         hasSelection: true,
-        isNative: true,
+        hasSoftwareKeyboard: true,
       }),
     ).toBe(true);
   });
 
-  it("keeps Paste native-gated", () => {
-    expect(shouldShowTerminalPasteAction({ isNative: true })).toBe(true);
-    expect(shouldShowTerminalPasteAction({ isNative: false })).toBe(false);
+  it("keeps Paste gated to software-keyboard targets", () => {
+    expect(shouldShowTerminalPasteAction({ hasSoftwareKeyboard: true })).toBe(true);
+    expect(shouldShowTerminalPasteAction({ hasSoftwareKeyboard: false })).toBe(false);
   });
 });

@@ -1,3 +1,4 @@
+import { RELAY_ROUTE_ID_PATTERN } from "@getpaseo/protocol/connection-offer";
 import type { ServerInfoStatusPayload } from "@getpaseo/protocol/messages";
 import type { HostRuntimeSnapshot } from "@/runtime/host-runtime";
 import type { HostConnection, HostProfile } from "@/types/host-connection";
@@ -45,7 +46,7 @@ export function formatHostRuntimeSection(input: {
         ? describeConnectionKind(snapshot.activeConnection.type)
         : "none",
     },
-    { label: "Last online", value: snapshot?.lastOnlineAt ?? "never" },
+    { label: "Last online", value: snapshot?.lastOnlineAt ?? "unknown" },
     { label: "Last error", value: snapshot?.lastError ?? "none" },
     {
       label: "Agent directory",
@@ -81,6 +82,10 @@ export function formatServerInfoSection(serverInfo: ServerInfoStatusPayload | nu
   return formatDiagnosticSection("Server info", [
     { label: "Server ID", value: serverInfo.serverId },
     { label: "Hostname", value: serverInfo.hostname ?? "unknown" },
+    {
+      label: "Mission control alias",
+      value: serverInfo.missionControlHostAlias ?? "unknown",
+    },
     { label: "Version", value: serverInfo.version ?? "unknown" },
     {
       label: "Desktop managed",
@@ -100,24 +105,34 @@ export function describeConnectionKind(type: HostConnection["type"] | string): s
       return "local pipe";
     case "relay":
       return "relay";
+    case "routed":
+      return "routed";
     default:
       return "unknown";
   }
 }
 
+const RELAY_ROUTE_ID_GLOBAL_PATTERN = new RegExp(
+  `\\b${RELAY_ROUTE_ID_PATTERN.source.slice(1, -1)}\\b`,
+  "g",
+);
+
 export function redactAppDiagnosticReport(report: string, hosts: HostProfile[]): string {
-  let redacted = report;
+  let redacted = report
+    .replace(/paseo:\/\/\S+/gi, "paseo://[redacted]")
+    .replace(/(#(?:offer|connect)=)[^\s"']+/gi, "$1[redacted]")
+    .replace(RELAY_ROUTE_ID_GLOBAL_PATTERN, "rt-[redacted]")
+    .replace(/\b(?:preimage|grant)\.v1\.[^\s"']+/gi, "[redacted]");
   for (const value of collectSensitiveHostValues(hosts)) {
     redacted = redacted.split(value).join("[redacted]");
   }
   return redacted
-    .replace(/paseo:\/\/\S+/gi, "paseo://[redacted]")
     .replace(
-      /([?&](?:password|token|secret|key|publicKey|daemonPublicKeyB64)=)[^&\s"']+/gi,
+      /([?&](?:password|invite|token|secret|key|publicKey|daemonPublicKeyB64|route|routeId|routeSecret)=)[^&\s"']+/gi,
       "$1[redacted]",
     )
     .replace(
-      /((?:password|token|secret|authorization|api[_-]?key|daemonPublicKeyB64|relayKey)\s*[:=]\s*)("[^"]+"|'[^']+'|[^\s,}]+)/gi,
+      /(["']?(?:password|invite|token|secret|authorization|api[_-]?key|daemonPublicKeyB64|relayKey|routeId|routeSecret|secretB64Url)["']?\s*[:=]\s*)("[^"]+"|'[^']+'|[^\s,}]+)/gi,
       "$1[redacted]",
     );
 }
@@ -125,14 +140,17 @@ export function redactAppDiagnosticReport(report: string, hosts: HostProfile[]):
 function collectSensitiveHostValues(hosts: HostProfile[]): string[] {
   const values = new Set<string>();
   for (const host of hosts) {
+    if (host.password) values.add(host.password);
     for (const connection of host.connections) {
       values.add(connection.id);
       if (connection.type === "directTcp") {
         values.add(connection.endpoint);
-        if (connection.password) values.add(connection.password);
       } else if (connection.type === "relay") {
         values.add(connection.relayEndpoint);
         values.add(connection.daemonPublicKeyB64);
+        if (connection.routeId) {
+          values.add(connection.routeId);
+        }
       } else if (connection.type === "directSocket" || connection.type === "directPipe") {
         values.add(connection.path);
       }

@@ -4,7 +4,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
-import type { UserMessageImageAttachment } from "@/types/stream";
+import type { AttachmentMetadata } from "@/attachments/types";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
 import { useDraftAgentCreateFlow, type DraftCreateAttempt } from "./create-flow";
 
@@ -14,7 +14,7 @@ describe("useDraftAgentCreateFlow", () => {
   });
 
   it("renders a prepared new-workspace submission before continuing it", async () => {
-    const image: UserMessageImageAttachment = {
+    const image: AttachmentMetadata = {
       id: "image-1",
       mimeType: "image/png",
       storageType: "web-indexeddb",
@@ -37,7 +37,7 @@ describe("useDraftAgentCreateFlow", () => {
       async (ctx: {
         attempt: DraftCreateAttempt;
         text: string;
-        images?: UserMessageImageAttachment[];
+        images?: AttachmentMetadata[];
         attachments?: AgentAttachment[];
         cwd: string;
       }) => ({
@@ -60,17 +60,6 @@ describe("useDraftAgentCreateFlow", () => {
 
     expect(result.current.isSubmitting).toBe(true);
     expect(result.current.draftAgent).toEqual({ currentAttempt: attempt });
-    expect(result.current.submittedStreamItems).toEqual([
-      {
-        kind: "user_message",
-        id: "msg-prepared",
-        clientMessageId: "msg-prepared",
-        text: "build this",
-        timestamp: attempt.timestamp,
-        images: [image],
-        attachments: [attachment],
-      },
-    ]);
     expect(createRequest).not.toHaveBeenCalled();
 
     await act(async () => {
@@ -192,6 +181,66 @@ describe("useDraftAgentCreateFlow", () => {
     expect(requestCount).toBe(2);
   });
 
+  it("dismisses a failure that reached a tab remounted during the create", async () => {
+    let failRequest!: (error: Error) => void;
+    const createRequest = vi.fn(
+      () =>
+        new Promise<never>((_resolve, reject) => {
+          failRequest = reject;
+        }),
+    );
+    const renderFlow = (initialAttempt?: DraftCreateAttempt) =>
+      renderHook(() =>
+        useDraftAgentCreateFlow({
+          draftId: "draft-dismiss",
+          getPendingServerId: () => "server-1",
+          initialAttempt,
+          buildDraftAgent: () => ({}),
+          createRequest,
+          onCreateSuccess: () => undefined,
+        }),
+      );
+    const submit = async (flow: ReturnType<typeof renderFlow>, text: string) => {
+      let rejection!: Promise<unknown>;
+      await act(async () => {
+        rejection = flow.result.current
+          .handleCreateFromInput({ text, attachments: [], cwd: "/repo" })
+          .catch(String);
+      });
+      return { rejection };
+    };
+
+    const first = renderFlow();
+    const original = await submit(first, "build this");
+    first.unmount();
+    const remounted = renderFlow({
+      clientMessageId: "draft-dismiss:initial-message",
+      text: "build this",
+      timestamp: new Date(0),
+    });
+    expect(remounted.result.current.isSubmitting).toBe(true);
+    await act(async () => {
+      failRequest(new Error("Provider unavailable"));
+      await original.rejection;
+    });
+    expect(remounted.result.current.formErrorMessage).toBe("Provider unavailable");
+
+    act(() => remounted.result.current.dismissFormError());
+    expect(remounted.result.current.formErrorMessage).toBe("");
+    expect(remounted.result.current.isSubmitting).toBe(false);
+
+    const retry = await submit(remounted, "try again");
+    expect(createRequest).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      failRequest(new Error("Provider still unavailable"));
+      await retry.rejection;
+    });
+    expect(remounted.result.current.formErrorMessage).toBe("Provider still unavailable");
+
+    await submit(remounted, "");
+    expect(remounted.result.current.formErrorMessage).toBe("Initial prompt is required");
+  });
+
   it("allows retrying an empty prompt when the draft still has context attachments", async () => {
     const attachment = {
       kind: "chat_history",
@@ -249,5 +298,112 @@ describe("useDraftAgentCreateFlow", () => {
       cwd: "/repo",
     });
     expect(onCreateSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it("allows creating an agent with an empty prompt when allowEmptyText is set", async () => {
+    const createRequest = vi.fn(async () => ({
+      agentId: "agent-1",
+      result: { id: "agent-1" },
+    }));
+    const onCreateSuccess = vi.fn();
+
+    const { result } = renderHook(() =>
+      useDraftAgentCreateFlow({
+        draftId: "draft-1",
+        getPendingServerId: () => "server-1",
+        allowEmptyText: true,
+        buildDraftAgent: (currentAttempt) => ({ currentAttempt }),
+        createRequest,
+        onCreateSuccess,
+      }),
+    );
+
+    await act(async () => {
+      await result.current.handleCreateFromInput({
+        text: "",
+        attachments: [],
+        cwd: "/repo",
+      });
+    });
+
+    expect(createRequest).toHaveBeenCalledWith({
+      attempt: expect.objectContaining({ text: "" }),
+      text: "",
+      cwd: "/repo",
+    });
+    expect(onCreateSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it("stores startVoiceMode on the pending create attempt", async () => {
+    const createRequest = vi.fn(async () => ({
+      agentId: "agent-1",
+      result: { id: "agent-1" },
+    }));
+    const onCreateSuccess = vi.fn();
+
+    const { result } = renderHook(() =>
+      useDraftAgentCreateFlow({
+        draftId: "draft-voice",
+        getPendingServerId: () => "server-1",
+        allowEmptyText: true,
+        buildDraftAgent: (currentAttempt) => ({ currentAttempt }),
+        createRequest,
+        onCreateSuccess,
+      }),
+    );
+
+    await act(async () => {
+      await result.current.handleCreateFromInput({
+        text: "",
+        attachments: [],
+        cwd: "/repo",
+        startVoiceMode: true,
+      });
+    });
+
+    const pending = useCreateFlowStore.getState().pendingByDraftId["draft-voice"];
+    expect(pending).toMatchObject({
+      agentId: "agent-1",
+      lifecycle: "sent",
+      startVoiceMode: true,
+    });
+  });
+
+  it("forwards startVoiceMode to validateBeforeSubmit for empty voice creates", async () => {
+    const createRequest = vi.fn(async () => ({
+      agentId: "agent-1",
+      result: { id: "agent-1" },
+    }));
+    const onCreateSuccess = vi.fn();
+    const validateBeforeSubmit = vi.fn(() => null);
+
+    const { result } = renderHook(() =>
+      useDraftAgentCreateFlow({
+        draftId: "draft-voice-validate",
+        getPendingServerId: () => "server-1",
+        allowEmptyText: true,
+        buildDraftAgent: (currentAttempt) => ({ currentAttempt }),
+        createRequest,
+        onCreateSuccess,
+        validateBeforeSubmit,
+      }),
+    );
+
+    await act(async () => {
+      await result.current.handleCreateFromInput({
+        text: "",
+        attachments: [],
+        cwd: "/repo",
+        startVoiceMode: true,
+      });
+    });
+
+    expect(validateBeforeSubmit).toHaveBeenCalledWith({
+      text: "",
+      attachments: [],
+      cwd: "/repo",
+      startVoiceMode: true,
+    });
+    expect(createRequest).toHaveBeenCalledTimes(1);
   });
 });

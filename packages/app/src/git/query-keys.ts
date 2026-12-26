@@ -1,5 +1,10 @@
 import type { Query, QueryClient } from "@tanstack/react-query";
+import { normalizeWorkspacePath } from "@/utils/workspace-identity";
 import { prPanePipelineQueryKind, prPaneTimelineQueryKind } from "./pull-request-panel/query-keys";
+
+function canonicalCheckoutCwd(cwd: string): string {
+  return normalizeWorkspacePath(cwd) ?? cwd;
+}
 
 interface CheckoutQueryIdentity {
   serverId: string;
@@ -18,25 +23,41 @@ type CheckoutQueryKey = readonly unknown[];
 export const COMMIT_FILE_DIFF_STALE_TIME = 5 * 60_000;
 
 export function checkoutStatusQueryKey(serverId: string, cwd: string) {
-  return ["checkoutStatus", serverId, cwd] as const;
+  return ["checkoutStatus", serverId, canonicalCheckoutCwd(cwd)] as const;
 }
 
 export function checkoutDiffQueryKey(
   serverId: string,
   cwd: string,
-  mode: "uncommitted" | "base",
+  mode: "uncommitted" | "base" | "all",
   baseRef?: string,
   ignoreWhitespace?: boolean,
 ) {
-  return ["checkoutDiff", serverId, cwd, mode, baseRef ?? "", ignoreWhitespace === true] as const;
+  return [
+    "checkoutDiff",
+    serverId,
+    canonicalCheckoutCwd(cwd),
+    mode,
+    baseRef ?? "",
+    ignoreWhitespace === true,
+  ] as const;
 }
 
 export function checkoutPrStatusQueryKey(serverId: string, cwd: string) {
-  return ["checkoutPrStatus", serverId, cwd] as const;
+  return ["checkoutPrStatus", serverId, canonicalCheckoutCwd(cwd)] as const;
+}
+
+/** Keyed by the workspace directory, not by the repositories it lists. */
+export function workspaceRepositoriesQueryKey(
+  serverId: string,
+  cwd: string,
+  includeChanges: boolean,
+) {
+  return ["workspaceRepositories", serverId, canonicalCheckoutCwd(cwd), includeChanges] as const;
 }
 
 export function checkoutCommitsQueryKey(serverId: string, cwd: string) {
-  return ["checkoutCommits", serverId, cwd] as const;
+  return ["checkoutCommits", serverId, canonicalCheckoutCwd(cwd)] as const;
 }
 
 export function checkoutCommitFileDiffQueryKey(
@@ -45,7 +66,7 @@ export function checkoutCommitFileDiffQueryKey(
   sha: string,
   path: string,
 ) {
-  return ["checkoutCommitFileDiff", serverId, cwd, sha, path] as const;
+  return ["checkoutCommitFileDiff", serverId, canonicalCheckoutCwd(cwd), sha, path] as const;
 }
 
 export async function invalidateCheckoutGitQueriesForClient(
@@ -71,6 +92,11 @@ export async function invalidateCheckoutGitQueriesForClient(
     queryClient.invalidateQueries({
       predicate: checkoutQueryPredicate(prPanePipelineQueryKind, identity),
     }),
+    // The checkout may be nested in any workspace of the host. The host answers from memory for
+    // every repository that did not move, so a wider refetch costs it one Git read at most.
+    queryClient.invalidateQueries({
+      predicate: checkoutQueryPredicate("workspaceRepositories", { serverId: identity.serverId }),
+    }),
   ]);
 }
 
@@ -85,6 +111,7 @@ export async function invalidateCheckoutGitQueriesForServer(
     "checkoutStatus",
     "checkoutPrStatus",
     "checkoutCommits",
+    "workspaceRepositories",
     prPaneTimelineQueryKind,
     prPanePipelineQueryKind,
   ];
@@ -113,13 +140,14 @@ function checkoutQueryPredicate(
   queryKind: CheckoutQueryKey[0],
   scope: CheckoutQueryScope,
 ): (query: Query) => boolean {
+  const scopeCwd = scope.cwd === undefined ? undefined : canonicalCheckoutCwd(scope.cwd);
   return (query) => {
     const key = query.queryKey;
     return (
       isCheckoutQueryKey(key) &&
       key[0] === queryKind &&
       key[1] === scope.serverId &&
-      (scope.cwd === undefined || key[2] === scope.cwd)
+      (scopeCwd === undefined || canonicalCheckoutCwd(key[2] as string) === scopeCwd)
     );
   };
 }

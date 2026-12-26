@@ -35,6 +35,26 @@ export interface StructuredGenerationAttempt {
   model: string | null;
   available: boolean;
   error: string | null;
+  // Never run because an earlier candidate spent the shared deadline. Distinct
+  // from `available: false`, which means the provider itself is unusable.
+  skipped?: boolean;
+}
+
+// Metadata generation runs headless on an internal agent with no UI, so a
+// stalled turn (for example an unanswerable permission prompt) never reaches
+// the `finally` cleanup block and pins the provider CLI child (~250MB for
+// `claude`) forever. Generous default so large prompts (e.g. 200k-char PR
+// patches) still complete while bounding any hang.
+export const DEFAULT_STRUCTURED_GENERATION_TIMEOUT_MS = 300_000;
+
+export class StructuredAgentTimeoutError extends Error {
+  readonly timeoutMs: number;
+
+  constructor(timeoutMs: number) {
+    super(`Structured generation timed out after ${timeoutMs}ms`);
+    this.name = "StructuredAgentTimeoutError";
+    this.timeoutMs = timeoutMs;
+  }
 }
 
 export class StructuredAgentFallbackError extends Error {
@@ -44,6 +64,9 @@ export class StructuredAgentFallbackError extends Error {
     const summary = attempts
       .map((attempt) => {
         const modelSuffix = attempt.model ? ` (${attempt.model})` : "";
+        if (attempt.skipped) {
+          return `${attempt.provider}${modelSuffix}: skipped${attempt.error ? ` (${attempt.error})` : ""}`;
+        }
         if (!attempt.available) {
           return `${attempt.provider}${modelSuffix}: unavailable${attempt.error ? ` (${attempt.error})` : ""}`;
         }
@@ -58,6 +81,26 @@ export class StructuredAgentFallbackError extends Error {
     );
     this.name = "StructuredAgentFallbackError";
     this.attempts = attempts;
+  }
+}
+
+/**
+ * The metadataModel gave no answer: none is configured, or the request itself
+ * failed (network, auth, outage). Distinct from StructuredAgentResponseError,
+ * where it answered with JSON that did not match the schema.
+ */
+export class MetadataModelUnavailableError extends Error {
+  readonly reason: "not_configured" | "request_failed";
+
+  constructor(reason: "not_configured" | "request_failed", options?: { cause?: unknown }) {
+    super(
+      reason === "not_configured"
+        ? "metadataModel is not configured"
+        : `metadataModel request failed: ${errorMessage(options?.cause)}`,
+      options,
+    );
+    this.name = "MetadataModelUnavailableError";
+    this.reason = reason;
   }
 }
 
@@ -78,6 +121,7 @@ export interface StructuredAgentGenerationOptions<T> {
   schema: z.ZodType<T> | JsonSchema;
   maxRetries?: number;
   schemaName?: string;
+  timeoutMs?: number;
 }
 
 export interface StructuredAgentGenerationWithFallbackOptions<T> {
@@ -93,8 +137,17 @@ export interface StructuredAgentGenerationWithFallbackOptions<T> {
   persistSession?: boolean;
   maxRetries?: number;
   schemaName?: string;
+  timeoutMs?: number;
   logger?: StructuredGenerationLogger;
   runner?: <TResult>(options: StructuredAgentGenerationOptions<TResult>) => Promise<TResult>;
+}
+
+export interface StructuredMetadataGenerationOptions<T> {
+  manager: Pick<AgentManager, "getMetadataCompletion">;
+  prompt: string;
+  schema: z.ZodType<T> | JsonSchema;
+  maxRetries?: number;
+  schemaName?: string;
 }
 
 // Re-export from the legacy module path so existing server consumers keep working.
@@ -356,12 +409,18 @@ export async function generateStructuredAgentResponse<T>(
 ): Promise<T> {
   const { manager, agentConfig, agentId, persistSession, prompt, schema, maxRetries, schemaName } =
     options;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_STRUCTURED_GENERATION_TIMEOUT_MS;
   const agent = await manager.createAgent(agentConfig, agentId, {
     persistSession,
     workspaceId: undefined,
   });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
   try {
     const caller: AgentCaller = async (nextPrompt) => {
+      if (timedOut) {
+        throw new StructuredAgentTimeoutError(timeoutMs);
+      }
       const result = await manager.runAgent(agent.id, nextPrompt);
       if (typeof result.finalText === "string" && result.finalText.length > 0) {
         return result.finalText;
@@ -370,14 +429,25 @@ export async function generateStructuredAgentResponse<T>(
       const lastAssistant = result.timeline.findLast((item) => item.type === "assistant_message");
       return lastAssistant?.text ?? "";
     };
-    return await getStructuredAgentResponse({
-      caller,
-      prompt,
-      schema,
-      maxRetries,
-      schemaName,
-    });
+    // One deadline covers every retry, so a model that stalls or keeps returning
+    // invalid JSON cannot extend the run past the bound.
+    return await Promise.race([
+      getStructuredAgentResponse({
+        caller,
+        prompt,
+        schema,
+        maxRetries,
+        schemaName,
+      }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          reject(new StructuredAgentTimeoutError(timeoutMs));
+        }, timeoutMs);
+      }),
+    ]);
   } finally {
+    clearTimeout(timer);
     try {
       await manager.closeAgent(agent.id);
     } catch {
@@ -388,6 +458,39 @@ export async function generateStructuredAgentResponse<T>(
   }
 }
 
+/**
+ * Structured generation through the metadataModel alone (one HTTP call, no
+ * provider session). Background and automatic metadata (agent descriptions,
+ * workspace titles, branch names) use only this: when it throws
+ * MetadataModelUnavailableError they skip, and never start a one-shot agent.
+ */
+export async function generateStructuredMetadataResponse<T>(
+  options: StructuredMetadataGenerationOptions<T>,
+): Promise<T> {
+  const { manager, prompt, schema, maxRetries, schemaName } = options;
+  const completion =
+    typeof manager.getMetadataCompletion === "function" ? manager.getMetadataCompletion() : null;
+  if (!completion) {
+    throw new MetadataModelUnavailableError("not_configured");
+  }
+  return getStructuredAgentResponse({
+    caller: async (nextPrompt) => {
+      let text: string | null;
+      try {
+        text = await completion(nextPrompt);
+      } catch (error) {
+        throw new MetadataModelUnavailableError("request_failed", { cause: error });
+      }
+      if (text === null) throw new MetadataModelUnavailableError("not_configured");
+      return text;
+    },
+    prompt,
+    schema,
+    maxRetries,
+    schemaName,
+  });
+}
+
 function errorMessage(error: unknown): string {
   if (error instanceof Error) {
     return error.message;
@@ -395,6 +498,13 @@ function errorMessage(error: unknown): string {
   return String(error);
 }
 
+/**
+ * Structured generation for metadata a user asked for and is waiting on
+ * (commit messages, PR text): the metadataModel first, then one-shot internal
+ * agents through `providers`. Background metadata uses
+ * generateStructuredMetadataResponse instead and never starts an agent.
+ */
+// eslint-disable-next-line complexity -- the fork's fallbacks beside upstream's bounded metadata generation
 export async function generateStructuredAgentResponseWithFallback<T>(
   options: StructuredAgentGenerationWithFallbackOptions<T>,
 ): Promise<T> {
@@ -408,20 +518,64 @@ export async function generateStructuredAgentResponseWithFallback<T>(
     persistSession,
     maxRetries,
     schemaName,
+    timeoutMs,
     logger,
     runner,
   } = options;
 
+  // A configured metadataModel (fleet routing config: Haiku through Bifrost)
+  // answers first over plain HTTP, ~1 s instead of a provider session start.
+  // Any failure falls through to the agent-based providers.
+  try {
+    return await generateStructuredMetadataResponse({
+      manager,
+      prompt,
+      schema,
+      maxRetries,
+      schemaName,
+    });
+  } catch (error) {
+    if (!(error instanceof MetadataModelUnavailableError && error.reason === "not_configured")) {
+      logger?.warn(
+        { schemaName, err: errorMessage(error) },
+        "Structured generation: metadataModel failed; falling back to agent providers",
+      );
+    }
+  }
+
   if (providers.length === 0) {
     throw new StructuredAgentFallbackError([]);
   }
+
+  // One shared deadline across the whole waterfall so an outage or hang does
+  // not multiply the wait across every fallback candidate.
+  const deadline = Date.now() + (timeoutMs ?? DEFAULT_STRUCTURED_GENERATION_TIMEOUT_MS);
 
   const runStructured =
     runner ??
     ((input: StructuredAgentGenerationOptions<T>) => generateStructuredAgentResponse<T>(input));
   const attempts: StructuredGenerationAttempt[] = [];
 
+  const recordDeadlineSkip = (candidate: StructuredGenerationProvider, available: boolean) => {
+    attempts.push({
+      provider: candidate.provider,
+      model: candidate.model ?? null,
+      available,
+      error: "structured generation deadline exceeded",
+      skipped: true,
+    });
+    logger?.warn(
+      { provider: candidate.provider, model: candidate.model, schemaName },
+      "Structured generation: deadline spent, skipping remaining provider",
+    );
+  };
+
   for (const candidate of providers) {
+    if (deadline - Date.now() <= 0) {
+      recordDeadlineSkip(candidate, false);
+      continue;
+    }
+
     const availabilityEntry = await manager.getProviderAvailability(candidate.provider);
     if (!availabilityEntry.available) {
       const reason = availabilityEntry.error ?? "unavailable";
@@ -438,6 +592,12 @@ export async function generateStructuredAgentResponseWithFallback<T>(
       continue;
     }
 
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      recordDeadlineSkip(candidate, true);
+      continue;
+    }
+
     try {
       const result = await runStructured({
         manager,
@@ -446,6 +606,7 @@ export async function generateStructuredAgentResponseWithFallback<T>(
         maxRetries,
         schemaName,
         persistSession,
+        timeoutMs: remainingMs,
         agentConfig: {
           ...agentConfigOverrides,
           provider: candidate.provider,
@@ -475,7 +636,7 @@ export async function generateStructuredAgentResponseWithFallback<T>(
       });
       logger?.warn(
         { err: error, provider: candidate.provider, model: candidate.model, schemaName },
-        "Structured generation: provider failed, trying next",
+        "Structured generation: provider failed",
       );
     }
   }

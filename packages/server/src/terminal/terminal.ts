@@ -1,31 +1,59 @@
 import * as pty from "node-pty";
-import xterm, { type Terminal as TerminalType } from "@xterm/headless";
 import { randomUUID } from "crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import {
+  accessSync,
+  chmodSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+} from "node:fs";
 import { tmpdir, userInfo } from "node:os";
-import { basename, delimiter, dirname, extname, join, resolve as resolvePath } from "node:path";
+import { basename, delimiter, dirname, join, resolve as resolvePath } from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import {
+  isWindowsCommandScript,
+  windowsCommandLine,
+  windowsCommandShell,
+} from "@getpaseo/plugin/internal/windows-command";
 import { createExternalProcessEnv } from "../server/paseo-env.js";
+import {
+  resolveExternalProcessPath,
+  resolvePaseoCliBinDir,
+  resolvePaseoCliExecutablePath,
+} from "./paseo-cli-path.js";
 import { writePrivateFileAtomicSync } from "../server/private-files.js";
-import { findExecutable } from "../executable-resolution/executable-resolution.js";
-import type { TerminalCell, TerminalState } from "@getpaseo/protocol/messages";
-import { TerminalInputModeTracker } from "@getpaseo/protocol/terminal-input-mode";
+import {
+  findExecutable,
+  findExecutableWithoutProbing,
+} from "../executable-resolution/executable-resolution.js";
+import { signalProcessTree } from "../utils/tree-kill.js";
+import {
+  createHeadlessTerminalEmulator,
+  resolveTerminalVtEngine,
+  type TerminalCommandFinishedInfo,
+} from "./headless-terminal.js";
+import {
+  lastOutputLines,
+  type CaptureTerminalLinesOptions,
+  type CaptureTerminalLinesResult,
+} from "./terminal-capture.js";
+import type { TerminalReplayOptions, TerminalReplayMetadata } from "./terminal-replay.js";
+import type { TerminalDefaultColors } from "@getpaseo/protocol/messages";
 import { TerminalActivityTracker } from "./activity/terminal-activity-tracker.js";
+import { resolveDefaultTerminalShell } from "./default-terminal-shell.js";
 import type { TerminalActivity, TerminalActivityState } from "@getpaseo/protocol/terminal-activity";
+import { resolveTerminalPalette } from "./terminal-palette.js";
 
-const { Terminal } = xterm;
 const require = createRequire(import.meta.url);
-const PASEO_CLI_BIN_ENTRY = "@getpaseo/cli/bin/paseo";
 let nodePtySpawnHelperChecked = false;
 const TERMINAL_TITLE_DEBOUNCE_MS = 150;
 const TERMINAL_EXIT_OUTPUT_LINE_LIMIT = 12;
 const TERMINAL_EXIT_OUTPUT_CHAR_LIMIT = 16000;
-const TERMINAL_OSC_COLOR_QUERY_RESPONSES = new Map<number, string>([
-  [10, "rgb:e6e6/e6e6/e6e6"],
-  [11, "rgb:0b0b/0b0b/0b0b"],
-  [12, "rgb:e6e6/e6e6/e6e6"],
-]);
+
+export type { TerminalCommandFinishedInfo };
 
 export interface TerminalExitInfo {
   exitCode: number | null;
@@ -33,38 +61,28 @@ export interface TerminalExitInfo {
   lastOutputLines: string[];
 }
 
-export interface TerminalCommandFinishedInfo {
-  exitCode: number | null;
-}
+// The field is assigned explicitly rather than declared as a constructor
+// parameter property: the terminal worker loads this module under
+// --experimental-strip-types, which erases types but cannot emit the
+// assignment a parameter property implies.
+export class TerminalCommandNotFoundError extends Error {
+  readonly command: string;
 
-export interface TerminalStateSnapshot {
-  state: TerminalState;
-  revision: number;
-  // Input-mode replay preamble at snapshot time. Populated by the terminal
-  // worker so the daemon main loop doesn't have to re-derive it from output.
-  replayPreamble?: string;
-}
-
-export interface TerminalStateSnapshotOptions {
-  scrollbackLines?: number;
-  // Include per-row soft-wrap flags (gridWrapped/scrollbackWrapped) so the client
-  // can reflow restored content on resize. Gated on a client capability, so old
-  // clients never receive the extra fields.
-  includeWrapFlags?: boolean;
-}
-
-export interface TerminalSubscribeOptions {
-  initialSnapshot?: "state" | "ready";
+  constructor(command: string) {
+    super(`${command}: command not found`);
+    this.name = "TerminalCommandNotFoundError";
+    this.command = command;
+  }
 }
 
 export type ClientMessage =
   | { type: "input"; data: string }
   | { type: "resize"; rows: number; cols: number }
-  | { type: "mouse"; row: number; col: number; button: number; action: "down" | "up" | "move" };
+  | { type: "mouse"; row: number; col: number; button: number; action: "down" | "up" | "move" }
+  | { type: "palette"; defaultColors: TerminalDefaultColors };
 
 export type ServerMessage =
   | { type: "output"; data: string; revision?: number }
-  | { type: "snapshot"; state: TerminalState; revision?: number }
   | { type: "snapshotReady"; revision?: number; replayPreamble?: string }
   | { type: "titleChange"; title?: string };
 
@@ -74,51 +92,47 @@ export interface TerminalActivityTransition {
 }
 
 export interface TerminalSession {
+  /** Absent on terminal workers started before creation timestamps were tracked. */
+  createdAt?: string;
   id: string;
   name: string;
   cwd: string;
   workspaceId: string;
   send(msg: ClientMessage): void;
-  subscribe(listener: (msg: ServerMessage) => void, options?: TerminalSubscribeOptions): () => void;
+  subscribe(listener: (msg: ServerMessage) => void): () => void;
   onExit(listener: (info: TerminalExitInfo) => void): () => void;
   onCommandFinished(listener: (info: TerminalCommandFinishedInfo) => void): () => void;
   onTitleChange(listener: (title?: string) => void): () => void;
   onActivityChange(listener: (transition: TerminalActivityTransition) => void): () => void;
   getSize(): { rows: number; cols: number };
-  getState(): TerminalState;
-  getStateSnapshot(options?: TerminalStateSnapshotOptions): TerminalStateSnapshot;
+  getDefaultColors?(): TerminalDefaultColors | undefined;
+  hasOutput(): boolean;
   getReplayPreamble(): string;
   getTitle(): string | undefined;
   getActivity(): TerminalActivity | null;
   setActivity(state: TerminalActivityState): void;
   clearActivityAttention(): boolean;
-  setTitle(title: string): void;
   getExitInfo(): TerminalExitInfo | null;
   kill(): void;
   killAndWait(options?: { gracefulTimeoutMs?: number; forceTimeoutMs?: number }): Promise<void>;
 }
 
-function parseCommandFinishedOsc(data: string): TerminalCommandFinishedInfo | null {
-  // OSC 633 is terminal control traffic, but a foreground command can still
-  // print arbitrary control bytes. Keep this boundary to the exact VS Code
-  // command-finished shape emitted by our shell integration.
-  const parts = data.split(";");
-  if (parts[0] !== "D") {
-    return null;
-  }
-  if (parts.length === 1) {
-    return { exitCode: null };
-  }
-  if (parts.length !== 2 || !/^-?\d+$/.test(parts[1])) {
-    return null;
-  }
-  return { exitCode: Number(parts[1]) };
+/** A session that owns its PTY in this process, so it knows the program's pid. */
+export interface LocalTerminalSession extends TerminalSession {
+  setTitle(title: string): void;
+  readonly pid: number;
+  serializeReplay(options?: TerminalReplayOptions): {
+    metadata: TerminalReplayMetadata;
+    data: Uint8Array;
+  };
+  captureLines(options?: CaptureTerminalLinesOptions): CaptureTerminalLinesResult;
 }
 
 export interface CreateTerminalOptions {
   id?: string;
   cwd: string;
   workspaceId: string;
+  defaultColors?: TerminalDefaultColors;
   shell?: string;
   env?: Record<string, string>;
   activityEnv?: Record<string, string>;
@@ -128,6 +142,11 @@ export interface CreateTerminalOptions {
   title?: string;
   command?: string;
   args?: string[];
+  // Environment the terminal starts from instead of this process's own. A detached terminal
+  // worker outlives the daemon that launched it, so each create carries the controlling
+  // daemon's environment and its resolved Paseo CLI path.
+  baseEnv?: Record<string, string>;
+  paseoCliPath?: string | null;
 }
 
 function toTerminalActivity(snapshot: {
@@ -156,6 +175,8 @@ function isTerminalActivityInterruptInput(data: string): boolean {
 interface BuildTerminalEnvironmentInput {
   shell: string;
   env: Record<string, string>;
+  defaultColors?: TerminalDefaultColors;
+  baseEnv?: Record<string, string>;
   zshShellIntegrationDir?: string;
   paseoCliBinDir?: string | null;
   paseoHookCliPath?: string | null;
@@ -232,19 +253,6 @@ export function ensureNodePtySpawnHelperExecutableForCurrentPlatform(
   }
 }
 
-export function resolveDefaultTerminalShell(
-  options: { platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv } = {},
-): string {
-  const platform = options.platform ?? process.platform;
-  const env = options.env ?? process.env;
-
-  if (platform === "win32") {
-    return env.ComSpec || env.COMSPEC || "C:\\Windows\\System32\\cmd.exe";
-  }
-
-  return env.SHELL || "/bin/sh";
-}
-
 export interface ResolvedTerminalCommand {
   command: string;
   // `.cmd`/`.bat` targets resolve to a single pre-escaped `cmd.exe` command
@@ -264,64 +272,11 @@ export interface ResolveTerminalSpawnCommandOptions {
   resolveExecutable?: (name: string) => Promise<string | null>;
 }
 
-// cmd.exe treats these characters specially even inside a double-quoted
-// argument, unlike a POSIX shell — quoting alone does not neutralize them.
-// Prefixing each with `^`, cmd.exe's own escape character, does. Mirrors the
-// `escape.command` metachar list in the `cross-spawn` npm package (already a
-// dependency of this repo), which solves this exact `.cmd`/`.bat` spawning
-// problem — see http://www.robvanderwoude.com/escapechars.php.
-const CMD_EXE_METACHAR_PATTERN = /([()%!^"`<>&|;, *?])/g;
-
-function escapeCmdExeMetaChars(text: string): string {
-  return text.replace(CMD_EXE_METACHAR_PATTERN, "^$1");
-}
-
-/**
- * Escape one argument for safe inclusion in a `cmd.exe /c "..."` command
- * line that is about to invoke a `.cmd`/`.bat` shim.
- *
- * node-pty builds an MSVCRT/`CommandLineToArgvW`-style quoted command line
- * for whatever `command` it is given (double-quote wrap on whitespace,
- * backslash-escape only backslash runs immediately before a quote). That
- * quoting is correct for a normal executable, which parses its own argv via
- * that same convention. It is not correct here: the `command` node-pty
- * launches for a `.cmd`/`.bat` target is `cmd.exe` itself, and cmd.exe
- * re-parses the whole line with its *own* tokenizer before ever handing
- * arguments to the batch script — a tokenizer that treats `&`, `|`, `^`,
- * `%` (environment-variable expansion), `<`, `>` etc. as live syntax even
- * inside double quotes. A prompt containing any of those characters would
- * therefore be interpreted by cmd.exe, not passed through as text — the
- * same class of hazard tracked upstream as Node's CVE-2024-27980
- * ("batBadBadging").
- *
- * The escaping below is the "qntm" algorithm (https://qntm.org/cmd): double
- * every backslash run that immediately precedes a quote (or the end of the
- * argument, since a closing quote is appended next) and escape that quote,
- * wrap the whole argument in quotes, then caret-escape cmd.exe's
- * metacharacters — including the quotes just added, because cmd.exe's own
- * tokenizer runs first and would otherwise treat them as toggling a quoted
- * region. It is the same algorithm `cross-spawn` uses for its `.cmd`/`.bat`
- * auto-shell path (`lib/util/escape.js`). Command shims forward `%*`, which
- * adds a second cmd.exe parse, so metacharacters need a second escape pass to
- * survive as literal argv in the Node process behind an npm-generated shim.
- *
- * cmd.exe has no escape for a literal CR or LF inside a single command
- * line — its parser treats them as command separators regardless of
- * quoting, so passing one through verbatim would let a crafted prompt
- * inject a second, attacker-chosen command after the newline. There is no
- * fidelity-preserving option for that case, so newlines are normalized to
- * spaces before quoting: the target process still receives the full text,
- * just without the original line breaks, instead of cmd.exe splitting the
- * prompt into multiple commands.
- */
-function escapeCmdExeArgument(rawArg: string): string {
-  const arg = rawArg.replace(/\r\n|\r|\n/g, " ");
-
-  let escaped = arg.replace(/(\\*)"/g, '$1$1\\"');
-  escaped = escaped.replace(/(\\*)$/, "$1$1");
-  escaped = `"${escaped}"`;
-
-  return escapeCmdExeMetaChars(escapeCmdExeMetaChars(escaped));
+// cmd.exe ends a command at a line break whatever the quoting, so the shared line builder refuses
+// one. A terminal agent's initial prompt arrives as an argument and often spans lines; it still
+// starts, with each line break as a space.
+function joinPromptLines(argument: string): string {
+  return argument.replace(/\r\n|\r|\n/g, " ");
 }
 
 /**
@@ -358,109 +313,24 @@ export async function resolveTerminalSpawnCommand(
 
   // `.cmd`/`.bat` shims are batch scripts that conpty's CreateProcess cannot
   // launch directly; they must run through cmd.exe (node-pty has no `shell`
-  // option, so build the `cmd /c` invocation ourselves). Checked by extension
-  // rather than isWindowsCommandScript() because that helper gates on the live
-  // process.platform, which is wrong once we're already on the win32 branch.
-  const extension = extname(resolved).toLowerCase();
-  if (extension === ".cmd" || extension === ".bat") {
-    const env = options.env ?? process.env;
-    const comSpec = env.ComSpec || env.COMSPEC || "C:\\Windows\\System32\\cmd.exe";
-    // Build the `/c` command line ourselves — as a single pre-escaped
-    // string, not an argv array — so node-pty's own array quoting never
-    // runs over these values; see escapeCmdExeArgument for why that
-    // quoting alone is not safe once cmd.exe re-parses the line. `resolved`
-    // gets the same metachar (not quote-wrap) treatment as the args: it
-    // isn't attacker-controlled, but it now sits inside the same joined
-    // command line and needs to survive cmd.exe's tokenizer too (e.g. a
-    // space in the install path).
-    const commandLine = [
-      "/d",
-      "/s",
-      "/c",
-      `"${[escapeCmdExeMetaChars(resolved), ...args.map(escapeCmdExeArgument)].join(" ")}"`,
-    ].join(" ");
-    return { command: comSpec, args: commandLine };
+  // option, so build the `cmd /c` invocation ourselves).
+  if (isWindowsCommandScript(resolved, platform)) {
+    // node-pty quotes an argv array for a program's own parser, which cmd.exe does not use, so the
+    // `/c` line goes to it as one string that the shared cmd.exe dialect has already quoted.
+    const line = windowsCommandLine(resolved, args.map(joinPromptLines), { commandScript: true });
+    return {
+      command: windowsCommandShell(options.env ?? process.env),
+      args: `/d /s /c ${line}`,
+    };
   }
 
   return { command: resolved, args };
 }
 
+export { resolvePaseoCliBinDir, resolvePaseoCliExecutablePath };
+
 export function resolveZshShellIntegrationDir(): string {
   return fileURLToPath(new URL("./shell-integration/zsh", import.meta.url));
-}
-
-function resolveExternalProcessPath(filePath: string): string {
-  return filePath.replace(/\.asar(?=[/\\]|$)/, ".asar.unpacked");
-}
-
-export function resolvePaseoCliBinDir(): string | null {
-  const cliExecutable = resolvePaseoCliExecutablePath();
-  return cliExecutable ? dirname(cliExecutable) : null;
-}
-
-export function resolvePaseoCliExecutablePath(): string | null {
-  const configuredCli = process.env.PASEO_CLI?.trim();
-  if (configuredCli) {
-    return resolvePath(configuredCli);
-  }
-
-  const cliEntrypoint = resolvePaseoCliBinEntrypoint();
-  if (!cliEntrypoint) {
-    return null;
-  }
-
-  const externalCliEntrypoint = resolveExternalProcessPath(cliEntrypoint);
-  const npmBinDir = findNpmBinDir(dirname(externalCliEntrypoint));
-  if (npmBinDir) {
-    const shim = resolvePaseoCliShim(npmBinDir);
-    if (shim) {
-      return shim;
-    }
-  }
-
-  return externalCliEntrypoint;
-}
-
-function resolvePaseoCliBinEntrypoint(): string | null {
-  try {
-    return require.resolve(PASEO_CLI_BIN_ENTRY);
-  } catch {
-    return null;
-  }
-}
-
-function findNpmBinDir(startPath: string): string | null {
-  let current = startPath;
-  while (true) {
-    const candidate = join(current, "node_modules", ".bin");
-    if (hasPaseoCliShim(candidate)) {
-      return candidate;
-    }
-
-    const parent = dirname(current);
-    if (parent === current) {
-      return null;
-    }
-    current = parent;
-  }
-}
-
-function hasPaseoCliShim(binDir: string): boolean {
-  return resolvePaseoCliShim(binDir) !== null;
-}
-
-function resolvePaseoCliShim(binDir: string): string | null {
-  for (const name of paseoCliShimNames()) {
-    const candidate = join(binDir, name);
-    if (existsSync(candidate)) {
-      return candidate;
-    }
-  }
-  return null;
-}
-
-function paseoCliShimNames(): string[] {
-  return process.platform === "win32" ? ["paseo.cmd", "paseo.exe", "paseo"] : ["paseo"];
 }
 
 function resolveZshShellIntegrationRuntimeDir(): string {
@@ -492,10 +362,21 @@ function prepareZshShellIntegrationRuntimeDir(sourceDir = resolveZshShellIntegra
 export function buildTerminalEnvironment(
   input: BuildTerminalEnvironmentInput,
 ): Record<string, string> {
-  const baseEnv: Record<string, string> = createExternalProcessEnv(process.env, input.env, {
+  const hasExplicitColorFgBg = Object.keys(input.env).some(
+    (key) => key.toLowerCase() === "colorfgbg" && input.env[key] !== undefined,
+  );
+  const terminalOverrides: Record<string, string> = {
     TERM: "xterm-256color",
     TERM_PROGRAM: "kitty",
-  });
+    ...(hasExplicitColorFgBg
+      ? {}
+      : { COLORFGBG: resolveTerminalPalette(input.defaultColors).colorFgBg }),
+  };
+  const baseEnv: Record<string, string> = createExternalProcessEnv(
+    input.baseEnv ?? process.env,
+    input.env,
+    terminalOverrides,
+  );
   const envWithAgentHooks = prependPaseoCliToPath(
     baseEnv,
     input.paseoCliBinDir === undefined ? resolvePaseoCliBinDir() : input.paseoCliBinDir,
@@ -531,6 +412,23 @@ function injectPaseoHookCli(
   };
 }
 
+// The environment and CLI path a terminal starts from: the caller's when it sends them (the
+// daemon controlling a detached worker does), this process's otherwise.
+function resolveTerminalEnvironmentSource(
+  input: Pick<CreateTerminalOptions, "baseEnv" | "paseoCliPath">,
+): Pick<BuildTerminalEnvironmentInput, "baseEnv" | "paseoCliBinDir" | "paseoHookCliPath"> {
+  const source: Pick<
+    BuildTerminalEnvironmentInput,
+    "baseEnv" | "paseoCliBinDir" | "paseoHookCliPath"
+  > = {};
+  if (input.baseEnv) source.baseEnv = input.baseEnv;
+  if (input.paseoCliPath !== undefined) {
+    source.paseoCliBinDir = input.paseoCliPath ? dirname(input.paseoCliPath) : null;
+    source.paseoHookCliPath = input.paseoCliPath;
+  }
+  return source;
+}
+
 function prependPaseoCliToPath(
   env: Record<string, string>,
   cliBinDir: string | null,
@@ -554,175 +452,6 @@ function getPathEnvKey(env: Record<string, string>): string {
 function prependPathEntry(currentPath: string, entry: string): string {
   const entries = currentPath.split(delimiter).filter((value) => value && value !== entry);
   return [entry, ...entries].join(delimiter);
-}
-
-function extractCell(terminal: TerminalType, row: number, col: number): TerminalCell {
-  const buffer = terminal.buffer.active;
-  const line = buffer.getLine(row);
-  if (!line) {
-    return { char: " ", fg: undefined, bg: undefined };
-  }
-
-  const cell = line.getCell(col);
-  if (!cell) {
-    return { char: " ", fg: undefined, bg: undefined };
-  }
-
-  // Color modes from xterm.js: 0=DEFAULT, 1=16 colors (ANSI), 2=256 colors, 3=RGB
-  // getFgColorMode() returns packed value with mode in upper byte (e.g. 0x01000000 for mode 1)
-  const fgModeRaw = cell.getFgColorMode();
-  const bgModeRaw = cell.getBgColorMode();
-  const fgMode = fgModeRaw >> 24;
-  const bgMode = bgModeRaw >> 24;
-
-  // Only return color if not default (mode 0)
-  const fg = fgMode !== 0 ? cell.getFgColor() : undefined;
-  const bg = bgMode !== 0 ? cell.getBgColor() : undefined;
-
-  return {
-    char: cell.getChars() || " ",
-    fg,
-    bg,
-    fgMode: fgMode !== 0 ? fgMode : undefined,
-    bgMode: bgMode !== 0 ? bgMode : undefined,
-    bold: cell.isBold() !== 0,
-    italic: cell.isItalic() !== 0,
-    underline: cell.isUnderline() !== 0,
-    dim: cell.isDim() !== 0,
-    inverse: cell.isInverse() !== 0,
-    strikethrough: cell.isStrikethrough() !== 0,
-  };
-}
-
-function extractGrid(terminal: TerminalType): TerminalCell[][] {
-  const grid: TerminalCell[][] = [];
-  const buffer = terminal.buffer.active;
-  // Visible viewport starts at baseY
-  const baseY = buffer.baseY;
-
-  for (let row = 0; row < terminal.rows; row++) {
-    const rowCells: TerminalCell[] = [];
-    for (let col = 0; col < terminal.cols; col++) {
-      rowCells.push(extractCell(terminal, baseY + row, col));
-    }
-    grid.push(rowCells);
-  }
-
-  return grid;
-}
-
-function extractScrollback(
-  terminal: TerminalType,
-  options?: { scrollbackLines?: number },
-): TerminalCell[][] {
-  const scrollback: TerminalCell[][] = [];
-  const buffer = terminal.buffer.active;
-  // baseY is the first row of the visible viewport (0-indexed)
-  // Lines 0 to baseY-1 are in scrollback, lines baseY onwards are visible
-  const scrollbackLines = buffer.baseY;
-  const startRow =
-    typeof options?.scrollbackLines === "number"
-      ? Math.max(0, scrollbackLines - options.scrollbackLines)
-      : 0;
-
-  for (let row = startRow; row < scrollbackLines; row++) {
-    const rowCells: TerminalCell[] = [];
-    const line = buffer.getLine(row);
-    for (let col = 0; col < terminal.cols; col++) {
-      if (line) {
-        const cell = line.getCell(col);
-        if (cell) {
-          const fgModeRaw = cell.getFgColorMode();
-          const bgModeRaw = cell.getBgColorMode();
-          const fgMode = fgModeRaw >> 24;
-          const bgMode = bgModeRaw >> 24;
-          const fg = fgMode !== 0 ? cell.getFgColor() : undefined;
-          const bg = bgMode !== 0 ? cell.getBgColor() : undefined;
-          rowCells.push({
-            char: cell.getChars() || " ",
-            fg,
-            bg,
-            fgMode: fgMode !== 0 ? fgMode : undefined,
-            bgMode: bgMode !== 0 ? bgMode : undefined,
-            bold: cell.isBold() !== 0,
-            italic: cell.isItalic() !== 0,
-            underline: cell.isUnderline() !== 0,
-            dim: cell.isDim() !== 0,
-            inverse: cell.isInverse() !== 0,
-            strikethrough: cell.isStrikethrough() !== 0,
-          });
-        } else {
-          rowCells.push({ char: " ", fg: undefined, bg: undefined });
-        }
-      } else {
-        rowCells.push({ char: " ", fg: undefined, bg: undefined });
-      }
-    }
-    scrollback.push(rowCells);
-  }
-
-  return scrollback;
-}
-
-// xterm marks a line `isWrapped` when it is a continuation of the PREVIOUS line.
-// The snapshot carries the inverse, tmux-style flag — "this row continues onto the
-// next row" — so the client can rejoin and reflow logical lines. So row y's flag is
-// whether line y+1 is a wrapped continuation.
-function lineContinuesToNext(terminal: TerminalType, absoluteRow: number): boolean {
-  return terminal.buffer.active.getLine(absoluteRow + 1)?.isWrapped === true;
-}
-
-function extractGridWrapped(terminal: TerminalType): boolean[] {
-  const baseY = terminal.buffer.active.baseY;
-  const wrapped: boolean[] = [];
-  for (let row = 0; row < terminal.rows; row++) {
-    wrapped.push(lineContinuesToNext(terminal, baseY + row));
-  }
-  return wrapped;
-}
-
-function extractScrollbackWrapped(
-  terminal: TerminalType,
-  options?: { scrollbackLines?: number },
-): boolean[] {
-  const scrollbackLines = terminal.buffer.active.baseY;
-  const startRow =
-    typeof options?.scrollbackLines === "number"
-      ? Math.max(0, scrollbackLines - options.scrollbackLines)
-      : 0;
-  const wrapped: boolean[] = [];
-  for (let row = startRow; row < scrollbackLines; row++) {
-    wrapped.push(lineContinuesToNext(terminal, row));
-  }
-  return wrapped;
-}
-
-function extractCursorState(terminal: TerminalType): TerminalState["cursor"] {
-  const coreService = (terminal as unknown as { _core?: { coreService?: Record<string, unknown> } })
-    ._core?.coreService as
-    | {
-        decPrivateModes?: { cursorStyle?: unknown; cursorBlink?: unknown };
-        isCursorHidden?: unknown;
-      }
-    | undefined;
-  const cursorStyle = coreService?.decPrivateModes?.cursorStyle;
-  const normalizedCursorStyle =
-    cursorStyle === "block" || cursorStyle === "underline" || cursorStyle === "bar"
-      ? cursorStyle
-      : undefined;
-  const cursorBlink =
-    typeof coreService?.decPrivateModes?.cursorBlink === "boolean"
-      ? coreService.decPrivateModes.cursorBlink
-      : undefined;
-  const hidden = Boolean(coreService?.isCursorHidden);
-
-  return {
-    row: terminal.buffer.active.cursorY,
-    col: terminal.buffer.active.cursorX,
-    ...(hidden ? { hidden: true } : {}),
-    ...(normalizedCursorStyle ? { style: normalizedCursorStyle } : {}),
-    ...(typeof cursorBlink === "boolean" ? { blink: cursorBlink } : {}),
-  };
 }
 
 function normalizeProcessToken(token: string): string {
@@ -830,35 +559,6 @@ export function humanizeProcessTitle(processTitle: string): string | undefined {
   return normalized;
 }
 
-function extractLastOutputLines(terminal: TerminalType, limit: number): string[] {
-  const buffer = terminal.buffer.active;
-  const mergedLines: string[] = [];
-
-  for (let row = 0; row < buffer.length; row++) {
-    const line = buffer.getLine(row);
-    if (!line) {
-      continue;
-    }
-
-    const text = line.translateToString(true);
-    const isWrapped = (line as { isWrapped?: boolean }).isWrapped === true;
-    if (isWrapped && mergedLines.length > 0) {
-      mergedLines[mergedLines.length - 1] += text;
-      continue;
-    }
-    mergedLines.push(text);
-  }
-
-  while (mergedLines.length > 0 && mergedLines[0]?.trim().length === 0) {
-    mergedLines.shift();
-  }
-  while (mergedLines.length > 0 && mergedLines[mergedLines.length - 1]?.trim().length === 0) {
-    mergedLines.pop();
-  }
-
-  return mergedLines.slice(-limit);
-}
-
 const ESC = String.fromCharCode(0x1b);
 const BEL = String.fromCharCode(0x07);
 const ANSI_SEQUENCE_PATTERN = new RegExp(
@@ -870,22 +570,97 @@ function stripAnsiSequences(input: string): string {
   return input.replace(ANSI_SEQUENCE_PATTERN, "");
 }
 
-function extractLastOutputLinesFromText(text: string, limit: number): string[] {
+function logicalLinesOfOutput(text: string): string[] {
   const normalized = stripAnsiSequences(text).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  const lines = normalized.split("\n").map((line) => line.trimEnd());
-  while (lines[0]?.trim().length === 0) {
-    lines.shift();
-  }
-  while (lines[lines.length - 1]?.trim().length === 0) {
-    lines.pop();
-  }
-  return lines.slice(-limit);
+  return normalized.split("\n").map((line) => line.trimEnd());
 }
 
-export async function createTerminal(options: CreateTerminalOptions): Promise<TerminalSession> {
+export interface ExitOutputLinesInput {
+  /** The emulator's last `limit` lines; it can throw when its engine trapped and was reset. */
+  readEmulatorLines: (limit: number) => string[];
+  recentOutput: string;
+  limit: number;
+}
+
+/**
+ * The last lines a terminal printed, for its exit event. The emulator's screen is preferred;
+ * when it is empty or fails, the raw recent output stands in so the exit is still published.
+ */
+export function exitOutputLines(input: ExitOutputLinesInput): string[] {
+  try {
+    const lines = input.readEmulatorLines(input.limit);
+    if (lines.length > 0) {
+      return lines;
+    }
+  } catch {
+    // The engine trapped while reading; it has already been rebuilt empty.
+  }
+  return lastOutputLines(logicalLinesOfOutput(input.recentOutput), input.limit);
+}
+
+function isExecutableFile(path: string): boolean {
+  try {
+    if (!statSync(path).isFile()) {
+      return false;
+    }
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export interface AssertTerminalCommandCanStartInput {
+  command: string | undefined;
+  // The terminal's own cwd and environment, not the daemon's: execve in the
+  // child resolves against those, so anything else produces false negatives.
+  cwd: string;
+  env: Record<string, string>;
+  platform?: NodeJS.Platform;
+}
+
+// node-pty spawns directly through execve on POSIX, with no shell, so a command
+// that does not exist fails inside the spawn helper and surfaces as exit code 1
+// with no output -- indistinguishable from `false` or any program that simply
+// failed. Resolving it up front is the only signal that separates "cannot start"
+// from "ran and exited non-zero", and it lets the create report the failure
+// instead of handing back a terminal that dies immediately. Windows keeps
+// resolving inside resolveTerminalSpawnCommand, which has its own shim handling
+// and its own fallback for an unresolved command.
+export async function assertTerminalCommandCanStart(
+  input: AssertTerminalCommandCanStartInput,
+): Promise<void> {
+  const { command, cwd, env } = input;
+  const platform = input.platform ?? process.platform;
+  if (command === undefined || platform === "win32") {
+    return;
+  }
+
+  // A path-ish command is resolved by execve against the child's cwd, never
+  // through PATH and never against the daemon's working directory.
+  if (command.includes("/")) {
+    if (isExecutableFile(resolvePath(cwd, command))) {
+      return;
+    }
+    throw new TerminalCommandNotFoundError(command);
+  }
+
+  const resolved = await findExecutableWithoutProbing(command, {
+    path: env[getPathEnvKey(env)],
+    cwd,
+  });
+  if (!resolved) {
+    throw new TerminalCommandNotFoundError(command);
+  }
+}
+
+export async function createTerminal(
+  options: CreateTerminalOptions,
+): Promise<LocalTerminalSession> {
   const {
     cwd,
     workspaceId,
+    defaultColors,
     shell,
     env = {},
     activityEnv = {},
@@ -895,10 +670,13 @@ export async function createTerminal(options: CreateTerminalOptions): Promise<Te
     title: presetTitle,
     command,
     args = [],
+    baseEnv,
+    paseoCliPath,
   } = options;
-  const resolvedShell = shell ?? resolveDefaultTerminalShell();
+  const resolvedShell = shell ?? resolveDefaultTerminalShell({ env: baseEnv });
 
   const id = options.id ?? randomUUID();
+  let activeDefaultColors: TerminalDefaultColors | undefined = defaultColors;
   const listeners = new Set<(msg: ServerMessage) => void>();
   const exitListeners = new Set<(info: TerminalExitInfo) => void>();
   const commandFinishedListeners = new Set<(info: TerminalCommandFinishedInfo) => void>();
@@ -922,18 +700,8 @@ export async function createTerminal(options: CreateTerminalOptions): Promise<Te
   let pendingInput = "";
   let inputFlushImmediate: ReturnType<typeof setImmediate> | null = null;
   let stateRevision = 0;
-  const inputModeTracker = new TerminalInputModeTracker();
   const activityTracker = new TerminalActivityTracker();
   const activityChangeListeners = new Set<(transition: TerminalActivityTransition) => void>();
-  let titleChangeSubscription: { dispose(): void } | null = null;
-
-  // Create xterm.js headless terminal
-  const terminal = new Terminal({
-    rows,
-    cols,
-    scrollback: 1000,
-    allowProposedApi: true,
-  });
 
   ensureNodePtySpawnHelperExecutableForCurrentPlatform();
 
@@ -941,20 +709,47 @@ export async function createTerminal(options: CreateTerminalOptions): Promise<Te
   const { command: spawnCommand, args: spawnArgs } = command
     ? await resolveTerminalSpawnCommand(command, args)
     : { command: resolvedShell, args: [] as string[] };
-  const ptyProcess = pty.spawn(spawnCommand, spawnArgs, {
-    name: "xterm-256color",
-    cols,
-    rows,
-    cwd,
-    env: buildTerminalEnvironment({
-      shell: spawnCommand,
-      env: {
-        ...env,
-        ...activityEnv,
-        PASEO_WORKSPACE_ID: workspaceId,
-      },
-    }),
+  const terminalEnv = buildTerminalEnvironment({
+    shell: spawnCommand,
+    env: {
+      ...env,
+      ...activityEnv,
+      PASEO_WORKSPACE_ID: workspaceId,
+    },
+    ...(defaultColors ? { defaultColors } : {}),
+    ...resolveTerminalEnvironmentSource({ baseEnv, paseoCliPath }),
   });
+
+  await assertTerminalCommandCanStart({ command, cwd, env: terminalEnv });
+
+  const terminal = await createHeadlessTerminalEmulator({
+    rows,
+    cols,
+    // The controlling daemon's environment decides, not the one a surviving worker started with.
+    engine: resolveTerminalVtEngine(baseEnv ?? process.env),
+    // ConPTY keeps its own screen buffer, so growing the screen must not pull history back in.
+    resizePullScrollback: process.platform !== "win32",
+    palette: resolveTerminalPalette(defaultColors),
+    callbacks: {
+      onWritePty: (data) => ptyProcess.write(data),
+      onTitleChange: handleTerminalTitleChange,
+      onCommandFinished: emitCommandFinished,
+    },
+  });
+
+  let ptyProcess: pty.IPty;
+  try {
+    ptyProcess = pty.spawn(spawnCommand, spawnArgs, {
+      name: "xterm-256color",
+      cols,
+      rows,
+      cwd,
+      env: terminalEnv,
+    });
+  } catch (error) {
+    terminal.dispose();
+    throw error;
+  }
 
   function emitTitleChange(nextTitle: string | undefined): void {
     if (title === nextTitle) {
@@ -985,11 +780,6 @@ export async function createTerminal(options: CreateTerminalOptions): Promise<Te
     }
   }
 
-  function disposeTitleChangeSubscription(): void {
-    titleChangeSubscription?.dispose();
-    titleChangeSubscription = null;
-  }
-
   function setTitle(nextTitle: string): void {
     const manualTitle = nextTitle.trim();
     if (!manualTitle) {
@@ -997,9 +787,33 @@ export async function createTerminal(options: CreateTerminalOptions): Promise<Te
     }
 
     titleMode = "manual";
-    disposeTitleChangeSubscription();
     clearPendingTitleChange();
     emitTitleChange(manualTitle);
+  }
+
+  function handleTerminalTitleChange(nextTitle: string): void {
+    if (titleMode !== "auto" || disposed || killed) {
+      return;
+    }
+    pendingTitle = nextTitle.trim().length > 0 ? nextTitle : undefined;
+    if (titleDebounceTimer) {
+      clearTimeout(titleDebounceTimer);
+    }
+    titleDebounceTimer = setTimeout(() => {
+      titleDebounceTimer = null;
+      emitTitleChange(pendingTitle);
+      pendingTitle = undefined;
+    }, TERMINAL_TITLE_DEBOUNCE_MS);
+  }
+
+  function emitCommandFinished(info: TerminalCommandFinishedInfo): void {
+    for (const listener of Array.from(commandFinishedListeners)) {
+      try {
+        listener(info);
+      } catch {
+        // no-op
+      }
+    }
   }
 
   const initialManualTitle = presetTitle?.trim() || undefined;
@@ -1009,80 +823,6 @@ export async function createTerminal(options: CreateTerminalOptions): Promise<Te
     initialTitle = humanizeProcessTitle(processTitle) ?? normalizeProcessTitle(processTitle);
   }
   emitTitleChange(initialTitle);
-
-  // Respond to DA1 queries (CSI c or CSI 0 c) — apps like nvim query terminal capabilities
-  terminal.parser.registerCsiHandler({ final: "c" }, (params) => {
-    if (params.length === 0 || (params.length === 1 && params[0] === 0)) {
-      ptyProcess.write("\x1b[?62;4;22c");
-      return true;
-    }
-    return false;
-  });
-  terminal.parser.registerCsiHandler({ final: "n" }, (params) => {
-    if (params.length !== 1) {
-      return false;
-    }
-    if (params[0] === 5) {
-      ptyProcess.write("\x1b[0n");
-      return true;
-    }
-    if (params[0] === 6) {
-      const buffer = terminal.buffer.active;
-      ptyProcess.write(`\x1b[${buffer.cursorY + 1};${buffer.cursorX + 1}R`);
-      return true;
-    }
-    return false;
-  });
-  terminal.parser.registerCsiHandler({ prefix: "?", final: "n" }, (params) => {
-    if (params.length !== 1 || params[0] !== 6) {
-      return false;
-    }
-    const buffer = terminal.buffer.active;
-    ptyProcess.write(`\x1b[?${buffer.cursorY + 1};${buffer.cursorX + 1}R`);
-    return true;
-  });
-  for (const [code, response] of TERMINAL_OSC_COLOR_QUERY_RESPONSES) {
-    terminal.parser.registerOscHandler(code, (data) => {
-      if (data.trim() !== "?") {
-        return false;
-      }
-      ptyProcess.write(`\x1b]${code};${response}\x1b\\`);
-      return true;
-    });
-  }
-
-  if (titleMode === "auto") {
-    titleChangeSubscription = terminal.onTitleChange((nextTitle) => {
-      if (disposed || killed) {
-        return;
-      }
-      pendingTitle = nextTitle.trim().length > 0 ? nextTitle : undefined;
-      if (titleDebounceTimer) {
-        clearTimeout(titleDebounceTimer);
-      }
-      titleDebounceTimer = setTimeout(() => {
-        titleDebounceTimer = null;
-        emitTitleChange(pendingTitle);
-        pendingTitle = undefined;
-      }, TERMINAL_TITLE_DEBOUNCE_MS);
-    });
-  }
-
-  const disposeCommandLifecycleSubscription = terminal.parser.registerOscHandler(633, (data) => {
-    const commandFinished = parseCommandFinishedOsc(data);
-    if (!commandFinished) {
-      return true;
-    }
-
-    for (const listener of Array.from(commandFinishedListeners)) {
-      try {
-        listener(commandFinished);
-      } catch {
-        // no-op
-      }
-    }
-    return true;
-  });
 
   activityTracker.onChange((snapshot, previousSnapshot) => {
     if (disposed || killed) {
@@ -1105,17 +845,14 @@ export async function createTerminal(options: CreateTerminalOptions): Promise<Te
     exitCode?: number | null;
     signal?: number | null;
   }): TerminalExitInfo {
-    const lastOutputLines = extractLastOutputLines(terminal, TERMINAL_EXIT_OUTPUT_LINE_LIMIT);
     return {
       exitCode: input?.exitCode ?? null,
       signal: input?.signal && input.signal > 0 ? input.signal : null,
-      lastOutputLines:
-        lastOutputLines.length > 0
-          ? lastOutputLines
-          : extractLastOutputLinesFromText(
-              recentOutputChunks.join("").slice(-TERMINAL_EXIT_OUTPUT_CHAR_LIMIT),
-              TERMINAL_EXIT_OUTPUT_LINE_LIMIT,
-            ),
+      lastOutputLines: exitOutputLines({
+        readEmulatorLines: (limit) => terminal.extractLastOutputLines(limit),
+        recentOutput: recentOutputChunks.join("").slice(-TERMINAL_EXIT_OUTPUT_CHAR_LIMIT),
+        limit: TERMINAL_EXIT_OUTPUT_LINE_LIMIT,
+      }),
     };
   }
 
@@ -1144,16 +881,14 @@ export async function createTerminal(options: CreateTerminalOptions): Promise<Te
     pendingInput = "";
     recentOutputChunks.length = 0;
     recentOutputLength = 0;
-    inputModeTracker.reset();
     if (inputFlushImmediate) {
       clearImmediate(inputFlushImmediate);
       inputFlushImmediate = null;
     }
     clearPendingTitleChange();
-    disposeTitleChangeSubscription();
-    disposeCommandLifecycleSubscription.dispose();
     activityTracker.dispose();
-    terminal.dispose();
+    // The emulator stays readable: the worker still reads the exited session's size, output and
+    // replay while it publishes the exit. It is reclaimed with the session.
     listeners.clear();
     exitListeners.clear();
     commandFinishedListeners.clear();
@@ -1166,6 +901,8 @@ export async function createTerminal(options: CreateTerminalOptions): Promise<Te
       if (disposed || killed) {
         return;
       }
+      // Commit protocol modes with the parsed bytes, so a replay cut cannot
+      // combine an older screen with modes from queued future output.
       stateRevision += 1;
       for (const listener of listeners) {
         listener({ type: "output", data, revision: stateRevision });
@@ -1176,10 +913,6 @@ export async function createTerminal(options: CreateTerminalOptions): Promise<Te
   // Pipe PTY output to terminal emulator
   ptyProcess.onData((data) => {
     if (killed) return;
-    const inputModeUpdate = inputModeTracker.feed(data);
-    for (const response of inputModeUpdate.responses) {
-      ptyProcess.write(response);
-    }
     recentOutputChunks.push(data);
     recentOutputLength += data.length;
     // Drop whole leading chunks while the rest still covers the char limit, so
@@ -1237,32 +970,15 @@ export async function createTerminal(options: CreateTerminalOptions): Promise<Te
     }
   }
 
-  function getState(snapshotOptions?: TerminalStateSnapshotOptions): TerminalState {
-    return {
+  function serializeReplay(replayOptions?: TerminalReplayOptions) {
+    const metadata = {
       rows: terminal.rows,
       cols: terminal.cols,
-      grid: extractGrid(terminal),
-      scrollback: extractScrollback(terminal, {
-        scrollbackLines: snapshotOptions?.scrollbackLines,
-      }),
-      cursor: extractCursorState(terminal),
-      ...(title ? { title } : {}),
-      ...(snapshotOptions?.includeWrapFlags
-        ? {
-            gridWrapped: extractGridWrapped(terminal),
-            scrollbackWrapped: extractScrollbackWrapped(terminal, {
-              scrollbackLines: snapshotOptions?.scrollbackLines,
-            }),
-          }
-        : {}),
-    };
-  }
-
-  function getStateSnapshot(snapshotOptions?: TerminalStateSnapshotOptions): TerminalStateSnapshot {
-    return {
-      state: getState(snapshotOptions),
+      retainedHistoryLines: terminal.getRetainedHistoryLines(),
       revision: stateRevision,
+      replayPreamble: getReplayPreamble(),
     };
+    return { metadata, data: terminal.serializeReplay(replayOptions) };
   }
 
   function getSize(): { rows: number; cols: number } {
@@ -1273,7 +989,8 @@ export async function createTerminal(options: CreateTerminalOptions): Promise<Te
   }
 
   function getReplayPreamble(): string {
-    return inputModeTracker.getPreamble();
+    // A finished program's modes no longer apply, so an exited session replays none.
+    return disposed ? "" : terminal.getInputModePreamble();
   }
 
   function writeInputToPty(data: string): void {
@@ -1325,17 +1042,22 @@ export async function createTerminal(options: CreateTerminalOptions): Promise<Te
         // Mouse events can be sent as escape sequences if terminal supports it
         // For now, we'll just ignore them - can be implemented later
         break;
+      case "palette": {
+        activeDefaultColors = msg.defaultColors;
+        const { report } = terminal.setPalette(resolveTerminalPalette(msg.defaultColors));
+        if (report && !disposed) {
+          flushPendingInput();
+          ptyProcess.write(report);
+        }
+        break;
+      }
     }
   }
 
-  function subscribe(
-    listener: (msg: ServerMessage) => void,
-    subscribeOptions?: TerminalSubscribeOptions,
-  ): () => void {
+  function subscribe(listener: (msg: ServerMessage) => void): () => void {
     let active = true;
     let snapshotDelivered = false;
     const queuedMessages: ServerMessage[] = [];
-    const initialSnapshot = subscribeOptions?.initialSnapshot ?? "state";
     const subscriptionListener = (msg: ServerMessage): void => {
       if (!active) {
         return;
@@ -1349,20 +1071,14 @@ export async function createTerminal(options: CreateTerminalOptions): Promise<Te
 
     listeners.add(subscriptionListener);
 
-    terminal.write("", () => {
+    terminal.flush(() => {
       if (!disposed && active && listeners.has(subscriptionListener)) {
         snapshotDelivered = true;
-        if (initialSnapshot === "ready") {
-          // Carry the input-mode preamble so the snapshot-less "ready" path
-          // (live restore) can replay it without a separate state fetch.
-          listener({
-            type: "snapshotReady",
-            revision: stateRevision,
-            replayPreamble: getReplayPreamble(),
-          });
-        } else {
-          listener({ type: "snapshot", ...getStateSnapshot() });
-        }
+        listener({
+          type: "snapshotReady",
+          revision: stateRevision,
+          replayPreamble: getReplayPreamble(),
+        });
         for (const message of queuedMessages.splice(0)) {
           listener(message);
         }
@@ -1464,12 +1180,22 @@ export async function createTerminal(options: CreateTerminalOptions): Promise<Te
     void waitForProcessExit(1000).finally(disposeResources);
   }
 
-  function killPtyProcess(signal?: NodeJS.Signals): void {
-    if (process.platform === "win32") {
-      ptyProcess.kill();
+  function killPtyProcess(): void {
+    ptyProcess.kill();
+  }
+
+  // On Windows, node-pty's kill closes the pseudoconsole at once and kills the console's
+  // processes only after a helper process it forks reports them. Closing the pseudoconsole
+  // closes the output pipe, and node-pty reports that as the program's exit. A worker that
+  // exits right after killAndWait drops the helper's kill, and the program keeps running.
+  // Kill the tree ourselves.
+  async function forceKillPtyProcess(): Promise<void> {
+    if (process.platform !== "win32") {
+      ptyProcess.kill("SIGKILL");
       return;
     }
-    ptyProcess.kill(signal);
+    const pid = ptyProcess.pid;
+    await signalProcessTree({ pid, kill: (signal) => process.kill(pid, signal) }, "SIGKILL");
   }
 
   function waitForProcessExit(timeoutMs: number): Promise<boolean> {
@@ -1509,6 +1235,11 @@ export async function createTerminal(options: CreateTerminalOptions): Promise<Te
     }
 
     try {
+      // Windows has no graceful signal, and node-pty's exit event there does not prove the
+      // program ended (see forceKillPtyProcess). End the tree before closing the console.
+      if (process.platform === "win32") {
+        await forceKillPtyProcess();
+      }
       killPtyProcess();
     } catch {
       // process may already be gone
@@ -1517,7 +1248,7 @@ export async function createTerminal(options: CreateTerminalOptions): Promise<Te
     const exitedGracefully = await waitForProcessExit(gracefulTimeoutMs);
     if (!exitedGracefully) {
       try {
-        killPtyProcess("SIGKILL");
+        await forceKillPtyProcess();
       } catch {
         // process may already be gone
       }
@@ -1535,6 +1266,8 @@ export async function createTerminal(options: CreateTerminalOptions): Promise<Te
 
   return {
     id,
+    createdAt: new Date().toISOString(),
+    pid: ptyProcess.pid,
     name,
     cwd,
     workspaceId,
@@ -1545,8 +1278,10 @@ export async function createTerminal(options: CreateTerminalOptions): Promise<Te
     onTitleChange,
     onActivityChange,
     getSize,
-    getState,
-    getStateSnapshot,
+    getDefaultColors: () => activeDefaultColors,
+    serializeReplay,
+    captureLines: (captureOptions) => terminal.captureLines(captureOptions),
+    hasOutput: () => terminal.hasOutput(),
     getReplayPreamble,
     getTitle,
     getActivity,

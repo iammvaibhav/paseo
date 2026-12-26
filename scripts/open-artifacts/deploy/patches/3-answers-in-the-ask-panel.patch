@@ -1,0 +1,233 @@
+diff --git a/packages/host/src/core/app/library.ts b/packages/host/src/core/app/library.ts
+index b803ff6..f06b520 100644
+--- a/packages/host/src/core/app/library.ts
++++ b/packages/host/src/core/app/library.ts
+@@ -14,6 +14,7 @@ import {
+   askRequestText,
+   folderDescendants,
+   type ArtifactDetail,
++  type ArtifactRequest,
+   type AskRequest,
+   type CloudAskAnswer,
+   type DesignSystemDefaultRequest,
+@@ -126,6 +127,18 @@ export async function artifactsWithRoles(
+   return out;
+ }
+ 
++/** Where the artifact's requests stand, with what the owner's agent answered; answered ones stay after their state is dropped. */
++async function requestsWithAnswers(ctx: AppCtx, id: string): Promise<ArtifactRequest[]> {
++  const [answers, states] = await Promise.all([ctx.catalog.answeredRequestsOf(id), ctx.catalog.requestsOf(id)]);
++  const answered = new Map(answers.map((request) => [request.id, request]));
++  const requests: ArtifactRequest[] = [];
++  for (const request of states) {
++    requests.push({ ...answered.get(request.id), ...request });
++    answered.delete(request.id);
++  }
++  return [...requests, ...answered.values()];
++}
++
+ /** Registers the Library routes. */
+ export function libraryRoutes(router: Router<AppCtx>): void {
+   router.get('/api/open-artifacts.artifacts', async (request, ctx) => {
+@@ -153,7 +166,7 @@ export function libraryRoutes(router: Router<AppCtx>): void {
+     const [view, requests, agent] = await Promise.all([
+       artifactViewFor(ctx, access.artifact, access.role, personOf(principal)),
+       // Where what its pages sent to the owner's agent stands: the Ask pane follows its own requests by id.
+-      mayAsk(access.role, access.artifact) ? ctx.catalog.requestsOf(id) : [],
++      mayAsk(access.role, access.artifact) ? requestsWithAnswers(ctx, id) : [],
+       cloudAgent(ctx, access.artifact.ownerUser),
+     ]);
+     const detail: ArtifactDetail = {
+diff --git a/packages/host/src/core/app/stream.ts b/packages/host/src/core/app/stream.ts
+index 2a66c9f..9c0bf8c 100644
+--- a/packages/host/src/core/app/stream.ts
++++ b/packages/host/src/core/app/stream.ts
+@@ -128,7 +128,7 @@ export class LibraryFeed {
+         if (audience.person) this.#send({ type: 'folders/changed' });
+       }),
+       // Where a request sent from the artifact stands on its owner's computer: the Ask pane follows its own by id.
+-      ctx.events.on('request-state', ({ id, request, kind, state }) => this.#offer(id, { type: 'request/state', artifactId: id, id: request, kind, state })),
++      ctx.events.on('request-state', ({ id, request, ...state }) => this.#offer(id, { type: 'request/state', artifactId: id, id: request, ...state })),
+       // The owner's computer came or went: their artifacts this connection knows change (their `agent`, the Ask pane's
+       // words). Said only of artifacts it may see, so nobody else learns when someone is online.
+       ctx.events.on('agent-changed', ({ userId }) => {
+diff --git a/packages/host/src/core/catalog/catalog.ts b/packages/host/src/core/catalog/catalog.ts
+index c0a60c9..9a1128c 100644
+--- a/packages/host/src/core/catalog/catalog.ts
++++ b/packages/host/src/core/catalog/catalog.ts
+@@ -118,6 +118,26 @@ export const SITE_DESIGN_SYSTEM_KEY = 'design.default';
+ 
+ /** How long the site goes on saying that a request is done, stopped or failed, ms. */
+ const REQUEST_SAID_MS = 10 * 60_000;
++
++/** A request in a wake's payload, with what the owner's agent answered to it ({@link Catalog.answerRequest}). */
++interface AnsweredRequest {
++  id?: string;
++  text: string;
++  label?: string;
++  userText?: string;
++  sentAt?: string;
++  comment?: unknown;
++  answer?: { state: RequestState; reply: string; repliedAt: string };
++}
++
++const answeredRequest = (r: AnsweredRequest): ArtifactRequest => ({
++  id: r.id ?? '',
++  kind: 'request',
++  state: r.answer?.state ?? 'done',
++  at: r.sentAt ?? r.answer?.repliedAt ?? '',
++  text: r.userText ?? r.label ?? r.text,
++  ...(r.answer ? { reply: r.answer.reply, repliedAt: r.answer.repliedAt } : {}),
++});
+ /** After how long a request that was taken or drafted, and not heard of since, is no longer listed, ms. */
+ const REQUEST_GONE_MS = 2 * 60 * 60_000;
+ /** Most requests and threads of one wake the site follows. */
+@@ -2375,6 +2395,37 @@ export class Catalog {
+     return changed;
+   }
+ 
++  /**
++   * Keeps what the owner's agent answered to a request, with the request in its outbox row: a wake is kept after it is
++   * acknowledged, and a request's state is not. A second answer goes under the first. `null` when the site never sent
++   * such a request to `ownerUser`; a comment sent as a request is answered in its thread.
++   */
++  async answerRequest(ownerUser: string, artifactId: string, requestId: string, state: RequestState, reply: string): Promise<ArtifactRequest | null> {
++    const row = await this.driver.get<{ id: number; payload_json: string }>(
++      `SELECT id, payload_json FROM outbox WHERE artifact_id = ? AND to_user = ? AND kind = 'wake'
++         AND EXISTS (SELECT 1 FROM json_each(payload_json, '$.requests') WHERE json_extract(value, '$.id') = ?) ORDER BY id DESC LIMIT 1`,
++      [artifactId, ownerUser, requestId],
++    );
++    if (!row) return null;
++    const payload = parseJson<{ requests: AnsweredRequest[] }>(row.payload_json, { requests: [] });
++    const request = payload.requests.find((r) => r.id === requestId);
++    if (!request || request.comment) return null;
++    const before = request.answer?.reply;
++    request.answer = { state, reply: before && before !== reply ? `${before}\n\n${reply}` : reply, repliedAt: this.#iso() };
++    await this.driver.run('UPDATE outbox SET payload_json = ? WHERE id = ?', [JSON.stringify(payload), row.id]);
++    return answeredRequest(request);
++  }
++
++  /** The artifact's latest answered requests, oldest first: the Ask pane shows them in any browser, not only where they were sent. */
++  async answeredRequestsOf(artifactId: string, limit = 50): Promise<ArtifactRequest[]> {
++    const rows = await this.driver.all<{ request: string }>(
++      `SELECT r.value AS request FROM outbox o, json_each(o.payload_json, '$.requests') r
++       WHERE o.artifact_id = ? AND o.kind = 'wake' AND json_extract(r.value, '$.answer') IS NOT NULL ORDER BY o.id DESC LIMIT ?`,
++      [artifactId, limit],
++    );
++    return rows.map((row) => answeredRequest(parseJson<AnsweredRequest>(row.request, { text: '' }))).reverse();
++  }
++
+   /**
+    * The smallest id at or below `upTo` of a user's message that was never sent nor acknowledged, if any. Such a row is
+    * behind a Link's saved cursor only when its id was handed out again (before ids came from `outbox.seq`): a stream
+diff --git a/packages/host/src/core/events.ts b/packages/host/src/core/events.ts
+index dfb1f67..cda963f 100644
+--- a/packages/host/src/core/events.ts
++++ b/packages/host/src/core/events.ts
+@@ -28,7 +28,7 @@ export interface HostEventMap {
+   /** A user's linked computer connected or went away (the first Link stream opened, or the last one closed). */
+   'agent-changed': { userId: string };
+   /** The owner's computer said where a request or comment thread sent from artifact `id` stands. */
+-  'request-state': { id: string; request: string; kind: 'request' | 'thread'; state: RequestState };
++  'request-state': { id: string; request: string; kind: 'request' | 'thread'; state: RequestState; at?: string; text?: string; reply?: string; repliedAt?: string };
+ }
+ 
+ export type HostEventName = keyof HostEventMap;
+diff --git a/packages/host/src/core/link/routes.ts b/packages/host/src/core/link/routes.ts
+index 8b4230b..2ea8a89 100644
+--- a/packages/host/src/core/link/routes.ts
++++ b/packages/host/src/core/link/routes.ts
+@@ -60,6 +60,9 @@ export const LINK_REFUSED_ACTIONS: ReadonlySet<string> = new Set(['upload', 'sna
+ const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+ const invalid = (message: string): Error => httpError('invalid_argument', message, { status: 400 });
+ 
++/** Longest answer to a request, in characters. */
++const LINK_MAX_REPLY = 8000;
++
+ type AgentHandler<C extends BaseCtx> = (request: Request, ctx: C & { params: Record<string, string> }, agent: AgentPrincipal) => Promise<Response>;
+ 
+ /** The 401 for a request without a working Bearer token. */
+@@ -431,16 +434,27 @@ export function linkApiRoutes<C extends BaseCtx>(router: Router<C>, services: Li
+       if (!isRecord(body) || !Array.isArray(body.states)) throw invalid('The body is {states: [{artifact, id, kind, state}, …]}.');
+       if (body.states.length > LINK_MAX_WRITES) throw httpError('too_large', `At most ${LINK_MAX_WRITES} states per request.`);
+       const states: Array<{ artifactId: string; id: string; kind: ArtifactRequest['kind']; state: RequestState }> = [];
++      const answers = new Map<string, string>();
+       for (const value of body.states) {
+         if (!isRecord(value) || typeof value.artifact !== 'string' || !ARTIFACT_ID.test(value.artifact)) throw invalid('Each state names its artifact by id.');
+         if (typeof value.id !== 'string' || !value.id || value.id.length > 128) throw invalid('Each state names a request or thread by its id.');
+         if (value.kind !== 'request' && value.kind !== 'thread') throw invalid('kind is "request" or "thread".');
+         if (!REQUEST_STATES.includes(value.state as RequestState)) throw invalid(`state is one of ${REQUEST_STATES.join(', ')}.`);
+         states.push({ artifactId: value.artifact, id: value.id, kind: value.kind, state: value.state as RequestState });
++        if (value.reply === undefined) continue;
++        if (value.kind !== 'request' || typeof value.reply !== 'string' || !value.reply.trim() || value.reply.length > LINK_MAX_REPLY) throw invalid(`reply is text of at most ${LINK_MAX_REPLY} characters, for a request.`);
++        answers.set(value.id, value.reply);
++      }
++      for (const { artifactId, id, state } of states) {
++        const reply = answers.get(id);
++        if (reply === undefined) continue;
++        const answered = await ctx.catalog.answerRequest(agent.user.id, artifactId, id, state, reply);
++        if (!answered) throw httpError('not_found', `No request ${id}.`, { status: 404 });
++        services.events.emit('request-state', { ...answered, id: artifactId, request: id });
+       }
+       // Rows the site does not have, and other people's artifacts, are left alone (the catalog checks the owner).
+       for (const item of await ctx.catalog.reportRequests(agent.user.id, states)) services.events.emit('request-state', { id: item.artifactId, request: item.id, kind: item.kind, state: item.state });
+-      return json({});
++      return json({ answered: answers.size });
+     }),
+   );
+ 
+diff --git a/packages/host/test/catalog.test.ts b/packages/host/test/catalog.test.ts
+index 42d04b8..5d40a6e 100644
+--- a/packages/host/test/catalog.test.ts
++++ b/packages/host/test/catalog.test.ts
+@@ -622,6 +622,23 @@ test('requests: a computer that does not report leaves no row behind; one that d
+   assert.deepEqual(await catalog.requestsOf(art), []);
+ });
+ 
++test('requests: an answer is kept with its request, after the wake was acknowledged and only for its owner', async () => {
++  const me = await owner('Answered');
++  const other = await owner('Bystander');
++  const art = (await catalog.createArtifact({ type: 'page', title: 'Answered', ownerUser: me })).id;
++  const wake = await catalog.appendOutbox({ artifactId: art, toUser: me, kind: 'wake', payload: { requests: [{ id: 'ask_1', text: 'what?', userText: 'what?', sentAt: '2026-01-01T00:00:00.000Z' }, { id: 'c1', text: 'x', comment: { id: 't1' } }], from: { name: 'Ada', role: 'owner' } } });
++  await catalog.appendOutbox({ artifactId: art, toUser: me, kind: 'wake', payload: { threads: [{ id: 't2' }] } });
++  await catalog.ackOutbox(me, [wake.id]);
++  assert.equal(await catalog.answerRequest(other, art, 'ask_1', 'done', 'no'), null);
++  assert.equal(await catalog.answerRequest(me, art, 'ask_2', 'done', 'no'), null);
++  assert.equal(await catalog.answerRequest(me, art, 'c1', 'done', 'a comment is answered in its thread'), null);
++  await catalog.answerRequest(me, art, 'ask_1', 'done', 'This.');
++  await catalog.answerRequest(me, art, 'ask_1', 'done', 'And that.');
++  const [answered, ...rest] = await catalog.answeredRequestsOf(art);
++  assert.deepEqual(rest, []);
++  assert.deepEqual({ ...answered, repliedAt: undefined }, { id: 'ask_1', kind: 'request', state: 'done', at: '2026-01-01T00:00:00.000Z', text: 'what?', reply: 'This.\n\nAnd that.', repliedAt: undefined });
++});
++
+ test('outbox: wakes an MCP connection takes as events, in one claim, are its log in the order it took them', async () => {
+   const me = await owner('Events');
+   const store = new McpStore(catalog, () => clock);
+diff --git a/packages/protocol/src/link.ts b/packages/protocol/src/link.ts
+index 5c27337..f03c18d 100644
+--- a/packages/protocol/src/link.ts
++++ b/packages/protocol/src/link.ts
+@@ -688,6 +688,8 @@ export interface LinkRequestState {
+   id: string;
+   kind: ArtifactRequest['kind'];
+   state: RequestState;
++  /** What the agent answered to a request (not to a thread, which has its own messages); 404 when the site never sent it. */
++  reply?: string;
+ }
+ 
+ /** `POST link.requests`. */
+diff --git a/packages/shell/src/shell/actions.ts b/packages/shell/src/shell/actions.ts
+index f0422d3..048b0bc 100644
+--- a/packages/shell/src/shell/actions.ts
++++ b/packages/shell/src/shell/actions.ts
+@@ -1084,6 +1084,9 @@ function keepSent(next: SentMessage[]): void {
+   const store = useShell.getState();
+   if (next === store.sent) return;
+   store.setSent(next);
++  // The line under the box is about the last message: once that was answered or refused, the message itself says so.
++  const last = next.at(-1);
++  if (last?.reply || last?.settled || last?.delivery === 'failed') store.setAskStatus('');
+   try {
+     sessionStorage.setItem(sentKey(), JSON.stringify(next));
+   } catch {

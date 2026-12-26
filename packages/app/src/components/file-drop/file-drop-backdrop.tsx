@@ -1,7 +1,7 @@
 import { View, Text, StyleSheet as RNStyleSheet } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import Animated, { useAnimatedStyle, withTiming } from "react-native-reanimated";
-import { Upload } from "lucide-react-native";
+import Upload from "lucide-react-native/icons/upload";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { Theme } from "@/styles/theme";
@@ -24,7 +24,7 @@ export function FileDropBackdrop() {
   const animatedStyle = useAnimatedStyle(() => {
     const active = isDragging?.value && hasSink?.value && !suppressed?.value;
     return { opacity: withTiming(active ? 1 : 0, { duration: 150 }) };
-  });
+  }, [isDragging, hasSink, suppressed]);
 
   const overlayStyle = useMemo(() => [positionStyles.overlay, animatedStyle], [animatedStyle]);
 
@@ -34,7 +34,7 @@ export function FileDropBackdrop() {
   // non-animated children (applying themed Unistyles styles to an Animated.View crashes
   // on theme change — see docs/unistyles.md).
   return (
-    <Animated.View style={overlayStyle} pointerEvents="none">
+    <Animated.View style={overlayStyle} pointerEvents="none" testID="file-drop-backdrop">
       <View style={styles.backdrop} />
       <View style={styles.content}>
         <ThemedUpload size={32} uniProps={primaryIconColorMapping} />
@@ -46,7 +46,7 @@ export function FileDropBackdrop() {
 
 const positionStyles = RNStyleSheet.create({
   overlay: {
-    ...RNStyleSheet.absoluteFillObject,
+    ...RNStyleSheet.absoluteFill,
     alignItems: "center",
     justifyContent: "center",
     zIndex: 1000,
@@ -55,8 +55,8 @@ const positionStyles = RNStyleSheet.create({
 
 const styles = StyleSheet.create((theme) => ({
   backdrop: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: theme.colors.surface0,
+    ...StyleSheet.absoluteFill,
+    backgroundColor: theme.glass?.cover ?? theme.colors.surface0,
     opacity: 0.7,
   },
   content: {

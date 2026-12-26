@@ -7,9 +7,11 @@ import {
   mergeTerminalModifiers,
   normalizeDomTerminalKey,
   normalizeTerminalTransportKey,
+  resolveMacTerminalEditingShortcut,
   resolvePendingModifierDataInput,
   shouldInterceptDomTerminalKey,
 } from "./terminal-keys";
+import macEditingKeys from "../../../paseo-ghostty-terminal/fixtures/mac-editing-keys.json";
 
 const IPAD_UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.4 Safari/605.1.15";
@@ -314,9 +316,20 @@ describe("terminal key helpers", () => {
     expect(mapTerminalDataToKey("")).toBeNull();
   });
 
+  it("keeps Ctrl armed for the next key after a wheel report", () => {
+    expect(
+      resolvePendingModifierDataInput({
+        data: "\x1b[<64;3;7M",
+        source: "wheel",
+        pendingModifiers: { ctrl: true, shift: false, alt: false },
+      }),
+    ).toEqual({ mode: "raw", clearPendingModifiers: false });
+  });
+
   it("clears pending modifiers when fallback input cannot map to a key", () => {
     expect(
       resolvePendingModifierDataInput({
+        source: "terminal",
         data: "hello",
         pendingModifiers: { ctrl: true, shift: false, alt: false },
       }),
@@ -329,6 +342,7 @@ describe("terminal key helpers", () => {
   it("maps pending modifier fallback to key transport when possible", () => {
     expect(
       resolvePendingModifierDataInput({
+        source: "terminal",
         data: "c",
         pendingModifiers: { ctrl: true, shift: false, alt: false },
       }),
@@ -342,6 +356,7 @@ describe("terminal key helpers", () => {
   it("keeps raw mode unchanged when no pending modifiers exist", () => {
     expect(
       resolvePendingModifierDataInput({
+        source: "terminal",
         data: "c",
         pendingModifiers: { ctrl: false, shift: false, alt: false },
       }),
@@ -349,5 +364,34 @@ describe("terminal key helpers", () => {
       mode: "raw",
       clearPendingModifiers: false,
     });
+  });
+});
+
+const DOM_KEYS: Record<string, string> = {
+  left: "ArrowLeft",
+  right: "ArrowRight",
+  up: "ArrowUp",
+  down: "ArrowDown",
+  backspace: "Backspace",
+};
+
+/** The browser's event for a chord such as `cmd-shift-left`. */
+function keyEvent(chord: string) {
+  const held = chord.split("-");
+  const key = DOM_KEYS[held.pop() ?? ""];
+  if (!key) throw new Error(`No browser key for ${chord}`);
+  return {
+    key,
+    ctrlKey: held.includes("ctrl"),
+    altKey: held.includes("alt"),
+    shiftKey: held.includes("shift"),
+    metaKey: held.includes("cmd"),
+  };
+}
+
+describe("resolveMacTerminalEditingShortcut", () => {
+  // The cases the GPUI terminal is held to as well.
+  it.each(macEditingKeys)("$chord", ({ chord, sends }) => {
+    expect(resolveMacTerminalEditingShortcut(keyEvent(chord))).toBe(sends);
   });
 });

@@ -16,7 +16,11 @@ import {
   type TextInputKeyPressEventData,
   type TextInputProps,
 } from "react-native";
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, X } from "lucide-react-native";
+import ArrowDown from "lucide-react-native/icons/arrow-down";
+import ArrowUp from "lucide-react-native/icons/arrow-up";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import X from "lucide-react-native/icons/x";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -35,6 +39,7 @@ import { isWeb } from "@/constants/platform";
 import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
 import { getShortcutOs } from "@/utils/shortcut-platform";
 import { isFindShortcut, type FindShortcutPlatform } from "./find-shortcut";
+import { glassFloatingStyle } from "@/styles/theme";
 
 export { isFindShortcut, type FindShortcutPlatform } from "./find-shortcut";
 
@@ -43,9 +48,6 @@ export function findShortcutPlatform(): FindShortcutPlatform {
   return { isMac: getShortcutOs() === "mac" };
 }
 
-const TextInput = withUnistyles(EditingTextInput, (theme) => ({
-  placeholderTextColor: theme.colors.foregroundMuted,
-}));
 const ArrowUpIcon = withUnistyles(ArrowUp, mutedIconColorMapping);
 const ArrowDownIcon = withUnistyles(ArrowDown, mutedIconColorMapping);
 const CloseIcon = withUnistyles(X, mutedIconColorMapping);
@@ -113,10 +115,9 @@ const FindField = forwardRef<
   );
   return (
     <View style={fieldStyle}>
-      <TextInput
+      <EditingTextInput
         ref={ref}
         autoFocus={autoFocus}
-        selectTextOnFocus
         initialValue={initialValue}
         onChangeText={onChangeText}
         onKeyPress={onKeyPress}
@@ -126,6 +127,9 @@ const FindField = forwardRef<
         placeholder={label}
         autoCapitalize="none"
         autoCorrect={false}
+        // Enter steps through matches, so the input keeps focus. GPUI reads
+        // `submitBehavior`; react-native-web reads `blurOnSubmit`.
+        submitBehavior="submit"
         blurOnSubmit={false}
         returnKeyType={returnKeyType}
         style={styles.input}
@@ -145,8 +149,6 @@ export const PaneFind = forwardRef<PaneFindHandle, PaneFindProps>(function PaneF
   const controlSize = smallIconButtonChromeFrameSize(isCompact);
   const glyphSize = paneContentToolbarIconSize(isCompact);
   const rowHeight = Math.max(COLLAPSED_FIELD_HEIGHT, controlSize);
-  // Keep the replace actions on the same row height as the icon controls beside them.
-  const actionSize = isCompact ? "sm" : "xs";
   const input = useRef<EditingTextInputHandle>(null);
   const replacementInput = useRef<EditingTextInputHandle>(null);
   useLayoutEffect(() => {
@@ -163,6 +165,9 @@ export const PaneFind = forwardRef<PaneFindHandle, PaneFindProps>(function PaneF
     input.current?.replaceText(text, { start: 0, end: text.length });
   }, []);
   useImperativeHandle(ref, () => ({ focus }), [focus]);
+  // Select here rather than with selectTextOnFocus: React Native Web defers that
+  // selection to a timer, which then swallows keys typed right after the shortcut.
+  useLayoutEffect(focus, [focus]);
 
   const onKeyPress = useCallback(
     (event: NativeSyntheticEvent<TextInputKeyPressEventData>) => {
@@ -293,7 +298,7 @@ export const PaneFind = forwardRef<PaneFindHandle, PaneFindProps>(function PaneF
             />
             <Button
               variant="ghost"
-              size={actionSize}
+              size="sm"
               style={styles.replaceAction}
               disabled={!canNavigate}
               onPress={replace.onReplace}
@@ -302,7 +307,7 @@ export const PaneFind = forwardRef<PaneFindHandle, PaneFindProps>(function PaneF
             </Button>
             <Button
               variant="ghost"
-              size={actionSize}
+              size="sm"
               style={styles.replaceAction}
               disabled={!canNavigate}
               onPress={replace.onReplaceAll}
@@ -332,9 +337,10 @@ const styles = StyleSheet.create((theme) => {
       gap: theme.spacing[1],
       backgroundColor: theme.colors.surface1,
       borderWidth: theme.borderWidth[1],
-      borderColor: theme.colors.border,
+      borderColor: theme.colors.borderAccent,
       borderRadius: theme.borderRadius.lg,
       ...theme.shadow.md,
+      ...glassFloatingStyle(theme),
     },
     // The disclosure column spans both rows so the two fields share a leading rail.
     gutter: { alignItems: "center", justifyContent: "center", flexShrink: 0 },

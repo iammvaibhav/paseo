@@ -6,6 +6,7 @@ import Animated, {
   useSharedValue,
   type AnimatedStyle,
 } from "react-native-reanimated";
+import { scheduleOnRN } from "react-native-worklets";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
@@ -38,15 +39,27 @@ const ThemedScrollBoundaryShadeSvg = withUnistyles(ScrollBoundaryShadeSvg);
 const surfaceColorMapping = (theme: Theme) => ({ color: theme.colors.surface0 });
 const sidebarColorMapping = (theme: Theme) => ({ color: theme.colors.surfaceSidebar });
 
-export function useHorizontalScrollBoundary() {
+export interface HorizontalViewportRange {
+  x: number;
+  width: number;
+}
+
+export function useHorizontalScrollBoundary(options?: {
+  onViewportChange?: (range: HorizontalViewportRange) => void;
+}) {
   const offset = useSharedValue(0);
   const viewportWidth = useSharedValue(0);
   const contentWidth = useSharedValue(0);
+  const onViewportChange = options?.onViewportChange;
   const onLayout = useCallback(
     (event: LayoutChangeEvent) => {
-      viewportWidth.value = event.nativeEvent.layout.width;
+      const width = event.nativeEvent.layout.width;
+      viewportWidth.value = width;
+      if (onViewportChange) {
+        onViewportChange({ x: offset.value, width });
+      }
     },
-    [viewportWidth],
+    [offset, onViewportChange, viewportWidth],
   );
   const onContentSizeChange = useCallback(
     (width: number) => {
@@ -54,11 +67,19 @@ export function useHorizontalScrollBoundary() {
     },
     [contentWidth],
   );
-  const onScroll = useAnimatedScrollHandler((event) => {
-    offset.value = event.contentOffset.x;
-    viewportWidth.value = event.layoutMeasurement.width;
-    contentWidth.value = event.contentSize.width;
-  });
+  const onScroll = useAnimatedScrollHandler(
+    (event) => {
+      const x = event.contentOffset.x;
+      const width = event.layoutMeasurement.width;
+      offset.value = x;
+      viewportWidth.value = width;
+      contentWidth.value = event.contentSize.width;
+      if (onViewportChange) {
+        scheduleOnRN(onViewportChange, { x, width });
+      }
+    },
+    [onViewportChange],
+  );
   const leftShadeStyle = useAnimatedStyle(() => ({
     opacity: Number(offset.value > EDGE_EPSILON),
   }));
@@ -74,12 +95,15 @@ export function HorizontalScrollBoundaryShades({
   leftStyle,
   rightStyle,
   testIDPrefix = "horizontal-scroll-boundary",
+  bottomInset = 1,
 }: {
   visible: boolean;
   backdrop: "surface" | "sidebar";
   leftStyle: AnimatedStyle<{ opacity: number }>;
   rightStyle: AnimatedStyle<{ opacity: number }>;
   testIDPrefix?: string;
+  /** Set to 0 when the scrolled content's own border reaches the bottom edge and must fade too. */
+  bottomInset?: number;
 }) {
   if (!visible) return null;
   const colorMapping = backdrop === "sidebar" ? sidebarColorMapping : surfaceColorMapping;
@@ -88,14 +112,14 @@ export function HorizontalScrollBoundaryShades({
       <Animated.View
         pointerEvents="none"
         testID={`${testIDPrefix}-left`}
-        style={[styles.shade, styles.left, leftStyle]}
+        style={[styles.shade(bottomInset), styles.left, leftStyle]}
       >
         <ThemedScrollBoundaryShadeSvg side="left" uniProps={colorMapping} />
       </Animated.View>
       <Animated.View
         pointerEvents="none"
         testID={`${testIDPrefix}-right`}
-        style={[styles.shade, styles.right, rightStyle]}
+        style={[styles.shade(bottomInset), styles.right, rightStyle]}
       >
         <ThemedScrollBoundaryShadeSvg side="right" uniProps={colorMapping} />
       </Animated.View>
@@ -104,12 +128,12 @@ export function HorizontalScrollBoundaryShades({
 }
 
 const styles = StyleSheet.create(() => ({
-  shade: {
+  shade: (bottomInset: number) => ({
     position: "absolute",
     top: 0,
-    bottom: 1,
+    bottom: bottomInset,
     width: SHADE_WIDTH,
-  },
+  }),
   left: { left: 0 },
   right: { right: 0 },
 }));

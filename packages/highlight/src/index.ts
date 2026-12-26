@@ -1,12 +1,7 @@
 export type { HighlightStyle, HighlightToken } from "./types.js";
-export {
-  getLanguageForFile,
-  getParserForFile,
-  isLanguageSupported,
-  getSupportedExtensions,
-} from "./parsers.js";
-export { createCodeMirrorHighlightStyle } from "./syntax-roles.js";
-export { highlightCode, highlightLine } from "./highlighter.js";
+export { isLanguageSupported, getSupportedExtensions } from "./languages.js";
+export { ensureHighlightReady } from "./engine.js";
+export { highlightCode, highlightCodeInSteps, highlightLine } from "./highlighter.js";
 export { darkHighlightColors, lightHighlightColors } from "./colors.js";
 export type { SyntaxThemeId, SyntaxThemeOption, SyntaxColors } from "./themes.js";
 export {
@@ -15,3 +10,4 @@ export {
   isSyntaxThemeId,
   resolveSyntaxColors,
 } from "./themes.js";
+export { highlightCodeWithBudget, HIGHLIGHT_MAX_SOURCE_BYTES } from "./budgeted-highlighter.js";

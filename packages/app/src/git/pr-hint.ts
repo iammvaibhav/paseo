@@ -19,6 +19,7 @@ export interface PrHintCheck extends PresentableCheck {
 
 interface PrStatusLike {
   url: string;
+  number?: number;
   state: string;
   isMerged: boolean;
   checks?: PrHintCheck[];
@@ -52,8 +53,8 @@ export function selectPrHintFromStatus(
     return null;
   }
 
-  const number = parsePullRequestNumber(status.url);
-  if (number === null) {
+  const number = parsePullRequestNumber(status.url) ?? status.number;
+  if (number === undefined) {
     return null;
   }
 

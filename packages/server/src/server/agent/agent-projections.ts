@@ -1,3 +1,6 @@
+import type { LifecycleBucket } from "@getpaseo/protocol/agent-state-bucket";
+import { getItsaplanIssueIdFromLabels, ITSAPLAN_ISSUE_LABEL_KEY } from "../itsaplan/bridge.js";
+import { isSameOrDescendantPath } from "../path-utils.js";
 import type {
   AgentListItemPayload,
   AgentSnapshotPayload,
@@ -6,18 +9,23 @@ import type {
 import type { SerializableAgentConfig, StoredAgentRecord } from "./agent-storage.js";
 import type {
   AgentCapabilityFlags,
-  AgentFeature,
+  AgentOptionControl,
   AgentMetadata,
+  AgentMetric,
   AgentMode,
   AgentPermissionRequest,
   AgentPersistenceHandle,
-  AgentProvider,
+  AgentSession,
   AgentSessionConfig,
+  AgentSlashCommand,
   AgentRuntimeInfo,
   AgentUsage,
   ImportableProviderSession,
 } from "./agent-sdk-types.js";
-import type { ManagedAgent } from "./agent-manager.js";
+import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
+import type { AgentManager, AttentionState, ManagedAgent } from "./agent-manager.js";
+import type { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
+import { featuresFromControls } from "@getpaseo/protocol/option-controls";
 import type { JsonValue } from "../json-utils.js";
 import {
   isStoredAgentProviderAvailable,
@@ -26,31 +34,59 @@ import {
 } from "../persistence-hooks.js";
 export type { ManagedAgent };
 
+export function resolveAgentTitle(
+  stored: Pick<StoredAgentRecord, "title"> | null | undefined,
+  live: Pick<ManagedAgent, "config"> | null | undefined,
+): string | undefined {
+  return stored?.title ?? live?.config.title ?? undefined;
+}
+
 interface ProjectionOptions {
   title?: string | null;
+  titleAutoDerived?: boolean;
   createdAt?: string;
   internal?: boolean;
+  /**
+   * Archive timestamp, supplied by a caller holding the stored record. A live
+   * managed agent cannot know this: an archived agent is resumed back into
+   * memory to serve a history read, so being in the manager is not evidence
+   * that it is active. Storage stays the single owner.
+   */
+  archivedAt?: string | null;
 }
 
 interface RecentProviderSessionProjectionOptions {
   providerLabel: string;
 }
 
-function normalizeThinkingOptionId(value: string | null | undefined): string | null {
+export function normalizeThinkingOptionId(value: string | null | undefined): string | null {
   if (typeof value !== "string") return null;
   const normalized = value.trim();
   return normalized.length > 0 ? normalized : null;
 }
 
-function normalizeLabels(labels: Record<string, unknown> | undefined): Record<string, string> {
-  if (!labels) {
+export function normalizeLabels(
+  labels: Record<string, unknown> | undefined | null,
+): Record<string, string> {
+  if (!labels || typeof labels !== "object") {
     return {};
   }
-  return Object.fromEntries(
-    Object.entries(labels).filter(
-      (entry): entry is [string, string] => typeof entry[1] === "string",
-    ),
-  );
+  const result: Record<string, string> = {};
+  for (const [key, value] of Object.entries(labels)) {
+    if (value === null || value === undefined) {
+      continue;
+    }
+    if (typeof value === "string") {
+      result[key] = value;
+    } else if (typeof value === "number" || typeof value === "boolean") {
+      result[key] = String(value);
+    }
+  }
+  const issueId = getItsaplanIssueIdFromLabels(result);
+  if (issueId && !result[ITSAPLAN_ISSUE_LABEL_KEY]) {
+    result[ITSAPLAN_ISSUE_LABEL_KEY] = issueId;
+  }
+  return result;
 }
 
 export function resolveEffectiveThinkingOptionId(options: {
@@ -63,6 +99,84 @@ export function resolveEffectiveThinkingOptionId(options: {
   }
   return normalizeThinkingOptionId(options.configuredThinkingOptionId);
 }
+function buildStoredAttentionState(attention: AttentionState): {
+  requiresAttention: boolean;
+  attentionReason: "finished" | "error" | "permission" | null;
+  attentionTimestamp: string | null;
+} {
+  if (!attention.requiresAttention) {
+    return {
+      requiresAttention: false,
+      attentionReason: null,
+      attentionTimestamp: null,
+    };
+  }
+  return {
+    requiresAttention: true,
+    attentionReason: attention.attentionReason,
+    attentionTimestamp: attention.attentionTimestamp.toISOString(),
+  };
+}
+
+/** Mission Control identity and agent-mode fields; each is omitted while unset. */
+function storedIdentityFields(agent: ManagedAgent, titleAutoDerived: boolean | undefined) {
+  return {
+    ...(titleAutoDerived !== undefined ? { titleAutoDerived } : {}),
+    ...(agent.name !== undefined ? { name: agent.name } : {}),
+    ...(agent.shortDescription !== undefined ? { shortDescription: agent.shortDescription } : {}),
+  };
+}
+
+export function dedupeSlashCommands<T extends { name: string }>(commands: readonly T[]): T[] {
+  const seen = new Set<string>();
+  const unique: T[] = [];
+  for (const command of commands) {
+    if (seen.has(command.name)) continue;
+    seen.add(command.name);
+    unique.push(command);
+  }
+  return unique;
+}
+
+function sanitizeCapabilityFlags(flags: AgentCapabilityFlags): AgentCapabilityFlags {
+  const sanitized: AgentCapabilityFlags = {
+    supportsStreaming: flags.supportsStreaming,
+    supportsSessionPersistence: flags.supportsSessionPersistence,
+    supportsDynamicModes: flags.supportsDynamicModes,
+    supportsMcpServers: flags.supportsMcpServers,
+    supportsReasoningStream: flags.supportsReasoningStream,
+    supportsToolInvocations: flags.supportsToolInvocations,
+  };
+  for (const [key, value] of Object.entries(flags)) {
+    if (typeof value === "boolean") {
+      sanitized[key] = value;
+    }
+  }
+  return sanitized;
+}
+
+function cloneSlashCommands(commands: readonly AgentSlashCommand[]): AgentSlashCommand[] {
+  return commands.map((command) => ({ ...command }));
+}
+
+function projectPersistedSessionTruth(
+  agent: ManagedAgent,
+): Pick<StoredAgentRecord, "lastCapabilities" | "lastAvailableModes" | "lastCommands"> {
+  const result: Pick<
+    StoredAgentRecord,
+    "lastCapabilities" | "lastAvailableModes" | "lastCommands"
+  > = {};
+  if (agent.capabilitiesLoaded) {
+    result.lastCapabilities = sanitizeCapabilityFlags(projectCapabilities(agent));
+  }
+  if (agent.availableModesLoaded) {
+    result.lastAvailableModes = cloneAvailableModes(agent.availableModes);
+  }
+  if (agent.commands !== undefined) {
+    result.lastCommands = agent.commands === null ? null : cloneSlashCommands(agent.commands);
+  }
+  return result;
+}
 
 export function toStoredAgentRecord(
   agent: ManagedAgent,
@@ -72,6 +186,8 @@ export function toStoredAgentRecord(
   const config = buildSerializableConfig(agent.config);
   const persistence = sanitizePersistenceHandle(agent.persistence);
   const runtimeInfo = sanitizeRuntimeInfo(agent.runtimeInfo);
+  const attention = buildStoredAttentionState(agent.attention);
+  const titleAutoDerived = options?.titleAutoDerived ?? agent.titleAutoDerived;
 
   return {
     id: agent.id,
@@ -83,22 +199,62 @@ export function toStoredAgentRecord(
     lastActivityAt: agent.updatedAt.toISOString(),
     lastUserMessageAt: agent.lastUserMessageAt ? agent.lastUserMessageAt.toISOString() : null,
     title: options?.title ?? null,
+    ...storedIdentityFields(agent, titleAutoDerived),
     labels: agent.labels,
+    metadata: agent.metadata,
     lastStatus: agent.lifecycle,
     lastModeId: agent.currentModeId ?? config?.modeId ?? null,
     config: config ?? null,
+    launchEnv: agent.launchEnv ? { ...agent.launchEnv } : undefined,
     runtimeInfo,
-    features: normalizeFeatures(agent.features),
+    controls: normalizeControls(agent.controls),
+    ...projectPersistedSessionTruth(agent),
     persistence,
+    ...projectSessionMetrics(agent.sessionMetrics),
     lastError: agent.lastError ?? undefined,
-    requiresAttention: agent.attention.requiresAttention,
-    attentionReason: agent.attention.requiresAttention ? agent.attention.attentionReason : null,
-    attentionTimestamp: agent.attention.requiresAttention
-      ? agent.attention.attentionTimestamp.toISOString()
-      : null,
+    ...(agent.lastSettledTurnId ? { lastSettledTurnId: agent.lastSettledTurnId } : {}),
+    ...attention,
+    // Turn-metrics: bounded per-agent map (matchKey → metrics) persisted with
+    // the record so metrics survive restarts when provider history is rebuilt.
+    ...(sanitizeTurnMetrics(agent.turnMetrics) !== undefined
+      ? { turnMetrics: sanitizeTurnMetrics(agent.turnMetrics) }
+      : {}),
     internal: options?.internal,
+    ...(agent.background ? { background: true } : {}),
     owner: agent.owner,
   } satisfies StoredAgentRecord;
+}
+
+/**
+ * The agent's session can take a prompt into a running turn. A session declares it by offering
+ * steerActiveTurn, and canSteerNow when that depends on its current model. A provider can still
+ * refuse one steer; the prompt then replaces the turn.
+ */
+export function sessionCanSteer(session: AgentSession | null | undefined): boolean {
+  return Boolean(session?.steerActiveTurn) && (session?.canSteerNow?.() ?? true);
+}
+
+/** Account discovery depends on the harness session and its model, so the key follows both. */
+function projectUsageScopeKey(agent: ManagedAgent): string | undefined {
+  const usageSession = agent.session?.usageSession?.();
+  return usageSession ? `${usageSession.sessionKey}:${usageSession.model ?? ""}` : undefined;
+}
+
+function projectAgentStatusAndTurn(
+  agent: ManagedAgent,
+): Pick<AgentSnapshotPayload, "status" | "activeTurn" | "nextTurnPending"> {
+  const status = agent.lifecycle === "idle" && agent.pendingTurnClaim ? "running" : agent.lifecycle;
+  const activeTurn = agent.activeTurnId
+    ? {
+        turnId: agent.activeTurnId,
+        startedAt: agent.activeTurnStartedAt?.toISOString() ?? null,
+      }
+    : null;
+  return {
+    status,
+    activeTurn,
+    ...(agent.pendingTurnClaim ? { nextTurnPending: true } : {}),
+  };
 }
 
 export function toAgentPayload(
@@ -124,22 +280,33 @@ export function toAgentPayload(
     createdAt: agent.createdAt.toISOString(),
     updatedAt: agent.updatedAt.toISOString(),
     lastUserMessageAt: agent.lastUserMessageAt ? agent.lastUserMessageAt.toISOString() : null,
-    status: agent.lifecycle,
-    activeTurn: agent.activeTurnId
-      ? {
-          turnId: agent.activeTurnId,
-          startedAt: agent.activeTurnStartedAt?.toISOString() ?? null,
-        }
-      : null,
-    capabilities: cloneCapabilities(agent.capabilities),
+    ...projectAgentStatusAndTurn(agent),
+    lastSettledTurnId: agent.lastSettledTurnId ?? null,
+    capabilities: projectCapabilities(agent),
     currentModeId: agent.currentModeId,
     availableModes: cloneAvailableModes(agent.availableModes),
-    features: normalizeFeatures(agent.features),
+    // COMPAT(featureValues): added in v0.15.0, remove after 2027-05-01.
+    features: featuresFromControls({ controls: agent.controls, options: agent.effectiveOptions }),
+    ...(agent.effectiveOptions
+      ? { options: sanitizeEffectiveOptions(agent.effectiveOptions) }
+      : {}),
+    controls: normalizeControls(agent.controls),
     pendingPermissions: sanitizePendingPermissions(agent.pendingPermissions),
     persistence: projectPersistenceHandleForWire(agent.persistence),
     title: options?.title ?? null,
+    ...(agent.name !== undefined ? { name: agent.name } : {}),
+    ...(agent.shortDescription !== undefined ? { shortDescription: agent.shortDescription } : {}),
     labels: agent.labels,
+    metadata: agent.metadata,
+    archivedAt: options?.archivedAt ?? null,
+    ...visibilityFlags(agent),
+    ...projectSessionMetrics(agent.sessionMetrics),
   };
+
+  const usageScopeKey = projectUsageScopeKey(agent);
+  if (usageScopeKey !== undefined) {
+    payload.usageScopeKey = usageScopeKey;
+  }
 
   const usage = sanitizeUsage(agent.lastUsage);
   if (usage !== undefined) {
@@ -151,16 +318,7 @@ export function toAgentPayload(
   }
 
   // Handle attention state
-  payload.requiresAttention = agent.attention.requiresAttention;
-  if (agent.attention.requiresAttention) {
-    payload.attentionReason = agent.attention.attentionReason;
-    payload.attentionTimestamp = agent.attention.attentionTimestamp.toISOString();
-  } else {
-    payload.attentionReason = null;
-    payload.attentionTimestamp = null;
-  }
-
-  return payload;
+  return Object.assign(payload, serializeAttention(agent.attention));
 }
 
 function buildStoredRuntimeInfo(record: StoredAgentRecord): AgentRuntimeInfo | undefined {
@@ -185,70 +343,242 @@ function buildStoredRuntimeInfo(record: StoredAgentRecord): AgentRuntimeInfo | u
   return runtimeInfo;
 }
 
-function buildStoredPersistenceHandle(
+/** Optional payload fields that depend on record/state presence — kept out of
+ * the main builder so its shape stays readable and its cyclomatic complexity
+ * in check. Each spread contributes a key only when present. */
+function buildStoredAgentOptionalFields(
   record: StoredAgentRecord,
-  validProviders: Iterable<AgentProvider>,
-): AgentPersistenceHandle | null {
-  if (!isStoredAgentProviderAvailable(record, validProviders)) {
-    return null;
-  }
-  return toAgentPersistenceHandle(validProviders, record.persistence);
+  runtimeInfo: AgentRuntimeInfo | undefined,
+  providerAvailable: boolean,
+  bucket?: LifecycleBucket,
+): Partial<AgentSnapshotPayload> {
+  return {
+    ...(record.workspaceId ? { workspaceId: record.workspaceId } : {}),
+    ...(runtimeInfo ? { runtimeInfo } : {}),
+    ...(record.name !== undefined ? { name: record.name } : {}),
+    ...(record.shortDescription !== undefined ? { shortDescription: record.shortDescription } : {}),
+    ...(bucket ? { bucket } : {}),
+    ...(typeof record.lastError === "string" ? { lastError: record.lastError } : {}),
+    ...(providerAvailable ? {} : { providerUnavailable: true }),
+  };
 }
 
-export function buildStoredAgentPayload(
-  record: StoredAgentRecord,
-  validProviders: Iterable<AgentProvider>,
-): AgentSnapshotPayload {
-  const defaultCapabilities = {
-    supportsStreaming: false,
-    supportsSessionPersistence: true,
-    supportsDynamicModes: false,
-    supportsMcpServers: false,
-    supportsReasoningStream: false,
-    supportsToolInvocations: true,
-    supportsRewindConversation: false,
-    supportsRewindFiles: false,
-    supportsRewindBoth: false,
-  } as const;
+/** The wire carries `internal` and `background` only when set. */
+function visibilityFlags(agent: {
+  internal?: boolean;
+  background?: boolean;
+}): Pick<AgentSnapshotPayload, "internal" | "background"> {
+  return {
+    ...(agent.internal ? { internal: true } : {}),
+    ...(agent.background ? { background: true } : {}),
+  };
+}
 
+function buildStoredOptionControls(
+  record: StoredAgentRecord,
+  effectiveOptions: ProviderOptions,
+): Pick<AgentSnapshotPayload, "features" | "options" | "controls"> {
+  const controls = normalizeControls(record.controls);
+  const options = sanitizeEffectiveOptions(effectiveOptions);
+  return {
+    // COMPAT(featureValues): added in v0.15.0, remove after 2027-05-01.
+    features: featuresFromControls({ controls, options }),
+    options,
+    controls,
+  };
+}
+
+type StoredActivity = Pick<AgentSnapshotPayload, "backgroundWork" | "waitingOn" | "localWaitingOn">;
+
+/** Archived and internal records need no live activity lookup, even for sorting. */
+export function projectStoredStatus(record: StoredAgentRecord, readActivity: () => StoredActivity) {
+  const status = {
+    status: record.lastStatus,
+    pendingPermissions: [],
+    ...projectStoredAttention(record),
+  };
+  if (record.internal || record.archivedAt) return status;
+  const { backgroundWork, waitingOn, localWaitingOn } = readActivity();
+  return {
+    ...status,
+    ...(backgroundWork ? { backgroundWork } : {}),
+    ...(waitingOn === undefined ? {} : { waitingOn }),
+    ...(localWaitingOn === undefined ? {} : { localWaitingOn }),
+  };
+}
+
+const DEFAULT_STORED_CAPABILITIES: AgentCapabilityFlags = {
+  supportsStreaming: false,
+  supportsSessionPersistence: true,
+  supportsDynamicModes: false,
+  supportsMcpServers: false,
+  supportsReasoningStream: false,
+  supportsToolInvocations: true,
+  supportsRewindConversation: false,
+  supportsRewindFiles: false,
+  supportsRewindBoth: false,
+};
+
+export interface AgentProjectorDeps {
+  agentManager: Pick<
+    AgentManager,
+    | "effectiveOptionsFor"
+    | "resolveCapabilitiesFor"
+    | "getAgentBackgroundWorkSummary"
+    | "getAgentWaitingOn"
+    | "getAgentLocalWaitingOn"
+  >;
+  providerSnapshotManager: Pick<ProviderSnapshotManager, "listRegisteredProviderIds" | "peek">;
+}
+
+export interface ProjectStoredAgentOptions {
+  waitingOn?: number;
+  /** The Mission Control lifecycle bucket the caller derived for this record. */
+  bucket?: LifecycleBucket;
+  /** Provider membership already read by a caller projecting many records. */
+  registeredProviders?: ReadonlySet<string>;
+}
+
+/** Projects stored agent records into wire payloads with resolved provider capabilities and modes. */
+export class AgentProjector {
+  constructor(private readonly deps: AgentProjectorDeps) {}
+
+  projectStored(
+    record: StoredAgentRecord,
+    options?: ProjectStoredAgentOptions,
+  ): AgentSnapshotPayload {
+    const registeredProviders =
+      options?.registeredProviders ??
+      new Set(this.deps.providerSnapshotManager.listRegisteredProviderIds());
+    const providerAvailable = isStoredAgentProviderAvailable(record, registeredProviders);
+    const ownOptions = record.config?.providerOptions ?? undefined;
+    const effectiveOptions = this.deps.agentManager.effectiveOptionsFor(
+      record.provider,
+      ownOptions,
+    );
+    const capabilities = providerAvailable
+      ? (record.lastCapabilities ??
+        this.deps.agentManager.resolveCapabilitiesFor(record.provider, effectiveOptions) ??
+        DEFAULT_STORED_CAPABILITIES)
+      : DEFAULT_STORED_CAPABILITIES;
+    let availableModes: AgentMode[] = [];
+    if (providerAvailable) {
+      availableModes =
+        record.lastAvailableModes !== undefined
+          ? cloneAvailableModes(record.lastAvailableModes)
+          : this.deps.providerSnapshotManager.peek(record.cwd, record.provider).modes;
+    }
+    const persistence = providerAvailable
+      ? toAgentPersistenceHandle(registeredProviders, record.persistence)
+      : null;
+    return buildStoredAgentPayload(record, {
+      providerAvailable,
+      effectiveOptions,
+      capabilities,
+      availableModes,
+      persistence,
+      bucket: options?.bucket,
+      readActivity: () => ({
+        backgroundWork: this.deps.agentManager.getAgentBackgroundWorkSummary(record.id),
+        waitingOn: options?.waitingOn ?? this.deps.agentManager.getAgentWaitingOn(record.id),
+        localWaitingOn: this.deps.agentManager.getAgentLocalWaitingOn(record.id),
+      }),
+    });
+  }
+}
+
+interface ProjectedAttention {
+  requiresAttention: boolean;
+  attentionReason: NonNullable<AgentSnapshotPayload["attentionReason"]> | null;
+  attentionTimestamp: string | null;
+}
+
+/**
+ * Normalizes persisted attention fields without dropping unread status when
+ * `attentionTimestamp` is missing (unlike `extractAttention` for live agents).
+ */
+export function projectStoredAttention(
+  record: Pick<StoredAgentRecord, "requiresAttention" | "attentionReason" | "attentionTimestamp">,
+): ProjectedAttention {
+  if (!record.requiresAttention) {
+    return {
+      requiresAttention: false,
+      attentionReason: null,
+      attentionTimestamp: null,
+    };
+  }
+  return {
+    requiresAttention: true,
+    attentionReason: record.attentionReason ?? null,
+    attentionTimestamp: record.attentionTimestamp ?? null,
+  };
+}
+
+function serializeAttention(attention: AttentionState): ProjectedAttention {
+  return projectStoredAttention(
+    attention.requiresAttention
+      ? {
+          requiresAttention: true,
+          attentionReason: attention.attentionReason,
+          attentionTimestamp: attention.attentionTimestamp.toISOString(),
+        }
+      : { requiresAttention: false },
+  );
+}
+
+function buildStoredAgentPayload(
+  record: StoredAgentRecord,
+  resolved: {
+    providerAvailable: boolean;
+    effectiveOptions: ProviderOptions;
+    capabilities: AgentCapabilityFlags;
+    availableModes: AgentMode[];
+    persistence: AgentPersistenceHandle | null;
+    bucket?: LifecycleBucket;
+    readActivity: () => StoredActivity;
+  },
+): AgentSnapshotPayload {
   const createdAt = new Date(record.createdAt);
   const updatedAt = new Date(resolveStoredAgentUpdatedAt(record));
   const lastUserMessageAt = record.lastUserMessageAt ? new Date(record.lastUserMessageAt) : null;
 
   const runtimeInfo = buildStoredRuntimeInfo(record);
-  const providerAvailable = isStoredAgentProviderAvailable(record, validProviders);
-  const persistence = projectPersistenceHandleForWire(
-    buildStoredPersistenceHandle(record, validProviders),
-  );
+  const optionControls = buildStoredOptionControls(record, resolved.effectiveOptions);
+  const persistence = projectPersistenceHandleForWire(resolved.persistence);
+  const configuredThinkingOptionId = record.config?.thinkingOptionId ?? null;
 
   return {
     id: record.id,
     provider: record.provider,
     cwd: record.cwd,
-    ...(record.workspaceId ? { workspaceId: record.workspaceId } : {}),
     model: record.config?.model ?? null,
-    thinkingOptionId: record.config?.thinkingOptionId ?? null,
+    thinkingOptionId: configuredThinkingOptionId,
     effectiveThinkingOptionId: resolveEffectiveThinkingOptionId({
       runtimeInfo,
-      configuredThinkingOptionId: record.config?.thinkingOptionId ?? null,
+      configuredThinkingOptionId,
     }),
-    ...(runtimeInfo ? { runtimeInfo } : {}),
     createdAt: createdAt.toISOString(),
     updatedAt: updatedAt.toISOString(),
     lastUserMessageAt: lastUserMessageAt ? lastUserMessageAt.toISOString() : null,
-    status: record.lastStatus,
-    capabilities: defaultCapabilities,
+    ...projectStoredStatus(record, resolved.readActivity),
+    lastSettledTurnId: record.lastSettledTurnId ?? null,
+    capabilities: { ...resolved.capabilities },
     currentModeId: record.lastModeId ?? null,
-    availableModes: [],
-    pendingPermissions: [],
+    availableModes: resolved.availableModes,
+    ...optionControls,
     persistence,
     title: record.title ?? null,
-    requiresAttention: record.requiresAttention ?? false,
-    attentionReason: record.attentionReason ?? null,
-    attentionTimestamp: record.attentionTimestamp ?? null,
     archivedAt: record.archivedAt ?? null,
+    ...visibilityFlags(record),
     labels: normalizeLabels(record.labels),
-    ...(providerAvailable ? {} : { providerUnavailable: true }),
+    metadata: record.metadata,
+    ...buildStoredAgentOptionalFields(
+      record,
+      runtimeInfo,
+      resolved.providerAvailable,
+      resolved.bucket,
+    ),
+    ...projectSessionMetrics(record.sessionMetrics),
   };
 }
 
@@ -262,6 +592,8 @@ export function toAgentListItemPayload(agent: AgentSnapshotPayload): AgentListIt
     thinkingOptionId: agent.thinkingOptionId,
     effectiveThinkingOptionId: agent.effectiveThinkingOptionId,
     status: agent.status,
+    ...(agent.backgroundWork ? { backgroundWork: agent.backgroundWork } : {}),
+    ...(agent.waitingOn === undefined ? {} : { waitingOn: agent.waitingOn }),
     cwd: agent.cwd,
     createdAt: agent.createdAt,
     updatedAt: agent.updatedAt,
@@ -271,8 +603,97 @@ export function toAgentListItemPayload(agent: AgentSnapshotPayload): AgentListIt
     attentionReason: agent.attentionReason ?? null,
     attentionTimestamp: agent.attentionTimestamp ?? null,
     labels: agent.labels,
+    // Mission Control roster restore: the list tool's rows carry the same
+    // identity fields as the snapshot (additive; absent on old payloads).
+    ...(agent.workspaceId ? { workspaceId: agent.workspaceId } : {}),
+    ...(agent.name !== undefined ? { name: agent.name } : {}),
+    ...(agent.shortDescription !== undefined ? { description: agent.shortDescription } : {}),
+    // Canonical lifecycle bucket restored from the snapshot (computed on the
+    // daemon that owns the agent; absent on old daemons — degrade).
+    ...(agent.bucket ? { bucket: agent.bucket } : {}),
     ...(agent.providerUnavailable ? { providerUnavailable: true } : {}),
   };
+}
+
+export interface AgentActivityComparable {
+  id: string;
+  status: AgentSnapshotPayload["status"];
+  requiresAttention?: boolean;
+  updatedAt: string;
+  lastUserMessageAt?: string | null;
+  attentionTimestamp?: string | null;
+  archivedAt?: string | null;
+  createdAt: string;
+}
+
+function parseTimestamp(value: string | null | undefined): number {
+  if (!value) {
+    return 0;
+  }
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+export function resolveAgentListActivityTime(agent: AgentActivityComparable): number {
+  return Math.max(
+    parseTimestamp(agent.updatedAt),
+    parseTimestamp(agent.lastUserMessageAt),
+    parseTimestamp(agent.attentionTimestamp),
+    parseTimestamp(agent.archivedAt),
+    parseTimestamp(agent.createdAt),
+  );
+}
+
+export const AGENT_STATUS_SORT_ORDER: Record<string, number> = {
+  running: 0,
+  initializing: 1,
+  idle: 2,
+  error: 3,
+  closed: 4,
+};
+
+export function compareAgentListItems(
+  a: AgentActivityComparable,
+  b: AgentActivityComparable,
+): number {
+  const attentionDelta =
+    Number(b.requiresAttention ?? false) - Number(a.requiresAttention ?? false);
+  if (attentionDelta !== 0) {
+    return attentionDelta;
+  }
+
+  const statusDelta =
+    (AGENT_STATUS_SORT_ORDER[a.status] ?? 999) - (AGENT_STATUS_SORT_ORDER[b.status] ?? 999);
+  if (statusDelta !== 0) {
+    return statusDelta;
+  }
+
+  const timeDelta = resolveAgentListActivityTime(b) - resolveAgentListActivityTime(a);
+  if (timeDelta !== 0) {
+    return timeDelta;
+  }
+
+  return a.id.localeCompare(b.id);
+}
+
+export function selectAgentListItems(
+  agents: readonly AgentSnapshotPayload[],
+  options: {
+    cwd?: string;
+    statuses?: AgentSnapshotPayload["status"][];
+    sinceHours?: number;
+    limit?: number;
+  } = {},
+): AgentListItemPayload[] {
+  const statusFilter = options.statuses?.length ? new Set(options.statuses) : null;
+  const sinceMs = Date.now() - (options.sinceHours ?? 48) * 60 * 60 * 1000;
+  return agents
+    .map(toAgentListItemPayload)
+    .filter((agent) => !options.cwd || isSameOrDescendantPath(options.cwd, agent.cwd))
+    .filter((agent) => !statusFilter || statusFilter.has(agent.status))
+    .filter((agent) => !agent.archivedAt || resolveAgentListActivityTime(agent) >= sinceMs)
+    .sort(compareAgentListItems)
+    .slice(0, options.limit ?? 50);
 }
 
 export function toRecentProviderSessionDescriptorPayload(
@@ -302,12 +723,6 @@ function buildSerializableConfig(config: AgentSessionConfig): SerializableAgentC
   if (config.thinkingOptionId) {
     serializable.thinkingOptionId = config.thinkingOptionId;
   }
-  if (Object.prototype.hasOwnProperty.call(config, "featureValues")) {
-    const featureValues = sanitizeMetadata(config.featureValues);
-    if (featureValues !== undefined) {
-      serializable.featureValues = featureValues;
-    }
-  }
   if (config.providerOptions !== undefined) {
     const providerOptions = sanitizeOptionalJson(config.providerOptions);
     if (providerOptions && isJsonObject(providerOptions)) {
@@ -315,12 +730,16 @@ function buildSerializableConfig(config: AgentSessionConfig): SerializableAgentC
     }
   }
   if (config.toolPolicy) {
-    serializable.toolPolicy = {
-      preapproved: config.toolPolicy.preapproved.map((grant) => ({ ...grant })),
-    };
+    serializable.toolPolicy = structuredClone(config.toolPolicy);
   }
   if (config.systemPrompt) {
     serializable.systemPrompt = config.systemPrompt;
+  }
+  if (config.systemPromptMode) {
+    serializable.systemPromptMode = config.systemPromptMode;
+  }
+  if (config.toolAllowlist?.length) {
+    serializable.toolAllowlist = config.toolAllowlist;
   }
   if (config.mcpServers) {
     serializable.mcpServers = config.mcpServers;
@@ -369,22 +788,33 @@ function projectPersistenceHandleForWire(
     return projected;
   }
   delete projected.metadata.mcpServers;
+  delete projected.metadata.pluginAppendSystemPrompt;
+  delete projected.metadata.daemonAppendSystemPrompt;
+  delete projected.metadata.paseoInstructionReceipt;
+  delete projected.metadata.claudePromptSnapshot;
   if (Object.keys(projected.metadata).length === 0) {
     delete projected.metadata;
   }
   return projected;
 }
 
-function cloneCapabilities(capabilities: AgentCapabilityFlags): AgentCapabilityFlags {
-  return { ...capabilities };
+function projectCapabilities(agent: ManagedAgent): AgentCapabilityFlags {
+  return { ...(agent.session?.capabilities ?? agent.capabilities) };
 }
 
 function cloneAvailableModes(modes: AgentMode[]): AgentMode[] {
   return modes.map((mode) => ({ ...mode }));
 }
 
-function normalizeFeatures(features: AgentFeature[] | null | undefined): AgentFeature[] {
-  return Array.isArray(features) ? features.map((feature) => ({ ...feature })) : [];
+function normalizeControls(
+  controls: AgentOptionControl[] | null | undefined,
+): AgentOptionControl[] {
+  return Array.isArray(controls) ? controls.map((control) => ({ ...control })) : [];
+}
+
+function sanitizeEffectiveOptions(options: Record<string, unknown>): ProviderOptions {
+  const sanitized = sanitizeOptionalJson(options);
+  return sanitized && isJsonObject(sanitized) ? sanitized : {};
 }
 
 function sanitizeOptionalJson(value: unknown): JsonValue | undefined {
@@ -441,7 +871,15 @@ function sanitizeMetadataArray(value: unknown): AgentMetadata[] | undefined {
   return sanitized.length > 0 ? sanitized : undefined;
 }
 
-type UsageNumericField = Exclude<keyof AgentUsage, never>;
+/** A session with no metrics carries no field, on the wire and on disk. */
+function projectSessionMetrics(metrics: AgentMetric[] | undefined): {
+  sessionMetrics?: AgentMetric[];
+} {
+  return metrics?.length ? { sessionMetrics: metrics.map((metric) => ({ ...metric })) } : {};
+}
+
+// Numeric AgentUsage fields. `model` is a string, handled separately below.
+type UsageNumericField = Exclude<keyof AgentUsage, "model">;
 
 function assignFiniteNumber(
   source: { [key: string]: JsonValue },
@@ -465,17 +903,39 @@ function sanitizeUsage(value: unknown): AgentUsage | undefined {
   const fields: UsageNumericField[] = [
     "inputTokens",
     "cachedInputTokens",
+    "cacheWriteTokens",
     "outputTokens",
     "totalCostUsd",
     "contextWindowMaxTokens",
     "contextWindowUsedTokens",
+    "durationMs",
   ];
   for (const field of fields) {
     if (!assignFiniteNumber(sanitized, result, field)) {
       return undefined;
     }
   }
+  const rawModel = sanitized.model;
+  if (rawModel !== undefined && rawModel !== null) {
+    if (typeof rawModel !== "string") return undefined;
+    result.model = rawModel;
+  }
   return Object.keys(result).length ? result : undefined;
+}
+function sanitizeTurnMetrics(
+  turnMetrics: Map<string, AgentUsage> | Record<string, AgentUsage> | undefined,
+): Record<string, AgentUsage> | undefined {
+  if (!turnMetrics) return undefined;
+  const entries = turnMetrics instanceof Map ? turnMetrics.entries() : Object.entries(turnMetrics);
+  const result: Record<string, AgentUsage> = {};
+  for (const [key, usage] of entries) {
+    if (!key || typeof key !== "string") continue;
+    const sanitized = sanitizeUsage(usage);
+    if (sanitized) {
+      result[key] = sanitized;
+    }
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
 }
 
 function sanitizeRuntimeInfo(
@@ -493,6 +953,9 @@ function sanitizeRuntimeInfo(
   }
   if (runtimeInfo.thinkingOptionId !== undefined) {
     sanitized.thinkingOptionId = runtimeInfo.thinkingOptionId;
+  }
+  if (runtimeInfo.resolvedThinkingOptionId) {
+    sanitized.resolvedThinkingOptionId = runtimeInfo.resolvedThinkingOptionId;
   }
   if (runtimeInfo.modeId !== undefined) {
     sanitized.modeId = runtimeInfo.modeId;

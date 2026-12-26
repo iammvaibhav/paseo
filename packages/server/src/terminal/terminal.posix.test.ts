@@ -1,3 +1,5 @@
+import { expectPaletteColor, readTerminalState } from "./test-utils/terminal-state.js";
+import type { TerminalState } from "@getpaseo/protocol/messages";
 // POSIX-only: node-pty + POSIX shell assertions
 /* eslint-disable max-nested-callbacks */
 import { describe, it, expect, afterEach } from "vitest";
@@ -6,7 +8,7 @@ import {
   buildTerminalEnvironment,
   createTerminal,
   resolveZshShellIntegrationDir,
-  type TerminalSession,
+  type LocalTerminalSession as TerminalSession,
 } from "./terminal.js";
 import {
   chmodSync,
@@ -28,7 +30,7 @@ if (isPlatform("win32") && !process.env.ComSpec && !process.env.COMSPEC) {
   process.env.ComSpec = "C:\\Windows\\System32\\cmd.exe";
 }
 
-type TerminalRow = ReturnType<TerminalSession["getState"]>["grid"][number];
+type TerminalRow = TerminalState["grid"][number];
 
 function rowToText(row: TerminalRow): string {
   return row
@@ -38,12 +40,12 @@ function rowToText(row: TerminalRow): string {
 }
 
 // Extract text from a single row
-function getRowText(state: ReturnType<TerminalSession["getState"]>, rowIndex: number): string {
+function getRowText(state: TerminalState, rowIndex: number): string {
   return rowToText(state.grid[rowIndex]);
 }
 
 // Extract all visible lines as array (trimmed, empty lines included)
-function getLines(state: ReturnType<TerminalSession["getState"]>): string[] {
+function getLines(state: TerminalState): string[] {
   return state.grid.map(rowToText);
 }
 
@@ -55,7 +57,7 @@ async function waitForLines(
 ): Promise<void> {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
-    const lines = getLines(session.getState());
+    const lines = getLines(await readTerminalState(session));
     let matches = true;
     for (let i = 0; i < expectedLines.length; i++) {
       if (lines[i] !== expectedLines[i]) {
@@ -68,7 +70,7 @@ async function waitForLines(
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
-  const actual = getLines(session.getState()).slice(0, expectedLines.length);
+  const actual = getLines(await readTerminalState(session)).slice(0, expectedLines.length);
   throw new Error(
     `Timeout waiting for expected lines.\nExpected:\n${JSON.stringify(expectedLines, null, 2)}\nActual:\n${JSON.stringify(actual, null, 2)}`,
   );
@@ -76,19 +78,22 @@ async function waitForLines(
 
 async function waitForState(
   session: TerminalSession,
-  predicate: (state: ReturnType<TerminalSession["getState"]>) => boolean,
+  predicate: (state: TerminalState) => boolean,
   timeoutMs = 5000,
-): Promise<ReturnType<TerminalSession["getState"]>> {
+): Promise<TerminalState> {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
-    const state = session.getState();
+    const state = await readTerminalState(session);
     if (predicate(state)) {
       return state;
     }
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 
-  throw new Error("Timeout waiting for terminal state predicate to match");
+  const lines = getLines(await readTerminalState(session)).filter((line) => line.length > 0);
+  throw new Error(
+    `Timeout waiting for terminal state predicate to match.\nScreen:\n${lines.join("\n")}`,
+  );
 }
 
 async function waitForTitle(
@@ -149,11 +154,35 @@ process.stdin.on("data", (chunk) => {
 process.stdout.write("\\x1b[c");
 `;
 
+// Waits for the first Kitty reply, then asks DSR 5. Its answer arrives after every reply the
+// query produced, so the count does not depend on how long the terminal takes.
+const KITTY_QUERY_HELPER_SCRIPT = `process.stdin.setRawMode(true);
+process.stdin.resume();
+let buf = "";
+let sentinelSent = false;
+process.stdin.on("data", (chunk) => {
+  buf += chunk.toString("binary");
+  const kittyReply = /\\x1b\\[\\?\\d+u/g;
+  if (!sentinelSent && kittyReply.test(buf)) {
+    sentinelSent = true;
+    process.stdout.write("\\x1b[5n");
+  }
+  const sentinel = buf.indexOf("\\x1b[0n");
+  if (sentinel === -1) {
+    return;
+  }
+  const replies = buf.slice(0, sentinel).match(/\\x1b\\[\\?\\d+u/g) ?? [];
+  process.stdout.write("KITTY_REPLIES:" + replies.length + "\\n");
+  process.exit(0);
+});
+process.stdout.write("\\x1b[?u");
+`;
+
 const DSR_HELPER_SCRIPT = `process.stdin.setRawMode(true);
 process.stdin.resume();
 const mode = process.argv[2] || "cursor";
 const query = mode === "private-cursor" ? "\\x1b[?6n" : mode === "status" ? "\\x1b[5n" : "\\x1b[6n";
-const pattern = mode === "private-cursor" ? /\\x1b\\[\\?(\\d+);(\\d+)R/ : mode === "status" ? /\\x1b\\[0n/ : /\\x1b\\[(\\d+);(\\d+)R/;
+const pattern = mode === "private-cursor" ? /\\x1b\\[\\?(\\d+);(\\d+)(?:;(\\d+))?R/ : mode === "status" ? /\\x1b\\[0n/ : /\\x1b\\[(\\d+);(\\d+)R/;
 let buf = "";
 const timer = setTimeout(() => {
   process.stdout.write("DSR_TIMEOUT\\n");
@@ -169,55 +198,109 @@ process.stdin.on("data", (chunk) => {
   if (mode === "status") {
     process.stdout.write("DSR_OK:status\\n");
   } else {
-    process.stdout.write("DSR_OK:" + match[1] + ":" + match[2] + "\\n");
+    process.stdout.write("DSR_OK:" + match[1] + ":" + match[2] + (match[3] ? ":" + match[3] : "") + "\\n");
   }
   process.exit(0);
 });
 process.stdout.write(query);
 `;
 
-const OSC11_HELPER_SCRIPT = `process.stdin.setRawMode(true);
+const OSC_COLOR_HELPER_SCRIPT = `process.stdin.setRawMode(true);
 process.stdin.resume();
+const code = process.argv[2];
 let buf = "";
 const timer = setTimeout(() => {
-  process.stdout.write("OSC11_TIMEOUT\\n");
+  process.stdout.write("OSC_COLOR_TIMEOUT\\n");
   process.exit(2);
 }, 2500);
 process.stdin.on("data", (chunk) => {
   buf += chunk.toString("binary");
-  const match = buf.match(/\\x1b\\]11;rgb:[0-9a-f/]+\\x1b\\\\/);
+  const match = buf.match(new RegExp("\\\\x1b\\\\](" + code + ";rgb:[0-9a-f/]+)\\\\x1b\\\\\\\\"));
   if (!match) {
     return;
   }
   clearTimeout(timer);
-  process.stdout.write("OSC11_OK:" + match[0].replace(/\\x1b/g, "ESC") + "\\n");
+  process.stdout.write("OSC_COLOR_OK:" + code + ":ESC]" + match[1] + "\\n");
   process.exit(0);
 });
-process.stdout.write("\\x1b]11;?\\x07");
+process.stdout.write("\\x1b]" + code + ";?\\x07");
 `;
 
-function writeDaHelper(prefix: string): string {
+const COLOR_SCHEME_HELPER_SCRIPT = `process.stdin.setRawMode(true);
+process.stdin.resume();
+const mode = process.argv[2];
+let buf = "";
+const timer = setTimeout(() => {
+  process.stdout.write("SCHEME_TIMEOUT:" + buf.replace(/\\x1b/g, "ESC") + "\\n");
+  process.exit(2);
+}, 4000);
+if (mode === "query") {
+  process.stdin.on("data", (chunk) => {
+    buf += chunk.toString("binary");
+    const match = buf.match(/\\x1b\\[\\?997;([12])n/);
+    if (!match) return;
+    clearTimeout(timer);
+    process.stdout.write("SCHEME_QUERY_OK:" + match[1] + "\\n");
+    process.exit(0);
+  });
+  process.stdout.write("\\x1b[?996n");
+} else if (mode === "decrqm") {
+  let stage = 0;
+  let before = "";
+  process.stdin.on("data", (chunk) => {
+    buf += chunk.toString("binary");
+    if (stage === 0) {
+      const m = buf.match(/\\x1b\\[\\?2031;(\\d)\\$y/);
+      if (!m) return;
+      before = m[1];
+      buf = "";
+      stage = 1;
+      process.stdout.write("\\x1b[?2031h\\x1b[?2031$p");
+    } else if (stage === 1) {
+      const m = buf.match(/\\x1b\\[\\?2031;(\\d)\\$y/);
+      if (!m) return;
+      clearTimeout(timer);
+      process.stdout.write("DECRQM_OK:" + before + ":" + m[1] + "\\n");
+      process.exit(0);
+    }
+  });
+  process.stdout.write("\\x1b[?2031$p");
+} else if (mode === "watch") {
+  const reports = [];
+  process.stdin.on("data", (chunk) => {
+    buf += chunk.toString("binary");
+    if (buf.includes("D")) {
+      buf = buf.replaceAll("D", "");
+      process.stdout.write("\\x1b[?2031l");
+      process.stdout.write("SCHEME_DISABLED\\n");
+    }
+    if (buf.includes("Q")) {
+      clearTimeout(timer);
+      process.stdout.write("SCHEME_DONE:" + reports.join(",") + "\\n");
+      process.exit(0);
+    }
+    let match;
+    while ((match = buf.match(/\\x1b\\[\\?997;([12])n/))) {
+      reports.push(match[1]);
+      process.stdout.write("SCHEME_EVENT:" + match[1] + "\\n");
+      buf = buf.slice(match.index + match[0].length);
+    }
+  });
+  process.stdout.write("\\x1b[?2031hSCHEME_WATCH_READY\\n");
+}
+`;
+
+/** Stages a node script a foreground program runs inside the terminal; removed with the temporary dirs. */
+function writeHelper(prefix: string, script: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   temporaryDirs.push(dir);
   const path = join(dir, "helper.cjs");
-  writeFileSync(path, DA_HELPER_SCRIPT);
+  writeFileSync(path, script);
   return path;
 }
 
-function writeDsrHelper(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  temporaryDirs.push(dir);
-  const path = join(dir, "helper.cjs");
-  writeFileSync(path, DSR_HELPER_SCRIPT);
-  return path;
-}
-
-function writeOsc11Helper(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  temporaryDirs.push(dir);
-  const path = join(dir, "helper.cjs");
-  writeFileSync(path, OSC11_HELPER_SCRIPT);
-  return path;
+function waitForOutputLine(session: TerminalSession, line: string): Promise<TerminalState> {
+  return waitForState(session, (state) => getLines(state).includes(line));
 }
 
 function isDaOkLine(line: string): boolean {
@@ -228,28 +311,27 @@ function isDsrOkLine(line: string): boolean {
   return line.startsWith("DSR_OK:");
 }
 
-function isOsc11OkLine(line: string): boolean {
-  return line.startsWith("OSC11_OK:");
-}
-
-function hasDaOkLine(state: ReturnType<TerminalSession["getState"]>): boolean {
+function hasDaOkLine(state: TerminalState): boolean {
   return getLines(state).some(isDaOkLine);
 }
 
-function hasDsrOkLine(state: ReturnType<TerminalSession["getState"]>): boolean {
+function hasDsrOkLine(state: TerminalState): boolean {
   return getLines(state).some(isDsrOkLine);
 }
 
-function hasOsc11OkLine(state: ReturnType<TerminalSession["getState"]>): boolean {
-  return getLines(state).some(isOsc11OkLine);
-}
-
-function lastNonEmptyLineIsPrompt(state: ReturnType<TerminalSession["getState"]>): boolean {
+function lastNonEmptyLineIsPrompt(state: TerminalState): boolean {
   const last =
     getLines(state)
       .toReversed()
       .find((line) => line.length > 0) ?? "";
   return last === "$";
+}
+
+// Type a command only once the shell shows its prompt. Typed ahead while the
+// previous helper still runs, its output lands on the prompt row ("$ OK:...").
+async function runAtPrompt(session: TerminalSession, command: string): Promise<void> {
+  await waitForState(session, lastNonEmptyLineIsPrompt);
+  session.send({ type: "input", data: `${command}\r` });
 }
 
 function removeZshShellIntegrationRuntimeDir(): void {
@@ -322,7 +404,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       // Line 2: "$"
       await waitForLines(session, ["$ echo hello", "hello", "$"]);
 
-      const state = session.getState();
+      const state = await readTerminalState(session);
       expect(getRowText(state, 0)).toBe("$ echo hello");
       expect(getRowText(state, 1)).toBe("hello");
       expect(getRowText(state, 2)).toBe("$");
@@ -346,7 +428,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       session.send({ type: "input", data: "echo second\r" });
       await waitForLines(session, ["$ echo first", "first", "$ echo second", "second", "$"]);
 
-      const state = session.getState();
+      const state = await readTerminalState(session);
       expect(getRowText(state, 0)).toBe("$ echo first");
       expect(getRowText(state, 1)).toBe("first");
       expect(getRowText(state, 2)).toBe("$ echo second");
@@ -370,7 +452,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
 
       await waitForLines(session, ["$ pwd", "/tmp", "$"]);
 
-      const state = session.getState();
+      const state = await readTerminalState(session);
       expect(getRowText(state, 0)).toBe("$ pwd");
       expect(getRowText(state, 1)).toBe("/tmp");
       expect(getRowText(state, 2)).toBe("$");
@@ -431,7 +513,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
 
       expect(seenTitles).toContain("npm run dev");
       expect(session.getTitle()).toBe("npm run dev");
-      expect(session.getState().title).toBe("npm run dev");
+      expect(session.getTitle()).toBe("npm run dev");
 
       unsubscribeTitle();
     });
@@ -457,7 +539,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
 
       expect(seenTitles).toContain("Build Log");
       expect(session.getTitle()).toBe("Build Log");
-      expect(session.getState().title).toBe("Build Log");
+      expect(session.getTitle()).toBe("Build Log");
 
       unsubscribeTitle();
     });
@@ -478,7 +560,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       await new Promise((resolve) => setTimeout(resolve, 150));
 
       expect(session.getTitle()).toBe("typecheck");
-      expect(session.getState().title).toBe("typecheck");
+      expect(session.getTitle()).toBe("typecheck");
     });
 
     it("emits command completion from VS Code OSC 633 without visible output", async () => {
@@ -507,7 +589,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       await waitForState(session, () => commandCompletions.length === 1);
 
       expect(commandCompletions).toEqual([7]);
-      expect(getLines(session.getState()).join("\n")).not.toContain("633;D;7");
+      expect(getLines(await readTerminalState(session)).join("\n")).not.toContain("633;D;7");
 
       unsubscribeCommandFinished();
     });
@@ -541,7 +623,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       await waitForState(session, () => commandCompletions.length === 1);
 
       expect(commandCompletions).toEqual([3]);
-      expect(getLines(session.getState()).join("\n")).not.toContain("633;D;garbage");
+      expect(getLines(await readTerminalState(session)).join("\n")).not.toContain("633;D;garbage");
 
       unsubscribeCommandFinished();
     });
@@ -696,7 +778,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       await waitForState(session, () => commandCompletions.includes(1));
 
       expect(commandCompletions).toEqual([1]);
-      expect(getLines(session.getState()).join("\n")).not.toContain("633;D;1");
+      expect(getLines(await readTerminalState(session)).join("\n")).not.toContain("633;D;1");
 
       unsubscribeCommandFinished();
     });
@@ -720,12 +802,11 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
 
       await waitForLines(session, ["$ printf '\\033[31mRED\\033[0m'", "RED$"]);
 
-      const state = session.getState();
+      const state = await readTerminalState(session);
       const outputRow = state.grid[1];
 
       expect(outputRow[0].char).toBe("R");
-      expect(outputRow[0].fg).toBe(1); // ANSI red = 1
-      expect(outputRow[0].fgMode).toBe(1); // Mode 1 = 16 ANSI colors
+      expectPaletteColor(outputRow[0], "fg", 1); // ANSI red
 
       // The "$" after RED should have default color
       expect(outputRow[3].char).toBe("$");
@@ -750,7 +831,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
 
       await waitForLines(session, ["$ printf '\\033[38;5;208mORG\\033[0m'", "ORG$"]);
 
-      const state = session.getState();
+      const state = await readTerminalState(session);
       const outputRow = state.grid[1];
 
       // Check O cell
@@ -776,7 +857,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
 
       await waitForLines(session, ["$ printf '\\033[38;2;255;128;64mRGB\\033[0m'", "RGB$"]);
 
-      const state = session.getState();
+      const state = await readTerminalState(session);
       const outputRow = state.grid[1];
 
       // Check R cell
@@ -805,17 +886,16 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
 
       await waitForLines(session, ["$ printf '\\033[41mBG\\033[0m'", "BG$"]);
 
-      const state = session.getState();
+      const state = await readTerminalState(session);
       const outputRow = state.grid[1];
 
       expect(outputRow[0].char).toBe("B");
-      expect(outputRow[0].bg).toBe(1); // ANSI red = 1
-      expect(outputRow[0].bgMode).toBe(1); // Mode 1 = 16 ANSI colors
+      expectPaletteColor(outputRow[0], "bg", 1); // ANSI red
     });
   });
 
   describe("subscribe", () => {
-    it("receives a snapshot on initial subscription", async () => {
+    it("receives readiness on initial subscription", async () => {
       const session = trackSession(
         await createTerminal({
           workspaceId: "ws-test",
@@ -831,7 +911,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
 
       expect(messages.length).toBeGreaterThan(0);
-      expect(messages[0].type).toBe("snapshot");
+      expect(messages[0].type).toBe("snapshotReady");
 
       unsubscribe();
     });
@@ -861,12 +941,14 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       await waitForLines(session, ["$ echo test", "test", "$"]);
 
       expect(messages.some((message) => message.type === "output")).toBe(true);
-      expect(messages.some((message) => message.type === "snapshot")).toBe(false);
+      expect(
+        messages.every((message) => message.type === "output" || message.type === "titleChange"),
+      ).toBe(true);
 
       unsubscribe();
     });
 
-    it("does not emit snapshot messages for resize-only updates", async () => {
+    it("keeps resize updates in the live observation lifecycle", async () => {
       const session = trackSession(
         await createTerminal({
           workspaceId: "ws-test",
@@ -889,13 +971,15 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       session.send({ type: "resize", rows: 30, cols: 100 });
       await new Promise((resolve) => setTimeout(resolve, 200));
 
-      expect(messages.some((message) => message.type === "snapshot")).toBe(false);
+      expect(
+        messages.every((message) => message.type === "output" || message.type === "titleChange"),
+      ).toBe(true);
       expect(session.getSize()).toEqual({ rows: 30, cols: 100 });
 
       unsubscribe();
     });
 
-    it("emits output only after getState reflects the new data", async () => {
+    it("emits output only after text capture reflects the new data", async () => {
       const session = trackSession(
         await createTerminal({
           workspaceId: "ws-test",
@@ -912,7 +996,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
             return;
           }
           unsubscribe();
-          const stateText = getLines(session.getState()).join("\n");
+          const stateText = session.captureLines().lines.join("\n");
           resolve(stateText.includes("state-after-output"));
         });
       });
@@ -950,7 +1034,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
 
   describe("terminal protocol queries", () => {
     it("delivers a DA1 reply to a foreground app on stdin", async () => {
-      const helperPath = writeDaHelper("terminal-da-helper-");
+      const helperPath = writeHelper("terminal-da-helper-", DA_HELPER_SCRIPT);
 
       const session = trackSession(
         await createTerminal({
@@ -963,14 +1047,34 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       await waitForLines(session, ["$"]);
 
       session.send({ type: "input", data: `${process.execPath} ${helperPath}\r` });
-      await waitForState(session, hasDaOkLine);
+      const state = await waitForState(session, hasDaOkLine);
 
-      const ack = getLines(session.getState()).find(isDaOkLine) ?? "";
+      const ack = getLines(state).find(isDaOkLine) ?? "";
       expect(ack).toMatch(/^DA_OK:\[\?[\d;]+c$/);
     });
 
+    it("answers a Kitty keyboard query from a foreground app exactly once", async () => {
+      const helperPath = writeHelper("terminal-kitty-helper-", KITTY_QUERY_HELPER_SCRIPT);
+      const session = trackSession(
+        await createTerminal({
+          workspaceId: "ws-test",
+          cwd: "/tmp",
+          shell: "/bin/sh",
+          env: { PS1: "$ " },
+        }),
+      );
+      await waitForLines(session, ["$"]);
+
+      session.send({ type: "input", data: `${process.execPath} ${helperPath}\r` });
+      const state = await waitForState(session, (candidate) =>
+        getLines(candidate).some((line) => line.startsWith("KITTY_REPLIES:")),
+      );
+
+      expect(getLines(state)).toContain("KITTY_REPLIES:1");
+    });
+
     it("does not echo DA1 replies onto the prompt after the foreground app exits", async () => {
-      const helperPath = writeDaHelper("terminal-da-cleanup-");
+      const helperPath = writeHelper("terminal-da-cleanup-", DA_HELPER_SCRIPT);
 
       const session = trackSession(
         await createTerminal({
@@ -988,7 +1092,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
     });
 
     it("delivers public DSR cursor-position replies to a foreground app on stdin", async () => {
-      const helperPath = writeDsrHelper("terminal-dsr-helper-");
+      const helperPath = writeHelper("terminal-dsr-helper-", DSR_HELPER_SCRIPT);
 
       const session = trackSession(
         await createTerminal({
@@ -1001,34 +1105,44 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       await waitForLines(session, ["$"]);
 
       session.send({ type: "input", data: `${process.execPath} ${helperPath} cursor\r` });
-      await waitForState(session, hasDsrOkLine);
+      const state = await waitForState(session, hasDsrOkLine);
 
-      const ack = getLines(session.getState()).find(isDsrOkLine) ?? "";
+      const ack = getLines(state).find(isDsrOkLine) ?? "";
       expect(ack).toMatch(/^DSR_OK:\d+:\d+$/);
     });
 
-    it("delivers private DSR cursor-position replies to a foreground app on stdin", async () => {
-      const helperPath = writeDsrHelper("terminal-dsr-private-helper-");
+    it.each([
+      ["xterm", /^DSR_OK:\d+:\d+$/],
+      ["ghostty", /^DSR_OK:\d+:\d+:1$/],
+    ])(
+      "answers a private cursor query with the %s engine named by the environment the terminal is created with",
+      async (engine, expected) => {
+        const helperPath = writeHelper("terminal-dsr-engine-helper-", DSR_HELPER_SCRIPT);
+        const session = trackSession(
+          await createTerminal({
+            workspaceId: "ws-test",
+            cwd: "/tmp",
+            shell: "/bin/sh",
+            env: { PS1: "$ " },
+            baseEnv: {
+              PATH: process.env.PATH ?? "/usr/bin:/bin",
+              PASEO_TERMINAL_VT_ENGINE: engine,
+            },
+          }),
+        );
+        await waitForLines(session, ["$"]);
 
-      const session = trackSession(
-        await createTerminal({
-          workspaceId: "ws-test",
-          cwd: "/tmp",
-          shell: "/bin/sh",
-          env: { PS1: "$ " },
-        }),
-      );
-      await waitForLines(session, ["$"]);
+        session.send({ type: "input", data: `${process.execPath} ${helperPath} private-cursor\r` });
+        const state = await waitForState(session, hasDsrOkLine);
 
-      session.send({ type: "input", data: `${process.execPath} ${helperPath} private-cursor\r` });
-      await waitForState(session, hasDsrOkLine);
-
-      const ack = getLines(session.getState()).find(isDsrOkLine) ?? "";
-      expect(ack).toMatch(/^DSR_OK:\d+:\d+$/);
-    });
+        // DECXCPR carries a page number only in libghostty-vt's reply.
+        const ack = getLines(state).find(isDsrOkLine) ?? "";
+        expect(ack).toMatch(expected);
+      },
+    );
 
     it("delivers DSR terminal-status replies to a foreground app on stdin", async () => {
-      const helperPath = writeDsrHelper("terminal-dsr-status-helper-");
+      const helperPath = writeHelper("terminal-dsr-status-helper-", DSR_HELPER_SCRIPT);
 
       const session = trackSession(
         await createTerminal({
@@ -1041,14 +1155,14 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       await waitForLines(session, ["$"]);
 
       session.send({ type: "input", data: `${process.execPath} ${helperPath} status\r` });
-      await waitForState(session, hasDsrOkLine);
+      const state = await waitForState(session, hasDsrOkLine);
 
-      const ack = getLines(session.getState()).find(isDsrOkLine) ?? "";
+      const ack = getLines(state).find(isDsrOkLine) ?? "";
       expect(ack).toBe("DSR_OK:status");
     });
 
     it("delivers OSC 11 background-color replies to a foreground app on stdin", async () => {
-      const helperPath = writeOsc11Helper("terminal-osc11-helper-");
+      const helperPath = writeHelper("terminal-osc11-helper-", OSC_COLOR_HELPER_SCRIPT);
 
       const session = trackSession(
         await createTerminal({
@@ -1060,11 +1174,132 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       );
       await waitForLines(session, ["$"]);
 
-      session.send({ type: "input", data: `${process.execPath} ${helperPath}\r` });
-      await waitForState(session, hasOsc11OkLine);
+      session.send({ type: "input", data: `${process.execPath} ${helperPath} 11\r` });
+      await waitForOutputLine(session, "OSC_COLOR_OK:11:ESC]11;rgb:0b0b/0b0b/0b0b");
+    });
 
-      const ack = getLines(session.getState()).find(isOsc11OkLine) ?? "";
-      expect(ack).toBe("OSC11_OK:ESC]11;rgb:0b0b/0b0b/0b0bESC\\");
+    it("reports the terminal creation palette for OSC 10/11/12 queries and sets COLORFGBG", async () => {
+      const colors = {
+        foreground: "#112233",
+        background: "#abcdef",
+        cursor: "#445566",
+      };
+      const helperPath = writeHelper("terminal-osc-all-helper-", OSC_COLOR_HELPER_SCRIPT);
+      const session = trackSession(
+        await createTerminal({
+          workspaceId: "ws-test",
+          cwd: "/tmp",
+          shell: "/bin/sh",
+          env: { PS1: "$ " },
+          defaultColors: colors,
+        }),
+      );
+      await waitForLines(session, ["$"]);
+
+      await runAtPrompt(session, 'echo "CFGBG=$COLORFGBG"');
+      await waitForOutputLine(session, "CFGBG=0;15");
+
+      for (const [code, expected] of [
+        [10, "rgb:1111/2222/3333"],
+        [11, "rgb:abab/cdcd/efef"],
+        [12, "rgb:4444/5555/6666"],
+      ] as const) {
+        await runAtPrompt(session, `${process.execPath} ${helperPath} ${code}`);
+        const state = await waitForState(session, (candidate) =>
+          getLines(candidate).some((line) => line.startsWith(`OSC_COLOR_OK:${code}:`)),
+        );
+        const ack = getLines(state).find((line) => line.startsWith(`OSC_COLOR_OK:${code}:`)) ?? "";
+        expect(ack).toBe(`OSC_COLOR_OK:${code}:ESC]${code};${expected}`);
+      }
+    });
+
+    it("composites translucent terminal colors before reporting OSC queries", async () => {
+      const colors = {
+        foreground: "#33669980",
+        background: "#112233cc",
+        cursor: "#abcdef40",
+      };
+      const helperPath = writeHelper("terminal-osc-alpha-helper-", OSC_COLOR_HELPER_SCRIPT);
+      const session = trackSession(
+        await createTerminal({
+          workspaceId: "ws-test",
+          cwd: "/tmp",
+          shell: "/bin/sh",
+          env: { PS1: "$ " },
+          defaultColors: colors,
+        }),
+      );
+      await waitForLines(session, ["$"]);
+
+      for (const [code, response] of [
+        [10, "rgb:2222/4242/6262"],
+        [11, "rgb:1010/1d1d/2b2b"],
+        [12, "rgb:3737/4949/5c5c"],
+      ] as const) {
+        await runAtPrompt(session, `${process.execPath} ${helperPath} ${code}`);
+        const state = await waitForState(session, (candidate) =>
+          getLines(candidate).some((line) => line.startsWith(`OSC_COLOR_OK:${code}:`)),
+        );
+        const ack = getLines(state).find((line) => line.startsWith(`OSC_COLOR_OK:${code}:`)) ?? "";
+        expect(ack).toBe(`OSC_COLOR_OK:${code}:ESC]${code};${response}`);
+      }
+    });
+
+    it("updates OSC 10/11/12, answers DSR 996/997 + DECRQM 2031, and emits DEC 2031 polarity changes live", async () => {
+      const oscHelper = writeHelper("terminal-osc-live-helper-", OSC_COLOR_HELPER_SCRIPT);
+      const schemeHelper = writeHelper("terminal-scheme-live-helper-", COLOR_SCHEME_HELPER_SCRIPT);
+      const light = { foreground: "#1a1a1e", background: "#ffffff", cursor: "#1a1a1e" };
+      const dark = { foreground: "#fafafa", background: "#181b1a", cursor: "#fafafa" };
+
+      const session = trackSession(
+        await createTerminal({
+          workspaceId: "ws-test",
+          cwd: "/tmp",
+          shell: "/bin/sh",
+          env: { PS1: "$ " },
+          defaultColors: light,
+        }),
+      );
+      await waitForLines(session, ["$"]);
+
+      // DSR 996 query reports light (2) initially
+      await runAtPrompt(session, `${process.execPath} ${schemeHelper} query`);
+      await waitForOutputLine(session, "SCHEME_QUERY_OK:2");
+
+      // DECRQM 2031 reports reset (2) before enabling and set (1) after enabling
+      await runAtPrompt(session, `${process.execPath} ${schemeHelper} decrqm`);
+      await waitForOutputLine(session, "DECRQM_OK:2:1");
+
+      // Start mode 2031 watcher
+      await runAtPrompt(session, `${process.execPath} ${schemeHelper} watch`);
+      await waitForOutputLine(session, "SCHEME_WATCH_READY");
+
+      // Same polarity update (another light palette) does NOT emit a 997 report
+      session.send({
+        type: "palette",
+        defaultColors: { foreground: "#111111", background: "#fafafa", cursor: "#111111" },
+      });
+      // Flip light -> dark emits CSI ? 997 ; 1 n
+      session.send({ type: "palette", defaultColors: dark });
+      await waitForOutputLine(session, "SCHEME_EVENT:1");
+
+      // Flip dark -> light emits CSI ? 997 ; 2 n
+      session.send({ type: "palette", defaultColors: light });
+      await waitForOutputLine(session, "SCHEME_EVENT:2");
+
+      // Disable mode 2031, flip to dark again, confirm no third event is emitted
+      session.send({ type: "input", data: "D" });
+      await waitForOutputLine(session, "SCHEME_DISABLED");
+      session.send({ type: "palette", defaultColors: dark });
+      session.send({ type: "input", data: "Q" });
+      await waitForOutputLine(session, "SCHEME_DONE:1,2");
+
+      // Subsequent OSC 11 and DSR 996 queries immediately reflect the updated dark palette
+      await runAtPrompt(session, `${process.execPath} ${oscHelper} 11`);
+      await waitForOutputLine(session, "OSC_COLOR_OK:11:ESC]11;rgb:1818/1b1b/1a1a");
+
+      await runAtPrompt(session, `${process.execPath} ${schemeHelper} query`);
+      await waitForOutputLine(session, "SCHEME_QUERY_OK:1");
     });
   });
 
@@ -1097,7 +1332,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       unsubscribe();
     });
 
-    it("sends the current snapshot to a new subscriber instead of replaying raw output", async () => {
+    it("announces readiness for a fresh replay instead of replaying raw live output", async () => {
       const session = trackSession(
         await createTerminal({
           workspaceId: "ws-test",
@@ -1121,26 +1356,24 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
         "$",
       ]);
 
-      let snapshotText = "";
-      const unsubscribe = session.subscribe((message) => {
-        if (message.type !== "snapshot") {
-          return;
-        }
-        snapshotText = [...message.state.scrollback, ...message.state.grid]
-          .map(rowToText)
-          .join("\n");
+      let ready!: () => void;
+      const readiness = new Promise<void>((resolve) => {
+        ready = resolve;
       });
-
-      await new Promise((resolve) => setTimeout(resolve, 100));
-
-      expect(snapshotText).toContain("before-detach");
-      expect(snapshotText).toContain("after-detach");
+      const unsubscribe = session.subscribe((message) => {
+        if (message.type === "snapshotReady") ready();
+      });
+      await readiness;
+      const state = await readTerminalState(session);
+      const text = [...state.scrollback, ...state.grid].map(rowToText).join("\n");
+      expect(text).toContain("before-detach");
+      expect(text).toContain("after-detach");
       unsubscribe();
     });
   });
 
-  describe("getState", () => {
-    it("returns current terminal state with grid", async () => {
+  describe("ANSI replay observation", () => {
+    it("reconstructs current terminal state from ANSI", async () => {
       const session = trackSession(
         await createTerminal({
           workspaceId: "ws-test",
@@ -1152,7 +1385,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
         }),
       );
 
-      const state = session.getState();
+      const state = await readTerminalState(session);
 
       expect(state.rows).toBe(24);
       expect(state.cols).toBe(80);
@@ -1162,36 +1395,6 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       expect(state.cursor).toBeDefined();
       expect(typeof state.cursor.row).toBe("number");
       expect(typeof state.cursor.col).toBe("number");
-    });
-
-    it("captures cursor presentation modes emitted by terminal apps", async () => {
-      const session = trackSession(
-        await createTerminal({
-          workspaceId: "ws-test",
-          cwd: "/tmp",
-          shell: "/bin/sh",
-          env: { PS1: "$ " },
-          rows: 24,
-          cols: 80,
-        }),
-      );
-
-      await waitForLines(session, ["$"]);
-      session.send({ type: "input", data: "printf '\\033[2 q\\033[?25l'\r" });
-
-      const state = await waitForState(
-        session,
-        (current) =>
-          current.cursor.style === "block" &&
-          current.cursor.blink === false &&
-          current.cursor.hidden === true,
-      );
-
-      expect(state.cursor).toMatchObject({
-        style: "block",
-        blink: false,
-        hidden: true,
-      });
     });
 
     it("grid cells have char and color attributes", async () => {
@@ -1206,7 +1409,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
 
       await waitForLines(session, ["$"]);
 
-      const state = session.getState();
+      const state = await readTerminalState(session);
       // First cell should be "$"
       expect(state.grid[0][0].char).toBe("$");
       expect(state.grid[0][0]).toHaveProperty("fg");
@@ -1238,7 +1441,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       // The visible area will show something like: 17, 18, 19, 20, $
       await waitForLines(session, ["17", "18", "19", "20", "$"]);
 
-      const state = session.getState();
+      const state = await readTerminalState(session);
 
       // Scrollback should contain the earlier output
       expect(state.scrollback.length).toBeGreaterThan(0);
@@ -1269,7 +1472,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       session.kill();
 
       // Should not throw when trying to get state after kill
-      const state = session.getState();
+      const state = await readTerminalState(session);
       expect(state).toBeDefined();
     });
 

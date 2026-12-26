@@ -1,0 +1,207 @@
+{
+  "name": "paseo-bridge",
+  "displayName": "Paseo Bridge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Opens files in the running code-server window on request from the Paseo app, without reloading the page, and shows Paseo's file threads.",
+  "publisher": "paseo",
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "paseo.downloadFile",
+        "title": "Download..."
+      },
+      {
+        "command": "paseo.comments.send",
+        "title": "Send"
+      },
+      {
+        "command": "paseo.comments.resolve",
+        "title": "Close Thread",
+        "icon": "$(check)"
+      },
+      {
+        "command": "paseo.comments.reopen",
+        "title": "Reopen Thread",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "paseo.comments.sendAgain",
+        "title": "Send Again",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "paseo.comments.start",
+        "title": "Start Thread"
+      },
+      {
+        "command": "paseo.markdown.showPreview",
+        "title": "Open Preview",
+        "icon": "$(open-preview)"
+      },
+      {
+        "command": "paseo.markdown.showSource",
+        "title": "Open Source",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "paseo.comments.hide",
+        "title": "Minimize Threads"
+      }
+    ],
+    "menus": {
+      "editor/title/context": [
+        {
+          "command": "paseo.downloadFile",
+          "when": "resourceScheme == vscode-remote || resourceScheme == file",
+          "group": "1_cutcopypaste@99"
+        }
+      ],
+      "comments/commentThread/context": [
+        {
+          "command": "paseo.comments.send",
+          "group": "inline",
+          "when": "commentController == paseo"
+        }
+      ],
+      "comments/commentThread/title": [
+        {
+          "command": "paseo.comments.sendAgain",
+          "group": "navigation@1",
+          "when": "commentController == paseo && commentThread == undelivered"
+        },
+        {
+          "command": "paseo.comments.resolve",
+          "group": "navigation@2",
+          "when": "commentController == paseo && commentThread =~ /^(open|undelivered)$/"
+        },
+        {
+          "command": "paseo.comments.reopen",
+          "group": "navigation@2",
+          "when": "commentController == paseo && commentThread == resolved"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "paseo.comments.send",
+          "when": "false"
+        },
+        {
+          "command": "paseo.comments.resolve",
+          "when": "false"
+        },
+        {
+          "command": "paseo.comments.reopen",
+          "when": "false"
+        },
+        {
+          "command": "paseo.comments.sendAgain",
+          "when": "false"
+        },
+        {
+          "command": "paseo.comments.start",
+          "when": "paseo.comments && editorHasSelection"
+        },
+        {
+          "command": "paseo.markdown.showPreview",
+          "when": "resourceLangId == markdown && activeEditor == workbench.editors.files.textFileEditor"
+        },
+        {
+          "command": "paseo.markdown.showSource",
+          "when": "activeCustomEditorId == paseo.markdownPreview"
+        },
+        {
+          "command": "paseo.comments.hide",
+          "when": "paseo.comments && commentWidgetVisible"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "paseo.comments.start",
+          "when": "paseo.comments && editorHasSelection && activeCursorHasCommentingRange",
+          "group": "1_paseo@1"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "paseo.markdown.showPreview",
+          "when": "resourceLangId == markdown && activeEditor == workbench.editors.files.textFileEditor",
+          "group": "navigation@3"
+        },
+        {
+          "command": "paseo.markdown.showSource",
+          "when": "activeCustomEditorId == paseo.markdownPreview",
+          "group": "navigation@3"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "paseo.comments.start",
+        "key": "ctrl+shift+m",
+        "mac": "cmd+shift+m",
+        "args": "keyboard",
+        "when": "paseo.comments && editorTextFocus && editorHasSelection"
+      },
+      {
+        "command": "noop",
+        "key": "ctrl+shift+m",
+        "mac": "cmd+shift+m",
+        "when": "commentEditorFocused && commentController == paseo || commentFocused && commentController == paseo"
+      },
+      {
+        "command": "workbench.action.files.openFile",
+        "key": "ctrl+o",
+        "mac": "cmd+o"
+      },
+      {
+        "command": "editor.action.submitComment",
+        "key": "enter",
+        "when": "commentEditorFocused && commentController == paseo && !suggestWidgetVisible"
+      },
+      {
+        "command": "paseo.comments.hide",
+        "key": "escape",
+        "when": "paseo.comments && editorFocus && (commentWidgetVisible || paseo.threadOpen) && !commentEditorFocused && !commentFocused && !editorHasMultipleSelections && !findWidgetVisible && !suggestWidgetVisible && !parameterHintsVisible && !renameInputVisible && !markersNavigationVisible && !inlineSuggestionVisible && !inSnippetMode && !referenceSearchVisible && !dirtyDiffVisible && !cancellableOperation && !accessibilityHelpWidgetVisible && !CodeActionMenuVisible && !inlineChatVisible && !editorHoverVisible"
+      },
+      {
+        "command": "paseo.markdown.showPreview",
+        "key": "ctrl+shift+v",
+        "mac": "cmd+shift+v",
+        "when": "editorTextFocus && resourceLangId == markdown && activeEditor == workbench.editors.files.textFileEditor"
+      },
+      {
+        "command": "paseo.markdown.showSource",
+        "key": "ctrl+shift+v",
+        "mac": "cmd+shift+v",
+        "when": "activeCustomEditorId == paseo.markdownPreview"
+      }
+    ],
+    "configurationDefaults": {
+      "comments.openView": "never",
+      "workbench.colorCustomizations": {
+        "editorGutter.commentRangeForeground": "#00000000"
+      }
+    },
+    "markdown.markdownItPlugins": true,
+    "customEditors": [
+      {
+        "viewType": "paseo.markdownPreview",
+        "displayName": "Markdown Preview (Paseo)",
+        "selector": [
+          {
+            "filenamePattern": "*.{md,markdown,mkd,mdown}"
+          }
+        ],
+        "priority": "option"
+      }
+    ]
+  },
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "engines": {
+    "vscode": "^1.80.0"
+  }
+}

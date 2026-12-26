@@ -1,4 +1,3 @@
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { expect, type Page } from "../fixtures";
 import { drillIntoProvider, openModelPicker } from "./agent-profiles";
 
@@ -11,13 +10,6 @@ export async function chooseModel(page: Page, provider: string, label: string) {
   await expect(
     page.getByRole("dialog").getByRole("button", { name: "Back", exact: true }),
   ).toHaveCount(0);
-  await selectProviderModel(page, provider, label);
-}
-
-export async function reselectModel(page: Page, provider: string, label: string) {
-  await expectRememberedModel(page, label);
-  await openModelPicker(page);
-  await page.getByRole("dialog").getByRole("button", { name: "Back", exact: true }).click();
   await selectProviderModel(page, provider, label);
 }
 
@@ -39,27 +31,6 @@ export async function expectSavedSelection(page: Page, provider: string, model: 
       ),
     )
     .toMatchObject({ provider, providerPreferences: { [provider]: { model } } });
-}
-
-export async function expectCreatedModelAgents(
-  page: Page,
-  client: DaemonClient,
-  provider: string,
-  model: string,
-  count: number,
-) {
-  await expect
-    .poll(
-      async () => {
-        const result = await client.fetchAgents({ scope: "active" });
-        return result.entries
-          .filter(({ agent }) => agent.provider === provider)
-          .map(({ agent }) => agent.model);
-      },
-      { timeout: 60_000 },
-    )
-    .toEqual(Array(count).fill(model));
-  await expect(page.getByTestId(/^workspace-tab-agent_/).filter({ visible: true })).toHaveCount(1);
 }
 
 export async function expectRememberedModel(page: Page, label: string) {

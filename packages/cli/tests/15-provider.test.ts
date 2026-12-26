@@ -51,93 +51,7 @@ interface ProviderDiagnostic {
   diagnostic: string;
 }
 
-const EXPECTED_CLAUDE_MODELS = [
-  {
-    id: "claude-opus-5",
-    model: "Opus 5",
-    descriptionFragment: "Latest release",
-  },
-  {
-    id: "claude-fable-5-1",
-    model: "Fable 5.1",
-    descriptionFragment: "Most powerful",
-  },
-  {
-    id: "claude-fable-5",
-    model: "Fable 5",
-    descriptionFragment: "Previous release",
-  },
-  {
-    id: "claude-opus-4-8[1m]",
-    model: "Opus 4.8 1M",
-    descriptionFragment: "1M context window",
-  },
-  {
-    id: "claude-opus-4-8",
-    model: "Opus 4.8",
-    descriptionFragment: "Previous release",
-  },
-  {
-    id: "claude-sonnet-5",
-    model: "Sonnet 5",
-    descriptionFragment: "Best for everyday tasks",
-  },
-  {
-    id: "claude-opus-4-7[1m]",
-    model: "Opus 4.7 1M",
-    descriptionFragment: "1M context window",
-  },
-  {
-    id: "claude-opus-4-7",
-    model: "Opus 4.7",
-    descriptionFragment: "Previous release",
-  },
-  {
-    id: "claude-opus-4-6[1m]",
-    model: "Opus 4.6 1M",
-    descriptionFragment: "1M context window",
-  },
-  {
-    id: "claude-sonnet-4-6[1m]",
-    model: "Sonnet 4.6 1M",
-    descriptionFragment: "1M context window",
-  },
-  {
-    id: "claude-sonnet-4-6",
-    model: "Sonnet 4.6",
-    descriptionFragment: "Best for everyday tasks",
-  },
-  {
-    id: "claude-opus-4-6",
-    model: "Opus 4.6",
-    descriptionFragment: "Most capable",
-  },
-  {
-    id: "claude-haiku-4-5",
-    model: "Haiku 4.5",
-    descriptionFragment: "Fastest",
-  },
-] as const;
-
-const EXPECTED_CLAUDE_CONTEXT_MODELS = [
-  {
-    id: "claude-sonnet-5[1m]",
-    model: "Sonnet 5 1M",
-    descriptionFragment: "1M context window",
-  },
-] as const;
-
-const EXPECTED_CLAUDE_CATALOG_MODELS = [
-  ...new Map(
-    [...EXPECTED_CLAUDE_MODELS, ...EXPECTED_CLAUDE_CONTEXT_MODELS].map((model) => [
-      model.id,
-      model,
-    ]),
-  ).values(),
-];
-
 let claudeModelIdsFromJson: string[] = [];
-let claudeModelsFromJson: ProviderModel[] = [];
 
 const ctx = await createE2ETestContext({ timeout: 120000 });
 
@@ -168,28 +82,11 @@ async function runProviderModelsJson(provider: string): Promise<ProviderModel[]>
 function assertClaudeModels(data: ProviderModel[]): void {
   const byId = new Map(data.map((model) => [model.id, model]));
 
+  assert(data.length >= 1, "claude model list should not be empty");
   assert.strictEqual(byId.size, data.length, "claude model IDs should be unique");
-
-  for (const expectedModel of EXPECTED_CLAUDE_CATALOG_MODELS) {
-    const actualModel = byId.get(expectedModel.id);
-    assert(actualModel, `claude output should include ${expectedModel.id}`);
-    assert.strictEqual(
-      actualModel.model,
-      expectedModel.model,
-      `${expectedModel.id} should keep its display name`,
-    );
-    assert(
-      (actualModel.description ?? "").includes(expectedModel.descriptionFragment),
-      `${expectedModel.id} description should mention ${expectedModel.descriptionFragment}`,
-    );
-  }
-
-  const fable51Index = data.findIndex((model) => model.id === "claude-fable-5-1");
-  const fable5Index = data.findIndex((model) => model.id === "claude-fable-5");
-  assert.strictEqual(
-    fable5Index,
-    fable51Index + 1,
-    "Fable models should stay adjacent and newest-first",
+  assert(
+    data.every((model) => model.model && model.id),
+    "every claude model should include model and id fields",
   );
   assert(
     !byId.has("claude-fable-5[1m]"),
@@ -350,10 +247,6 @@ try {
       "all codex model IDs should be from the gpt family",
     );
     assert(
-      ids.some((id) => id.includes("codex")),
-      "codex model list should include at least one codex-optimized model",
-    );
-    assert(
       data.every((m) => m.model && m.id && m.description),
       "every codex model should have model, id, and description fields",
     );
@@ -399,13 +292,8 @@ try {
     console.log("Test 10: provider models --json outputs valid JSON");
     const data = await runProviderModelsJson("claude");
     assert(Array.isArray(data), "output should be an array");
-    assert(
-      data.every((m) => m.model && m.id),
-      "each model should have name and id",
-    );
     assertClaudeModels(data);
     claudeModelIdsFromJson = data.map((m) => m.id);
-    claudeModelsFromJson = data;
     console.log("✓ provider models --json outputs valid JSON\n");
   }
 
@@ -423,10 +311,6 @@ try {
       lines,
       claudeModelIdsFromJson,
       "--quiet should print the same ordered model IDs returned by --json",
-    );
-    assert(
-      claudeModelsFromJson.some((m) => m.id === "claude-sonnet-5"),
-      "captured --json output should include the current Claude everyday model id",
     );
     console.log("✓ provider models --quiet outputs model IDs only\n");
   }

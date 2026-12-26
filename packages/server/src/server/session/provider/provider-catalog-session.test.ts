@@ -5,6 +5,7 @@ import {
   type ProviderCatalogSessionHost,
 } from "./provider-catalog-session.js";
 import { createStub } from "../../test-utils/class-mocks.js";
+import { onlyEnabledProviders } from "../../../test-utils/provider-overrides.js";
 import { createProviderSnapshot, findByType } from "../../test-utils/session-stubs.js";
 import type { SessionOutboundMessage } from "../../messages.js";
 import {
@@ -13,7 +14,7 @@ import {
   type ProviderSnapshot,
   type ProviderSnapshotTransition,
 } from "../../agent/provider-snapshot-manager.js";
-import type { ProviderSnapshotEntry } from "../../agent/agent-sdk-types.js";
+import type { AgentSessionConfig, ProviderSnapshotEntry } from "../../agent/agent-sdk-types.js";
 import { ProviderUsageService } from "../../../services/quota-fetcher/service.js";
 import { expandProviderSnapshot } from "@getpaseo/protocol/provider-snapshot-codec";
 
@@ -45,24 +46,41 @@ function makeEntries(): ProviderSnapshotEntry[] {
   ];
 }
 
-function makeSubsystem(options: MakeOptions = {}) {
+/** A session and what it sends, for a client that supports and sees everything unless overridden. */
+function observeManager(
+  manager: ProviderSnapshotManager,
+  host: Partial<ProviderCatalogSessionHost> = {},
+  providerUsageService: ProviderUsageService = new ProviderUsageService({
+    logger: pino({ level: "silent" }),
+    fetchers: [],
+  }),
+) {
   const emitted: SessionOutboundMessage[] = [];
+  const session = new ProviderCatalogSession({
+    providerSnapshotManager: manager,
+    providerUsageService,
+    logger: pino({ level: "silent" }),
+    host: {
+      emit: (message) => emitted.push(message),
+      isProviderVisibleToClient: () => true,
+      supportsCustomModeIcons: () => true,
+      supportsCompactProviderSnapshots: () => true,
+      supportsProviderSnapshotReferences: () => true,
+      publishSnapshot: (project) => {
+        const message = project();
+        if (message) emitted.push(message);
+      },
+      listProviderAvailability: async () => [],
+      listDraftControls: async () => ({ controls: [], options: {} }),
+      ...host,
+    },
+  });
+  return { session, emitted };
+}
+
+function makeSubsystem(options: MakeOptions = {}) {
   const visible = options.visibleProviders ?? new Set(["codex"]);
   let changeHandler: SnapshotChangeHandler | null = null;
-  const host: ProviderCatalogSessionHost = {
-    emit: (msg) => emitted.push(msg),
-    isProviderVisibleToClient: (provider) => visible.has(provider),
-    supportsCustomModeIcons: () => options.supportsCustomModeIcons ?? false,
-    supportsProviderSnapshotReferences: () => false,
-    publishSnapshot: (project) => {
-      const message = project();
-      if (message) emitted.push(message);
-    },
-    supportsCompactProviderSnapshots: () => options.supportsCompactProviderSnapshots ?? false,
-    listProviderAvailability: async () => [],
-    listDraftFeatures: async () => [],
-    ...options.host,
-  };
   const providerSnapshotManager = createStub<ProviderSnapshotManager>({
     on: (_event: string, handler: SnapshotChangeHandler) => {
       changeHandler = handler;
@@ -70,12 +88,17 @@ function makeSubsystem(options: MakeOptions = {}) {
     off: () => {},
     ...options.snapshot,
   });
-  const subsystem = new ProviderCatalogSession({
-    host,
+  const { session: subsystem, emitted } = observeManager(
     providerSnapshotManager,
-    providerUsageService: createStub<ProviderUsageService>(options.usage ?? {}),
-    logger: pino({ level: "silent" }),
-  });
+    {
+      isProviderVisibleToClient: (provider) => visible.has(provider),
+      supportsCustomModeIcons: () => options.supportsCustomModeIcons ?? false,
+      supportsCompactProviderSnapshots: () => options.supportsCompactProviderSnapshots ?? false,
+      supportsProviderSnapshotReferences: () => false,
+      ...options.host,
+    },
+    createStub<ProviderUsageService>(options.usage ?? {}),
+  );
   function pushSnapshotChange(
     current: ProviderSnapshot,
     previous = createProviderSnapshot([], current.cwd),
@@ -318,10 +341,122 @@ describe("ProviderCatalogSession", () => {
     expect(err?.payload.requestId).toBe("u1");
   });
 
+  it("forwards forceRefresh to the provider usage service", async () => {
+    const listUsage = vi.fn(async () => ({
+      fetchedAt: "2026-06-19T00:00:00.000Z",
+      providers: [],
+    }));
+    const { subsystem, emitted } = makeSubsystem({
+      usage: {
+        listUsage,
+      },
+    });
+
+    await subsystem.handleProviderUsageListRequest({
+      type: "provider.usage.list.request",
+      requestId: "u2",
+      forceRefresh: true,
+    });
+
+    expect(listUsage).toHaveBeenCalledWith({ forceRefresh: true });
+    const res = findByType(emitted, "provider.usage.list.response");
+    expect(res?.payload.requestId).toBe("u2");
+  });
+
+  it("lists controls and effective options for a draft config", async () => {
+    const drafts: AgentSessionConfig[] = [];
+    const { subsystem, emitted } = makeSubsystem({
+      host: {
+        listDraftControls: async (config) => {
+          drafts.push(config);
+          return {
+            controls: [{ type: "toggle", key: "fast_mode", label: "Fast" }],
+            options: { fast_mode: true },
+          };
+        },
+      },
+    });
+
+    await subsystem.handleProviderControlsListRequest({
+      type: "provider.controls.list.request",
+      requestId: "c1",
+      draftConfig: {
+        provider: "claude",
+        cwd: "/tmp/project",
+        model: "claude-opus-4-8",
+        providerOptions: { fast_mode: true },
+      },
+    });
+
+    expect(drafts).toEqual([
+      {
+        provider: "claude",
+        cwd: "/tmp/project",
+        model: "claude-opus-4-8",
+        providerOptions: { fast_mode: true },
+      },
+    ]);
+    expect(findByType(emitted, "provider.controls.list.response")?.payload).toEqual({
+      provider: "claude",
+      controls: [{ type: "toggle", key: "fast_mode", label: "Fast" }],
+      options: { fast_mode: true },
+      error: null,
+      fetchedAt: expect.any(String),
+      requestId: "c1",
+    });
+  });
+
+  it("surfaces a controls failure inline, not as an rpc_error", async () => {
+    const { subsystem, emitted } = makeSubsystem({
+      host: {
+        listDraftControls: async () => {
+          throw new Error("controls probe failed");
+        },
+      },
+    });
+
+    await subsystem.handleProviderControlsListRequest({
+      type: "provider.controls.list.request",
+      requestId: "c2",
+      draftConfig: { provider: "codex", cwd: "/tmp/project" },
+    });
+
+    expect(findByType(emitted, "rpc_error")).toBeUndefined();
+    expect(findByType(emitted, "provider.controls.list.response")?.payload.error).toBe(
+      "controls probe failed",
+    );
+  });
+
+  it("answers list_provider_features_request from controls, folding legacy featureValues", async () => {
+    const drafts: AgentSessionConfig[] = [];
+    const { subsystem, emitted } = makeSubsystem({
+      host: {
+        listDraftControls: async (config) => {
+          drafts.push(config);
+          return {
+            controls: [{ type: "toggle", key: "fast_mode", label: "Fast" }],
+            options: { fast_mode: true },
+          };
+        },
+      },
+    });
+
+    await subsystem.handleListProviderFeaturesRequest({
+      type: "list_provider_features_request",
+      requestId: "f0",
+      draftConfig: { provider: "claude", cwd: "/tmp/project", featureValues: { fast_mode: true } },
+    });
+
+    expect(drafts[0]?.providerOptions).toEqual({ fast_mode: true });
+    expect(findByType(emitted, "list_provider_features_response")?.payload.features).toEqual([
+      { type: "toggle", id: "fast_mode", label: "Fast", value: true },
+    ]);
+  });
+
   it("surfaces a feature-list failure inline, not as an rpc_error", async () => {
     const { subsystem, emitted } = makeSubsystem({
       host: {
-        listDraftFeatures: async () => {
+        listDraftControls: async () => {
           throw new Error("feature probe failed");
         },
       },
@@ -340,6 +475,30 @@ describe("ProviderCatalogSession", () => {
   });
 });
 
+/** An installed provider with an empty catalogue. Each scenario overrides what it depends on. */
+const idleClient = {
+  capabilities: {
+    supportsStreaming: false,
+    supportsSessionPersistence: false,
+    supportsDynamicModes: false,
+    supportsMcpServers: false,
+    supportsReasoningStream: false,
+    supportsToolInvocations: false,
+  },
+  async isAvailable() {
+    return true;
+  },
+  async fetchCatalog() {
+    return { models: [], modes: [] };
+  },
+  async createSession(): Promise<never> {
+    throw new Error("Not used");
+  },
+  async resumeSession(): Promise<never> {
+    throw new Error("Not used");
+  },
+};
+
 it("announces shared content without retransmitting models or hashing discovery freshness", async () => {
   const { ProviderSnapshotManager: Manager } =
     await import("../../agent/provider-snapshot-manager.js");
@@ -347,23 +506,11 @@ it("announces shared content without retransmitting models or hashing discovery 
   let fetches = 0;
   const manager = new Manager({
     logger: pino({ level: "silent" }),
-    providerOverrides: Object.fromEntries(
-      ["codex", "claude", "pi", "opencode", "copilot", "omp"].map((provider) => [
-        provider,
-        { enabled: provider === "codex" },
-      ]),
-    ),
+    providerOverrides: onlyEnabledProviders(["codex"]),
     extraClients: {
       codex: {
+        ...idleClient,
         provider: "codex",
-        capabilities: {
-          supportsStreaming: false,
-          supportsSessionPersistence: false,
-          supportsDynamicModes: false,
-          supportsMcpServers: false,
-          supportsReasoningStream: false,
-          supportsToolInvocations: false,
-        },
         async getCatalogCacheKey() {
           return "host";
         },
@@ -375,43 +522,13 @@ it("announces shared content without retransmitting models or hashing discovery 
           fetches++;
           return { models: [{ provider: "codex", id: "astra", label: "Astra" }], modes: [] };
         },
-        async createSession() {
-          throw new Error("Not used");
-        },
-        async resumeSession() {
-          throw new Error("Not used");
-        },
       },
     },
   });
-  const createSession = (emitted: SessionOutboundMessage[], references: boolean) =>
-    new ProviderCatalogSession({
-      providerSnapshotManager: manager,
-      logger: pino({ level: "silent" }),
-      providerUsageService: new ProviderUsageService({
-        logger: pino({ level: "silent" }),
-        fetchers: [],
-      }),
-      host: {
-        emit(message) {
-          emitted.push(message);
-        },
-        isProviderVisibleToClient: () => true,
-        supportsCustomModeIcons: () => true,
-        supportsCompactProviderSnapshots: () => true,
-        publishSnapshot: (project) => {
-          const message = project();
-          if (message) emitted.push(message);
-        },
-        supportsProviderSnapshotReferences: () => references,
-        listProviderAvailability: async () => [],
-        listDraftFeatures: async () => [],
-      },
-    });
-  const emitted: SessionOutboundMessage[] = [];
-  const peerMessages: SessionOutboundMessage[] = [];
-  const session = createSession(emitted, true);
-  const peer = createSession(peerMessages, false);
+  const { session, emitted } = observeManager(manager);
+  const { session: peer, emitted: peerMessages } = observeManager(manager, {
+    supportsProviderSnapshotReferences: () => false,
+  });
   try {
     await Promise.all(
       [undefined, "/tmp/catalog-a", "/tmp/catalog-b"].map((cwd) =>
@@ -673,3 +790,163 @@ it.each(["full", "embedded", "references"])(
     client.subsystem.dispose();
   },
 );
+
+it("answers a new directory with a hash the client holds and transfers a body only when its catalog differs", async () => {
+  const { ProviderSnapshotManager: Manager } =
+    await import("../../agent/provider-snapshot-manager.js");
+  const providers = ["codex", "opencode"];
+  const manager = new Manager({
+    logger: pino({ level: "silent" }),
+    providerOverrides: onlyEnabledProviders(providers),
+    extraClients: {
+      codex: {
+        ...idleClient,
+        provider: "codex",
+        async getCatalogCacheKey() {
+          return "host";
+        },
+        async fetchCatalog() {
+          return { models: [{ provider: "codex", id: "astra", label: "Astra" }], modes: [] };
+        },
+      },
+      // Discovered per directory: only the content says whether two directories agree.
+      opencode: {
+        ...idleClient,
+        provider: "opencode",
+        async fetchCatalog(options) {
+          const id =
+            options.scope === "workspace" && options.cwd.endsWith("custom") ? "local" : "zen";
+          return { models: [{ provider: "opencode", id, label: id }], modes: [] };
+        },
+      },
+    },
+  });
+  const { session, emitted } = observeManager(manager);
+  const read = async (
+    directory: string,
+    held: { ifNoneMatch?: string; knownHashes?: string[] } = {},
+  ) => {
+    const cwd = `/tmp/known-hashes/${directory}`;
+    await Promise.all(
+      providers.map((provider) => manager.getProvider({ provider, cwd, wait: true })),
+    );
+    emitted.length = 0;
+    await session.handleGetProvidersSnapshotRequest({
+      type: "get_providers_snapshot_request",
+      requestId: directory,
+      cwd,
+      ...held,
+    });
+    return findByType(emitted, "get_providers_snapshot_response")!.payload;
+  };
+  const models = (payload: Awaited<ReturnType<typeof read>>) =>
+    expandProviderSnapshot(payload.compactSnapshot!).flatMap((entry) =>
+      (entry.models ?? []).map((model) => model.id),
+    );
+  try {
+    const repo = await read("repo");
+    expect(models(repo)).toEqual(["astra", "zen"]);
+    const knownHashes = ["another-held-hash", repo.snapshotHash!];
+
+    for (const worktree of ["wt-1", "wt-2", "wt-3", "wt-4", "wt-5"]) {
+      const reply = await read(worktree, { knownHashes });
+      expect(reply).toMatchObject({ snapshotHash: repo.snapshotHash, notModified: true });
+      expect(reply.compactSnapshot).toBeUndefined();
+      expect(reply.entries).toEqual([]);
+    }
+
+    const custom = await read("custom", { knownHashes });
+    expect(custom.snapshotHash).not.toBe(repo.snapshotHash);
+    expect(custom.notModified).toBeUndefined();
+    expect(models(custom)).toEqual(["astra", "local"]);
+
+    // A client from before knownHashes names at most the one hash it last saw for the directory.
+    const unconditional = await read("wt-6");
+    expect(unconditional.snapshotHash).toBe(repo.snapshotHash);
+    expect(models(unconditional)).toEqual(["astra", "zen"]);
+    const conditional = await read("wt-6", { ifNoneMatch: repo.snapshotHash });
+    expect(conditional.notModified).toBe(true);
+    expect(conditional.compactSnapshot).toBeUndefined();
+  } finally {
+    session.dispose();
+    manager.destroy();
+  }
+});
+
+it("sends a reader the recovery when a hidden provider changed in the same window", async () => {
+  const { ProviderSnapshotManager: Manager } =
+    await import("../../agent/provider-snapshot-manager.js");
+  vi.useFakeTimers();
+  let codexKeyFails = false;
+  const manager = new Manager({
+    logger: pino({ level: "silent" }),
+    providerOverrides: onlyEnabledProviders(["codex", "claude", "copilot"]),
+    extraClients: {
+      codex: {
+        ...idleClient,
+        provider: "codex",
+        async getCatalogCacheKey() {
+          if (codexKeyFails) throw new Error("key unavailable");
+          return "host";
+        },
+      },
+      claude: {
+        ...idleClient,
+        provider: "claude",
+        fetchCatalog: () =>
+          new Promise((resolve) => setTimeout(() => resolve({ models: [], modes: [] }), 100)),
+      },
+      // Never settles, so no awaited load publishes ahead of the window.
+      copilot: { ...idleClient, provider: "copilot", fetchCatalog: () => new Promise(() => {}) },
+    },
+  });
+  const inline = {
+    supportsCompactProviderSnapshots: () => false,
+    supportsProviderSnapshotReferences: () => false,
+  };
+  const { session, emitted } = observeManager(manager, {
+    ...inline,
+    isProviderVisibleToClient: (provider) => provider === "codex",
+  });
+  // Sees every provider, to show what one publication carried.
+  const unfiltered = observeManager(manager, inline);
+  const cwd = "/tmp/hidden-provider-window";
+  const statusIn = (
+    messages: SessionOutboundMessage[],
+    provider: string,
+    type: "providers_snapshot_update" | "get_providers_snapshot_response",
+  ) => findByType(messages, type)?.payload.entries.find((e) => e.provider === provider)?.status;
+  try {
+    session.start();
+    unfiltered.session.start();
+    void manager.warmUpSnapshotForCwd({ cwd });
+    await vi.advanceTimersByTimeAsync(25);
+    expect(statusIn(emitted, "codex", "providers_snapshot_update")).toBe("ready");
+    expect(statusIn(unfiltered.emitted, "claude", "providers_snapshot_update")).toBe("loading");
+    unfiltered.emitted.length = 0;
+
+    // The hidden claude settles and opens a window, then codex fails inside it.
+    await vi.advanceTimersByTimeAsync(80);
+    codexKeyFails = true;
+    void manager.warmUpSnapshotForCwd({ cwd });
+    await vi.advanceTimersByTimeAsync(0);
+    codexKeyFails = false;
+    expect(unfiltered.emitted).toEqual([]);
+    await session.handleGetProvidersSnapshotRequest({
+      type: "get_providers_snapshot_request",
+      requestId: "during-failure",
+      cwd,
+    });
+    expect(statusIn(emitted, "codex", "get_providers_snapshot_response")).toBe("error");
+    // Both changes were still pending, and the read published them together.
+    expect(statusIn(unfiltered.emitted, "claude", "providers_snapshot_update")).toBe("ready");
+    expect(statusIn(unfiltered.emitted, "codex", "providers_snapshot_update")).toBe("error");
+
+    emitted.length = 0;
+    await vi.advanceTimersByTimeAsync(25);
+    expect(statusIn(emitted, "codex", "providers_snapshot_update")).toBe("ready");
+  } finally {
+    manager.destroy();
+    vi.useRealTimers();
+  }
+});

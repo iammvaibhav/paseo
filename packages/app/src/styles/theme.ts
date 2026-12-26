@@ -1,5 +1,14 @@
-import { Platform } from "react-native";
-import { darkHighlightColors, lightHighlightColors } from "@getpaseo/highlight";
+import { Platform, type ViewStyle } from "react-native";
+import { isWeb } from "@/constants/platform";
+import { GLASS_FROST_FILTER_ID } from "@/styles/glass-frost-filter";
+import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
+import { darkHighlightColors, lightHighlightColors } from "@getpaseo/highlight/themes";
+import {
+  deriveBorderLadder,
+  derivePageSurfaceStates,
+  deriveSurfaceStates,
+  deriveTreeGuide,
+} from "./derive-colors";
 
 export const baseColors = {
   // Base colors
@@ -159,6 +168,20 @@ const darkStatusColors = {
   statusMerged: "#a890d5",
 };
 
+// Status tints — the fill of a status badge. The status color itself at low opacity, so a
+// badge takes its state's hue from the same source as its text and never drifts from it.
+// Dark surfaces swallow more of the tint, so the dark band runs a little stronger.
+function statusTints(colors: typeof lightStatusColors, alphaHex: string) {
+  return {
+    statusSuccessTint: `${colors.statusSuccess}${alphaHex}`,
+    statusDangerTint: `${colors.statusDanger}${alphaHex}`,
+    statusWarningTint: `${colors.statusWarning}${alphaHex}`,
+  };
+}
+
+const lightStatusTints = statusTints(lightStatusColors, "1f"); // 12%
+const darkStatusTints = statusTints(darkStatusColors, "29"); // 16%
+
 // Status *dot* colors — the small filled discs on a sidebar row, and the glyphs that stand in
 // for them. Same four hues and the same generation rule as the status colors above, but its
 // own band, because a dot is doing a different job than a check icon or a host badge.
@@ -203,19 +226,38 @@ const darkStatusDotColors = {
   statusDotRunning: "#5caaf6",
 };
 
-export interface LightThemeConfig {
+// Optional component tones. A theme sets one only to move that surface off the token it
+// otherwise uses; the builders fall back to that token, so existing themes keep their look.
+interface ComponentToneConfig {
+  /** User message bubble fill. Defaults to surface3. */
+  surfaceUserMessage?: string;
+  /** Assistant prose (paragraphs, list items). Defaults to foreground. */
+  foregroundProse?: string;
+  /** Lines between sidebar groups. Defaults to border. */
+  sidebarDivider?: string;
+  /** The composer send button. Defaults to accent / accentForeground. */
+  primaryAction?: string;
+  primaryActionForeground?: string;
+}
+
+export interface LightThemeConfig extends ComponentToneConfig {
   surface0: string;
   surface1: string;
   surface2: string;
   surface3: string;
   surface4: string;
-  surfaceDiffEmpty: string;
+  surfaceHover?: string;
+  surfaceSelected?: string;
   surfaceSidebar: string;
+  surfaceSidebarHover?: string;
+  surfaceSidebarSelected?: string;
+  foregroundSidebarHover?: string;
+  foregroundSidebarSelected?: string;
   foreground: string;
   foregroundMuted: string;
   foregroundExtraMuted: string;
-  border: string;
-  borderAccent: string;
+  border?: string;
+  borderAccent?: string;
   accent: string;
   accentBright: string;
   accentForeground?: string;
@@ -224,7 +266,7 @@ export interface LightThemeConfig {
   destructive: string;
   terminalBlack: string;
   terminalBrightBlack: string;
-  ring: string;
+  ring?: string;
 }
 
 const lightTerminalAnsi = {
@@ -245,50 +287,80 @@ const lightTerminalAnsi = {
 } as const;
 
 export function buildLightSemanticColors(tint: LightThemeConfig) {
+  const surfaceStates = derivePageSurfaceStates({
+    surface: tint.surface0,
+    foreground: tint.foreground,
+    scheme: "light",
+  });
+  const sidebarStates = deriveSurfaceStates(tint.surfaceSidebar, tint.foreground, "light");
+  const borders = deriveBorderLadder({
+    surface0: tint.surface0,
+    surface1: tint.surface1,
+    surface2: tint.surface2,
+    foreground: tint.foreground,
+    scheme: "light",
+    border: tint.border,
+    borderAccent: tint.borderAccent,
+  });
   return {
     surface0: tint.surface0,
     surface1: tint.surface1,
     surface2: tint.surface2,
     surface3: tint.surface3,
     surface4: tint.surface4,
-    surfaceDiffEmpty: tint.surfaceDiffEmpty,
+    surfaceHover: tint.surfaceHover ?? surfaceStates.hover,
+    surfaceSelected: tint.surfaceSelected ?? surfaceStates.selected,
     surfaceSidebar: tint.surfaceSidebar,
-    surfaceSidebarHover: tint.surface1,
-    surfaceSidebarSelected: tint.surface3,
+    surfaceSidebarHover: tint.surfaceSidebarHover ?? sidebarStates.hover,
+    surfaceSidebarSelected: tint.surfaceSidebarSelected ?? sidebarStates.selected,
+    foregroundSidebarHover: tint.foregroundSidebarHover ?? tint.foregroundExtraMuted,
+    foregroundSidebarSelected: tint.foregroundSidebarSelected ?? tint.foregroundExtraMuted,
+    treeGuide: deriveTreeGuide(tint.surfaceSidebar, tint.foreground, "light"),
     surfaceWorkspace: tint.surface0,
+    // The window root and the main content pane. A glass theme clears the root so the
+    // window's vibrancy shows behind the sidebar, and paints the content pane instead.
+    surfaceApp: tint.surface0,
+    surfaceContent: "transparent",
+    // Screens and workspace panes inside the content pane. A glass theme clears them so the
+    // content pane's tint shows through.
+    surfacePane: tint.surface0,
+    surfaceUserMessage: tint.surfaceUserMessage ?? tint.surface3,
+    surfaceSegmentThumb: tint.surface0,
+    borderSegmentThumb: "transparent",
     interactionHighlight: "rgba(0, 0, 0, 0.06)",
 
     foreground: tint.foreground,
+    foregroundProse: tint.foregroundProse ?? tint.foreground,
     foregroundMuted: tint.foregroundMuted,
     foregroundExtraMuted: tint.foregroundExtraMuted,
+    sidebarDivider: tint.sidebarDivider ?? borders.border,
+    primaryAction: tint.primaryAction ?? tint.accent,
+    primaryActionForeground: tint.primaryActionForeground ?? tint.accentForeground ?? tint.surface0,
 
-    border: tint.border,
-    borderAccent: tint.borderAccent,
+    ...borders,
 
     accent: tint.accent,
     accentBright: tint.accentBright,
+    // Under a selection that has a thread, and under the one whose box is open.
+    threadHighlight: `${tint.accentBright}2e`,
+    threadHighlightOpen: `${tint.accentBright}4d`,
     accentForeground: tint.accentForeground ?? tint.surface0,
 
     destructive: tint.destructive,
     destructiveForeground: tint.surface0,
     success: tint.accent,
-    successForeground: tint.surface0,
 
     background: tint.surface0,
     popover: tint.surface0,
     popoverForeground: tint.foreground,
     primary: tint.primary,
     primaryForeground: tint.primaryForeground,
-    secondary: tint.surface2,
-    secondaryForeground: tint.foreground,
-    muted: tint.surface2,
     mutedForeground: tint.foregroundMuted,
-    accentBorder: tint.borderAccent,
-    input: tint.surface2,
-    ring: tint.ring,
+    ring: tint.ring ?? tint.accent,
 
     ...lightDiffColors,
     ...lightStatusColors,
+    ...lightStatusTints,
     ...lightStatusDotColors,
 
     terminal: {
@@ -311,13 +383,10 @@ const lightSemanticColors = buildLightSemanticColors({
   surface2: "#f4f4f5",
   surface3: "#e4e4e7",
   surface4: "#d4d4d8",
-  surfaceDiffEmpty: "#f6f6f6",
   surfaceSidebar: "#f4f4f5",
   foreground: "#1a1a1e",
   foregroundMuted: "#71717a",
   foregroundExtraMuted: "#a1a1aa",
-  border: "#e4e4e7",
-  borderAccent: "#ececf1",
   accent: "#20744A",
   accentBright: "#239956",
   accentForeground: "#ffffff",
@@ -326,25 +395,29 @@ const lightSemanticColors = buildLightSemanticColors({
   destructive: "#b04138",
   terminalBlack: "#1a1a1e",
   terminalBrightBlack: "#3f3f46",
-  ring: "#18181b",
 });
 
 // ---------------------------------------------------------------------------
 // Dark theme variant builder
 // ---------------------------------------------------------------------------
 
-export interface DarkThemeConfig {
+export interface DarkThemeConfig extends ComponentToneConfig {
   surface0: string;
   surface1: string;
   surface2: string;
   surface3: string;
   surface4: string;
-  surfaceDiffEmpty: string;
+  surfaceHover?: string;
+  surfaceSelected?: string;
   surfaceSidebar: string;
+  surfaceSidebarHover?: string;
+  surfaceSidebarSelected?: string;
+  foregroundSidebarHover?: string;
+  foregroundSidebarSelected?: string;
   foregroundMuted: string;
   foregroundExtraMuted: string;
-  border: string;
-  borderAccent: string;
+  border?: string;
+  borderAccent?: string;
   accent: string;
   accentBright: string;
   accentForeground?: string;
@@ -374,35 +447,64 @@ const darkTerminalAnsi = {
 
 export function buildDarkSemanticColors(tint: DarkThemeConfig) {
   const foreground = tint.foreground ?? "#fafafa";
-  const ring = tint.ring ?? "#d4d4d8";
+  const ring = tint.ring ?? tint.accent;
+  const surfaceStates = derivePageSurfaceStates({
+    surface: tint.surface0,
+    foreground,
+    scheme: "dark",
+  });
+  const sidebarStates = deriveSurfaceStates(tint.surfaceSidebar, foreground, "dark");
+  const borders = deriveBorderLadder({
+    surface0: tint.surface0,
+    surface1: tint.surface1,
+    surface2: tint.surface2,
+    foreground,
+    scheme: "dark",
+    border: tint.border,
+    borderAccent: tint.borderAccent,
+  });
   return {
     surface0: tint.surface0,
     surface1: tint.surface1,
     surface2: tint.surface2,
     surface3: tint.surface3,
     surface4: tint.surface4,
-    surfaceDiffEmpty: tint.surfaceDiffEmpty,
+    surfaceHover: tint.surfaceHover ?? surfaceStates.hover,
+    surfaceSelected: tint.surfaceSelected ?? surfaceStates.selected,
     surfaceSidebar: tint.surfaceSidebar,
-    surfaceSidebarHover: tint.surface1,
-    surfaceSidebarSelected: tint.surface2,
+    surfaceSidebarHover: tint.surfaceSidebarHover ?? sidebarStates.hover,
+    surfaceSidebarSelected: tint.surfaceSidebarSelected ?? sidebarStates.selected,
+    foregroundSidebarHover: tint.foregroundSidebarHover ?? tint.foregroundExtraMuted,
+    foregroundSidebarSelected: tint.foregroundSidebarSelected ?? tint.foregroundExtraMuted,
+    treeGuide: deriveTreeGuide(tint.surfaceSidebar, foreground, "dark"),
     surfaceWorkspace: tint.surface1,
+    surfaceApp: tint.surface0,
+    surfaceContent: "transparent",
+    surfacePane: tint.surface0,
+    surfaceUserMessage: tint.surfaceUserMessage ?? tint.surface3,
+    surfaceSegmentThumb: tint.surface3,
+    borderSegmentThumb: "rgba(255, 255, 255, 0.08)",
     interactionHighlight: "rgba(255, 255, 255, 0.08)",
 
     foreground,
+    foregroundProse: tint.foregroundProse ?? foreground,
     foregroundMuted: tint.foregroundMuted,
     foregroundExtraMuted: tint.foregroundExtraMuted,
+    sidebarDivider: tint.sidebarDivider ?? borders.border,
+    primaryAction: tint.primaryAction ?? tint.accent,
+    primaryActionForeground: tint.primaryActionForeground ?? tint.accentForeground ?? "#ffffff",
 
-    border: tint.border,
-    borderAccent: tint.borderAccent,
+    ...borders,
 
     accent: tint.accent,
     accentBright: tint.accentBright,
+    threadHighlight: `${tint.accentBright}33`,
+    threadHighlightOpen: `${tint.accentBright}59`,
     accentForeground: tint.accentForeground ?? "#ffffff",
 
     destructive: tint.destructive,
     destructiveForeground: "#ffffff",
     success: tint.accent,
-    successForeground: "#ffffff",
 
     // Legacy aliases (for gradual migration)
     background: tint.surface0,
@@ -410,16 +512,12 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     popoverForeground: foreground,
     primary: foreground,
     primaryForeground: tint.surface0,
-    secondary: tint.surface2,
-    secondaryForeground: foreground,
-    muted: tint.surface2,
     mutedForeground: tint.foregroundMuted,
-    accentBorder: tint.borderAccent,
-    input: tint.surface2,
     ring,
 
     ...darkDiffColors,
     ...darkStatusColors,
+    ...darkStatusTints,
     ...darkStatusDotColors,
 
     terminal: {
@@ -447,12 +545,9 @@ const paseoDarkColors = buildDarkSemanticColors({
   surface2: "#272A29",
   surface3: "#434645",
   surface4: "#595B5B",
-  surfaceDiffEmpty: "#252827",
   surfaceSidebar: "#141716",
   foregroundMuted: "#A1A5A4",
   foregroundExtraMuted: "#717574",
-  border: "#252B2A",
-  borderAccent: "#2F3534",
   accent: "#20744A",
   accentBright: "#7ccba0",
   destructive: "#c64f43", // warm red, hue ~7 — reads as red (not pink) against the green tint
@@ -467,12 +562,9 @@ const zincDarkColors = buildDarkSemanticColors({
   surface2: "#27272a",
   surface3: "#3f3f46",
   surface4: "#52525b",
-  surfaceDiffEmpty: "#242427",
   surfaceSidebar: "#131316",
   foregroundMuted: "#a1a1aa",
   foregroundExtraMuted: "#71717a",
-  border: "#27272a",
-  borderAccent: "#303036",
   accent: "#e4e4e7",
   accentBright: "#fafafa",
   accentForeground: "#18181b", // monochrome zinc accent is near-white — needs dark text
@@ -488,12 +580,9 @@ const midnightDarkColors = buildDarkSemanticColors({
   surface2: "#252731",
   surface3: "#3c3e4c",
   surface4: "#535564",
-  surfaceDiffEmpty: "#222430",
   surfaceSidebar: "#121420",
   foregroundMuted: "#9a9db0",
   foregroundExtraMuted: "#6b6e82",
-  border: "#242636",
-  borderAccent: "#2e3040",
   accent: "#3b6fcf",
   accentBright: "#7eaaeb",
   destructive: "#c44a52", // red with a hint of cool lean against the blue tint
@@ -508,12 +597,9 @@ const claudeDarkColors = buildDarkSemanticColors({
   surface2: "#2f2d2b",
   surface3: "#4a4745",
   surface4: "#605d5b",
-  surfaceDiffEmpty: "#2a2826",
   surfaceSidebar: "#1a1918",
   foregroundMuted: "#ada9a5",
   foregroundExtraMuted: "#78746f",
-  border: "#2c2a27",
-  borderAccent: "#36332f",
   accent: "#d97757",
   accentBright: "#e89a7f",
   destructive: "#cf513e", // warm orange-red, hue ~10 — sits with the Claude orange accent
@@ -528,17 +614,61 @@ const ghosttyDarkColors = buildDarkSemanticColors({
   surface2: "#383c48",
   surface3: "#4a4f5e",
   surface4: "#5b6175",
-  surfaceDiffEmpty: "#323643",
   surfaceSidebar: "#21252d",
   foregroundMuted: "#c8ccd8",
   foregroundExtraMuted: "#a0a4b2",
-  border: "#353a47",
-  borderAccent: "#3f4454",
-  accent: "#89b4fa",
+  accent: "#3570e0", // dark enough to carry white text on filled buttons
   accentBright: "#b4d0fc",
   destructive: "#c44a55", // red with slight cool lean against the slate-blue surfaces
   terminalBlack: "#21252d",
   terminalBrightBlack: "#4a4f5e",
+});
+
+// Mono — neutral gray with no tint and a blue accent, after the MonoCode desktop app.
+// Values are MonoCode's ink-over-background mixes flattened onto #171717: borders are 7% ink,
+// selection 10%, idle labels 55%, prose 78%. Sidebar groups separate by spacing, not lines,
+// and the send button is a white key rather than an accent fill.
+const monoDarkColors = buildDarkSemanticColors({
+  surface0: "#171717",
+  surface1: "#1e1e1e",
+  surface2: "#2a2a2a",
+  surface3: "#3a3a3a",
+  surface4: "#4d4d4d",
+  surfaceSidebar: "#141414",
+  surfaceUserMessage: "#2c2c2c",
+  foreground: "#ebebeb",
+  foregroundProse: "#c9c9c9",
+  foregroundMuted: "#8c8c8c",
+  foregroundExtraMuted: "#636363",
+  border: "#262626",
+  borderAccent: "#2e2e2e",
+  sidebarDivider: "transparent",
+  accent: "#1f7ce0", // hsl(211 76% 50%): white label text clears 4:1 on the fill
+  accentBright: "#6aaef8",
+  primaryAction: "#f5f5f5",
+  primaryActionForeground: "#171717",
+  destructive: "#c44a4a",
+  terminalBlack: "#141414",
+  terminalBrightBlack: "#3a3a3a",
+});
+
+// Nikus — warm charcoal with warm cream text and muted gold accent (inspired by @nikuscs)
+const nikusDarkColors = buildDarkSemanticColors({
+  surface0: "#222222",
+  surface1: "#262626",
+  surface2: "#2f2e2c",
+  surface3: "#42403c",
+  surface4: "#58554f",
+  surfaceSidebar: "#222222",
+  foreground: "#dad7cb",
+  foregroundMuted: "#9b968c",
+  foregroundExtraMuted: "#75716a",
+  accent: "#e1cd81",
+  accentBright: "#ecdca0",
+  accentForeground: "#1e1d1b", // warm muted gold accent needs dark charcoal foreground for contrast
+  destructive: "#c75044",
+  terminalBlack: "#1b1b19",
+  terminalBrightBlack: "#4e4c47",
 });
 
 export const SPACING = {
@@ -548,8 +678,10 @@ export const SPACING = {
   1.5: 6,
   2: 8,
   3: 12,
+  3.5: 14,
   4: 16,
   6: 24,
+  7: 28,
   8: 32,
   12: 48,
   16: 64,
@@ -559,6 +691,10 @@ export const SPACING = {
 } as const;
 
 export const FONT_SIZE = {
+  // `xs` was dropped from the upstream ramp when the appearance base size landed,
+  // but the fork's Mission Control surfaces still reference it; keep it as a
+  // synonym of the smallest ramp step so both sides typecheck.
+  xs: 12,
   code: 12,
   content: 15,
   sm: 12,
@@ -580,6 +716,8 @@ export const ICON_SIZE = {
   md: 16,
   lg: 20,
 } as const;
+
+export const ICON_STROKE_WIDTH = 1.5;
 
 export const FONT_WEIGHT = {
   normal: "normal" as const,
@@ -614,8 +752,13 @@ export const OPACITY = {
 // Platform default font stacks — copied verbatim from constants/theme.ts `Fonts`
 // (sans -> ui, mono -> mono). These seed the dynamic `fontFamily` theme token and
 // are the fallback an empty user-supplied family resolves to at apply time.
+//
+// The macOS app runs on GPUI, which looks families up by name. "normal" matches
+// no macOS family and falls back to Helvetica. gpui::font_name_with_fallbacks
+// maps ".SystemUIFont" to ".AppleSystemUIFont" (San Francisco).
 export const DEFAULT_UI_FONT_STACK: string = Platform.select({
   ios: "system-ui",
+  macos: ".SystemUIFont",
   default: "normal",
   web: "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
 });
@@ -626,7 +769,21 @@ export const DEFAULT_MONO_FONT_STACK: string = Platform.select({
   web: "SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace",
 });
 
-// `fontSize`, `fontFamily`, and `lineHeight` are deliberately widened to plain
+// Chat and markdown content column; the appearance updater patches the user's width in.
+export const DEFAULT_CONTENT_MAX_WIDTH = 820;
+
+// On web Unistyles puts string tokens in CSS variables, so mounted content
+// receives width changes without regenerating its classes. The px string is
+// emitted as CSS by Unistyles. Native always receives a number or percentage.
+export function themeContentMaxWidth(
+  width: number | undefined,
+): NonNullable<ViewStyle["maxWidth"]> {
+  return isWeb && width !== undefined
+    ? (`${width}px` as NonNullable<ViewStyle["maxWidth"]>)
+    : (width ?? "100%");
+}
+
+// `fontSize`, `fontFamily`, `lineHeight`, and `contentMaxWidth` are deliberately widened to plain
 // `number`/`string` (not narrowed by `as const`) so the appearance updater can patch
 // them at runtime via `UnistylesRuntime.updateTheme`. The remaining tokens keep their
 // literal types.
@@ -635,6 +792,7 @@ interface CommonTheme {
   fontSize: Record<keyof typeof FONT_SIZE, number>;
   fontFamily: { ui: string; mono: string };
   lineHeight: Record<keyof typeof LINE_HEIGHT, number>;
+  contentMaxWidth: ReturnType<typeof themeContentMaxWidth>;
   iconSize: typeof ICON_SIZE;
   fontWeight: typeof FONT_WEIGHT;
   borderRadius: typeof BORDER_RADIUS;
@@ -647,6 +805,7 @@ const commonTheme: CommonTheme = {
   fontSize: FONT_SIZE,
   fontFamily: { ui: DEFAULT_UI_FONT_STACK, mono: DEFAULT_MONO_FONT_STACK },
   lineHeight: LINE_HEIGHT,
+  contentMaxWidth: themeContentMaxWidth(DEFAULT_CONTENT_MAX_WIDTH),
   iconSize: ICON_SIZE,
   fontWeight: FONT_WEIGHT,
   borderRadius: BORDER_RADIUS,
@@ -675,6 +834,48 @@ const darkShadow = {
   },
 } as const;
 
+/**
+ * How a glass theme paints over the macOS window vibrancy. Opaque themes have none.
+ *
+ * Inside a glass theme the region fills (`surface0`, `surfaceSidebar`, the pane surfaces) are
+ * cleared, so the window root and the content pane carry the only tints, and the raised fills
+ * (`surface1`…`surface4`) are light washes. Surfaces that float over content or cover it cannot
+ * be a wash: they read through to whatever is under them.
+ */
+export interface GlassTreatment {
+  /**
+   * Transient surfaces over content (menus, popovers, tooltips, hover cards, dialogs, toasts):
+   * lighter than the pane so they stand out, with the content under them frosted.
+   */
+  floating: string;
+  /**
+   * The frost under `floating`: the SVG filter in `styles/glass-frost-filter.ts`. A plain
+   * `blur()` darkens where the page behind is transparent.
+   */
+  floatingBackdropFilter: string;
+  floatingBorder: string;
+  /**
+   * Overlays that stay mounted over content (composer pills, the scroll-to-bottom button).
+   * Dense instead of frosted: while any `backdrop-filter` is on screen, Chromium composites the
+   * whole frame on the slower non-CoreAnimation path, so it must stay off long-lived elements.
+   */
+  overlay: string;
+  /** An `overlay` in its active or pressed state. */
+  overlayRaised: string;
+  /** Surfaces that must hide what scrolls under them, such as sticky headers. */
+  cover: string;
+  /**
+   * What a translucent fill looks like once composited over the window, for knockouts and
+   * trailing-action scrims. Both repaint the fill over something, and a translucent fill painted
+   * twice shows as a lighter band, so they paint this opaque estimate instead. Sidebar rows do not
+   * scrim in a glass theme: their hover fill is a wash, so the label fades out under its trailing
+   * actions through a mask (`SidebarWorkspaceRowContent`).
+   */
+  scrim: Record<SurfaceBackdrop, string>;
+  /** Board lanes in the itsaplan embed: the faintest wash, a step below the page. */
+  boardLane: string;
+}
+
 export function buildDarkTheme(semanticColors: ReturnType<typeof buildDarkSemanticColors>) {
   return {
     colorScheme: "dark" as const,
@@ -684,6 +885,7 @@ export function buildDarkTheme(semanticColors: ReturnType<typeof buildDarkSemant
       syntax: darkHighlightColors,
     },
     shadow: darkShadow,
+    glass: null as GlassTreatment | null,
     ...commonTheme,
   } as const;
 }
@@ -693,20 +895,150 @@ export const darkZincTheme = buildDarkTheme(zincDarkColors);
 export const darkMidnightTheme = buildDarkTheme(midnightDarkColors);
 export const darkClaudeTheme = buildDarkTheme(claudeDarkColors);
 export const darkGhosttyTheme = buildDarkTheme(ghosttyDarkColors);
+export const darkMonoTheme = buildDarkTheme(monoDarkColors);
 
-// Pure black — zero-luminance background with high-contrast surfaces.
+// Mono on a macOS window with sidebar vibrancy. Only the desktop app on macOS selects it
+// (see appearance/provider.tsx): anywhere else the cleared fills would show the page body.
+// The window root carries the sidebar tint and the content pane adds its own over it, so the
+// chat reads denser than the sidebar. Every region fill inside is cleared and the raised fills
+// are white washes, so nothing stacks into an opaque block. See `GlassTreatment`.
+export const GLASS_THEME_NAME = "darkMonoGlass";
+/**
+ * The user-tunable strengths of the glass theme, in percent (Settings → Appearance → Glass).
+ * The chat area sits over the window, so its tint adds to `window`: it always reads denser
+ * than the sidebar.
+ */
+export interface GlassTuning {
+  /** Opacity of the tint over the window vibrancy; the sidebar shows only this. */
+  window: number;
+  /** Opacity of the extra tint over the chat and editor area. */
+  chat: number;
+  /**
+   * How dark the window and chat tints are, independent of their opacity: a see-through window
+   * can still read dark. 0 is a grey tint, 100 is black.
+   */
+  darkness: number;
+  /** Menus, popovers, tooltips, hover cards (frosted). */
+  floating: number;
+  /** Composer pills and other overlays that stay over the transcript (not frosted). */
+  overlay: number;
+  /** Strength of the light washes on code blocks, tables, composer, and user messages. */
+  panels: number;
+}
+
+export const DEFAULT_GLASS_TUNING: GlassTuning = {
+  window: 45,
+  chat: 70,
+  darkness: 50,
+  floating: 42,
+  overlay: 95,
+  panels: 100,
+};
+
+function glassAlpha(percent: number, scale = 1): number {
+  return Math.round(Math.min(Math.max(percent / 100, 0), 1) * scale * 1000) / 1000;
+}
+
+/** The colors a glass tuning changes. Applied over the registered glass theme at runtime. */
+export function resolveGlassColors(tuning: GlassTuning) {
+  const wash = (alpha: number) => `rgba(255, 255, 255, ${glassAlpha(tuning.panels, alpha)})`;
+  const floating = `rgba(58, 58, 58, ${glassAlpha(tuning.floating)})`;
+  // 50% darkness is the original #141414 window tint; the chat tint stays 3 steps lighter.
+  const shade = Math.round(40 * (1 - Math.min(Math.max(tuning.darkness, 0), 100) / 100));
+  const chatShade = Math.min(shade + 3, 255);
+  return {
+    colors: {
+      surfaceApp: `rgba(${shade}, ${shade}, ${shade}, ${glassAlpha(tuning.window)})`,
+      surfaceContent: `rgba(${chatShade}, ${chatShade}, ${chatShade}, ${glassAlpha(tuning.chat)})`,
+      surface1: wash(0.045),
+      surface2: wash(0.08),
+      surface3: wash(0.12),
+      surface4: wash(0.16),
+      surfaceUserMessage: wash(0.09),
+      popover: floating,
+    },
+    glass: {
+      floating,
+      floatingBackdropFilter: `url(#${GLASS_FROST_FILTER_ID})`,
+      floatingBorder: "rgba(255, 255, 255, 0.12)",
+      overlay: `rgba(46, 46, 46, ${glassAlpha(tuning.overlay)})`,
+      overlayRaised: `rgba(60, 60, 60, ${glassAlpha(tuning.overlay, 1.01)})`,
+      cover: "rgba(28, 28, 28, 0.94)",
+      scrim: {
+        surface0: "#1b1b1b",
+        surface1: "#222222",
+        surface2: "#282828",
+        surfaceHover: "#262626",
+        surfaceSelected: "#2e2e2e",
+        surfaceSidebar: "#1c1c1c",
+        surfaceSidebarHover: "#262626",
+        surfaceSidebarSelected: "#2e2e2e",
+      },
+      boardLane: wash(0.025),
+    } satisfies GlassTreatment,
+  };
+}
+
+const defaultGlassColors = resolveGlassColors(DEFAULT_GLASS_TUNING);
+
+export const darkMonoGlassTheme = {
+  ...buildDarkTheme({
+    ...monoDarkColors,
+    ...defaultGlassColors.colors,
+    surface0: "transparent",
+    surfaceSidebar: "transparent",
+    // Washes like the raised fills, so the wallpaper shows through a hovered or selected row. On
+    // a neutral backdrop they land on the scrim estimates above.
+    surfaceSidebarHover: "rgba(255, 255, 255, 0.06)",
+    surfaceSidebarSelected: "rgba(255, 255, 255, 0.09)",
+    surfaceWorkspace: "transparent",
+    surfacePane: "transparent",
+  }),
+  glass: defaultGlassColors.glass,
+};
+
+interface GlassFloatingStyle {
+  backgroundColor?: string;
+  borderColor?: string;
+}
+
+/**
+ * Frosted fill for a transient floating surface in a glass theme; empty for opaque themes, which
+ * keep their own fill. Only for surfaces that close again: see `GlassTreatment.overlay`.
+ */
+export function glassFloatingStyle(theme: Theme): GlassFloatingStyle {
+  if (!theme.glass) return {};
+  // `backdropFilter` is a web style key react-native's style types do not declare.
+  return {
+    backgroundColor: theme.glass.floating,
+    borderColor: theme.glass.floatingBorder,
+    backdropFilter: theme.glass.floatingBackdropFilter,
+  } as GlassFloatingStyle;
+}
+
+/** Dense fill for a glass overlay that stays mounted over content; empty for opaque themes. */
+export function glassOverlayStyle(theme: Theme): GlassFloatingStyle {
+  if (!theme.glass) return {};
+  return {
+    backgroundColor: theme.glass.overlay,
+    borderColor: theme.glass.floatingBorder,
+  };
+}
+
+export const darkNikusTheme = buildDarkTheme(nikusDarkColors);
+
+// Pure black — zero-luminance background with high-contrast surfaces. A control over the
+// workspace surface (`surface2` on `surface1`) steps by a contrast ratio of 1.12, the step Paseo
+// dark has there; the old `#111111` gave half of it.
 const pureBlackDarkColors = buildDarkSemanticColors({
   surface0: "#000000",
   surface1: "#0a0a0a",
-  surface2: "#111111",
-  surface3: "#202020",
-  surface4: "#2d2d2d",
-  surfaceDiffEmpty: "#0c0c0c",
+  surface2: "#181818",
+  surface3: "#303030",
+  surface4: "#454545",
   surfaceSidebar: "#000000",
   foregroundMuted: "#a1a1aa",
   foregroundExtraMuted: "#71717a",
-  border: "#1c1c1c",
-  borderAccent: "#242424",
   accent: "#20744A",
   accentBright: "#7ccba0",
   destructive: "#c44a4a",
@@ -718,7 +1050,7 @@ export const darkPureBlackTheme = buildDarkTheme(pureBlackDarkColors);
 
 const lightShadow = {
   sm: {
-    shadowColor: "rgba(0, 0, 0, 0.02)",
+    shadowColor: "rgba(0, 0, 0, 0.08)",
     shadowOffset: { width: 0, height: 2 },
     shadowRadius: 8,
     elevation: 2,
@@ -746,6 +1078,7 @@ export function buildLightTheme(semanticColors: ReturnType<typeof buildLightSema
       syntax: lightHighlightColors,
     },
     shadow: lightShadow,
+    glass: null as GlassTreatment | null,
     ...commonTheme,
   } as const;
 }
@@ -771,6 +1104,13 @@ export const THEME_OPTIONS = [
     swatch: "#2D8B62",
   },
   { name: "auto", group: "primary" },
+  {
+    name: "mono",
+    group: "variant",
+    unistylesName: "darkMono",
+    theme: darkMonoTheme,
+    swatch: "#459bf7",
+  },
   {
     name: "zinc",
     group: "variant",
@@ -798,6 +1138,13 @@ export const THEME_OPTIONS = [
     unistylesName: "darkGhostty",
     theme: darkGhosttyTheme,
     swatch: "#8caaee",
+  },
+  {
+    name: "nikus",
+    group: "variant",
+    unistylesName: "darkNikus",
+    theme: darkNikusTheme,
+    swatch: "#E1CD81",
   },
   {
     name: "pureBlack",
@@ -838,6 +1185,7 @@ type RegisteredThemes = {
 } & {
   pluginLight: typeof lightTheme;
   pluginDark: typeof darkTheme;
+  darkMonoGlass: typeof darkMonoGlassTheme;
 };
 
 export const THEME_TO_UNISTYLES = Object.fromEntries(
@@ -854,6 +1202,7 @@ export const REGISTERED_THEMES = {
   ),
   [PLUGIN_THEME_NAMES.light]: lightTheme,
   [PLUGIN_THEME_NAMES.dark]: darkTheme,
+  [GLASS_THEME_NAME]: darkMonoGlassTheme,
 } as RegisteredThemes;
 
 export function getNextThemePreference(current: ThemePreference): ThemePreference {

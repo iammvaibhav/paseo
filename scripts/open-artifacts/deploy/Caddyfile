@@ -1,0 +1,59 @@
+# open-artifacts (documents, pages and boards agents make), VPN only. Same pattern as affine.thevm.space:
+# Cloudflare DNS-only A records -> 100.123.97.105, DNS-01 certificates, NetBird source IPs only.
+# Upstream: docker compose project ~/open-artifacts (site on 172.28.30.2:4900, bridge on 127.0.0.1:3014).
+# The app host signs Vaibhav in: anyone on NetBird who opens it acts as him.
+artifacts.thevm.space {
+	tls {
+		dns cloudflare {env.CF_API_TOKEN}
+		resolvers 1.1.1.1
+	}
+	@netbird remote_ip 100.64.0.0/10 172.19.0.0/16
+	handle @netbird {
+		handle /paseo/* {
+			reverse_proxy 127.0.0.1:3014 {
+				flush_interval -1
+			}
+		}
+		handle {
+			reverse_proxy 172.28.30.2:4900 {
+				header_up X-Forwarded-Email iammvaibhav@gmail.com
+				header_up X-Forwarded-User Vaibhav
+				header_up X-Proxy-Secret {file./etc/caddy/open-artifacts-proxy-secret}
+				# Paseo's app shows artifacts in frames. OA_FRAME_ANCESTORS takes https origins only, so the
+				# desktop app and the daemons' own web UI are added here.
+				header_down Content-Security-Policy "frame-ancestors https://paseo-web.vercel.app" "frame-ancestors https://paseo-web.vercel.app paseo://app http://100.123.97.105:6767 http://100.123.178.38:6767 http://100.123.252.157:6767 http://100.123.36.124:6767 http://100.123.88.247:6767"
+				flush_interval -1
+				transport http {
+					keepalive 90s
+				}
+			}
+		}
+	}
+	handle {
+		abort
+	}
+}
+
+# Artifact pages, each on a host name of its own. Never signed in: a page's address carries its own token.
+*.artifact-pages.thevm.space {
+	tls {
+		dns cloudflare {env.CF_API_TOKEN}
+		resolvers 1.1.1.1
+	}
+	@netbird remote_ip 100.64.0.0/10 172.19.0.0/16
+	handle @netbird {
+		reverse_proxy 172.28.30.2:4900 {
+			header_up -X-Forwarded-Email
+			header_up -X-Proxy-Secret
+			# An editor's frame names who may show it too, and every page around it must be on its list.
+			header_down Content-Security-Policy "https://paseo-web.vercel.app" "https://paseo-web.vercel.app paseo://app http://100.123.97.105:6767 http://100.123.178.38:6767 http://100.123.252.157:6767 http://100.123.36.124:6767 http://100.123.88.247:6767"
+			flush_interval -1
+			transport http {
+				keepalive 90s
+			}
+		}
+	}
+	handle {
+		abort
+	}
+}

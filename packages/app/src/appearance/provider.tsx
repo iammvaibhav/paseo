@@ -8,14 +8,31 @@ import {
   useState,
 } from "react";
 import { UnistylesRuntime } from "react-native-unistyles";
-import { DEFAULT_THEME_PREFERENCE, useAppSettings, type AppSettings } from "@/hooks/use-settings";
 import {
+  DEFAULT_THEME_PREFERENCE,
+  resolveContentMaxWidth,
+  useAppSettings,
+  type AppSettings,
+} from "@/hooks/use-settings";
+import { usePluginCatalogStatus } from "@/plugins/registry";
+import {
+  pluginThemeOption,
   rememberPluginThemeHost,
+  resolveContributedTheme,
+  snapshotPluginTheme,
   usePluginThemeCatalog,
   type PluginThemeOption,
 } from "@/plugins/themes";
-import { PLUGIN_THEME_NAMES, PLUGIN_THEME_PREFERENCE, THEME_TO_UNISTYLES } from "@/styles/theme";
+import { useHostRegistryLoaded, useHosts } from "@/runtime/host-runtime";
+import {
+  GLASS_THEME_NAME,
+  PLUGIN_THEME_NAMES,
+  PLUGIN_THEME_PREFERENCE,
+  THEME_TO_UNISTYLES,
+} from "@/styles/theme";
+import { isGlassThemePreference } from "./glass";
 import { applyAppearance } from "./apply";
+import { AppearanceSystemBars } from "./system-bars";
 
 interface ContributedThemes {
   options: PluginThemeOption[];
@@ -47,18 +64,63 @@ function applyTheme({ preference, contributedTheme }: ApplyThemeInput): void {
   }
 
   UnistylesRuntime.setAdaptiveThemes(false);
+  // Mono gets the window's sidebar vibrancy only where the window can provide it.
+  if (isGlassThemePreference(builtInPreference)) {
+    UnistylesRuntime.setTheme(GLASS_THEME_NAME);
+    return;
+  }
   UnistylesRuntime.setTheme(THEME_TO_UNISTYLES[builtInPreference]);
 }
 
 export function AppearanceProvider({ children }: { children: ReactNode }) {
   const { settings, updateSettings, isLoading } = useAppSettings();
   const [hasAppliedAppearance, setHasAppliedAppearance] = useState(false);
-  const options = usePluginThemeCatalog();
+  const usesPluginTheme = settings.theme === PLUGIN_THEME_PREFERENCE;
+  const storedSnapshot = usesPluginTheme ? settings.pluginThemeSnapshot : null;
+  const options = usePluginThemeCatalog(storedSnapshot);
+  const storedCatalogStatus = usePluginCatalogStatus(storedSnapshot?.serverId ?? null);
+  const hostRegistryLoaded = useHostRegistryLoaded();
+  const hosts = useHosts();
+  const storedHostRemoved =
+    hostRegistryLoaded &&
+    storedSnapshot !== null &&
+    !hosts.some((host) => host.serverId === storedSnapshot.serverId);
+  const { selected: live, snapshot } = useMemo(
+    () =>
+      usesPluginTheme
+        ? resolveContributedTheme({
+            pluginThemeId: settings.pluginThemeId,
+            options,
+            stored: settings.pluginThemeSnapshot,
+            storedHostReady: storedCatalogStatus === "ready",
+            storedHostRemoved,
+          })
+        : { selected: null, snapshot: null },
+    [
+      options,
+      settings.pluginThemeId,
+      settings.pluginThemeSnapshot,
+      storedCatalogStatus,
+      storedHostRemoved,
+      usesPluginTheme,
+    ],
+  );
+  // Until a host contributes the theme, the stored snapshot paints the app and names the picker.
   const selected = useMemo(() => {
-    if (settings.theme !== PLUGIN_THEME_PREFERENCE) return null;
-    return options.find((option) => option.id === settings.pluginThemeId) ?? null;
-  }, [options, settings.pluginThemeId, settings.theme]);
+    if (live) return live;
+    return usesPluginTheme && snapshot ? pluginThemeOption(snapshot) : null;
+  }, [live, snapshot, usesPluginTheme]);
 
+  useEffect(() => {
+    if (snapshot) rememberPluginThemeHost(snapshot);
+  }, [snapshot]);
+
+  useEffect(() => {
+    if (isLoading || snapshot === settings.pluginThemeSnapshot) return;
+    void updateSettings({ pluginThemeSnapshot: snapshot });
+  }, [isLoading, snapshot, settings.pluginThemeSnapshot, updateSettings]);
+
+  const contentMaxWidth = resolveContentMaxWidth(settings);
   useEffect(() => {
     if (isLoading) return;
     applyTheme({ preference: settings.theme, contributedTheme: selected });
@@ -68,7 +130,9 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
       uiBaseFontSize: settings.uiBaseFontSize,
       contentFontSize: settings.contentFontSize,
       codeFontSize: settings.codeFontSize,
+      contentMaxWidth,
       syntaxTheme: settings.syntaxTheme,
+      glassTuning: settings.glassTuning,
     });
     setHasAppliedAppearance(true);
   }, [
@@ -80,7 +144,9 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     settings.uiBaseFontSize,
     settings.contentFontSize,
     settings.codeFontSize,
+    contentMaxWidth,
     settings.syntaxTheme,
+    settings.glassTuning,
   ]);
 
   const select = useCallback(
@@ -89,6 +155,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
       void updateSettings({
         theme: PLUGIN_THEME_PREFERENCE,
         pluginThemeId: option.id,
+        pluginThemeSnapshot: snapshotPluginTheme(option),
       });
     },
     [updateSettings],
@@ -100,7 +167,10 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   if (!hasAppliedAppearance) return null;
 
   return (
-    <ContributedThemesContext.Provider value={value}>{children}</ContributedThemesContext.Provider>
+    <ContributedThemesContext.Provider value={value}>
+      <AppearanceSystemBars />
+      {children}
+    </ContributedThemesContext.Provider>
   );
 }
 

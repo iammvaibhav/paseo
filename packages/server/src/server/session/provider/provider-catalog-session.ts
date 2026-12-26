@@ -13,13 +13,16 @@ import {
 } from "../../agent/provider-snapshot-manager.js";
 import {
   filterSelectableAgentModels,
-  type AgentFeature,
+  type AgentOptionControl,
   type AgentProvider,
   type AgentSessionConfig,
   type ProviderSnapshotEntry,
 } from "../../agent/agent-sdk-types.js";
 import type { ProviderAvailability } from "../../agent/agent-manager.js";
 import type { ProviderUsageService } from "../../../services/quota-fetcher/service.js";
+import { featuresFromControls } from "@getpaseo/protocol/option-controls";
+import { foldFeatureValues } from "../../agent/option-controls.js";
+import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { expandTilde } from "../../../utils/path.js";
 
 // COMPAT(customModeIcons): the only mode icons known to clients before v0.1.84. Any
@@ -50,7 +53,10 @@ export interface ProviderCatalogSessionHost {
   supportsProviderSnapshotReferences(): boolean;
   publishSnapshot(project: () => SessionOutboundMessage | null): void;
   listProviderAvailability(): Promise<ProviderAvailability[]>;
-  listDraftFeatures(config: AgentSessionConfig): Promise<AgentFeature[]>;
+  invalidateProviderAvailability?: (provider?: AgentProvider) => void;
+  listDraftControls(
+    config: AgentSessionConfig,
+  ): Promise<{ controls: AgentOptionControl[]; options: ProviderOptions }>;
 }
 
 export interface ProviderCatalogSessionOptions {
@@ -91,6 +97,20 @@ export class ProviderCatalogSession {
       this.host.publishSnapshot(() => {
         const previous = this.visibleSnapshot(transition.previous);
         const current = this.visibleSnapshot(transition.current);
+        // This projection runs only for a live observing consumer. Invalidation is use
+        // even if another invalidation arrived while the public snapshot was already loading.
+        const invalidated = transition.invalidatedProviders?.filter((provider) =>
+          this.host.isProviderVisibleToClient(provider),
+        );
+        if (invalidated?.length)
+          void this.providerSnapshotManager
+            .warmUpSnapshotForCwd({
+              cwd: isGlobalProviderSnapshotKey(current.cwd) ? undefined : current.cwd,
+              providers: invalidated,
+            })
+            .catch((error) =>
+              this.logger.error({ err: error }, "Failed to load observed provider snapshot"),
+            );
         if (sameSnapshotRecords(previous.records, current.records)) return null;
         return { type: "providers_snapshot_update", payload: this.snapshotPayload(current) };
       });
@@ -131,7 +151,10 @@ export class ProviderCatalogSession {
     };
   }
 
-  private snapshotPayload(snapshot: ProviderSnapshot, request?: { ifNoneMatch?: string }) {
+  private snapshotPayload(
+    snapshot: ProviderSnapshot,
+    request?: { ifNoneMatch?: string; knownHashes?: string[] },
+  ) {
     const { records } = snapshot;
     const customModeIcons = this.host.supportsCustomModeIcons();
     const compact = this.host.supportsCompactProviderSnapshots();
@@ -174,7 +197,14 @@ export class ProviderCatalogSession {
         )
       : undefined;
     const identified = { ...envelope, entries: [], snapshotHash, fetchedAt };
-    if (request && request.ifNoneMatch === snapshotHash) {
+    // The body is identified by its content, so a hash the client holds for another
+    // directory answers this one too.
+    // COMPAT(providerSnapshotKnownHashes): clients before v0.21.3 name only `ifNoneMatch`;
+    // stop reading it after 2027-06-13 once the client floor is v0.21.3.
+    if (
+      request &&
+      (request.ifNoneMatch === snapshotHash || request.knownHashes?.includes(snapshotHash))
+    ) {
       return { ...identified, notModified: true as const };
     }
     if (!request && references) return identified;
@@ -344,29 +374,59 @@ export class ProviderCatalogSession {
     model?: string;
     thinkingOptionId?: string;
     featureValues?: Record<string, unknown>;
+    providerOptions?: ProviderOptions;
   }): AgentSessionConfig {
+    // COMPAT(featureValues): added in v0.15.0, remove after 2027-05-01.
+    const { providerOptions } = foldFeatureValues(draftConfig);
     return {
       provider: draftConfig.provider,
       cwd: expandTilde(draftConfig.cwd),
       ...(draftConfig.modeId ? { modeId: draftConfig.modeId } : {}),
       ...(draftConfig.model ? { model: draftConfig.model } : {}),
       ...(draftConfig.thinkingOptionId ? { thinkingOptionId: draftConfig.thinkingOptionId } : {}),
-      ...(draftConfig.featureValues ? { featureValues: draftConfig.featureValues } : {}),
+      ...(providerOptions ? { providerOptions } : {}),
     };
   }
 
+  async handleProviderControlsListRequest(
+    msg: Extract<SessionInboundMessage, { type: "provider.controls.list.request" }>,
+  ): Promise<void> {
+    const fetchedAt = new Date().toISOString();
+    const provider = msg.draftConfig.provider;
+    try {
+      const { controls, options } = await this.host.listDraftControls(
+        this.buildDraftAgentSessionConfig(msg.draftConfig),
+      );
+      this.host.emit({
+        type: "provider.controls.list.response",
+        payload: { provider, controls, options, error: null, fetchedAt, requestId: msg.requestId },
+      });
+    } catch (error) {
+      this.logger.error(
+        { err: error, provider, draftConfig: msg.draftConfig },
+        `Failed to list controls for ${provider}`,
+      );
+      this.host.emit({
+        type: "provider.controls.list.response",
+        payload: { provider, error: getErrorMessage(error), fetchedAt, requestId: msg.requestId },
+      });
+    }
+  }
+
+  // COMPAT(featureValues): added in v0.15.0, remove after 2027-05-01. Answered from controls.
   async handleListProviderFeaturesRequest(
     msg: Extract<SessionInboundMessage, { type: "list_provider_features_request" }>,
   ): Promise<void> {
     const fetchedAt = new Date().toISOString();
     try {
-      const sessionConfig = this.buildDraftAgentSessionConfig(msg.draftConfig);
-      const features = await this.host.listDraftFeatures(sessionConfig);
+      const { controls, options } = await this.host.listDraftControls(
+        this.buildDraftAgentSessionConfig(msg.draftConfig),
+      );
       this.host.emit({
         type: "list_provider_features_response",
         payload: {
           provider: msg.draftConfig.provider,
-          features,
+          features: featuresFromControls({ controls, options }),
           error: null,
           fetchedAt,
           requestId: msg.requestId,
@@ -428,7 +488,7 @@ export class ProviderCatalogSession {
     this.host.emit({
       type: "get_providers_snapshot_response",
       payload: {
-        ...this.snapshotPayload(snapshot, { ifNoneMatch: msg.ifNoneMatch }),
+        ...this.snapshotPayload(snapshot, msg),
         requestId: msg.requestId,
       },
     });
@@ -437,6 +497,13 @@ export class ProviderCatalogSession {
   async handleRefreshProvidersSnapshotRequest(
     msg: Extract<SessionInboundMessage, { type: "refresh_providers_snapshot_request" }>,
   ): Promise<void> {
+    if (msg.providers && msg.providers.length > 0) {
+      for (const provider of msg.providers) {
+        this.host.invalidateProviderAvailability?.(provider);
+      }
+    } else {
+      this.host.invalidateProviderAvailability?.();
+    }
     if (msg.cwd) {
       await this.providerSnapshotManager.refreshSnapshotForCwd({
         cwd: expandTilde(msg.cwd),
@@ -491,7 +558,10 @@ export class ProviderCatalogSession {
     msg: Extract<SessionInboundMessage, { type: "provider.usage.list.request" }>,
   ): Promise<void> {
     try {
-      const usage = await this.providerUsageService.listUsage();
+      const usage = await this.providerUsageService.listUsage({
+        forceRefresh: msg.forceRefresh === true,
+        providerId: msg.providerId,
+      });
       this.host.emit({
         type: "provider.usage.list.response",
         payload: {
@@ -510,6 +580,127 @@ export class ProviderCatalogSession {
           requestType: msg.type,
           error: `Failed to list provider usage: ${err.message}`,
           code: "provider_usage_list_failed",
+        },
+      });
+    }
+  }
+
+  async handleProviderUsageRedeemResetRequest(
+    msg: Extract<SessionInboundMessage, { type: "provider.usage.redeem_reset.request" }>,
+  ): Promise<void> {
+    let result: { redeemed: boolean; message: string | null; error: string | null };
+    try {
+      result = await this.providerUsageService.redeemResetCredit({
+        providerId: msg.providerId,
+        accountEmail: msg.accountEmail,
+        creditId: msg.creditId,
+      });
+    } catch (error) {
+      const err = error instanceof Error ? error : new Error(String(error));
+      this.logger.error({ err, providerId: msg.providerId }, "Failed to redeem provider reset");
+      result = {
+        redeemed: false,
+        message: null,
+        error: `The reset was not confirmed: ${err.message}. Check usage before trying again.`,
+      };
+    }
+    this.host.emit({
+      type: "provider.usage.redeem_reset.response",
+      payload: { requestId: msg.requestId, ...result },
+    });
+  }
+
+  async handleInspectProviderInstallationRequest(
+    msg: Extract<SessionInboundMessage, { type: "provider.installation.inspect.request" }>,
+  ): Promise<void> {
+    const response = { provider: msg.provider, requestId: msg.requestId };
+    try {
+      if (msg.refresh) {
+        this.host.invalidateProviderAvailability?.(msg.provider);
+      }
+      const installation = await this.providerSnapshotManager.installations.inspect(msg.provider, {
+        refresh: msg.refresh,
+      });
+      this.host.emit({
+        type: "provider.installation.inspect.response",
+        payload: { ...response, installation, error: null },
+      });
+    } catch (error) {
+      this.host.emit({
+        type: "provider.installation.inspect.response",
+        payload: {
+          ...response,
+          installation: null,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
+  async handleProviderInstanceSecretsSetRequest(
+    msg: Extract<SessionInboundMessage, { type: "provider.instance.secrets.set.request" }>,
+  ): Promise<void> {
+    const response = { provider: msg.provider, requestId: msg.requestId };
+    try {
+      const secretStatus = await this.providerSnapshotManager.setInstanceSecrets(
+        msg.provider,
+        msg.secrets,
+      );
+      this.host.emit({
+        type: "provider.instance.secrets.set.response",
+        payload: { ...response, secretStatus, error: null },
+      });
+    } catch (error) {
+      this.host.emit({
+        type: "provider.instance.secrets.set.response",
+        payload: { ...response, secretStatus: null, error: getErrorMessage(error) },
+      });
+    }
+  }
+
+  async handleUpdateProviderRequest(
+    msg: Extract<SessionInboundMessage, { type: "provider.installation.update.request" }>,
+  ): Promise<void> {
+    const response = { provider: msg.provider, requestId: msg.requestId };
+    try {
+      this.host.invalidateProviderAvailability?.(msg.provider);
+      const update = this.providerSnapshotManager.installations.update(msg.provider);
+      this.host.emit({
+        type: "provider.installation.update.response",
+        payload: { ...response, update, error: null },
+      });
+    } catch (error) {
+      this.host.emit({
+        type: "provider.installation.update.response",
+        payload: {
+          ...response,
+          update: null,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
+  async handleCheckProviderUpdatesRequest(
+    msg: Extract<SessionInboundMessage, { type: "provider.installation.check_updates.request" }>,
+  ): Promise<void> {
+    const response = { provider: msg.provider, requestId: msg.requestId };
+    try {
+      const updateCheck = await this.providerSnapshotManager.installations.checkForUpdates(
+        msg.provider,
+        { refresh: msg.refresh },
+      );
+      this.host.emit({
+        type: "provider.installation.check_updates.response",
+        payload: { ...response, updateCheck, error: null },
+      });
+    } catch (error) {
+      this.host.emit({
+        type: "provider.installation.check_updates.response",
+        payload: {
+          ...response,
+          updateCheck: null,
+          error: error instanceof Error ? error.message : String(error),
         },
       });
     }
