@@ -120,18 +120,12 @@ export class Relay {
 
   /** Records who made the artifact; the note tells the agent what did not work. */
   private async linkMaker(artifactId: string, agentId: unknown): Promise<string | null> {
-    const missing = `Pass ${AGENT_ID_ARG} (your $PASEO_AGENT_ID) next time: this artifact is in no workspace, and comments on it reach nobody.`;
-    if (typeof agentId !== "string" || !agentId) return missing;
-    const agent = await linkToAgent(
-      { paseo: this.paseo, store: this.store },
-      artifactId,
-      agentId,
-    ).catch((error: unknown) => {
-      console.error(`finding agent ${agentId} failed: ${String(error)}`);
-      return null;
-    });
-    if (!agent) return `Paseo knows no agent ${agentId}. ${missing}`;
-    return null;
+    if (typeof agentId !== "string" || !agentId) {
+      return `Pass ${AGENT_ID_ARG} (your $PASEO_AGENT_ID) next time: this artifact is in no workspace, and comments on it reach nobody.`;
+    }
+    const agent = await linkToAgent({ paseo: this.paseo, store: this.store }, artifactId, agentId);
+    if (agent) return null;
+    return `The artifact is saved, but looking up your agent ${agentId} in Paseo failed. Your id is kept and looked up again every few minutes; do not publish again. Until it is found, the artifact is in no workspace.`;
   }
 }
 

@@ -26,6 +26,8 @@ export interface SavedPage {
 }
 
 const HANDLED_DAYS = 60;
+/** Longer than a host sleeps. An id nobody has is not looked up forever. */
+const WAITING_DAYS = 7;
 
 export class BridgeStore implements TokenStore {
   private readonly db: DatabaseSync;
@@ -44,6 +46,11 @@ export class BridgeStore implements TokenStore {
         host TEXT NOT NULL,
         workspace_id TEXT,
         answerer_id TEXT
+      );
+      CREATE TABLE IF NOT EXISTS waiting_makers (
+        artifact_id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        at INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS pages (
         agent_id TEXT NOT NULL,
@@ -97,6 +104,22 @@ export class BridgeStore implements TokenStore {
         link.host,
         link.workspaceId,
       );
+    this.db.prepare("DELETE FROM waiting_makers WHERE artifact_id = ?").run(link.artifactId);
+  }
+
+  /** The agent that made an artifact but was not found in Paseo yet. */
+  keepMaker(artifactId: string, agentId: string): void {
+    this.db
+      .prepare("INSERT OR IGNORE INTO waiting_makers (artifact_id, agent_id, at) VALUES (?, ?, ?)")
+      .run(artifactId, agentId, Date.now());
+  }
+
+  /** Artifact id to agent id. */
+  waitingMakers(): Map<string, string> {
+    const cutoff = Date.now() - WAITING_DAYS * 86_400_000;
+    this.db.prepare("DELETE FROM waiting_makers WHERE at < ?").run(cutoff);
+    const rows = this.db.prepare("SELECT artifact_id, agent_id FROM waiting_makers").all();
+    return new Map(rows.map((row) => [row.artifact_id as string, row.agent_id as string]));
   }
 
   setAnswerer(artifactId: string, agentId: string | null): void {

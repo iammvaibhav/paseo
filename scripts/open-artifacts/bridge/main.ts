@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { linkWaiting } from "./maker.ts";
 import { Pages } from "./pages.ts";
 import { PaseoFleet } from "./paseo.ts";
 import { Questions } from "./questions.ts";
@@ -50,6 +51,7 @@ const server = createBridgeServer({
   allowedOrigins: (process.env.BRIDGE_ALLOWED_ORIGINS ?? "").split(",").filter(Boolean),
 });
 
+const LINK_AGAIN_MS = 5 * 60_000;
 const stopping = new AbortController();
 
 /** Passes the site's change events on to open apps. */
@@ -68,11 +70,19 @@ async function announceChanges(): Promise<void> {
   }
 }
 
+async function linkAgain(): Promise<void> {
+  while (!stopping.signal.aborted) {
+    if (await linkWaiting({ paseo, store })) server.announce();
+    await new Promise((resolve) => setTimeout(resolve, LINK_AGAIN_MS));
+  }
+}
+
 const port = Number(process.env.BRIDGE_PORT ?? "4901");
 server.http.listen(port, process.env.BRIDGE_BIND ?? "127.0.0.1", () =>
   console.log(`bridge for ${origin} on port ${port}`),
 );
 void announceChanges();
+void linkAgain();
 void link.follow((event) => {
   questions.handle(event).catch((error) => console.error(`event ${event.id}: ${String(error)}`));
 }, stopping.signal);

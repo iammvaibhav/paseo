@@ -14,11 +14,13 @@ let store: BridgeStore;
 let pages: Pages;
 /** The site: artifact id to its index.html. */
 let artifacts: Map<string, string>;
+let lookup: () => void;
 
 beforeEach(() => {
   dir = mkdtempSync(path.join(tmpdir(), "pages-"));
   store = new BridgeStore(dir);
   artifacts = new Map();
+  lookup = () => {};
   const site = {
     listArtifacts: async () => [...artifacts.keys()].map((id) => ({ id })),
     callTool: async (_name: string, args: { url?: string; files?: Record<string, string> }) => {
@@ -28,14 +30,17 @@ beforeEach(() => {
     },
   } as unknown as Site;
   const paseo = {
-    findAgent: async (id: string) => ({
-      id,
-      title: "Planner",
-      name: null,
-      host: "dev",
-      serverId: "srv",
-      workspaceId: "wks_1",
-    }),
+    findAgent: async (id: string) => {
+      lookup();
+      return {
+        id,
+        title: "Planner",
+        name: null,
+        host: "dev",
+        serverId: "srv",
+        workspaceId: "wks_1",
+      };
+    },
   } as unknown as Paseo;
   pages = new Pages({ site, paseo, store });
 });
@@ -62,6 +67,15 @@ test("a saved page is an artifact of its agent", async () => {
   expect(artifacts.get(saved.artifactId)).toContain("<p>version 1</p>");
   expect(store.link(saved.artifactId)).toMatchObject({ agentId: "a1", workspaceId: "wks_1" });
   expect(await pages.saved("a1")).toEqual([saved]);
+});
+
+test("a page is saved when its agent cannot be looked up, and keeps the agent's id", async () => {
+  lookup = () => {
+    throw new Error("Paseo answered 502.");
+  };
+  const saved = await pages.save(shown("1"));
+  expect(await pages.saved("a1")).toEqual([saved]);
+  expect(store.waitingMakers()).toEqual(new Map([[saved.artifactId, "a1"]]));
 });
 
 test("saving again, even twice at once, makes no second artifact", async () => {

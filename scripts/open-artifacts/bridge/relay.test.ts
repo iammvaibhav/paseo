@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import { linkWaiting } from "./maker.ts";
 import type { Paseo } from "./paseo.ts";
 import { Relay } from "./relay.ts";
 import type { RpcMessage, Site } from "./site.ts";
@@ -12,6 +13,8 @@ let dir: string;
 let store: BridgeStore;
 let sent: Record<string, unknown>[];
 let relay: Relay;
+let paseo: Paseo;
+const asleep = new Set<string>();
 const answered: string[] = [];
 
 beforeEach(() => {
@@ -37,9 +40,10 @@ beforeEach(() => {
       };
     },
   } as unknown as Site;
-  const paseo = {
+  asleep.clear();
+  paseo = {
     findAgent: async (id: string) =>
-      id === "ghost"
+      asleep.has(id)
         ? null
         : { id, title: "Planner", name: null, host: "dev", serverId: "srv", workspaceId: "wks_1" },
   } as unknown as Paseo;
@@ -84,10 +88,21 @@ test("an agent gets a type's instructions in full once", async () => {
   expect(other).toContain("Long guide.");
 });
 
-test("an agent that is missing or unknown is told that comments will not reach it", async () => {
+test("an agent that passes no id is told that comments will not reach it", async () => {
   expect((await call("Artifact", page)).at(-1)).toMatch(/comments on it reach nobody/);
-  expect((await call("Artifact", { ...page, paseo_agent_id: "ghost" })).at(-1)).toMatch(/ghost/);
   expect(store.links().size).toBe(0);
+});
+
+test("an agent that is not found gets its artifact once it is", async () => {
+  asleep.add("a1");
+  const note = (await call("Artifact", { ...page, paseo_agent_id: "a1" })).at(-1);
+  expect(note).toMatch(/looking up your agent a1 in Paseo failed/);
+  expect(note).not.toContain("Pass paseo_agent_id");
+  expect(await linkWaiting({ paseo, store })).toBe(false);
+  asleep.clear();
+  expect(await linkWaiting({ paseo, store })).toBe(true);
+  expect(store.link("art_1")).toMatchObject({ agentId: "a1", workspaceId: "wks_1" });
+  expect(store.waitingMakers().size).toBe(0);
 });
 
 test("a reply in a thread marks its question as answered", async () => {

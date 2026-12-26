@@ -47,7 +47,9 @@ Two things about the site's queue that its types do not tell you:
   (patch 3).
 
 An agent is known by the `paseo_agent_id` it passes when it publishes. The bridge adds that argument
-to the site's tools and removes it before the site sees it.
+to the site's tools and removes it before the site sees it. When Paseo does not find the agent, for
+example because its host is asleep, the bridge keeps the id for 7 days, looks again every 5 minutes
+and when a comment arrives, and then makes the link. The same goes for a saved page.
 
 ## Saving a shown page
 

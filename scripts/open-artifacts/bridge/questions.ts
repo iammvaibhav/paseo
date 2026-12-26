@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { linkToAgent } from "./maker.ts";
 import type { Paseo, PaseoAgent, PromptThread } from "./paseo.ts";
 import type { Site } from "./site.ts";
 import type {
@@ -167,6 +168,8 @@ export class Questions {
 
   /** The agent he picked, else the maker, else the most recently active agent in its workspace. */
   private async answerer(artifactId: string): Promise<PaseoAgent | null> {
+    const maker = this.store.waitingMakers().get(artifactId);
+    if (maker) await linkToAgent({ paseo: this.paseo, store: this.store }, artifactId, maker);
     const link = this.store.link(artifactId);
     if (!link) return null;
     for (const id of [link.answererId, link.agentId]) {
