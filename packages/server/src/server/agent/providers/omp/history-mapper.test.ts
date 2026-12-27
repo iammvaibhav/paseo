@@ -32,6 +32,24 @@ async function collectHistory(
 }
 
 describe("OMP history mapper", () => {
+  test("replays narration as a reply and a typed steer without its note", async () => {
+    const events = await collectHistory([
+      { role: "user", content: `why?\n\n<paseo-note>An older wording.</paseo-note>` },
+      {
+        role: "assistant",
+        responseId: "r1",
+        content: [
+          { type: "thinking", thinking: "plan" },
+          { type: "thinking", thinking: "Because.\n\n", narration: true },
+        ],
+      },
+    ]);
+    expect(events.map((event) => event.item)).toEqual([
+      { type: "user_message", text: "why?" },
+      { type: "reasoning", text: "plan" },
+      { type: "assistant_message", text: "Because.", messageId: "r1" },
+    ]);
+  });
   test("renders visible custom messages as completed tools with their type and content", async () => {
     const events = await collectHistory([
       {

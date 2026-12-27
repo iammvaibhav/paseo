@@ -1,7 +1,34 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { MessageContentStream } from "./message-content-stream.js";
 
 describe("MessageContentStream", () => {
+  test("streams reasoning live once it outlasts a narration burst", () => {
+    vi.useFakeTimers();
+    try {
+      const stream = new MessageContentStream({ marksNarration: true });
+      const delta = (text: string) =>
+        stream.update({ type: "thinking_delta", contentIndex: 0, delta: text });
+      stream.update({ type: "thinking_start", contentIndex: 0 });
+      expect(delta("Let me ")).toEqual([]);
+      vi.advanceTimersByTime(200);
+      expect(delta("see")).toEqual([
+        { type: "thinking", text: "Let me " },
+        { type: "thinking", text: "see" },
+      ]);
+      expect(delta(".")).toEqual([{ type: "thinking", text: "." }]);
+      // A slow narration still ends up in the reply.
+      expect(
+        stream.update({
+          type: "thinking_end",
+          contentIndex: 0,
+          content: "Let me see.",
+          block: { narration: true },
+        }),
+      ).toEqual([{ type: "text", text: "Let me see." }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   test("buffers later text behind an active thinking block until thinking ends", () => {
     const stream = new MessageContentStream();
 

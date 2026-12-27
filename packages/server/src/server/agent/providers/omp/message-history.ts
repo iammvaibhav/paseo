@@ -24,6 +24,7 @@ import {
   type OmpToolResult,
   type OmpTrackedToolCall,
 } from "./tool-call-detail.js";
+import { stripSteerNote } from "./steer-note.js";
 import { renderOmpToolResultImages, splitOmpToolResultImages } from "./tool-result-images.js";
 
 export interface OmpCapturedUserMessageEntry {
@@ -57,7 +58,7 @@ function isTextContentBlock(block: unknown): block is OmpTextContent {
 
 export function getUserMessageText(content: string | (OmpTextContent | OmpImageContent)[]): string {
   if (typeof content === "string") {
-    return content;
+    return stripSteerNote(content);
   }
 
   const textParts: string[] = [];
@@ -66,7 +67,7 @@ export function getUserMessageText(content: string | (OmpTextContent | OmpImageC
       textParts.push(block.text);
     }
   }
-  return textParts.join("\n\n");
+  return stripSteerNote(textParts.join("\n\n"));
 }
 
 export class OmpHistoryMapper {
@@ -193,7 +194,9 @@ export class OmpHistoryMapper {
         events.push({
           type: "timeline",
           provider: this.provider,
-          item: { type: "reasoning", text: content.thinking },
+          item: content.narration
+            ? { type: "assistant_message", text: content.thinking.trim(), messageId }
+            : { type: "reasoning", text: content.thinking },
         });
         continue;
       }
