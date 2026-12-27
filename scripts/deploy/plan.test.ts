@@ -98,6 +98,10 @@ describe("deploy plan", () => {
     });
   });
 
+  test("--no-ios leaves only the iPhone app for a later run", () => {
+    expect(plan(["app", "ios"], { skipIos: true }).work.mac).toBe("app");
+  });
+
   test("a UI-only change ships the app, the iOS app and Vercel without restarting a daemon", () => {
     const { work, vercel } = plan(["app", "ios", "vercel"]);
     expect(work).toEqual({ mac: "app,ios", dev: "build", work: "", prod: "", dell: "" });

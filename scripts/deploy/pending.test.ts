@@ -100,7 +100,7 @@ describe("the MacBook comes back after a deploy", () => {
     return git("rev-parse", "HEAD");
   };
   const deploy = (...args: string[]) => {
-    const command = [at("repo/scripts/deploy.sh"), "--foreground", ...args];
+    const command = [at("repo/scripts/deploy.sh"), "--foreground", "--now", ...args];
     const { stdout, stderr, status } = spawnSync("bash", command, { env, encoding: "utf8" });
     expect(stderr).toBe("");
     return `${stdout}exit ${status}`;
@@ -173,6 +173,7 @@ exit $code
     step(
       "desktop-app.sh",
       `if [ -e "$HOME/tired" ]; then rm "$HOME/tired"; touch '${at("offline")}'; exit; fi
+[ "$1" = install ] || exit 0
 git rev-parse HEAD >> "$HOME/installed"
 `,
     );

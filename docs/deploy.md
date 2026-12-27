@@ -14,6 +14,8 @@ Options:
 
 - `--hosts a,b` — limit to specific inventory hosts.
 - `--force` — redeploy unchanged components too.
+- `--no-ios` — leave out the iPhone app. The next run without this option builds it.
+- `--now` — switch as soon as every host is ready, without the [two-minute notice](#all-hosts-switch-together).
 - `--pending` — only bring the MacBook what an earlier run could not ([below](#when-the-macbook-is-offline)).
 - `--dry-run` — print the plan; make no commits, pushes, or host changes.
 - `--commit "msg"` — commit uncommitted changes with this subject before deploying.
@@ -121,11 +123,22 @@ Deploy builds once per platform:
 2. **Linux targets** (`prod`, `dell-server`) receive the tarball over SSH, verified with SHA-256 checksums. Targets never clone the repository or run builds.
 3. **Activation:** [`scripts/deploy/host/activate-runtime.sh`](../scripts/deploy/host/activate-runtime.sh) unrolls the runtime under `~/.local/share/paseo/releases/<release>`, atomically swaps the symlink `~/.local/share/paseo/current`, links `~/.local/bin/paseo`, updates the systemd user service `paseo-daemon.service`, and restarts the unit. Only the currently running release is retained on disk.
 
+## All hosts switch together
+
+A run has two halves. First every host prepares while its old version keeps running: builders build, targets receive and unpack their package, the MacBook builds Paseo.app. Then all of them restart at the same moment, instead of each one when its own build happens to be ready.
+
+- Once the last host is ready, `deploy.log` says `ready: <hosts>; switching together in 120 seconds`. Use that time to tell people, and to note which agents are running on every host.
+- Each host resumes the agents its restart stopped, and tells them that their last command may not have finished. Compare with your list afterwards.
+- A host that fails or goes offline while it prepares is left behind; the others do not wait for it. A MacBook that goes offline gets the version [when it is back](#when-the-macbook-is-offline).
+- A host that does not come up healthy fails alone. Roll that one back; the others stay.
+
+The gate is [`scripts/deploy/gate.ts`](../scripts/deploy/gate.ts).
+
 ## MacBook desktop contract
 
 The MacBook is a builder with `daemon: "desktop"`.
 
-- [`scripts/deploy/host/desktop-app.sh`](../scripts/deploy/host/desktop-app.sh) builds unsigned Electron packages (`CSC_IDENTITY_AUTO_DISCOVERY=false pnpm run build:desktop`).
+- [`scripts/deploy/host/desktop-app.sh`](../scripts/deploy/host/desktop-app.sh) builds unsigned Electron packages (`CSC_IDENTITY_AUTO_DISCOVERY=false pnpm run build:desktop`) while the old app keeps running, and installs them in a second call when all hosts switch.
 - Before replacement, it copies `/Applications/Paseo.app` to `/Applications/Paseo (Orig).app` as a fallback.
 - It stops running Paseo processes, deletes `/Applications/Paseo.app`, copies the new build into place, and opens the app.
 - [`scripts/deploy/host/desktop-daemon.sh`](../scripts/deploy/host/desktop-daemon.sh) restarts the MacBook daemon only when daemon code changed. It snapshots running agents with [`scripts/deploy-nudge.mjs`](../scripts/deploy-nudge.mjs), restarts the supervisor worker via [`scripts/restart-local-daemon.sh`](../scripts/restart-local-daemon.sh), and nudges the snapshot so agents resume on the new worker.

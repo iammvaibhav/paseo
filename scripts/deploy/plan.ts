@@ -95,6 +95,8 @@ export interface PlanInput {
   /** --hosts; empty = every host. */
   selected: string[];
   force: boolean;
+  /** --no-ios: leave the iPhone app for a later run. */
+  skipIos?: boolean;
   /** Hosts whose state could be read over ssh. */
   reachable: string[];
   states: Record<string, HostState>;
@@ -156,7 +158,7 @@ function planHost(input: PlanInput, host: Host): HostPlan {
     host.role === "target" && state.address !== undefined && state.address !== host.address;
   plan.daemon = builderReachable && (due("daemon") || moved);
   plan.app = host.daemon === "desktop" && due("app");
-  plan.ios = host.daemon === "desktop" && due("ios");
+  plan.ios = host.daemon === "desktop" && !input.skipIos && due("ios");
   for (const service of host.services) {
     const component = TRACKED_SERVICES[service];
     const ompStale = service === "omp-proxy" && state["omp-proxy-omp"] !== input.ompTarget;

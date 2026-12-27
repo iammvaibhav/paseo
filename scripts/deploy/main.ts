@@ -19,6 +19,7 @@ import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { Host, Service } from "./inventory.ts";
+import { SwitchGate } from "./gate.ts";
 import { daemonHostnames, loadInventory, passwordVar, peersFor, selfHost } from "./inventory.ts";
 import type { Outcome, Pending } from "./pending.ts";
 import { outcomeFor, pendingAfter, readPending, writePending } from "./pending.ts";
@@ -36,6 +37,8 @@ const USAGE = `Usage: ./scripts/deploy.sh [desktop|ios] [options]
 Options:
   --hosts a,b       only these inventory hosts
   --force           redeploy unchanged parts too
+  --no-ios          leave out the iPhone app; the next run without this builds it
+  --now             switch as soon as every host is ready, without the two-minute notice
   --pending         only bring the MacBook what an earlier run could not, if anything
   --dry-run         print the plan; change nothing (no commit, no push)
   --commit "msg"    commit the dirty tree with this subject first
@@ -60,6 +63,8 @@ interface Options {
   mode: DeployMode;
   hosts: string[];
   force: boolean;
+  skipIos: boolean;
+  now: boolean;
   pending: boolean;
   dryRun: boolean;
   commit: string;
@@ -73,6 +78,8 @@ function parseArgs(argv: string[]): Options {
     mode: "all",
     hosts: [],
     force: false,
+    skipIos: false,
+    now: false,
     pending: false,
     dryRun: false,
     commit: "",
@@ -86,6 +93,8 @@ function parseArgs(argv: string[]): Options {
     if (arg === "desktop" || arg === "ios") options.mode = arg;
     else if (arg === "--hosts") options.hosts = value().split(",").filter(Boolean);
     else if (arg === "--force") options.force = true;
+    else if (arg === "--no-ios") options.skipIos = true;
+    else if (arg === "--now") options.now = true;
     else if (arg === "--pending") options.pending = true;
     else if (arg === "--dry-run") options.dryRun = true;
     else if (arg === "--commit") options.commit = value();
@@ -542,7 +551,7 @@ echo "::tarball::$(PASEO_REPO_DIR="$PWD" PASEO_ARTIFACT_DIR="$dir" node --input-
 async function activate(
   run: Run,
   host: Host,
-  mode: "install" | "activate",
+  mode: "unpack" | "install" | "activate",
   tarball: string,
   log: Log,
 ) {
@@ -602,15 +611,53 @@ async function ship(run: Run, builder: Host, target: Host, log: Log): Promise<st
   return `~/${dest}`;
 }
 
-function jobsFor(run: Run, plans: HostPlan[]): Job[] {
+const switches = (plan: HostPlan) => plan.daemon || plan.app;
+
+/** Build or install Paseo.app from the checkout on the MacBook. */
+async function desktopApp(
+  run: Run,
+  host: Host,
+  step: "build" | "install",
+  log: Log,
+): Promise<void> {
+  await runScript(host, run.self.name, hostScript(run, "desktop-app.sh"), {
+    log,
+    cwd: repoDir(run, host),
+    args: [step],
+  });
+}
+
+/**
+ * One job per host. Each prepares everything that takes time, passes the gate together with the
+ * others, and then switches: the app and the daemon first, then the services beside them.
+ */
+function jobsFor(run: Run, plans: HostPlan[], gate: SwitchGate): Job[] {
   const jobs: Job[] = [];
+  const packaged = new Map<string, PromiseWithResolvers<void>>();
+  for (const { build, host } of plans) {
+    if (!build) continue;
+    const done = Promise.withResolvers<void>();
+    // The builder's own job reports the failure; without a target nobody else waits for it.
+    done.promise.catch(() => {});
+    packaged.set(host.name, done);
+  }
+  const leavesGate =
+    (host: Host, work: (log: Log) => Promise<void>) =>
+    async (log: Log): Promise<void> => {
+      try {
+        await work(log);
+      } finally {
+        gate.leave(host.name);
+        packaged.get(host.name)?.reject(new Error(`no package from ${host.name}`));
+      }
+    };
   for (const plan of plans) {
     const { host } = plan;
     const remote = host.name !== run.self.name;
     if (host.role === "builder") {
       jobs.push({
         name: host.name,
-        run: async (jobLog) => {
+        run: leavesGate(host, async (jobLog) => {
           if (remote || plan.build) {
             await runScript(host, run.self.name, hostScript(run, "sync-checkout.sh"), {
               log: jobLog,
@@ -620,25 +667,26 @@ function jobsFor(run: Run, plans: HostPlan[]): Job[] {
           }
           await prepareHost(run, host, plan, jobLog);
           if (plan.build) await buildStep(run, host, jobLog);
-          if (plan.daemon && host.daemon === "systemd") {
-            await activate(run, host, "activate", run.tarballs.get(host.name) ?? "", jobLog);
+          packaged.get(host.name)?.resolve();
+          const tarball = run.tarballs.get(host.name) ?? "";
+          const isDesktop = host.daemon === "desktop";
+          if (plan.app) await desktopApp(run, host, "build", jobLog);
+          if (plan.daemon && !isDesktop) await activate(run, host, "unpack", tarball, jobLog);
+          if (switches(plan)) await gate.pass(host.name);
+          if (plan.app) {
+            await desktopApp(run, host, "install", jobLog);
+            await stamp(run, host, jobLog, { app: run.head });
+          }
+          if (plan.daemon) {
+            if (isDesktop) {
+              await runScript(host, run.self.name, hostScript(run, "desktop-daemon.sh"), {
+                log: jobLog,
+                cwd: repoDir(run, host),
+              });
+            } else await activate(run, host, "activate", tarball, jobLog);
             await stamp(run, host, jobLog, { daemon: run.head });
           }
           await hostServices(run, host, plan, jobLog);
-          if (plan.app) {
-            await runScript(host, run.self.name, hostScript(run, "desktop-app.sh"), {
-              log: jobLog,
-              cwd: repoDir(run, host),
-            });
-            await stamp(run, host, jobLog, { app: run.head });
-          }
-          if (plan.daemon && host.daemon === "desktop") {
-            await runScript(host, run.self.name, hostScript(run, "desktop-daemon.sh"), {
-              log: jobLog,
-              cwd: repoDir(run, host),
-            });
-            await stamp(run, host, jobLog, { daemon: run.head });
-          }
           if (plan.ios) {
             await runScript(host, run.self.name, hostScript(run, "ios-app.sh"), {
               log: jobLog,
@@ -648,18 +696,20 @@ function jobsFor(run: Run, plans: HostPlan[]): Job[] {
             await stamp(run, host, jobLog, { ios: run.head });
           }
           if (plan.routine) await stamp(run, host, jobLog, { complete: run.head });
-        },
+        }),
       });
       continue;
     }
     const builder = run.hosts.find((candidate) => candidate.name === host.buildFrom) as Host;
     jobs.push({
       name: host.name,
-      after: plan.daemon ? [builder.name] : [],
-      run: async (jobLog) => {
+      run: leavesGate(host, async (jobLog) => {
         await prepareHost(run, host, plan, jobLog);
         if (plan.daemon) {
+          await packaged.get(builder.name)?.promise;
           const tarball = await ship(run, builder, host, jobLog);
+          await activate(run, host, "unpack", tarball, jobLog);
+          await gate.pass(host.name);
           await activate(run, host, "install", tarball, jobLog);
           // Before (re)start: listen on the inventory address (a moved host
           // binds its new IP), and a new host's password and fleet config.
@@ -695,10 +745,25 @@ function jobsFor(run: Run, plans: HostPlan[]): Job[] {
           });
           await stamp(run, host, jobLog, { "omp-proxy": run.head, "omp-proxy-omp": run.ompTarget });
         }
-      },
+      }),
     });
   }
   return jobs;
+}
+
+/** Long enough to tell people and to see which agents are in the middle of something. */
+const SWITCH_NOTICE_MS = 120_000;
+
+/** The gate for the hosts of `plans` that switch. A delivery to the MacBook alone needs no notice. */
+function switchGate(plans: HostPlan[], options: Options, log: Log): SwitchGate {
+  const hosts = plans.filter(switches).map(({ host }) => host.name);
+  const hasNotice = options.mode === "all" && !options.pending && !options.now;
+  const noticeMs = hasNotice ? SWITCH_NOTICE_MS : 0;
+  return new SwitchGate(hosts, async (ready) => {
+    log.line(`ready: ${ready.join(", ")}; switching together in ${noticeMs / 1000} seconds`);
+    await new Promise((resolve) => setTimeout(resolve, noticeMs));
+    log.line("switching now");
+  });
 }
 
 /**
@@ -895,6 +960,7 @@ async function main(): Promise<void> {
     mode: options.mode,
     selected: options.hosts,
     force: options.force,
+    skipIos: options.skipIos,
     reachable,
     states,
     vercelState,
@@ -915,7 +981,7 @@ async function main(): Promise<void> {
   }
 
   const run: Run = { self, hosts, head, ompTarget, states, tarballs: new Map(), runDir };
-  const jobs = jobsFor(run, plan.hosts);
+  const jobs = jobsFor(run, plan.hosts, switchGate(plan.hosts, options, log));
   if (plan.vercel) jobs.push(vercelJob(run, runDir));
   const { failed, lost } = await runJobs(jobs, log, runDir);
   const outcome = outcomeFor(macbook.name, {

@@ -63,6 +63,7 @@ const CONNECT_TIMEOUT_MS = 10_000;
 // to re-verify (not assume) any mid-flight verification work.
 const DEFAULT_MESSAGE =
   "Deploy finished; the daemon restarted and you were resurrected. " +
+  "Your last command may not have finished: check what it did before you repeat it. " +
   "Re-check your task state and continue — if you were mid-verification, " +
   "re-verify instead of assuming.";
 

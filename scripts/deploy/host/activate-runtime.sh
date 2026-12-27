@@ -3,6 +3,7 @@
 # as the systemd user unit paseo-daemon.service. scripts/deploy/main.ts ships
 # the tarball, then runs this script on the host:
 #
+#   activate-runtime.sh unpack   <artifact.tar.gz>   unpack + verify; nothing runs it yet
 #   activate-runtime.sh install  <artifact.tar.gz>   unpack + verify + switch `current`
 #   activate-runtime.sh activate <artifact.tar.gz>   install + unit + linger + restart,
 #                                                    then delete other releases + tarball
@@ -384,6 +385,9 @@ prune_releases() {
 }
 
 case "$MODE" in
+  unpack)
+    install_release
+    ;;
   install)
     install_release
     point_current_at "$RELEASE_DIR"
@@ -403,7 +407,7 @@ case "$MODE" in
     prune_releases
     ;;
   *)
-    die "usage: activate-runtime.sh install|activate <artifact.tar.gz>"
+    die "usage: activate-runtime.sh unpack|install|activate <artifact.tar.gz>"
     ;;
 esac
 log "Done ($(readlink "$ROOT/current"))"
