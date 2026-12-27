@@ -23,6 +23,7 @@ import type {
 } from "../../agent-sdk-types.js";
 import { resolveOmpProfile } from "./provider-config.js";
 import { OmpAgentMessageSchema } from "./rpc-types.js";
+import { stripSteerNote } from "./steer-note.js";
 import type { ProviderRuntimeSettings } from "../../provider-launch-config.js";
 import { createRealpathAwarePathMatcher } from "../../../../utils/path.js";
 
@@ -591,7 +592,7 @@ function parseDate(value: unknown): Date | null {
 
 function extractMessageText(content: unknown): string | null {
   if (typeof content === "string") {
-    return content.trim() || null;
+    return stripSteerNote(content.trim()) || null;
   }
   if (!Array.isArray(content)) {
     return null;
@@ -602,7 +603,7 @@ function extractMessageText(content: unknown): string | null {
     )
     .join("\n\n")
     .trim();
-  return text || null;
+  return stripSteerNote(text) || null;
 }
 
 export interface OmpSessionEntry {

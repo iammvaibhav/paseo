@@ -22,6 +22,7 @@ import {
   resolveOmpSessionFile,
   restoreOmpSessionHeader,
 } from "./session-descriptor.js";
+import { withSteerNote } from "./steer-note.js";
 
 async function writeSession(root: string, relativePath: string, lines: unknown[]): Promise<string> {
   const filePath = path.join(root, "sessions", relativePath);
@@ -112,6 +113,33 @@ describe("OMP session descriptor", () => {
       title: "Deploy Paseo and verify",
       model: "openai-codex/gpt-5.1",
     });
+  });
+
+  test("previews a typed steer without its note", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "paseo-omp-session-steer-note-"));
+    const user = (id: string, content: unknown) => ({
+      type: "message",
+      id,
+      timestamp: "2026-06-09T00:00:01.000Z",
+      message: { role: "user", content },
+    });
+    await writeSession(root, "project/session.jsonl", [
+      {
+        type: "session",
+        version: 3,
+        id: "session-steer-note",
+        timestamp: "2026-06-09T00:00:00.000Z",
+        cwd: path.join(root, "repo"),
+      },
+      user("user-1", withSteerNote("start here")),
+      user("user-2", [{ type: "text", text: withSteerNote("why?") }]),
+    ]);
+
+    await expect(
+      listOmpImportableSessions({ sessionDir: path.join(root, "sessions") }),
+    ).resolves.toEqual([
+      expect.objectContaining({ firstPromptPreview: "start here", lastPromptPreview: "why?" }),
+    ]);
   });
 
   test("resolves a bare session id to its file and reads the same import config", async () => {
