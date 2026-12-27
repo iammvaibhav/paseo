@@ -204,6 +204,10 @@ const SHORTCUT_SECTIONS: readonly ShortcutSectionDefinition[] = [
         actionId: "paseo/message-input.dictation-toggle",
         labelKey: "settings.shortcuts.help.startStopDictation",
       },
+      {
+        actionId: "paseo/message-input.fork-in-background",
+        labelKey: "threads.forkInBackground",
+      },
       { actionId: "paseo/thread.start", labelKey: "threads.start" },
       { actionId: "paseo/thread.start-offered", labelKey: "threads.startOffered" },
       { actionId: "paseo/agent.interrupt", labelKey: "settings.shortcuts.help.interruptAgent" },

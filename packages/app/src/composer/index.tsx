@@ -123,6 +123,7 @@ import {
   dispatchComposerAgentMessage,
   enqueueComposerAgentMessage,
   forkComposerAgent,
+  prepareThreadMessage,
   openComposerAttachment,
   pickAndPersistImages,
   removeComposerAttachmentAtIndex,
@@ -132,6 +133,8 @@ import {
 } from "@/composer/actions";
 import { useVoiceOptional } from "@/contexts/voice-context";
 import { useToast } from "@/contexts/toast-context";
+import { useStableEvent } from "@/hooks/use-stable-event";
+import { useOpenThreadActions } from "@/threads/context";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Shortcut } from "@/components/ui/shortcut";
 import { useShortcutKeys } from "@/keyboard";
@@ -529,6 +532,7 @@ const DECLINED: ActionDeclined = { handled: false };
 const COMPOSER_KEYBOARD_ACTIONS = [
   "paseo/agent.interrupt",
   "paseo/message-input.focus",
+  "paseo/message-input.fork-in-background",
   "paseo/message-input.dictation-toggle",
   "paseo/message-input.dictation-confirm",
   "paseo/message-input.voice-toggle",
@@ -554,6 +558,7 @@ interface ComposerKeyboardActionArgs {
   isConnected: boolean;
   handleCancelAgent: () => void;
   focusMessageInputForKeyboardAction: () => void;
+  forkInBackground: () => void;
 }
 
 function runComposerKeyboardAction(
@@ -577,6 +582,11 @@ function runComposerKeyboardAction(
 
   if (invocation.actionId === "paseo/message-input.focus") {
     focusMessageInputForKeyboardAction();
+    return;
+  }
+
+  if (invocation.actionId === "paseo/message-input.fork-in-background") {
+    args.forkInBackground();
     return;
   }
 
@@ -2245,6 +2255,47 @@ function ComposerContentImpl({
     textSource,
   ]);
 
+  const { startFork } = useOpenThreadActions();
+  const supportsThreadsFromComposer = useHostFeature(serverId, "threadsFromComposer");
+  /** The message goes to a forked thread beside the chat; this agent gets nothing. */
+  const forkInBackground = useStableEvent(async () => {
+    // The store hears of the last keys a moment later than the editor.
+    const readText = () => messageInputRef.current?.getText() ?? textSource.getSnapshot();
+    const text = readText().trim();
+    const outgoingAttachments = buildOutgoingAttachments(attachments);
+    if (!text && outgoingAttachments.length === 0) return;
+    if (!client || !startFork) {
+      const isUnsupported = !onSubmitMessage && supportsThreadsFromComposer;
+      if (onSubmitMessage) toast.show(t("threads.forkNeedsChat"));
+      else
+        toast.show(
+          t(isUnsupported ? "threads.forkUnsupported" : "message.actions.forkUnavailable"),
+        );
+      return;
+    }
+    const taken = composerWorkspaceAttachment.userAttachmentsOnly(selectedAttachments);
+    clearDraft("sent");
+    replaceUserInput("");
+    setSelectedAttachments([]);
+    resetSuppression();
+    const giveBack = () => {
+      const written = readText();
+      replaceUserInput([text, written].filter(Boolean).join("\n\n"));
+      setSelectedAttachments((current) => [...taken, ...current]);
+    };
+    try {
+      const message = await prepareThreadMessage({
+        client,
+        text,
+        attachments: outgoingAttachments,
+      });
+      if (!(await startFork(message))) giveBack();
+    } catch (error) {
+      giveBack();
+      setSendError(error instanceof Error ? error.message : t("composer.input.forkFailed"));
+    }
+  });
+
   const handleForkQueuedMessage = useCallback(
     (message: RestoredQueuedMessage) => forkContentToNewTab(message.text, message.attachments),
     [forkContentToNewTab],
@@ -2803,6 +2854,7 @@ function ComposerContentImpl({
         isConnected={isConnected}
         handleCancelAgent={handleCancelAgent}
         focusMessageInputForKeyboardAction={focusMessageInputForKeyboardAction}
+        forkInBackground={forkInBackground}
       />
       <View
         style={

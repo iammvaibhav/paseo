@@ -49,6 +49,8 @@ export interface ThreadBoxProps {
   closed: boolean;
   /** Left of the send button: the answerer toggle of a new thread, the summary action of a fork. */
   composerLeading?: ReactNode;
+  /** Between the messages and the composer: what the agent asks before it goes on. */
+  permissions?: ReactNode;
   /** Replaces the composer, such as the summary the user checks before it goes. */
   footer?: ReactNode;
   autoFocus: boolean;
@@ -77,6 +79,7 @@ export function ThreadBox({
   answeredByFork,
   closed,
   composerLeading,
+  permissions,
   footer,
   autoFocus,
   draft,
@@ -157,6 +160,7 @@ export function ThreadBox({
       {isNew ? null : (
         <ThreadMessages messages={messages} progress={progress} onSendAgain={onSendAgain} />
       )}
+      {permissions}
       {footer ?? (
         <ThreadComposer
           placeholder={isNew ? t("threads.newPlaceholder") : t("threads.replyPlaceholder")}

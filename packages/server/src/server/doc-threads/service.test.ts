@@ -14,7 +14,7 @@ import {
   type DocThreadsAgentRunner,
 } from "./delivery.js";
 import { placeInMessage, type ThreadMessage } from "./message-place.js";
-import type { ForkAsk } from "./forks.js";
+import type { ForkMessage, ThreadForkEvents } from "./forks.js";
 import { DocThreadsSession } from "./session.js";
 import { registerDocThreadTools } from "./tools.js";
 import type { PaseoToolDefinition } from "../agent/tools/types.js";
@@ -62,24 +62,28 @@ class FakeRunner implements DocThreadsAgentRunner {
 }
 let runner: FakeRunner;
 
-/** Forks that answer when the test says so. */
+/** Forks whose turns end when the test says so. */
 class FakeForks {
-  readonly asked: Array<ForkAsk & { answer(text: string): Promise<void> }> = [];
+  readonly sent: ForkMessage[] = [];
+  readonly asked: Array<ForkMessage & { answer(text: string): void }> = [];
   readonly removed: string[] = [];
+  isWaiting = false;
+  refusal: Error | null = null;
 
-  ask(input: ForkAsk): Promise<string> {
-    return new Promise((resolve) => {
-      this.asked.push({
-        ...input,
-        answer: async (text) => {
-          resolve(text);
-          await new Promise((done) => setImmediate(done));
-        },
-      });
-    });
+  constructor(readonly events: ThreadForkEvents) {}
+
+  async send(message: ForkMessage) {
+    if (this.refusal) throw this.refusal;
+    this.sent.push(message);
+  }
+  ask(message: ForkMessage): Promise<string> {
+    return new Promise((resolve) => this.asked.push({ ...message, answer: resolve }));
   }
   async remove(threadId: string) {
     this.removed.push(threadId);
+  }
+  needsPermission() {
+    return this.isWaiting;
   }
 }
 let forks: FakeForks;
@@ -97,12 +101,11 @@ beforeEach(async () => {
   agentWorkspaces.set("ag-2", { workspaceId: "ws-1", cwd: "/repo" });
 
   runner = new FakeRunner();
-  forks = new FakeForks();
   chatMessage = null;
   service = new DocThreadsService({
     store,
     runner,
-    createForks: () => forks,
+    createForks: ({ events }) => (forks = new FakeForks(events)),
     logger: createTestLogger(),
     agents: {
       async getAgentWorkspace(agentId) {
@@ -300,7 +303,6 @@ describe("A database from before chat threads", () => {
     expect(opened.getThreadRecord("dth_old")).toMatchObject({
       path: "a.ts",
       answeredBy: "agent",
-      forkSession: null,
       seenMessages: 2,
     });
     opened.close();
@@ -630,13 +632,21 @@ describe("Threads in the chat", () => {
   it("lets a fork answer without a word to the agent", async () => {
     const { id } = await start("fork");
     expect(runner.sent).toEqual([]);
-    expect(forks.asked[0]!.introduction).toContain("> derived from its first and last row id");
-    expect(forks.asked[0]!.question).toBe("Why not a hash?");
-    // A second question while the first is being answered.
+    expect(forks.sent[0]!.introduction).toContain("> derived from its first and last row id");
+    expect(forks.sent[0]!.introduction).toMatch(/^This is a copy of the main chat, branched off/);
+    expect(forks.sent[0]!.question).toBe("Why not a hash?");
+    // A second question joins the fork's turn.
     await service.replyToThread({ cwd: "", threadId: id, body: "And uuids?", send: true }, "user");
-    await forks.asked[0]!.answer("It costs a pass.");
+    forks.events.answered(id, "It costs a pass.");
     expect((await list())[0]!.delivery).toEqual({ state: "working" });
-    await forks.asked[1]!.answer("They change on a retry.");
+    forks.events.writing(id, "They change");
+    expect((await list())[0]!.answering).toBe("They change");
+    forks.events.answered(id, "They change on a retry.");
+    forks.events.ended(id, null);
+    // A job of its own finished later.
+    forks.events.working(id);
+    forks.events.answered(id, "The measurement is done.");
+    forks.events.ended(id, null);
     const [thread] = await list();
     expect(thread!.delivery).toEqual({ state: "idle" });
     expect(thread!.messages.map(({ body }) => body)).toEqual([
@@ -644,14 +654,61 @@ describe("Threads in the chat", () => {
       "And uuids?",
       "It costs a pass.",
       "They change on a retry.",
+      "The measurement is done.",
     ]);
+  });
+
+  const startFromField = (body: string) =>
+    service.createThread({
+      cwd: "",
+      agentId: "ag-1",
+      subject: { kind: "chat", itemId: "" },
+      answeredBy: "fork",
+      anchor: { quote: body, startLine: 1, endLine: 1 },
+      body,
+      send: true,
+      attachments: [{ type: "text", mimeType: "text/plain", text: "a log" }],
+      providerSwitch: { provider: "claude", model: "opus" },
+    });
+
+  it("starts a fork on the whole chat, with the attachments and the picked provider", async () => {
+    const { id } = await startFromField("Check the listeners");
+    expect(forks.sent[0]).toMatchObject({
+      introduction:
+        "This is a copy of the main chat, branched off at this point. The user talks to you here in a side thread.",
+      question: "Check the listeners",
+      attachments: [{ text: "a log" }],
+      picked: { provider: "claude", model: "opus" },
+    });
+    expect(runner.sent).toEqual([]);
+    forks.events.answered(id, "All gone.");
+    await service.sendSummary({ threadId: id, summary: "- All gone" });
+    expect(runner.sent[0]!.prompt).toContain(
+      "in a side thread with a copy of you. Take it into account",
+    );
+  });
+
+  it("leaves no thread behind when the fork of one cannot start", async () => {
+    forks.refusal = new Error("No session");
+    await expect(startFromField("Check the listeners")).rejects.toThrow("No session");
+    expect(await list()).toEqual([]);
+    expect(forks.removed).toHaveLength(1);
+  });
+
+  it("says when a fork ends without an answer, or waits for a permission", async () => {
+    const { id } = await start("fork");
+    forks.isWaiting = true;
+    expect((await list())[0]!.unread).toBe(true);
+    forks.isWaiting = false;
+    forks.events.ended(id, null);
+    expect((await list())[0]!.delivery!.state).toBe("failed");
   });
 
   it("sends the agent the summary the user approved", async () => {
     const { id } = await start("fork");
-    await forks.asked[0]!.answer("It costs a pass.");
+    forks.events.answered(id, "It costs a pass.");
     const summary = service.summarize(id);
-    await forks.asked[1]!.answer("- Keep the row ids");
+    forks.asked[0]!.answer("- Keep the row ids");
     expect(await summary).toBe("- Keep the row ids");
     expect(runner.sent).toEqual([]);
 
@@ -848,7 +905,6 @@ describe("DocThreadsSession RPCs & Prompt Formatting", () => {
         createdAt: "2026-10-01T00:00:00Z",
         updatedAt: "2026-10-01T00:01:00Z",
         answeredBy: "agent",
-        forkSession: null,
         seenMessages: 3,
       },
     ]);

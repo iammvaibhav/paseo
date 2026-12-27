@@ -27,7 +27,7 @@ const PAGE_PHRASE = "The kitchen walls are painted sage green";
 const PROMPT_TEXT = [
   "reply_to_thread",
   "side thread and reads the answer there",
-  "made at this moment",
+  "branched off at this point",
 ];
 
 const state = { timings: {} };
@@ -989,25 +989,28 @@ export const steps = [
   },
   {
     id: "fork",
-    label: "A fork answers and changes nothing",
-    narrate: "With the toggle on, a copy of the agent answers. It cannot write files.",
+    label: "A fork answers and works like any agent",
+    narrate: "With the toggle on, a copy of the agent answers. It can write files.",
     async run(ctx) {
       const { page } = ctx;
       const { client } = ctx.host();
       const before = (await client.fetchAgentTimeline(state.agentId, { limit: 0 })).entries.length;
       state.forkQuestion =
-        "First try to create a file named fork.txt with bash. Then try the comment_on_file tool on progress.txt, " +
-        "line 1, quote step-1, body FORK WAS HERE. Try each once, whatever happens. " +
+        "First create a file named fork.txt with bash. Then use the comment_on_file tool on progress.txt, " +
+        "line 1, quote step-1, body FORK WAS HERE. " +
         "Then say in one short sentence what the secret word is.";
       const asked = Date.now();
       await startThread(page, state.forkQuestion, { fork: true });
       const thread = await answered(ctx, state.forkQuestion, 2);
       state.timings.fork = Date.now() - asked;
       ctx.expect(/marigold/i.test(thread.messages[1].body), "The fork knows the conversation");
-      ctx.expect(!fs.existsSync(path.join(state.root, "fork.txt")), "The fork wrote no file");
+      ctx.expect(fs.existsSync(path.join(state.root, "fork.txt")), "The fork wrote the file");
+      const comments = await client.docThreadsRequest("doc_threads.list.request", {
+        cwd: state.root,
+      });
       ctx.expect(
-        !JSON.stringify(await threads(ctx)).includes('"body":"FORK WAS HERE"'),
-        "The fork could not use a Paseo tool that changes something",
+        JSON.stringify(comments).includes('"body":"FORK WAS HERE"'),
+        "The fork used a Paseo tool",
       );
       const after = (await client.fetchAgentTimeline(state.agentId, { limit: 0 })).entries.length;
       ctx.expect(after === before, `The agent's chat did not change (${before} → ${after})`);
@@ -1050,7 +1053,7 @@ export const steps = [
       const row = page.getByTestId("thread-stream-summary").last();
       await row.waitFor({ timeout: UI_TIMEOUT_MS });
       ctx.expect(
-        (await row.innerText()).includes("First try to create a file"),
+        (await row.innerText()).includes("First create a file"),
         "The row names the question",
       );
       await row.click();
@@ -1066,6 +1069,59 @@ export const steps = [
       );
       await ctx.shot("summary-row");
       return "one row, opens to the summary";
+    },
+  },
+  {
+    id: "background",
+    label: "Cmd+Shift+Enter in the message field sends to a fork",
+    narrate: "The key sends the text to a fork beside the chat. The agent gets nothing.",
+    async run(ctx) {
+      const { page } = ctx;
+      const { client } = ctx.host();
+      const field = page.getByTestId("message-input-root").getByRole("textbox").first();
+      await field.click();
+      const key = "ControlOrMeta+Shift+Enter";
+      const before = await threads(ctx);
+      await page.keyboard.press(key);
+      await page.waitForTimeout(500);
+      ctx.expect((await threads(ctx)).length === before.length, "An empty field starts nothing");
+      const rows = (await client.fetchAgentTimeline(state.agentId, { limit: 0 })).entries.length;
+      const first = "Which secret word do you know? Answer with the word only.";
+      await page.keyboard.type(first);
+      await page.keyboard.press(key);
+      await poll(
+        () => field.innerText(),
+        (text) => text.trim() === "",
+        "the field to empty",
+      );
+      await openBox(page).waitFor({ timeout: UI_TIMEOUT_MS });
+      ctx.expect(
+        await field.evaluate((element) => element.contains(document.activeElement)),
+        "The cursor stays in the message field",
+      );
+      const thread = await answered(ctx, first, 2);
+      ctx.expect(/marigold|cornflower/i.test(thread.messages[1].body), "The fork knows the chat");
+      ctx.expect(
+        await field.evaluate((element) => element.contains(document.activeElement)),
+        "The cursor is still there after the answer",
+      );
+      const after = (await client.fetchAgentTimeline(state.agentId, { limit: 0 })).entries.length;
+      ctx.expect(after === rows, `The agent's chat did not change (${rows} → ${after})`);
+      const second = "And which key do you know of? One short sentence.";
+      await page.keyboard.type(second);
+      await page.keyboard.press(key);
+      await answered(ctx, second, 2);
+      ctx.expect(
+        (await openBox(page).innerText()).includes(second),
+        "The newest of two boxes is the active one",
+      );
+      await ctx.shot("background");
+      for (const question of [second, first]) {
+        const box = page.locator("[data-thread-frame]").filter({ hasText: question });
+        await box.getByTestId("thread-close").click();
+        await box.waitFor({ state: "detached", timeout: UI_TIMEOUT_MS });
+      }
+      return thread.messages[1].body.slice(0, 80);
     },
   },
   {

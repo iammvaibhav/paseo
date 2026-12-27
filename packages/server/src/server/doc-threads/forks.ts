@@ -1,72 +1,137 @@
-import { rm } from "node:fs/promises";
 import type { Logger } from "pino";
-import type { AgentManager } from "../agent/agent-manager.js";
-import type { AgentPersistenceHandle } from "../agent/agent-sdk-types.js";
+import type { AgentManager, AgentManagerEvent } from "../agent/agent-manager.js";
+import type {
+  AgentPersistenceHandle,
+  AgentPromptInput,
+  AgentStreamEvent,
+} from "../agent/agent-sdk-types.js";
+import type { AgentAttachment, QueuedProviderSwitch } from "../messages.js";
 import type { AgentStorage } from "../agent/agent-storage.js";
 import { openThreadFork } from "../agent/fork-agent.js";
-import { claudeTranscriptPath } from "../agent/providers/claude/project-dir.js";
-import { buildAgentPrompt } from "../agent/prompt-attachments.js";
+import { resolveAgentPrompt } from "../agent/prompt-attachments.js";
+import type { AgentSender } from "./send.js";
 import type { DocThreadRecord } from "./store.js";
 
-/** An idle fork holds a whole agent process; its session file brings it back in about a second. */
-const IDLE_RELEASE_MS = 5 * 60_000;
 const UNFINISHED_CHARS = 4_000;
-const READ_ONLY =
-  "This is a side thread. You can read and search, but not run commands, change anything or call other tools. Say what you would do instead.";
 
-interface LiveFork {
-  agentId: string;
-  session: AgentPersistenceHandle | null;
-  release: NodeJS.Timeout | null;
+/** What the forks do, for their threads to show. */
+export interface ThreadForkEvents {
+  working(threadId: string): void;
+  /** All of the answer so far. */
+  writing(threadId: string, text: string): void;
+  answered(threadId: string, text: string): void;
+  ended(threadId: string, error: string | null): void;
+  /** It began or stopped waiting for a permission. */
+  waiting(threadId: string): void;
 }
 
-export interface ForkAsk {
+/** Which agent answers a thread, as saved with it. */
+export interface ThreadForkRegistry {
+  all(): Array<{ threadId: string; agentId: string }>;
+  get(threadId: string): { agentId: string | null; session: string | null };
+  set(threadId: string, agentId: string): void;
+}
+
+export interface ForkMessage {
   thread: DocThreadRecord;
   /** What a new fork is told before the question. */
   introduction: string;
   question: string;
-  onText?: (text: string) => void;
+  attachments?: AgentAttachment[];
+  /** What a new fork runs on when it is not what the original does. */
+  picked?: QueuedProviderSwitch;
+}
+
+interface ForkTurn {
+  /** The message being written. */
+  answer: string;
+  messageId?: string;
+  /** Writes the summary, which is not a message of the thread. */
+  isQuiet: boolean;
 }
 
 /**
- * The forks that answer threads: one private copy of the agent per thread, closed after a while
- * without questions and deleted with the thread.
+ * The agents that answer forked threads. Each is an ordinary agent with everything the original
+ * has. It is a background agent, which keeps it out of tabs and lists, and it is archived with its
+ * thread; a later message brings it back.
  */
 export class ThreadForks {
-  private readonly live = new Map<string, LiveFork>();
-  /** One question at a time per thread. */
+  /** Fork agent → thread. */
+  private readonly threads: Map<string, string>;
+  private readonly turns = new Map<string, ForkTurn>();
+  private readonly quiet = new Set<string>();
+  /** One message at a time per thread, so that two do not make two forks. */
   private readonly tails = new Map<string, Promise<unknown>>();
 
   constructor(
     private readonly options: {
+      paseoHome: string;
       agentManager: AgentManager;
       agentStorage: AgentStorage;
-      /** As last saved: a thread that waited for its turn may hold an older one. */
-      loadSession(threadId: string): string | null;
-      saveSession(threadId: string, session: string | null): void;
+      sender: AgentSender;
+      registry: ThreadForkRegistry;
+      events: ThreadForkEvents;
       logger: Logger;
     },
-  ) {}
-
-  /** Resolves with the fork's answer. */
-  ask(input: ForkAsk): Promise<string> {
-    return this.enqueue(input.thread.id, () => this.answer(input));
+  ) {
+    this.threads = new Map(
+      options.registry.all().map(({ agentId, threadId }) => [agentId, threadId]),
+    );
+    options.agentManager.subscribe((event) => this.follow(event), { replayState: false });
   }
 
-  /** Stops the thread's fork and deletes its session. A later question forks the agent again. */
+  /** Resolves once the fork has the message; what it does with it arrives as events. */
+  send(message: ForkMessage): Promise<void> {
+    return this.enqueue(message.thread.id, async () => {
+      const { agentId, prompt } = await this.open(message);
+      await this.options.sender.send({ agentId, prompt });
+    });
+  }
+
+  /** Has the fork write something that does not belong into the thread. */
+  ask(message: ForkMessage): Promise<string> {
+    return this.enqueue(message.thread.id, async () => {
+      const { agentManager, sender } = this.options;
+      const { agentId, prompt } = await this.open(message);
+      if (agentManager.getAgent(agentId)) await sender.settled(agentId);
+      this.quiet.add(agentId);
+      try {
+        await sender.send({ agentId, prompt });
+        const { failed } = await sender.settled(agentId);
+        const answer = failed ? null : await agentManager.getLastAssistantMessage(agentId);
+        if (!answer?.trim()) throw new Error("The fork finished without an answer.");
+        return answer.trim();
+      } finally {
+        this.quiet.delete(agentId);
+      }
+    });
+  }
+
+  /** Archives the thread's fork, which ends what it runs. */
   remove(threadId: string): Promise<void> {
-    // Ends the answer being written. A fork that is still starting is not there yet, so its
-    // session is deleted once it has answered, and before a later question.
-    const stopped = this.release(threadId);
+    const stopped = this.archive(threadId);
+    // One that is still starting is not known yet.
     return this.enqueue(threadId, async () => {
       await stopped;
-      await this.release(threadId);
-      const session = parseSession(this.options.loadSession(threadId));
-      if (!session) return;
-      this.options.saveSession(threadId, null);
-      const file = await sessionFile(session);
-      if (file) await rm(file, { force: true });
+      await this.archive(threadId);
     });
+  }
+
+  private async archive(threadId: string): Promise<void> {
+    const { agentId } = this.options.registry.get(threadId);
+    if (!agentId) return;
+    this.threads.delete(agentId);
+    this.turns.delete(agentId);
+    const record = await this.options.agentStorage.get(agentId);
+    if (record && !record.archivedAt) {
+      await this.options.agentManager.archiveAgentForClient(agentId);
+    }
+  }
+
+  needsPermission(threadId: string): boolean {
+    const { agentId } = this.options.registry.get(threadId);
+    const agent = agentId ? this.options.agentManager.getAgent(agentId) : null;
+    return (agent?.pendingPermissions.size ?? 0) > 0;
   }
 
   private enqueue<T>(threadId: string, run: () => Promise<T>): Promise<T> {
@@ -80,63 +145,37 @@ export class ThreadForks {
     return result;
   }
 
-  private async answer({ thread, introduction, question, onText }: ForkAsk): Promise<string> {
-    const { agentManager } = this.options;
-    const { fork, isNew, attachments } = await this.open(thread);
-    if (fork.release) clearTimeout(fork.release);
-    const text = isNew
-      ? [introduction, await this.unfinished(thread.agentId), READ_ONLY, question]
-          .filter(Boolean)
-          .join("\n\n")
-      : question;
-    try {
-      let answer = "";
-      let messageEnded = false;
-      for await (const event of agentManager.streamAgent(
-        fork.agentId,
-        buildAgentPrompt(text, undefined, attachments),
-      )) {
-        if (event.type === "permission_requested") {
-          await agentManager.respondToPermission(fork.agentId, event.request.id, {
-            behavior: "deny",
-            message: READ_ONLY,
-          });
-        } else if (event.type === "turn_failed") {
-          throw new Error(event.error);
-        } else if (event.type === "timeline") {
-          if (event.item.type !== "assistant_message") {
-            // What it wrote before looking something up was not the answer yet.
-            messageEnded = event.item.type === "tool_call";
-            continue;
-          }
-          answer = messageEnded ? event.item.text : answer + event.item.text;
-          messageEnded = false;
-          onText?.(answer);
-        }
-      }
-      if (!answer.trim()) throw new Error("The fork finished without an answer.");
-      return answer.trim();
-    } finally {
-      this.keep(thread.id, fork);
+  private async open(message: ForkMessage) {
+    const { thread, introduction, question, picked, attachments = [] } = message;
+    const { agentManager, agentStorage, registry } = this.options;
+    const saved = registry.get(thread.id);
+    if (saved.agentId && (await agentStorage.get(saved.agentId))) {
+      this.threads.set(saved.agentId, thread.id);
+      return { agentId: saved.agentId, prompt: await this.prompt(question, attachments) };
     }
+    const session = parseSession(saved.session);
+    const { agentId, attachments: history } = await openThreadFork({
+      agentManager,
+      agentStorage,
+      sourceAgentId: thread.agentId,
+      title: titleOf(question),
+      session,
+      ...(picked ? { picked } : {}),
+    });
+    registry.set(thread.id, agentId);
+    this.threads.set(agentId, thread.id);
+    const context = session
+      ? FORMER_LIMIT_LIFTED
+      : [introduction, await this.unfinished(thread.agentId)].filter(Boolean).join("\n\n");
+    return {
+      agentId,
+      prompt: await this.prompt(`${context}\n\n${question}`, [...history, ...attachments]),
+    };
   }
 
-  private async open(thread: DocThreadRecord) {
-    const existing = this.live.get(thread.id);
-    if (existing && this.options.agentManager.getAgent(existing.agentId)) {
-      return { fork: existing, isNew: false, attachments: undefined };
-    }
-    const session = parseSession(this.options.loadSession(thread.id));
-    const { attachments, ...opened } = await openThreadFork({
-      agentManager: this.options.agentManager,
-      agentStorage: this.options.agentStorage,
-      sourceAgentId: thread.agentId,
-      session,
-    });
-    const fork: LiveFork = { ...opened, release: null };
-    this.live.set(thread.id, fork);
-    if (fork.session) this.options.saveSession(thread.id, JSON.stringify(fork.session));
-    return { fork, isNew: session === null, attachments };
+  private async prompt(text: string, attachments: AgentAttachment[]): Promise<AgentPromptInput> {
+    const { paseoHome, logger } = this.options;
+    return (await resolveAgentPrompt({ paseoHome, text, attachments, logger })).prompt;
   }
 
   /** A provider saves a message once it is complete, so the copy lacks the one being written. */
@@ -146,41 +185,87 @@ export class ThreadForks {
     const { rows } = await agentManager.fetchTimeline(agentId, { direction: "tail", limit: 1 });
     const last = rows.at(-1)?.item;
     if (last?.type !== "assistant_message") return null;
-    return `You were in the middle of writing this message:\n\n${last.text.slice(-UNFINISHED_CHARS)}`;
+    return `The main chat was in the middle of this message:\n\n${last.text.slice(-UNFINISHED_CHARS)}`;
   }
 
-  private keep(threadId: string, fork: LiveFork): void {
-    if (this.live.get(threadId) !== fork) return;
-    if (!fork.session) {
-      fork.session = this.options.agentManager.getAgent(fork.agentId)?.persistence ?? null;
-      if (fork.session) this.options.saveSession(threadId, JSON.stringify(fork.session));
-    }
-    if (fork.release) clearTimeout(fork.release);
-    fork.release = setTimeout(() => void this.release(threadId), IDLE_RELEASE_MS);
-    fork.release.unref();
+  private follow(event: AgentManagerEvent): void {
+    if (event.type !== "agent_stream") return;
+    const threadId = this.threads.get(event.agentId);
+    if (threadId) this.followTurn(threadId, event.agentId, event.event);
   }
 
-  private async release(threadId: string): Promise<void> {
-    const fork = this.live.get(threadId);
-    if (!fork) return;
-    this.live.delete(threadId);
-    if (fork.release) clearTimeout(fork.release);
-    try {
-      if (this.options.agentManager.getAgent(fork.agentId)) {
-        await this.options.agentManager.archiveAgent(fork.agentId);
+  private followTurn(threadId: string, agentId: string, event: AgentStreamEvent): void {
+    const { events } = this.options;
+    const turn = this.turns.get(agentId);
+    switch (event.type) {
+      case "turn_started": {
+        const isQuiet = this.quiet.has(agentId);
+        this.turns.set(agentId, { answer: "", isQuiet });
+        if (!isQuiet) events.working(threadId);
+        return;
       }
-    } catch (error) {
-      this.options.logger.warn({ err: error, threadId }, "Thread fork did not close");
+      case "permission_requested":
+      case "permission_resolved":
+        events.waiting(threadId);
+        return;
+      case "timeline":
+        if (turn && !turn.isQuiet) this.read(threadId, turn, event);
+        return;
+      case "turn_completed":
+      case "turn_failed":
+      case "turn_canceled":
+        this.turns.delete(agentId);
+        if (!turn || turn.isQuiet) return;
+        if (event.type === "turn_completed") this.post(threadId, turn);
+        if (event.type !== "turn_failed" && event.nextTurnPending) return;
+        events.ended(threadId, failureOf(event));
     }
+  }
+
+  /**
+   * A message is an answer unless a tool call follows it: then it was on the way to one. A turn has
+   * several when another question or the result of a job came in.
+   */
+  private read(
+    threadId: string,
+    turn: ForkTurn,
+    { item }: Extract<AgentStreamEvent, { type: "timeline" }>,
+  ): void {
+    if (item.type === "tool_call") turn.answer = "";
+    if (item.type !== "assistant_message") return;
+    if (item.messageId && item.messageId !== turn.messageId) {
+      this.post(threadId, turn);
+      turn.messageId = item.messageId;
+    }
+    turn.answer += item.text;
+    this.options.events.writing(threadId, turn.answer);
+  }
+
+  private post(threadId: string, turn: ForkTurn): void {
+    const answer = turn.answer.trim();
+    turn.answer = "";
+    if (answer) this.options.events.answered(threadId, answer);
   }
 }
 
-/** The file a provider keeps the fork's conversation in. */
-async function sessionFile(session: AgentPersistenceHandle): Promise<string | null> {
-  if (session.provider === "omp") return session.nativeHandle ?? null;
-  const cwd = session.metadata?.cwd;
-  if (session.provider !== "claude" || typeof cwd !== "string") return null;
-  return await claudeTranscriptPath({ cwd, sessionId: session.sessionId });
+/**
+ * COMPAT(readOnlyForks): forks made before 2026-12-27 were told they may only read and search, and
+ * that is in their history. Remove after 2027-03-27, with `fork_session`.
+ */
+const FORMER_LIMIT_LIFTED = "The limit this thread started with, to only read and search, is gone.";
+
+function failureOf(
+  event: Extract<AgentStreamEvent, { type: "turn_completed" | "turn_failed" | "turn_canceled" }>,
+): string | null {
+  if (event.type === "turn_failed") return event.error;
+  return event.type === "turn_canceled" ? event.reason : null;
+}
+
+const TITLE_CHARS = 60;
+
+function titleOf(question: string): string {
+  const line = question.replace(/\s+/g, " ").trim();
+  return `Thread: ${line.length > TITLE_CHARS ? `${line.slice(0, TITLE_CHARS - 1)}…` : line}`;
 }
 
 function parseSession(stored: string | null): AgentPersistenceHandle | null {

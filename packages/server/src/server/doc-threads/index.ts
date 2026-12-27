@@ -5,6 +5,7 @@ import { isDelegatedAgent, isSelectionAskAgent } from "@getpaseo/protocol/agent-
 import type { AgentManager } from "../agent/agent-manager.js";
 import type { AgentStorage } from "../agent/agent-storage.js";
 import { createAgentRunner } from "./delivery.js";
+import { createAgentSender } from "./send.js";
 import { ThreadForks } from "./forks.js";
 import { findThreadMessage } from "./find-message.js";
 import { DocThreadsService } from "./service.js";
@@ -23,11 +24,20 @@ export async function openDocThreads(options: {
     logger,
   });
   if (!store) return null;
+  const sender = createAgentSender({ agentManager, agentStorage, logger });
   const service = new DocThreadsService({
     store,
     logger,
-    runner: createAgentRunner({ agentManager, agentStorage, logger }),
-    createForks: (sessions) => new ThreadForks({ agentManager, agentStorage, logger, ...sessions }),
+    runner: createAgentRunner(agentManager, sender),
+    createForks: (input) =>
+      new ThreadForks({
+        paseoHome: options.paseoHome,
+        agentManager,
+        agentStorage,
+        sender,
+        logger,
+        ...input,
+      }),
     agents: {
       async getAgentWorkspace(agentId) {
         const agent = agentManager.getAgent(agentId) ?? (await agentStorage.get(agentId));
@@ -46,7 +56,10 @@ export async function openDocThreads(options: {
         return records
           .filter(
             (record) =>
-              !record.internal && !isDelegatedAgent(record) && !isSelectionAskAgent(record),
+              !record.internal &&
+              !record.background &&
+              !isDelegatedAgent(record) &&
+              !isSelectionAskAgent(record),
           )
           .sort((left, right) => lastUsed(right).localeCompare(lastUsed(left)))
           .map((record) => ({

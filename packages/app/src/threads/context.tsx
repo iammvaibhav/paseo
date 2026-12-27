@@ -8,15 +8,21 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { canForkForThread } from "@getpaseo/protocol/doc-threads/forks";
 import type { DocThread } from "@getpaseo/protocol/doc-threads/types";
+import type { AgentAttachment } from "@getpaseo/protocol/messages";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useEnclosingPane } from "@/panels/pane-context";
+import { useHostFeature } from "@/runtime/host-features";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { useSessionStore } from "@/stores/session-store";
 import { createWorkspaceFileTabTarget } from "@/workspace/file-open";
 import { useThreadDrafts } from "./drafts";
 import {
   isBoxOf,
+  isOnWholeChat,
+  newChatThread,
   readBoxes,
   useBoxesLoaded,
   useChatBoxes,
@@ -90,9 +96,25 @@ const OpenThreadContext = createContext<{
    * next. The only one stays as it is when it is active.
    */
   openThreadsAt(ids: readonly string[], options: { byTouch: boolean }): void;
+  /**
+   * Starts a forked thread on the chat as a whole, with its box beside the chat and the cursor
+   * where it is. False when the host refused, after saying why. Null when this chat has no forks.
+   */
+  startFork: ((message: ForkedMessage) => Promise<boolean>) | null;
   /** Goes to the reply field of the open thread on the same text; false when there is none. */
   continueThread: ((thread: NewThread) => boolean) | null;
-}>({ toggleThread: () => {}, openThreadsAt: () => {}, startThread: null, continueThread: null });
+}>({
+  toggleThread: () => {},
+  openThreadsAt: () => {},
+  startThread: null,
+  startFork: null,
+  continueThread: null,
+});
+
+export interface ForkedMessage {
+  body: string;
+  attachments: AgentAttachment[];
+}
 
 /** The threads of the chat around this component; null in a view that offers none. */
 export function useChatThreads(): ChatThreads | null {
@@ -268,6 +290,7 @@ export function ChatThreadsProvider({
                 key,
                 reveals: false,
                 isTakeover: true,
+                leavesCursor: last.focus?.leavesCursor,
                 revision: (last.focus?.revision ?? 0) + 1,
               },
             }
@@ -276,6 +299,21 @@ export function ChatThreadsProvider({
     },
     [change, chatKey],
   );
+  const isCompact = useIsCompactFormFactor();
+  const startFork = useStableEvent(async ({ body, attachments }: ForkedMessage) => {
+    if (!model) return false;
+    const thread = newChatThread(body);
+    const input = { ...thread, body, attachments, answeredBy: "fork" as const };
+    // On a phone the box would cover the chat.
+    if (isCompact) return (await model.start(input)) !== null;
+    const key = unusedKey(readBoxes(chatKey), newThreadDraftKey(chatKey, thread));
+    change(chatKey, (boxes) => [...boxes, { key, kind: "new", thread, sent: body }]);
+    act(key, { leavesCursor: true });
+    const threadId = await model.start(input);
+    if (threadId) showStarted(key, threadId);
+    else change(chatKey, (boxes) => boxes.filter((box) => box.key !== key));
+    return threadId !== null;
+  });
   const openFile = useStableEvent((thread: DocThread) => {
     const { endLine, startLine } = thread.placement ?? thread.anchor;
     const path = thread.filePath ?? thread.path;
@@ -389,14 +427,28 @@ export function ChatThreadsProvider({
   );
   const heldMessages = useSameContent(messages, JSON.stringify([...messages]));
   const offersThreads = value !== null;
+  const offersForks =
+    useHostFeature(serverId, "threadsFromComposer") &&
+    offersThreads &&
+    provider !== null &&
+    canForkForThread(provider);
   const actions = useMemo(
     () => ({
       toggleThread,
       openThreadsAt,
       startThread: offersThreads ? startThread : null,
+      startFork: offersForks ? startFork : null,
       continueThread: offersThreads ? continueThread : null,
     }),
-    [continueThread, offersThreads, openThreadsAt, startThread, toggleThread],
+    [
+      continueThread,
+      offersForks,
+      offersThreads,
+      openThreadsAt,
+      startFork,
+      startThread,
+      toggleThread,
+    ],
   );
   const [pages] = useState(() => new PagePlaces());
   return (
@@ -425,9 +477,11 @@ function usePruneBoxes(model: AgentThreads | null, chatKey: string) {
   useEffect(() => {
     if (!threads || prunedRef.current === chatKey) return;
     prunedRef.current = chatKey;
-    // One on a file has no place in the chat to come back to.
+    // One on a file or on the whole chat has no place in it to come back to.
     const lasting = new Set(
-      threads.flatMap(({ id, status, subject }) => (status === "open" && subject ? [id] : [])),
+      threads.flatMap((thread) =>
+        thread.status === "open" && thread.subject && !isOnWholeChat(thread) ? [thread.id] : [],
+      ),
     );
     const arrived = new Set(threads.map(({ messages }) => messages[0]?.body));
     const restore = (box: OpenBox): OpenBox[] => {

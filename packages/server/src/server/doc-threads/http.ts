@@ -1,7 +1,7 @@
 import express, { type RequestHandler, type Router } from "express";
 import type { Logger } from "pino";
 import { z } from "zod";
-import { DOC_THREADS_INBOUND_SCHEMAS } from "@getpaseo/protocol/doc-threads/rpc-schemas";
+import { DOC_THREADS_INBOUND_SCHEMAS } from "@getpaseo/protocol/messages";
 import type { SessionOutboundMessage } from "../messages.js";
 import type { DocThreadsService } from "./service.js";
 import { DocThreadsSession } from "./session.js";

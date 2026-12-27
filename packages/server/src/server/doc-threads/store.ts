@@ -62,6 +62,7 @@ const ADDED_COLUMNS = {
     seen_messages: "INTEGER NOT NULL DEFAULT 0",
     selected: "TEXT",
     message_place: "TEXT",
+    fork_agent_id: "TEXT",
   },
   doc_thread_messages: { kind: "TEXT" },
 };
@@ -134,8 +135,6 @@ export type DocThreadRecord = DocThread & {
   workspaceId: string;
   cwd: string;
   answeredBy: DocThreadAnswerer;
-  /** The provider session file of the thread's fork, once it has one. */
-  forkSession: string | null;
   /** How many of the messages the user has had in front of them. */
   seenMessages: number;
   /** Where in the chat the selection is. Missing for a file, a page, and older threads. */
@@ -287,10 +286,32 @@ export class DocThreadStore {
     return markSeen(this.db, threadId);
   }
 
-  setForkSession(threadId: string, sessionFile: string | null): void {
+  deleteThread(threadId: string): void {
+    this.db.prepare(`DELETE FROM doc_threads WHERE id = ?`).run(threadId);
+  }
+
+  /** COMPAT(readOnlyForks): `session` is a fork from before forks were agents; see forks.ts. */
+  getFork(threadId: string): { agentId: string | null; session: string | null } {
+    const row = this.db
+      .prepare(`SELECT fork_agent_id, fork_session FROM doc_threads WHERE id = ?`)
+      .get(threadId);
+    return {
+      agentId: row ? optionalText(row, "fork_agent_id") : null,
+      session: row ? optionalText(row, "fork_session") : null,
+    };
+  }
+
+  setFork(threadId: string, agentId: string): void {
     this.db
-      .prepare(`UPDATE doc_threads SET fork_session = ? WHERE id = ?`)
-      .run(sessionFile, threadId);
+      .prepare(`UPDATE doc_threads SET fork_agent_id = ?, fork_session = NULL WHERE id = ?`)
+      .run(agentId, threadId);
+  }
+
+  listForks(): Array<{ threadId: string; agentId: string }> {
+    return this.db
+      .prepare(`SELECT id, fork_agent_id FROM doc_threads WHERE fork_agent_id IS NOT NULL`)
+      .all()
+      .map((row) => ({ threadId: text(row, "id"), agentId: text(row, "fork_agent_id") }));
   }
 
   getThreadRecord(threadId: string): DocThreadRecord | null {
@@ -334,12 +355,13 @@ export class DocThreadStore {
       .all(threadId);
     const subject = optionalText(row, "subject");
     const messagePlace = optionalText(row, "message_place");
+    const forkAgentId = optionalText(row, "fork_agent_id");
     return {
       id: threadId,
       ...(subject ? { subject: DocThreadSubjectSchema.parse(JSON.parse(subject)) } : {}),
       ...(messagePlace ? { messagePlace: MessagePlaceSchema.parse(JSON.parse(messagePlace)) } : {}),
       answeredBy: DocThreadAnswererSchema.parse(text(row, "answered_by")),
-      forkSession: optionalText(row, "fork_session"),
+      ...(forkAgentId ? { forkAgentId } : {}),
       seenMessages: num(row, "seen_messages"),
       agentId: text(row, "agent_id"),
       workspaceId: text(row, "workspace_id"),

@@ -1,4 +1,7 @@
 import { z } from "zod";
+// messages.ts holds these beside their siblings and imports this file, hence the lazy fields.
+// Import this file through messages.ts only: entered from here, the cycle does not resolve.
+import { AgentAttachmentSchema, QueuedProviderSwitchSchema } from "../messages.js";
 import {
   DocThreadAnchorSchema,
   DocThreadAnswererSchema,
@@ -19,6 +22,9 @@ import {
 // COMPAT(chatThreads): `subjects`, `subject`, `answeredBy`, a create without `path`,
 // doc_threads.mark_read, .summarize, .send_summary and the .answering push need
 // features.chatThreads, added 2026-12-24.
+//
+// COMPAT(threadsFromComposer): the subject kind `chat`, and `attachments` and `providerSwitch` of a
+// create, need features.threadsFromComposer, added 2026-12-27.
 
 function request<T extends string, S extends z.ZodRawShape>(type: T, shape: S) {
   return z.object({ type: z.literal(type), requestId: z.string(), ...shape });
@@ -53,6 +59,8 @@ export const DocThreadsListResponseSchema = response("doc_threads.list.response"
 /**
  * Creates the thread with the first user message. `send` also hands it to the agent, or to a
  * fork of it. A thread is on a file (`path`) or on something in the chat (`subject`).
+ * `attachments` go to a fork with the message. `providerSwitch` is the provider the user has picked
+ * in the message field and not sent anything to yet: the fork starts on it.
  */
 export const DocThreadsCreateRequestSchema = request("doc_threads.create.request", {
   cwd: z.string(),
@@ -63,6 +71,8 @@ export const DocThreadsCreateRequestSchema = request("doc_threads.create.request
   anchor: DocThreadAnchorSchema,
   body: z.string().trim().min(1).max(50000),
   send: z.boolean().optional(),
+  attachments: z.lazy(() => z.array(AgentAttachmentSchema)).optional(),
+  providerSwitch: z.lazy(() => QueuedProviderSwitchSchema).optional(),
 });
 export const DocThreadsCreateResponseSchema = response("doc_threads.create.response", {
   thread: DocThreadSchema.nullable(),

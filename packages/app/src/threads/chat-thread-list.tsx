@@ -1,4 +1,6 @@
 import { useCallback, useMemo } from "react";
+import type { TFunction } from "i18next";
+import { useTranslation } from "react-i18next";
 import type { DocThread } from "@getpaseo/protocol/doc-threads/types";
 import { placeOf } from "./chat-thread-box";
 import { useChatThreads } from "./context";
@@ -7,6 +9,7 @@ import { ThreadList, type ThreadListItem } from "./thread-list";
 
 /** The open threads of the chat around it, on messages, pages and files. */
 export function ChatThreadList() {
+  const { t } = useTranslation();
   const chat = useChatThreads();
   const threads = chat?.threads;
   const items = useMemo(
@@ -14,8 +17,8 @@ export function ChatThreadList() {
       (threads ?? [])
         .filter((thread) => thread.status === "open")
         .toReversed()
-        .map(toItem),
-    [threads],
+        .map((thread) => toItem(thread, t)),
+    [t, threads],
   );
   const openThread = chat?.openThread;
   const setClosed = chat?.setClosed;
@@ -24,11 +27,11 @@ export function ChatThreadList() {
   return <ThreadList threads={items} onOpen={open} onClose={close} />;
 }
 
-function toItem(thread: DocThread): ThreadListItem {
+function toItem(thread: DocThread, t: TFunction): ThreadListItem {
   return {
     id: thread.id,
     title: thread.messages[0]?.body.replace(/\s+/g, " ") ?? "",
-    place: placeOf(thread),
+    place: placeOf(thread, t),
     state: stateOf(thread),
     answeredByFork: thread.answeredBy === "fork",
   };

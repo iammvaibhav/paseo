@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import type { DocThread } from "@getpaseo/protocol/doc-threads/types";
@@ -12,7 +13,8 @@ import { isSummaryBehind, keepsSummary, useThreadDraft, useThreadDrafts } from "
 import { ForkToggle } from "./fork-toggle";
 import { isAnswering, progressOf, WAITING } from "./state";
 import { ThreadBox, type ThreadBoxMessage } from "./thread-box";
-import type { OpenBox } from "./open-threads";
+import { isOnWholeChat, type OpenBox } from "./open-threads";
+import { ForkPermissions } from "./permission-cards";
 
 interface ChatThreadBoxProps {
   chat: ChatThreads;
@@ -59,7 +61,9 @@ function NewThreadBox({
   const draftKey = newThreadDraftKey(`${chat.serverId}:${chat.agentId}`, thread);
   const draft = useThreadDraft(draftKey);
   const updateDraft = useThreadDrafts((state) => state.update);
-  const byFork = draft.byFork ?? false;
+  const { t } = useTranslation();
+  const isOnChat = isOnWholeChat(thread);
+  const byFork = isOnChat || (draft.byFork ?? false);
   // Shown at once; the host's own copy replaces it a moment later.
   const sent = box.sent ?? null;
   const { setSent, showStarted, start } = chat;
@@ -89,14 +93,16 @@ function NewThreadBox({
     (): ThreadBoxMessage[] => (sent === null ? [] : [{ author: "user", body: sent, ts: SENDING }]),
     [sent],
   );
-  const offersFork = chat.provider !== null && canForkForThread(chat.provider) && sent === null;
+  const offersFork =
+    !isOnChat && chat.provider !== null && canForkForThread(chat.provider) && sent === null;
   const forkToggle = useMemo(
     () => (offersFork ? <ForkToggle value={byFork} onChange={setByFork} /> : undefined),
     [byFork, offersFork, setByFork],
   );
   return (
     <ThreadBox
-      quote={thread.anchor.quote}
+      quote={isOnChat ? null : thread.anchor.quote}
+      title={isOnChat ? t("threads.wholeChat") : undefined}
       messages={messages}
       progress={sent === null ? null : WAITING}
       answeredByFork={byFork}
@@ -197,9 +203,17 @@ function StartedThreadBox({
       ) : undefined,
     [chat, draftKey, isSummaryOpen, thread],
   );
+  const { forkAgentId } = thread;
+  const permissions = useMemo(
+    () => forkAgentId && <ForkPermissions serverId={chat.serverId} agentId={forkAgentId} />,
+    [chat.serverId, forkAgentId],
+  );
+  const isOnChat = isOnWholeChat(thread);
+  const quote = thread.subject ? thread.anchor.quote : placeOf(thread, t);
   return (
     <ThreadBox
-      quote={thread.subject ? thread.anchor.quote : placeOf(thread)}
+      quote={isOnChat ? null : quote}
+      title={isOnChat ? placeOf(thread, t) : undefined}
       onPressQuote={thread.subject ? undefined : showFile}
       messages={messages}
       progress={sending === null ? progressOf(thread, t("threads.notAnswered")) : WAITING}
@@ -209,6 +223,7 @@ function StartedThreadBox({
       draft={draft.text}
       onDraftChange={changeText}
       composerLeading={summarize}
+      permissions={permissions}
       footer={summary}
       onSend={send}
       onSendAgain={handleSendAgain}
@@ -351,7 +366,8 @@ function SummaryEditor(props: SummaryProps) {
 const SUMMARY_INPUT = { maxHeight: 220, ...(isWeb ? ({ fieldSizing: "content" } as object) : {}) };
 
 /** What the thread is about, in one line. */
-export function placeOf(thread: DocThread): string {
+export function placeOf(thread: DocThread, t: TFunction): string {
+  if (isOnWholeChat(thread)) return t("threads.wholeChat");
   const quote = thread.anchor.quote.replace(/\s+/g, " ").trim();
   if (thread.subject?.kind === "page") return `${thread.subject.title ?? "Page"}: ${quote}`;
   if (thread.subject) return quote;

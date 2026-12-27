@@ -3,7 +3,10 @@ import { useSyncExternalStore } from "react";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { z } from "zod";
-import { DocThreadSubjectSchema } from "@getpaseo/protocol/doc-threads/types";
+import {
+  DocThreadSubjectSchema,
+  type DocThreadSubject,
+} from "@getpaseo/protocol/doc-threads/types";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
 import { useThreadDrafts } from "./drafts";
 
@@ -29,6 +32,15 @@ const OpenBoxSchema = z.discriminatedUnion("kind", [
   }),
 ]);
 const PersistedSchema = z.strictObject({ chats: z.record(z.string(), z.array(OpenBoxSchema)) });
+
+/** A thread on the chat as a whole, started from the message field. */
+export function newChatThread(body: string): NewThread {
+  return { subject: { kind: "chat", itemId: "" }, anchor: { quote: body.slice(0, 200) } };
+}
+
+export function isOnWholeChat({ subject }: { subject?: DocThreadSubject }): boolean {
+  return subject?.kind === "chat";
+}
 
 export type NewThread = z.infer<typeof NewThreadSchema>;
 export type OpenBox = z.infer<typeof OpenBoxSchema>;

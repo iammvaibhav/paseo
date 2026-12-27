@@ -5,6 +5,8 @@ import type {
   DocThreadAnswerer,
   DocThreadSubject,
 } from "@getpaseo/protocol/doc-threads/types";
+import type { AgentAttachment } from "@getpaseo/protocol/messages";
+import { captureStagedProviderSwitch } from "@/composer/provider-switch";
 import { useToast } from "@/contexts/toast-context";
 import { useFetchQuery } from "@/data/query";
 import { useHostFeature } from "@/runtime/host-features";
@@ -35,7 +37,13 @@ export interface AgentThreads {
   threads: readonly DocThread[];
   isLoaded: boolean;
   /** Null when the host refused, after saying why. */
-  start(input: NewThread & { body: string; answeredBy: DocThreadAnswerer }): Promise<string | null>;
+  start(
+    input: NewThread & {
+      body: string;
+      answeredBy: DocThreadAnswerer;
+      attachments?: AgentAttachment[];
+    },
+  ): Promise<string | null>;
   reply(threadId: string, body: string): Promise<boolean>;
   sendAgain(thread: DocThread): Promise<boolean>;
   setClosed(threadId: string, closed: boolean): Promise<boolean>;
@@ -120,17 +128,26 @@ export function useAgentThreads(serverId: string, agentId: string | null): Agent
     return {
       threads,
       isLoaded,
-      async start({ subject, anchor, body, answeredBy }) {
+      async start({ subject, anchor, body, answeredBy, attachments }) {
+        // The message field already shows it, so a fork runs on it.
+        const picked =
+          answeredBy === "fork" ? captureStagedProviderSwitch(serverId, agentId) : null;
         const response = await run(() =>
-          client.docThreadsRequest("doc_threads.create.request", {
-            cwd: "",
-            agentId,
-            subject,
-            answeredBy,
-            anchor: { ...anchor, startLine: 1, endLine: 1 },
-            body,
-            send: true,
-          }),
+          client.docThreadsRequest(
+            "doc_threads.create.request",
+            {
+              cwd: "",
+              agentId,
+              subject,
+              answeredBy,
+              anchor: { ...anchor, startLine: 1, endLine: 1 },
+              body,
+              send: true,
+              ...(attachments?.length ? { attachments } : {}),
+              ...(picked ? { providerSwitch: picked.snapshot } : {}),
+            },
+            { timeout: START_TIMEOUT_MS },
+          ),
         );
         return response?.thread?.id ?? null;
       },
@@ -176,8 +193,10 @@ export function useAgentThreads(serverId: string, agentId: string | null): Agent
         );
       },
     } satisfies AgentThreads;
-  }, [agentId, client, isLoaded, run, supported, threads]);
+  }, [agentId, client, isLoaded, run, serverId, supported, threads]);
 }
 
+/** One without a selection is answered once its fork runs. */
+const START_TIMEOUT_MS = 120_000;
 /** The fork may have to start again before it can write. */
 const SUMMARY_TIMEOUT_MS = 180_000;

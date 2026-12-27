@@ -1,6 +1,7 @@
 import { stat } from "node:fs/promises";
 
-import { readOnlyForkMode } from "@getpaseo/protocol/doc-threads/forks";
+import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import { canForkForThread } from "@getpaseo/protocol/doc-threads/forks";
 import type { Logger } from "pino";
 
 import { buildAgentForkContextAttachment, selectForkContextRows } from "./activity-curator.js";
@@ -22,7 +23,7 @@ import {
   locateOmpSessionFile,
   readActiveOmpEntryChain,
 } from "./providers/omp/session-descriptor.js";
-import type { AgentAttachment } from "../messages.js";
+import type { AgentAttachment, QueuedProviderSwitch } from "../messages.js";
 
 const OPEN_CALL_RESULT = "[Still running when this copy was made. Its result is not known here.]";
 
@@ -240,50 +241,49 @@ export interface ThreadForkInput {
   agentManager: AgentManager;
   agentStorage: AgentStorage;
   sourceAgentId: string;
-  /** The fork's session from an earlier call; null forks the agent as it is now. */
+  title: string;
+  /** COMPAT(readOnlyForks): the session of a fork made before forks were agents. */
   session: AgentPersistenceHandle | null;
+  /** The provider and its settings that the user has picked for the source and not used yet. */
+  picked?: QueuedProviderSwitch;
 }
 
 export interface ThreadFork {
   agentId: string;
-  session: AgentPersistenceHandle | null;
   /** The history of a fork that could not take over the provider's session. */
   attachments: AgentAttachment[];
 }
 
 /**
- * A copy of an agent that answers one thread. It is internal, so no agent list shows it, and it
- * runs in a mode that asks before a tool changes anything; the caller refuses those requests.
- * The source keeps running and is never touched.
+ * A copy of an agent that answers one thread, with the same tools, mode, model and MCP servers. It
+ * is an ordinary agent; `background` keeps it out of tabs, lists and notifications, and the parent
+ * label archives it with its source. The source keeps running and is never touched.
  */
 export async function openThreadFork(input: ThreadForkInput): Promise<ThreadFork> {
+  const { agentManager, title } = input;
   const source = await resolveSourceAgent(input);
-  const modeId = readOnlyForkMode(source.provider);
-  if (!modeId) throw new Error(`${source.provider} agents cannot answer from a fork`);
-  const config = {
-    ...buildNativeForkConfig({ input: {}, source, provisionalTitle: "Thread" }),
-    provider: source.provider,
-    cwd: source.cwd,
-    modeId,
-    // The source's policy may allow tools unasked, and nothing may change on a fork's account.
-    toolPolicy: undefined,
-    ...(source.provider === "claude" ? claudeReadOnlyConfig(source.config) : {}),
-    internal: true,
+  if (!canForkForThread(source.provider)) {
+    throw new Error(`${source.provider} agents cannot answer from a fork`);
+  }
+  const config = threadForkConfig(source, title, input.picked);
+  const options = {
+    workspaceId: source.workspaceId,
+    background: true,
+    labels: { [PARENT_AGENT_ID_LABEL]: source.id },
+    initialTitle: title,
   };
-  const session = input.session ?? (await cloneThreadSession(source));
+  const staysOnProvider = config.provider === source.provider;
+  const session = staysOnProvider ? (input.session ?? (await cloneThreadSession(source))) : null;
   if (session) {
-    const agent = await input.agentManager.resumeAgentFromPersistence(
+    const agent = await agentManager.resumeAgentFromPersistence(
       { ...session, metadata: buildForkPersistenceMetadata(config, source.cwd) },
       config,
       undefined,
-      { workspaceId: source.workspaceId, internal: true },
+      options,
     );
-    return { agentId: agent.id, session, attachments: [] };
+    return { agentId: agent.id, attachments: [] };
   }
-  const timeline = await input.agentManager.fetchTimeline(source.id, {
-    direction: "tail",
-    limit: 0,
-  });
+  const timeline = await agentManager.fetchTimeline(source.id, { direction: "tail", limit: 0 });
   const history = buildAgentForkContextAttachment({
     rows: timeline.rows,
     cursorBoundary: null,
@@ -291,25 +291,31 @@ export async function openThreadFork(input: ThreadForkInput): Promise<ThreadFork
     agentTitle: source.config.title ?? null,
     cwd: source.cwd,
   });
-  const agent = await input.agentManager.createAgent(config, undefined, {
-    workspaceId: source.workspaceId,
-  });
-  return { agentId: agent.id, session: null, attachments: [history.attachment] };
+  const agent = await agentManager.createAgent(config, undefined, options);
+  return { agentId: agent.id, attachments: [history.attachment] };
 }
 
-/**
- * Claude asks only for what the user's own settings do not allow already, so the tools that change
- * something are taken away instead. A denied tool stays denied whatever the settings allow.
- */
-function claudeReadOnlyConfig(source: AgentSessionConfig): Partial<AgentSessionConfig> {
-  const { allowedTools: _allowedTools, extraArgs, ...options } = source.providerOptions ?? {};
+/** Everything the source has at this moment. Another provider knows none of its settings. */
+function threadForkConfig(
+  source: ManagedAgent,
+  title: string,
+  picked: QueuedProviderSwitch | undefined,
+): AgentSessionConfig {
+  const own = { cwd: source.cwd, title, internal: false };
+  if (!picked || picked.provider === source.provider) {
+    const modeId = source.currentModeId ?? source.config.modeId;
+    return { ...source.config, ...own, provider: source.provider, ...(modeId ? { modeId } : {}) };
+  }
+  const { systemPrompt, mcpServers } = source.config;
   return {
-    mcpServers: undefined,
-    providerOptions: {
-      ...options,
-      disallowedTools: ["Bash", "Edit", "Write", "NotebookEdit", "Task", "Agent", "mcp__paseo"],
-      extraArgs: { ...(extraArgs as object | undefined), "strict-mcp-config": null },
-    },
+    ...own,
+    provider: picked.provider,
+    ...(systemPrompt ? { systemPrompt } : {}),
+    ...(mcpServers ? { mcpServers } : {}),
+    ...(picked.model ? { model: picked.model } : {}),
+    ...(picked.modeId ? { modeId: picked.modeId } : {}),
+    ...(picked.thinkingOptionId ? { thinkingOptionId: picked.thinkingOptionId } : {}),
+    ...(picked.providerOptions ? { providerOptions: picked.providerOptions } : {}),
   };
 }
 

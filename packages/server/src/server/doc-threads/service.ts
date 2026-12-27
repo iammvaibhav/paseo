@@ -17,11 +17,12 @@ import {
   DocThreadsDelivery,
   formatThreadSummary,
   introduceFork,
+  isOnWholeChat,
   questionLabel,
   SUMMARY_REQUEST,
   type DocThreadsAgentRunner,
 } from "./delivery.js";
-import type { ThreadForks } from "./forks.js";
+import type { ThreadForkEvents, ThreadForkRegistry, ThreadForks } from "./forks.js";
 import { placeInMessage, type MessagePlace, type ThreadMessage } from "./message-place.js";
 import { placeAnchor, withContext } from "./placement.js";
 import { newDocThreadId, type DocThreadRecord, type DocThreadStore } from "./store.js";
@@ -83,10 +84,10 @@ export interface DocThreadsServiceOptions {
   store: DocThreadStore;
   agents: DocThreadsAgentLookup;
   runner: DocThreadsAgentRunner;
-  createForks(sessions: {
-    loadSession(threadId: string): string | null;
-    saveSession(threadId: string, session: string | null): void;
-  }): Pick<ThreadForks, "ask" | "remove">;
+  createForks(input: {
+    registry: ThreadForkRegistry;
+    events: ThreadForkEvents;
+  }): Pick<ThreadForks, "send" | "ask" | "remove" | "needsPermission">;
   now?: () => string;
   logger: Logger;
 }
@@ -100,7 +101,7 @@ export class DocThreadsService {
   private readonly store: DocThreadStore;
   private readonly agents: DocThreadsAgentLookup;
   private readonly runner: DocThreadsAgentRunner;
-  private readonly forks: Pick<ThreadForks, "ask" | "remove">;
+  private readonly forks: ReturnType<DocThreadsServiceOptions["createForks"]>;
   private readonly delivery: DocThreadsDelivery;
   private readonly now: () => string;
   private readonly logger: Logger;
@@ -113,16 +114,12 @@ export class DocThreadsService {
     this.now = options.now ?? (() => new Date().toISOString());
     this.logger = options.logger.child({ module: "doc-threads" });
     this.runner = options.runner;
-    this.forks = options.createForks({
-      loadSession: (threadId) => this.store.getThreadRecord(threadId)?.forkSession ?? null,
-      saveSession: (threadId, session) => this.store.setForkSession(threadId, session),
-    });
     this.delivery = new DocThreadsDelivery(
       options.runner,
-      this.forks,
+      { send: (message) => this.forks.send(message) },
       {
-        answered: (threadId) =>
-          this.store.getThreadRecord(threadId)?.messages.at(-1)?.author !== "user",
+        thread: (threadId) => this.store.getThreadRecord(threadId),
+        answered: (threadId) => !isWaitingForReply(this.store.getThreadRecord(threadId)),
         postAgentReply: (threadId, body) => {
           this.append(this.requireThread(threadId), { author: "agent", body, ts: this.now() });
         },
@@ -137,6 +134,14 @@ export class DocThreadsService {
       },
       this.logger,
     );
+    this.forks = options.createForks({
+      registry: {
+        all: () => this.store.listForks(),
+        get: (threadId) => this.store.getFork(threadId),
+        set: (threadId, agentId) => this.store.setFork(threadId, agentId),
+      },
+      events: this.delivery.forkEvents,
+    });
   }
 
   onChange(listener: (event: DocThreadChangedEvent) => void): () => void {
@@ -257,8 +262,32 @@ export class DocThreadsService {
     if (input.answeredBy === "fork" && !(await this.agents.canFork(input.agentId))) {
       throw new DocThreadsError("invalid", "This agent cannot answer from a fork");
     }
+    if (isOnWholeChat(input) && input.answeredBy !== "fork") {
+      throw new DocThreadsError("invalid", "Only a fork answers a thread without a selection");
+    }
     const created = await this.insert(input, "user");
-    return await this.sendIfAsked(created, input.send);
+    if (!input.send || input.answeredBy !== "fork") {
+      return await this.sendIfAsked(created, input.send);
+    }
+    const asked = this.delivery.askFork(created, {
+      attachments: input.attachments,
+      picked: input.providerSwitch,
+    });
+    if (isOnWholeChat(created)) {
+      const error = await asked;
+      if (error) {
+        // The message goes back to the field it was written in.
+        await this.discard(created);
+        throw error;
+      }
+    }
+    return await this.toWire(this.requireThread(created.id));
+  }
+
+  private async discard(thread: DocThreadRecord): Promise<void> {
+    await this.forks.remove(thread.id);
+    this.store.deleteThread(thread.id);
+    this.changed(thread);
   }
 
   /** Agent-initiated thread: same as create, but the first message is the agent's. */
@@ -355,7 +384,7 @@ export class DocThreadsService {
     send: boolean | undefined,
   ): Promise<DocThread> {
     if (send && record.answeredBy === "fork") {
-      this.delivery.askFork(record);
+      void this.delivery.askFork(record);
     } else if (send) {
       await this.delivery.send(record.agentId, [record]).catch((error: unknown) => {
         this.logger.warn({ err: error, threadId: record.id }, "Doc thread was not delivered");
@@ -376,7 +405,7 @@ export class DocThreadsService {
     return await this.toWire(updated);
   }
 
-  /** The agent was archived or deleted. Its threads stay; a later question forks it again. */
+  /** The agent was archived or deleted. Its threads stay; a later question brings the fork back. */
   removeForks(agentId: string): void {
     for (const thread of this.store.listThreadRecords({ agentId })) {
       if (thread.answeredBy === "fork") this.removeFork(thread.id);
@@ -474,7 +503,6 @@ export class DocThreadsService {
     const {
       workspaceId: _workspaceId,
       cwd: _cwd,
-      forkSession: _forkSession,
       messagePlace: _messagePlace,
       seenMessages,
       ...wire
@@ -483,7 +511,9 @@ export class DocThreadsService {
     const answering = this.delivery.answerOf(record.id);
     const shared = {
       ...wire,
-      unread: record.messages.slice(seenMessages).some((message) => message.author === "agent"),
+      unread:
+        record.messages.slice(seenMessages).some((message) => message.author === "agent") ||
+        this.forks.needsPermission(record.id),
       ...(answering === undefined ? {} : { answering }),
       delivery: this.delivery.stateOf(record.id),
     };
@@ -495,6 +525,12 @@ export class DocThreadsService {
       placement: placement ?? placeRecord(record, await readTextFile(filePath)),
     };
   }
+}
+
+/** A summary is the user's too, but goes to the main agent. */
+function isWaitingForReply(thread: DocThreadRecord | null): boolean {
+  const last = thread?.messages.at(-1);
+  return last?.author === "user" && last.kind !== "summary";
 }
 
 /** A thread, and its file as the asking client names it. */
