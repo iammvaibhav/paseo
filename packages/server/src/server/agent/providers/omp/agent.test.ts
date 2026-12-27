@@ -8,7 +8,7 @@ import { describe, expect, onTestFinished, test, vi } from "vitest";
 
 import type { AgentPromptInput, AgentStreamEvent } from "../../agent-sdk-types.js";
 import type { PaseoToolCatalog } from "../../tools/types.js";
-import type { OmpAgentMessage } from "./rpc-types.js";
+import type { OmpAgentMessage, OmpRuntimeEvent } from "./rpc-types.js";
 import type { OmpNoTurnScheduler, OmpProviderIdleScheduler } from "./agent.js";
 import type { OmpUsagePollScheduler } from "./usage-poller.js";
 import { TOOL_ALLOWLIST_CONFIG_OVERLAY } from "./runtime.js";
@@ -16,6 +16,7 @@ import { resolveOmpProviderOptions } from "./provider-config.js";
 import { OmpRuntimeEventSchema, OmpSessionStateSchema } from "./rpc-types.js";
 import { OmpHarness } from "./test-utils/omp-harness.js";
 import { AgentManager } from "../../agent-manager.js";
+import { formatAgentMessage, formatSystemNotificationPrompt } from "../../agent-messages/index.js";
 import { TestAgentStorage as AgentStorage } from "../../../test-utils/agent-storage.js";
 import { OmpAgentClient } from "./agent.js";
 import { FakeOmp } from "./test-utils/fake-omp.js";
@@ -3326,7 +3327,7 @@ describe("OMP agent client and session", () => {
       assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "partial answer" },
     });
 
-    expect(omp.timeline()).toEqual([{ type: "reasoning", text: "plan" }]);
+    expect(omp.timeline().filter((item) => item.type === "assistant_message")).toEqual([]);
 
     // OMP aborts without emitting message_end before agent_end.
     runtime.onAbort = () => {
@@ -3589,7 +3590,97 @@ describe("OMP agent client and session", () => {
     });
     expect(result).toEqual({ status: "accepted" });
     expect(omp.runtime().steerRequests).toEqual([
-      { message: "steer active turn with image", imageCount: 1 },
+      {
+        message: expect.stringMatching(/^steer active turn with image\n\n<paseo-note>/),
+        imageCount: 1,
+      },
+    ]);
+  });
+
+  test("asks for a reply to a typed steer without showing the request in the chat", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    const session = omp.requireSession();
+    const { turnId } = await session.startTurn("first", { clientMessageId: "client-first" });
+    const runtime = omp.runtime();
+    runtime.beginTurn();
+    runtime.acceptPrompt("first", "native-first");
+
+    await session.steerActiveTurn?.("why?", {
+      expectedTurnId: turnId,
+      clientMessageId: "client-steer",
+    });
+    const sent = runtime.steerRequests[0]?.message ?? "";
+    expect(sent).toMatch(/^why\?\n\n<paseo-note>/);
+    runtime.acceptPrompt(sent, "native-steer");
+
+    expect(omp.timeline().filter((item) => item.type === "user_message")).toEqual([
+      expect.objectContaining({ text: "first" }),
+      {
+        type: "user_message",
+        text: "why?",
+        messageId: "native-steer",
+        clientMessageId: "client-steer",
+      },
+    ]);
+  });
+
+  test("steers messages from agents, threads and daemon notices unchanged", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    const { turnId } = await omp.requireStartTurn("first");
+    const automatic = [
+      formatAgentMessage({
+        id: "m1",
+        source: { kind: "agent-message", agentId: "a1" },
+        text: "done?",
+      }),
+      formatAgentMessage({
+        id: "m2",
+        source: { kind: "thread", threadIds: ["t1"], label: "why" },
+        text: "why?",
+      }),
+      formatSystemNotificationPrompt("job finished"),
+    ];
+    for (const message of automatic) {
+      await omp.rawSession.steerActiveTurn(message, { expectedTurnId: turnId });
+    }
+    expect(omp.runtime().steerRequests.map(({ message }) => message)).toEqual(automatic);
+
+    // A batch that also holds the user's own message asks for the reply.
+    const batch = `${automatic[0]}\n\n${formatAgentMessage({ id: "m3", source: null, text: "stop" })}`;
+    await omp.rawSession.steerActiveTurn(batch, { expectedTurnId: turnId });
+    expect(omp.runtime().steerRequests.at(-1)?.message).toContain("<paseo-note>");
+  });
+
+  test("shows prose OMP marks as narration as a reply, never as reasoning", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    await omp.requireStartTurn("hello");
+    const emit = (assistantMessageEvent: Record<string, unknown>) =>
+      omp.runtime().emit({
+        type: "message_update",
+        messageId: "omp-message-1",
+        message: { role: "assistant" },
+        assistantMessageEvent,
+      } as OmpRuntimeEvent);
+
+    emit({ type: "thinking_start", contentIndex: 0 });
+    emit({ type: "thinking_delta", contentIndex: 0, delta: "plan" });
+    emit({ type: "thinking_end", contentIndex: 0, content: "plan", block: { type: "thinking" } });
+    emit({ type: "thinking_start", contentIndex: 1 });
+    emit({ type: "thinking_delta", contentIndex: 1, delta: "Yes, " });
+    emit({ type: "thinking_delta", contentIndex: 1, delta: "it does.\n\n" });
+    emit({
+      type: "thinking_end",
+      contentIndex: 1,
+      content: "Yes, it does.\n\n",
+      block: { type: "thinking", narration: true },
+    });
+
+    expect(omp.timeline()).toEqual([
+      { type: "reasoning", text: "plan" },
+      { type: "assistant_message", text: "Yes, it does.", messageId: "omp-message-1" },
     ]);
   });
 

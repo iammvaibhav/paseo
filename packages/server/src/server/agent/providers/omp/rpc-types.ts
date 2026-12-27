@@ -19,7 +19,12 @@ export const OmpTextContentSchema = z
   .object({ type: z.literal("text"), text: z.string() })
   .passthrough();
 export const OmpThinkingContentSchema = z
-  .object({ type: z.literal("thinking"), thinking: z.string() })
+  .object({
+    type: z.literal("thinking"),
+    thinking: z.string(),
+    // Prose the model wrote for the user, which Anthropic returned as thinking. Shown as a reply.
+    narration: z.boolean().optional(),
+  })
   .passthrough();
 export const OmpToolCallContentSchema = z
   .object({
@@ -340,7 +345,14 @@ export const OmpAssistantMessageEventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("text_start"), ...OmpContentIndexField }).passthrough(),
   z.object({ type: z.literal("text_end"), ...OmpContentIndexField }).passthrough(),
   z.object({ type: z.literal("thinking_start"), ...OmpContentIndexField }).passthrough(),
-  z.object({ type: z.literal("thinking_end"), ...OmpContentIndexField }).passthrough(),
+  z
+    .object({
+      type: z.literal("thinking_end"),
+      ...OmpContentIndexField,
+      content: z.string().optional(),
+      block: z.object({ narration: z.boolean().optional() }).passthrough().optional(),
+    })
+    .passthrough(),
   z.object({ type: z.literal("image_end") }).passthrough(),
   z.object({ type: z.literal("toolcall_start"), ...OmpContentIndexField }).passthrough(),
   z.object({ type: z.literal("toolcall_end"), ...OmpContentIndexField }).passthrough(),

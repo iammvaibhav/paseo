@@ -106,6 +106,7 @@ import { assertChangesAreLive, validateProviderOptions } from "../../provider-op
 import { OmpSubagentCardTracker } from "./subagent-card-tracker.js";
 import { ompSkillPromptUserText, shouldDisplayOmpCustomMessage } from "./custom-message.js";
 import { getUserMessageText } from "./message-history.js";
+import { stripSteerNote, withSteerNote } from "./steer-note.js";
 import { mapOmpSystemNoticeToNotification } from "./system-notice.js";
 import { materializeProviderImage } from "../provider-image-output.js";
 import { OmpCliRuntime } from "./cli-runtime.js";
@@ -867,7 +868,7 @@ export class OmpAgentSession implements AgentSession {
   private activeTurnId: string | null = null;
   private readonly pendingClientMessages: OmpPendingClientMessage[] = [];
   private activeAssistantMessageId: string | null = null;
-  private readonly activeAssistantContent = new MessageContentStream();
+  private readonly activeAssistantContent = new MessageContentStream({ marksNarration: true });
   private activeTurnTerminalAssistantMessage: OmpAgentMessage | null = null;
   // Set while the run has ended to wait on async work; holds what completes the turn.
   private messagesAwaitingAsyncWork: OmpAgentMessage[] | null = null;
@@ -1279,7 +1280,7 @@ export class OmpAgentSession implements AgentSession {
     });
     this.lastProviderActivityAt = Date.now();
     try {
-      await this.runtimeSession.steer(payload.text, payload.images);
+      await this.runtimeSession.steer(withSteerNote(payload.text), payload.images);
     } catch (error) {
       this.forgetClientMessage(submission);
       if (isOmpSteerTransportFailure(error)) throw error;
@@ -2901,7 +2902,9 @@ export class OmpAgentSession implements AgentSession {
     void this.runtimeSession
       .getBranchMessages()
       .then((messages) =>
-        emitUserMessage(messages.toReversed().find((message) => message.text === text)?.entryId),
+        emitUserMessage(
+          messages.toReversed().find((message) => stripSteerNote(message.text) === text)?.entryId,
+        ),
       )
       .catch((error: unknown) => {
         this.logger.debug(
