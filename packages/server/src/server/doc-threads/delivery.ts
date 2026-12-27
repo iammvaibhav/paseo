@@ -4,10 +4,9 @@ import { THREAD_CLOSING } from "@getpaseo/protocol/doc-threads/closing";
 import type { DocThreadDelivery } from "@getpaseo/protocol/doc-threads/types";
 import type { AgentManager } from "../agent/agent-manager.js";
 import { envelopeMessage, type AgentPromptSource } from "../agent/agent-messages/envelope.js";
-import { AgentTurnBusyError, sendPreparedPromptToAgent } from "../agent/agent-prompt.js";
-import type { AgentStorage } from "../agent/agent-storage.js";
 import { fileExcerpt, savedExcerpt, SELECTED_END, SELECTED_START } from "./excerpt.js";
-import type { ThreadForks } from "./forks.js";
+import type { ForkMessage, ThreadForkEvents, ThreadForks } from "./forks.js";
+import type { AgentSender } from "./send.js";
 import type { DocThreadRecord } from "./store.js";
 
 const NO_REPLY = "The agent finished without answering in this thread.";
@@ -33,6 +32,7 @@ export interface DocThreadsAgentRunner {
 }
 
 export interface DocThreadsReplies {
+  thread(threadId: string): DocThreadRecord | null;
   /** The agent's reply to the user's last message, when it has one. */
   answered(threadId: string): boolean;
   /** Posts the agent's chat answer into the thread. */
@@ -57,7 +57,7 @@ export class DocThreadsDelivery {
 
   constructor(
     private readonly runner: DocThreadsAgentRunner,
-    private readonly forks: Pick<ThreadForks, "ask">,
+    private readonly forks: Pick<ThreadForks, "send">,
     private readonly replies: DocThreadsReplies,
     private readonly logger: Logger,
   ) {}
@@ -96,30 +96,52 @@ export class DocThreadsDelivery {
     };
   }
 
-  /** Returns at once: a fork takes a moment to start, and its answer arrives as a reply. */
-  askFork(thread: DocThreadRecord): void {
-    const set = this.setter(++this.attempts, true);
-    set([thread], { state: "working" });
-    void this.forks
-      .ask({
-        thread,
-        introduction: introduceFork(thread),
-        question: thread.messages.at(-1)?.body ?? "",
-        onText: (text) => this.write(thread, text),
-      })
-      .then(
-        (answer) => {
-          this.answers.delete(thread.id);
-          this.replies.postAgentReply(thread.id, answer);
-          set([thread], IDLE);
-          return undefined;
-        },
-        (error: unknown) => {
-          this.logger.warn({ err: error, threadId: thread.id }, "Thread fork did not answer");
-          const message = error instanceof Error ? error.message : String(error);
-          set([thread], { state: "failed", error: message });
-        },
-      );
+  /**
+   * Resolves once the fork has the message, or with what kept it from getting it. Its turns arrive
+   * through `forkEvents`.
+   */
+  async askFork(
+    thread: DocThreadRecord,
+    extras: Pick<ForkMessage, "attachments" | "picked"> = {},
+  ): Promise<Error | null> {
+    this.forkEvents.working(thread.id);
+    const question = thread.messages.at(-1)?.body ?? "";
+    try {
+      await this.forks.send({ thread, introduction: introduceFork(thread), question, ...extras });
+      return null;
+    } catch (cause) {
+      const error = cause instanceof Error ? cause : new Error(String(cause));
+      this.logger.warn({ err: error, threadId: thread.id }, "Thread fork took no message");
+      this.forkEvents.ended(thread.id, error.message);
+      return error;
+    }
+  }
+
+  /** What a fork does in its turns, also in those that a finished job of its own starts. */
+  readonly forkEvents: ThreadForkEvents = {
+    working: (threadId) => this.setFork(threadId, { state: "working" }),
+    writing: (threadId, text) => {
+      const thread = this.replies.thread(threadId);
+      if (thread) this.write(thread, text);
+    },
+    answered: (threadId, text) => {
+      this.answers.delete(threadId);
+      this.replies.postAgentReply(threadId, text);
+    },
+    ended: (threadId, error) => {
+      const isUnanswered = !this.replies.answered(threadId);
+      const failure = error ?? (isUnanswered ? NO_REPLY : null);
+      this.setFork(threadId, failure ? { state: "failed", error: failure } : IDLE);
+    },
+    waiting: (threadId) => {
+      const thread = this.replies.thread(threadId);
+      if (thread) this.replies.changed([thread]);
+    },
+  };
+
+  private setFork(threadId: string, delivery: DocThreadDelivery): void {
+    const thread = this.replies.thread(threadId);
+    if (thread) this.setter(++this.attempts, true)([thread], delivery);
   }
 
   /** Returns once the agent has the threads; its answers arrive as thread replies. */
@@ -196,22 +218,12 @@ export class DocThreadsDelivery {
   }
 }
 
-export function createAgentRunner(options: {
-  agentManager: AgentManager;
-  agentStorage: AgentStorage;
-  logger: Logger;
-}): DocThreadsAgentRunner {
-  const { agentManager } = options;
-  /** A pending permission ends a wait early, so wait on until no turn is left. */
-  const settled = async (agentId: string): Promise<{ failed: boolean }> => {
-    for (;;) {
-      const { status, permission } = await agentManager.waitForAgentEvent(agentId);
-      if (!permission) return { failed: status === "error" };
-      await permissionResolved(agentManager, agentId);
-    }
-  };
+export function createAgentRunner(
+  agentManager: AgentManager,
+  sender: AgentSender,
+): DocThreadsAgentRunner {
   return {
-    settled,
+    settled: sender.settled,
     async lastMessage(agentId) {
       return await agentManager.getLastAssistantMessage(agentId);
     },
@@ -225,40 +237,9 @@ export function createAgentRunner(options: {
     },
     async send({ agentId, prompt, source }) {
       const message = envelopeMessage(prompt, source);
-      for (;;) {
-        try {
-          const { disposition } = await sendPreparedPromptToAgent({
-            ...options,
-            agentId,
-            prompt: message.prompt,
-            activeTurnBehavior: "steer",
-            replaceRunning: false,
-            runOptions: { clientMessageId: message.messageId },
-          });
-          return disposition === "steered" ? "steered" : "turn_started";
-        } catch (error) {
-          // The provider cannot steer: the comment waits for the running turn.
-          if (!(error instanceof AgentTurnBusyError)) throw error;
-          await settled(agentId);
-        }
-      }
+      return await sender.send({ agentId, ...message });
     },
   };
-}
-
-function permissionResolved(agentManager: AgentManager, agentId: string): Promise<void> {
-  return new Promise((resolve) => {
-    let done = false;
-    let unsubscribe = () => {};
-    const check = () => {
-      if (done || (agentManager.getAgent(agentId)?.pendingPermissions.size ?? 0) > 0) return;
-      done = true;
-      unsubscribe();
-      resolve();
-    };
-    unsubscribe = agentManager.subscribe(check, { agentId, replayState: true });
-    if (done) unsubscribe();
-  });
 }
 
 /**
@@ -339,6 +320,11 @@ function surroundings(thread: DocThreadRecord): string[] {
   ];
 }
 
+/** Started from the message field, so on nothing in the chat. */
+export function isOnWholeChat({ subject }: Pick<DocThreadRecord, "subject">): boolean {
+  return subject?.kind === "chat";
+}
+
 /** Where a thread is and what the user selected there. */
 export function describePlace(thread: DocThreadRecord): string {
   return [`${threadPlace(thread)}:`, quotedSelection(thread), ...surroundings(thread)].join("\n\n");
@@ -379,10 +365,8 @@ export function formatDocThreadPrompt(threads: readonly DocThreadRecord[]): stri
 
 export function introduceFork(thread: DocThreadRecord): string {
   return [
-    "You are now a copy of the agent in this conversation, made at this moment to answer the user in a side thread. " +
-      "The agent itself goes on with the work and does not see this thread. Do not continue its work. " +
-      "Your messages are the answers the user reads: keep them short and direct.",
-    `The user selected this ${describePlace(thread)}`,
+    "This is a copy of the main chat, branched off at this point. The user talks to you here in a side thread.",
+    ...(isOnWholeChat(thread) ? [] : [`The user selected this ${describePlace(thread)}`]),
     ...earlierMessages(thread),
   ].join("\n\n");
 }
@@ -394,10 +378,12 @@ export const SUMMARY_REQUEST =
 
 /** The note is the last paragraph: the row in the chat shows the text before it. */
 export function formatThreadSummary(summary: string, thread: DocThreadRecord): string {
-  const place = describePlace(thread).replaceAll("\n\n", "\n");
+  const place = isOnWholeChat(thread)
+    ? ". "
+    : `, ${describePlace(thread).replaceAll("\n\n", "\n")}\n`;
   return (
     `${summary.trim()}\n\n` +
-    `(The user decided this in a side thread with a copy of you, ${place}\n` +
+    `(The user decided this in a side thread with a copy of you${place}` +
     "Take it into account and go on with your work. Do not answer this message.)"
   );
 }

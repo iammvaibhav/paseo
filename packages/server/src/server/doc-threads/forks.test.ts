@@ -1,8 +1,7 @@
-import { existsSync, writeFileSync } from "node:fs";
-import path from "node:path";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { createTempDirSync, removeTempDirSync } from "../../test-utils/temp-dir.js";
+import { beforeEach, expect, test, vi } from "vitest";
 import { createTestLogger } from "../../test-utils/test-logger.js";
+import type { AgentManagerEvent } from "../agent/agent-manager.js";
+import type { AgentStreamEvent, AgentTimelineItem } from "../agent/agent-sdk-types.js";
 import type { ThreadFork } from "../agent/fork-agent.js";
 import { ThreadForks } from "./forks.js";
 import type { DocThreadRecord } from "./store.js";
@@ -12,70 +11,138 @@ const { openThreadFork } = vi.hoisted(() => ({
 }));
 vi.mock("../agent/fork-agent.js", () => ({ openThreadFork }));
 
-let directory: string;
 beforeEach(() => {
-  directory = createTempDirSync("paseo-thread-forks-");
+  openThreadFork.mockReset();
+  openThreadFork.mockResolvedValue({ agentId: "fork-1", attachments: [] });
 });
-afterEach(() => removeTempDirSync(directory));
 
-function setup() {
-  const live = new Set<string>();
-  const sessions = new Map<string, string | null>();
-  const file = path.join(directory, "fork.jsonl");
-  const agentManager = {
-    getAgent: (id: string) => (live.has(id) ? { id } : null),
-    hasInFlightRun: () => false,
-    archiveAgent: async (id: string) => void live.delete(id),
-    async *streamAgent() {
-      yield { type: "timeline", item: { type: "assistant_message", text: "Because." } };
-    },
-  };
+function setup(saved: { agentId: string | null; session: string | null }) {
+  const records = new Map<string, { archivedAt: string | null }>();
+  if (saved.agentId) records.set(saved.agentId, { archivedAt: null });
+  const log: string[] = [];
+  const sent: Array<{ agentId: string; prompt: unknown }> = [];
+  let publish = (_event: AgentManagerEvent) => {};
+  let finish = () => {};
   const forks = new ThreadForks({
-    agentManager: agentManager as never,
-    agentStorage: {} as never,
+    paseoHome: "/nowhere",
+    agentManager: {
+      subscribe: (listener: typeof publish) => (publish = listener),
+      hasInFlightRun: () => false,
+      getAgent: () => null,
+      getLastAssistantMessage: async () => "- Keep it",
+      archiveAgentForClient: async (id: string) => void log.push(`archive ${id}`),
+    } as never,
+    agentStorage: { get: async (id: string) => records.get(id) ?? null } as never,
     logger: createTestLogger(),
-    loadSession: (id) => sessions.get(id) ?? null,
-    saveSession: (id, session) => void sessions.set(id, session),
+    sender: {
+      async send(input) {
+        sent.push(input);
+        return "turn_started";
+      },
+      settled: () => new Promise((resolve) => (finish = () => resolve({ failed: false }))),
+    },
+    registry: {
+      all: () => (saved.agentId ? [{ threadId: "t", agentId: saved.agentId }] : []),
+      get: () => saved,
+      set: (_threadId, agentId) => {
+        saved = { agentId, session: null };
+        records.set(agentId, { archivedAt: null });
+      },
+    },
+    events: {
+      working: () => log.push("working"),
+      writing: () => {},
+      answered: (_threadId, text) => log.push(text),
+      ended: (_threadId, error) => log.push(`ended ${error}`),
+      waiting: () => log.push("waiting"),
+    },
   });
-  const opened: ThreadFork = {
-    agentId: "fork-1",
-    session: { provider: "omp", sessionId: "s", nativeHandle: file },
-    attachments: [],
-  };
-  const start = () => {
-    writeFileSync(file, "{}");
-    live.add("fork-1");
-    return opened;
-  };
-  const ask = () =>
-    forks.ask({
-      thread: { id: "t", agentId: "a" } as DocThreadRecord,
-      introduction: "",
-      question: "Why?",
+  const emit = (event: Partial<AgentStreamEvent>) =>
+    publish({
+      type: "agent_stream",
+      agentId: "fork-1",
+      event: { provider: "omp", ...event } as AgentStreamEvent,
     });
-  return { forks, live, sessions, file, start, ask };
+  const say = (text: string, messageId: string) =>
+    emit({ type: "timeline", item: { type: "assistant_message", text, messageId } });
+  const show = (type: "user_message" | "tool_call") =>
+    emit({ type: "timeline", item: { type, text: "" } as unknown as AgentTimelineItem });
+  const message = (question: string) => ({
+    thread: { id: "t", agentId: "a" } as DocThreadRecord,
+    introduction: "A copy.",
+    question,
+  });
+  return { forks, log, sent, emit, say, show, message, finish: () => finish() };
 }
 
-test("deletes the session of a fork that was still starting when its thread closed", async () => {
-  const { forks, live, sessions, file, start, ask } = setup();
-  let ready = (_fork: ThreadFork) => {};
-  openThreadFork.mockReturnValueOnce(new Promise((resolve) => (ready = resolve)));
-  const answer = ask();
-  const removed = forks.remove("t");
-  await new Promise((resolve) => setImmediate(resolve));
-  ready(start());
-  await Promise.all([answer, removed]);
-  expect(existsSync(file)).toBe(false);
-  expect(sessions.get("t")).toBeNull();
-  expect(live.size).toBe(0);
+test("tells a new fork where it is, and an existing one only the question", async () => {
+  const { forks, sent, message } = setup({ agentId: null, session: null });
+  await Promise.all([forks.send(message("Why?")), forks.send(message("And now?"))]);
+  expect(openThreadFork).toHaveBeenCalledOnce();
+  expect(sent).toEqual([
+    { agentId: "fork-1", prompt: "A copy.\n\nWhy?" },
+    { agentId: "fork-1", prompt: "And now?" },
+  ]);
 });
 
-test("forks the agent anew for a question after the removal", async () => {
-  const { forks, start, ask } = setup();
-  openThreadFork.mockImplementation(async () => start());
-  await ask();
+test("frees a fork from before of its old limit, with its history", async () => {
+  const session = { provider: "omp", sessionId: "s", nativeHandle: "/f.jsonl" };
+  const { forks, sent, message } = setup({ agentId: null, session: JSON.stringify(session) });
+  await forks.send(message("Do it"));
+  expect(openThreadFork).toHaveBeenCalledWith(expect.objectContaining({ session }));
+  expect(sent[0]!.prompt).toMatch(/^The limit this thread started with.* is gone\.\n\nDo it$/);
+});
+
+test("answers with each message that no tool call follows, also in a turn it started itself", () => {
+  const { log, emit, say, show } = setup({ agentId: "fork-1", session: null });
+  emit({ type: "turn_started" });
+  show("user_message");
+  say("Let me look.", "1");
+  show("tool_call");
+  say("It is ", "2");
+  // A question that comes in the middle of a sentence does not cut it.
+  show("user_message");
+  say("blue.", "2");
+  say("And round.", "3");
+  emit({ type: "turn_completed" });
+  emit({ type: "turn_started" });
+  say("The job is done.", "4");
+  emit({ type: "turn_completed" });
+  expect(log).toEqual([
+    "working",
+    "It is blue.",
+    "And round.",
+    "ended null",
+    "working",
+    "The job is done.",
+    "ended null",
+  ]);
+});
+
+test("keeps the summary out of the thread", async () => {
+  const { forks, log, sent, emit, say, message, finish } = setup({
+    agentId: "fork-1",
+    session: null,
+  });
+  const summary = forks.ask(message("Summarize"));
+  await vi.waitFor(() => expect(sent).toHaveLength(1));
+  emit({ type: "turn_started" });
+  say("- Keep it", "1");
+  finish();
+  expect(await summary).toBe("- Keep it");
+  emit({ type: "turn_completed" });
+  expect(log).toEqual([]);
+});
+
+test("archives the fork with its thread, and one that was still starting", async () => {
+  let ready = (_fork: ThreadFork) => {};
+  openThreadFork.mockReturnValueOnce(new Promise((resolve) => (ready = resolve)));
+  const { forks, log, emit, message } = setup({ agentId: null, session: null });
+  const sending = forks.send(message("Why?"));
   const removed = forks.remove("t");
-  const next = ask();
-  await Promise.all([removed, next]);
-  expect(openThreadFork).toHaveBeenLastCalledWith(expect.objectContaining({ session: null }));
+  await vi.waitFor(() => expect(openThreadFork).toHaveBeenCalled());
+  ready({ agentId: "fork-1", attachments: [] });
+  await Promise.all([sending, removed]);
+  emit({ type: "turn_canceled", reason: "Archived" });
+  expect(log).toEqual(["archive fork-1"]);
 });

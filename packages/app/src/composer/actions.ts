@@ -464,6 +464,26 @@ export async function forkComposerAgent(
   });
 }
 
+/** What a forked thread starts with. A thread's message is text, so it names its attachments. */
+export async function prepareThreadMessage(input: {
+  client: ImageSendClient;
+  text: string;
+  attachments: ComposerAttachment[];
+}): Promise<{ body: string; attachments: AgentAttachment[] }> {
+  const wirePayload = splitComposerAttachmentsForSubmit(input.attachments);
+  const images = await prepareImageAttachmentsForSend({
+    client: input.client,
+    images: wirePayload.images,
+  });
+  const attachments = [...wirePayload.attachments, ...(images.attachments ?? [])];
+  const names = attachments.flatMap((attachment) => {
+    if (attachment.type === "uploaded_file") return [attachment.fileName];
+    return "title" in attachment && attachment.title ? [attachment.title] : [];
+  });
+  const attached = attachments.length > 0 ? `Attached: ${names.join(", ") || "context"}` : "";
+  return { body: [input.text, attached].filter(Boolean).join("\n\n"), attachments };
+}
+
 /**
  * Hands a message to the host's queue. The timeline gets no row until the host dispatches it;
  * until then the queue track shows it optimistically while the send is in flight. A staged

@@ -1,15 +1,17 @@
 import type { DocThread } from "@getpaseo/protocol/doc-threads/types";
 import { findMessageRows } from "@/agent-stream/chat-find/ranges.web";
-import type { OpenBox, NewThread } from "./open-threads";
+import { isOnWholeChat, type NewThread, type OpenBox } from "./open-threads";
 import type { PagePlaces } from "./page-places";
 import type { Box } from "./placement";
 import { quoteRange } from "./quote-range";
 
-/** What a box is about. Null for a thread on a file, which has no place in the chat. */
+/** What a box is about. Null for a thread on a file or on the whole chat, which has no place in it. */
 export function aboutOf(box: OpenBox, threads: readonly DocThread[]): NewThread | null {
-  if (box.kind === "new") return box.thread;
+  if (box.kind === "new") return isOnWholeChat(box.thread) ? null : box.thread;
   const thread = threads.find((candidate) => candidate.id === box.threadId);
-  return thread?.subject ? { subject: thread.subject, anchor: thread.anchor } : null;
+  return thread?.subject && !isOnWholeChat(thread)
+    ? { subject: thread.subject, anchor: thread.anchor }
+    : null;
 }
 
 /** What a page calls the text of the box. */

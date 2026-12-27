@@ -7,11 +7,13 @@ import { expect, test, vi } from "vitest";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createAgentMessageDeliveryStub } from "../test-utils/session-stubs.js";
 import { AgentManager, type ManagedAgent } from "./agent-manager.js";
-import { AgentStorage } from "./agent-storage.js";
+import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import { forkAgentToSibling, openThreadFork, type ForkAgentBoundary } from "./fork-agent.js";
 import { wrapSessionProvider } from "./provider-registry.js";
 import { createTestEnsureAgentInitialized } from "./test-utils/agent-loading.js";
+import type { QueuedProviderSwitch } from "../messages.js";
 import type {
+  AgentClient,
   AgentPersistenceHandle,
   AgentPromptInput,
   AgentSession,
@@ -742,40 +744,125 @@ test("snapshot fork passes custom labels when provided", async () => {
   expect(options?.labels).toEqual({ "paseo.selection-ask": "1" });
 });
 
-test("takes the tools that change something from a Claude fork that answers a thread", async () => {
-  const createAgent = vi.fn(async (_config: AgentSessionConfig) => ({ id: "fork" }));
-  const source = {
-    id: "source",
-    provider: "claude",
-    cwd: "/tmp/project",
-    workspaceId: "wks_1",
-    persistence: null,
-    config: {
-      provider: "claude",
-      cwd: "/tmp/project",
+/** A manager with an agent the user has changed since it started, and every session it opened. */
+async function createChangedAgent(provider: "omp" | "claude") {
+  const directory = mkdtempSync(path.join(tmpdir(), "thread-fork-"));
+  const opened: Array<{ config: Partial<AgentSessionConfig>; resumed: boolean }> = [];
+  const open = (config: Partial<AgentSessionConfig>, resumed: boolean) => {
+    opened.push({ config: { ...config }, resumed });
+    let mode = config.modeId ?? null;
+    return {
+      provider,
+      id: `session-${opened.length}`,
+      capabilities: {
+        supportsStreaming: true,
+        supportsPersistence: true,
+        supportsDynamicModes: true,
+        supportsMcpServers: true,
+      },
+      subscribe: () => () => {},
+      streamHistory: async function* () {},
+      getRuntimeInfo: async () => ({ provider, sessionId: "s" }),
+      getAvailableModes: async () => [],
+      getCurrentMode: async () => mode,
+      setMode: async (next: string) => void (mode = next),
+      setModel: async (model: string | null) => ({ model }),
+      setThinkingOption: async () => {},
+      applyOptions: async () => ({}),
+      getPendingPermissions: () => [],
+      describePersistence: () => ({
+        provider,
+        sessionId: "s",
+        nativeHandle: createSessionFile("chat.jsonl"),
+      }),
+      interrupt: async () => {},
+      close: async () => {},
+    } as unknown as AgentSession;
+  };
+  const client = {
+    provider,
+    capabilities: { supportsMcpServers: true },
+    isAvailable: async () => true,
+    fetchCatalog: async () => ({ models: [], modes: [] }),
+    createSession: async (config: AgentSessionConfig) => open(config, false),
+    resumeSession: async (_handle: unknown, config: Partial<AgentSessionConfig>) =>
+      open(config, true),
+  } as unknown as AgentClient;
+  const agentStorage = new AgentStorage(path.join(directory, "agents"), createTestLogger());
+  const agentManager = new AgentManager({
+    clients: { omp: client, claude: client },
+    registry: agentStorage,
+    logger: createTestLogger(),
+  });
+  const { id } = await agentManager.createAgent(
+    {
+      provider,
+      cwd: directory,
+      model: "first-model",
+      thinkingOptionId: "low",
+      modeId: "default",
       mcpServers: { mail: { type: "stdio", command: "mail" } },
-      providerOptions: { allowedTools: ["Bash"], extraArgs: { debug: null } },
     },
-  } as unknown as ManagedAgent;
-  await openThreadFork({
-    agentManager: {
-      getAgent: () => source,
-      fetchTimeline: async () => ({ rows: [], epoch: "e" }),
-      createAgent,
-    } as unknown as AgentManager,
-    agentStorage: {} as AgentStorage,
-    sourceAgentId: "source",
-    session: null,
-  });
-  const [config] = createAgent.mock.calls[0]!;
-  expect(config).toMatchObject({
-    modeId: "default",
-    internal: true,
-    providerOptions: { extraArgs: { debug: null, "strict-mcp-config": null } },
-  });
-  expect(config.mcpServers).toBeUndefined();
-  expect(config.providerOptions).not.toHaveProperty("allowedTools");
-  expect(config.providerOptions!["disallowedTools"]).toEqual(
-    expect.arrayContaining(["Bash", "Edit", "Write", "mcp__paseo"]),
+    undefined,
+    { workspaceId: "wks_1" },
   );
+  await agentManager.applyAgentConfig(id, {
+    modelId: "second-model",
+    thinkingOptionId: "high",
+    modeId: "full",
+    options: { fast_mode: true },
+  });
+  const fork = (picked?: QueuedProviderSwitch) =>
+    openThreadFork({
+      agentManager,
+      agentStorage,
+      sourceAgentId: id,
+      title: "Thread: Why?",
+      session: null,
+      ...(picked ? { picked } : {}),
+    });
+  return { agentManager, id, opened, fork };
+}
+
+test.each(["omp", "claude"] as const)(
+  "a thread's %s fork has all that the original has at that moment, and keeps it",
+  async (provider) => {
+    const { agentManager, id, opened, fork } = await createChangedAgent(provider);
+    const { agentId, attachments } = await fork();
+    const taken = {
+      model: "second-model",
+      thinkingOptionId: "high",
+      modeId: "full",
+      providerOptions: { fast_mode: true },
+      mcpServers: { mail: { type: "stdio", command: "mail" } },
+    };
+    expect(opened.at(-1)).toMatchObject({ resumed: provider === "omp", config: taken });
+    expect(attachments).toHaveLength(provider === "omp" ? 0 : 1);
+    await agentManager.applyAgentConfig(id, { modelId: "third-model", thinkingOptionId: "low" });
+    const forked = agentManager.getAgent(agentId);
+    expect(forked).toMatchObject({
+      config: taken,
+      background: true,
+      workspaceId: "wks_1",
+      labels: { "paseo.parent-agent-id": id },
+    });
+    expect(forked?.internal).not.toBe(true);
+  },
+);
+
+test("a thread's fork starts on the provider the user has picked and not used yet", async () => {
+  const { opened, fork } = await createChangedAgent("omp");
+  const { attachments } = await fork({
+    provider: "claude",
+    model: "opus",
+    modeId: null,
+    thinkingOptionId: "max",
+  });
+  const { config, resumed } = opened.at(-1)!;
+  expect(resumed).toBe(false);
+  expect(attachments).toHaveLength(1);
+  expect(config).toMatchObject({ provider: "claude", model: "opus", thinkingOptionId: "max" });
+  expect(config.modeId).not.toBe("full");
+  expect(config.providerOptions?.fast_mode).toBeUndefined();
+  expect(config.mcpServers).toHaveProperty("mail");
 });

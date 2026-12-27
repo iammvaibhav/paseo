@@ -365,8 +365,14 @@ describe("keyboard-shortcuts", () => {
     {
       name: "matches Ctrl+Shift+Enter to maximize the pane on non-mac",
       event: { key: "Enter", code: "Enter", ctrlKey: true, shiftKey: true },
-      context: { isMac: false, focusScope: "message-input" },
+      context: { isMac: false, focusScope: "editable" },
       action: "paseo/workspace.pane.maximize.toggle",
+    },
+    {
+      name: "matches Cmd+Shift+Enter in the message field to send to a fork",
+      event: { key: "Enter", code: "Enter", metaKey: true, shiftKey: true },
+      context: { isMac: true, focusScope: "message-input" },
+      action: "paseo/message-input.fork-in-background",
     },
     {
       name: "matches Cmd+Shift+W to close pane on macOS",

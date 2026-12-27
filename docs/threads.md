@@ -21,7 +21,13 @@ Clients keep no thread state except unsent text (`drafts.ts`) and which threads 
 
 **The same agent**, by default. The question is steered into the running turn. omp moves a command that is running to the background when a message arrives, so the agent answers within seconds even during a long command, and picks the command up again after. A provider that cannot steer gets the question when the turn ends.
 
-**A fork**, with the toggle of a new thread. The daemon clones the agent's session and runs the copy as an internal agent. The original's session file is only read, so the agent is neither interrupted nor told. The fork may look but not change anything: it runs in the provider's asking mode and every permission request is denied. Claude asks only for what the user's own settings do not allow, so a Claude fork gets no tools that change something and no MCP servers. The process of a fork is released after five idle minutes and starts again from its own session file for a follow-up. Closing the thread, or archiving or deleting the agent, deletes that file; a later question forks the agent again.
+**A fork**, with the toggle of a new thread: a copy of the agent, branched off at this point, that only this thread talks to. It is an ordinary agent with the original's tools, mode, model and MCP servers, and it is told only that it is a copy and where the thread is. The original's session is only read, so the agent is neither interrupted nor told, also not about what the fork changes.
+
+The fork is a [background agent](agent-lifecycle.md#background-visibility) with the original as its parent. That keeps it out of tabs, lists, notifications and the original's notify targets, while everything else works as for any agent: its jobs and subagents go on after the answer, a daemon restart does not end it, and what it writes when a job finishes comes into the thread. If it asks for a permission, the request stands in the thread and the thread counts as unread. Closing the thread, or archiving the agent, archives the fork; a later message brings it back.
+
+It starts with the model, effort, mode and options the original has at that moment, or with the provider the user has picked in the message field and not sent anything to yet. After that the two are independent.
+
+**From the message field**, Cmd+Shift+Enter (Ctrl+Shift+Enter elsewhere) sends the text and its attachments to a new fork instead of the agent. Its thread is on the chat as a whole (subject kind `chat`), so it has no highlight and no mark. The box opens where the reader is and leaves the cursor in the field; on a phone, and after a restart, the thread is in the list only. If the fork cannot start, the host keeps no thread and the message comes back into the field. "Toggle maximize pane" has the same key everywhere else.
 
 | Provider      | Same agent | Fork                                     |
 | ------------- | ---------- | ---------------------------------------- |
@@ -31,7 +37,7 @@ Clients keep no thread state except unsent text (`drafts.ts`) and which threads 
 
 Only omp reports a tool's arguments while the model writes them, so only there the same agent's answer streams. On other providers it appears whole.
 
-**Send summary to agent** has the fork write what its agent has to know. The user sees the text in a field and edits it; the agent gets exactly that. An edited summary is never replaced: it is part of the thread's draft and survives going back, closing the thread and a reload.
+**Send summary to agent** has the fork write what its agent has to know. The user sees the text in a field and edits it; the agent gets exactly that, steered into its running turn like a message the user types, or as a new turn when it is idle. An edited summary is never replaced: it is part of the thread's draft and survives going back, closing the thread and a reload.
 
 ## In the chat
 
@@ -41,10 +47,11 @@ A comment on an [artifact](open-artifacts.md) is such a row too, with the same m
 
 ### Shortcuts
 
-| Keys                                   | Where                                                                                 |
-| -------------------------------------- | ------------------------------------------------------------------------------------- |
-| Tab                                    | Chats, pages and Markdown previews, while text is selected                            |
-| Cmd+Shift+M (Mac), Ctrl+Shift+M (else) | Wherever a thread can be started, also in Paseo's source editor and VS Code's editors |
+| Keys                                        | Where                                                                                 |
+| ------------------------------------------- | ------------------------------------------------------------------------------------- |
+| Cmd+Shift+Enter, Ctrl+Shift+Enter elsewhere | The message field: sends the text to a new fork                                       |
+| Tab                                         | Chats, pages and Markdown previews, while text is selected                            |
+| Cmd+Shift+M (Mac), Ctrl+Shift+M (else)      | Wherever a thread can be started, also in Paseo's source editor and VS Code's editors |
 
 Cmd+Shift+M is taken elsewhere, and Paseo uses it only while text is selected. VS Code opens Problems with it: without a selection it still does, except in a thread's own field, where the key does nothing. Chrome opens its profile menu and Firefox its responsive view, but both ask the page first. Do not move it to Cmd+Option+M, which minimises all windows on macOS.
 

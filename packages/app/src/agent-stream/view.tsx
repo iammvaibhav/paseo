@@ -156,6 +156,7 @@ import { glassOverlayStyle, type Theme } from "@/styles/theme";
 import { recordRenderProfileReasons } from "@/utils/render-profiler";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import type { WorkspaceDraftForkSource } from "@/workspace-tabs/model";
+import { PermissionCardContext } from "@/threads/permission-cards";
 import { ThreadLayer } from "@/threads/thread-layer";
 import { MessageSelectionMenu } from "@/threads/message-selection-menu";
 import { ThreadMarks } from "@/threads/thread-marks";
@@ -1522,6 +1523,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       ],
     );
 
+    const renderPermissions = useCallback(
+      (permissions: PendingPermission[]) =>
+        renderPendingPermissionsNode({ pendingPermissions: permissions, client }),
+      [client],
+    );
     const pendingPermissionsNode = useMemo(
       () =>
         renderPendingPermissionsNode({
@@ -1791,30 +1797,32 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         revealLoadedMessage={revealLoadedMessage}
         visibleMessageIds={visibleMessageIds}
       >
-        <ThreadLayer
-          epoch={timelineEpoch}
-          items={findItems}
-          viewportRef={viewportRef}
-          revealLoadedMessage={revealLoadedMessage}
-          visibleMessageIds={visibleMessageIds}
-        >
-          <ToolCallImageSourceProvider value={toolCallImageSource}>
-            <ToolCallSheetProvider>
-              <AssistantSelectionCopySurface style={stylesheet.container}>
-                <MessageOuterSpacingProvider disableOuterSpacing>
-                  {streamRows}
-                </MessageOuterSpacingProvider>
-                {outline}
-                <ScrollToBottomButton
-                  nearBottom={nearBottom}
-                  isTimelineDetached={isTimelineDetached}
-                  bottomOffset={scrollToBottomOffset}
-                  onPress={scrollToBottom}
-                />
-              </AssistantSelectionCopySurface>
-            </ToolCallSheetProvider>
-          </ToolCallImageSourceProvider>
-        </ThreadLayer>
+        <PermissionCardContext.Provider value={renderPermissions}>
+          <ThreadLayer
+            epoch={timelineEpoch}
+            items={findItems}
+            viewportRef={viewportRef}
+            revealLoadedMessage={revealLoadedMessage}
+            visibleMessageIds={visibleMessageIds}
+          >
+            <ToolCallImageSourceProvider value={toolCallImageSource}>
+              <ToolCallSheetProvider>
+                <AssistantSelectionCopySurface style={stylesheet.container}>
+                  <MessageOuterSpacingProvider disableOuterSpacing>
+                    {streamRows}
+                  </MessageOuterSpacingProvider>
+                  {outline}
+                  <ScrollToBottomButton
+                    nearBottom={nearBottom}
+                    isTimelineDetached={isTimelineDetached}
+                    bottomOffset={scrollToBottomOffset}
+                    onPress={scrollToBottom}
+                  />
+                </AssistantSelectionCopySurface>
+              </ToolCallSheetProvider>
+            </ToolCallImageSourceProvider>
+          </ThreadLayer>
+        </PermissionCardContext.Provider>
       </ChatFind>
     );
   },

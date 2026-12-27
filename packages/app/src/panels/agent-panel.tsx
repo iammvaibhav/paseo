@@ -1508,14 +1508,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   // composer visible and interactive.
   const dockContent = (
     <View style={styles.contentContainer} pointerEvents="box-none">
-      <AgentThreads
-        serverId={serverId}
-        agentId={agentId}
-        isDraft={draft !== null}
-        agent={effectiveAgent}
-      >
-        {streamContent}
-      </AgentThreads>
+      {streamContent}
 
       {agentState.providerUnavailable ? <ProviderUnavailableCallout /> : null}
       <ChatHistoryStatus
@@ -1534,16 +1527,24 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     <TimelineSyncStatus sync={historyPresentation.syncStatus} toast={toast} onDismiss={dismiss} />
   );
 
+  // Around the composer too: it starts threads on the chat as a whole.
   const dock = (
-    <ChatSurface
+    <AgentThreads
       serverId={serverId}
-      disabled={isArchivingCurrentAgent}
-      fullscreen={isComposerFullscreen}
+      agentId={agentId}
+      isDraft={draft !== null}
+      agent={effectiveAgent}
     >
-      {dockContent}
-      {composerSection}
-      {dockOverlay}
-    </ChatSurface>
+      <ChatSurface
+        serverId={serverId}
+        disabled={isArchivingCurrentAgent}
+        fullscreen={isComposerFullscreen}
+      >
+        {dockContent}
+        {composerSection}
+        {dockOverlay}
+      </ChatSurface>
+    </AgentThreads>
   );
 
   // Not a stable event: each agent's callback writes to its own draft.

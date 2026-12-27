@@ -109,6 +109,11 @@ export const CORE_ACTIONS: readonly CoreActionDefinition[] = [
   { id: "paseo/message-input.model-toggle", title: "Toggle model picker", context: "agent" },
   { id: "paseo/message-input.effort-cycle", title: "Cycle effort", context: "agent" },
   { id: "paseo/message-input.mode-cycle", title: "Cycle agent mode", context: "agent" },
+  {
+    id: "paseo/message-input.fork-in-background",
+    title: "Send message to a fork in the background",
+    context: "agent",
+  },
   { id: "paseo/thread.start", title: "Start thread from selection", context: "agent" },
   // Apart from the one above, so that Settings lists both keys.
   { id: "paseo/thread.start-offered", title: "Start thread while text is selected" },

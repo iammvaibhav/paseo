@@ -310,19 +310,27 @@ class MarginModel {
 
   /** The chat is at the box's text, or does not have it. The box then stands where the reader is. */
   arrive(key: string): void {
+    this.readView();
+    if (this.view.viewHeight === 0) return;
+    this.measure();
+    if (this.frames.has(key) && !this.isAnchorInView(key)) this.standAtReader(key);
     this.update();
+  }
+
+  private isAnchorInView(key: string): boolean {
     const { scrollTop, viewHeight } = this.view;
     const top = this.anchors.get(key)?.top;
-    const isHere = top !== undefined && top >= scrollTop && top < scrollTop + viewHeight;
-    if (isHere || !this.frames.has(key)) return;
-    const at = this.scroller.getBoundingClientRect().top + viewHeight / 3;
+    return top !== undefined && top >= scrollTop && top < scrollTop + viewHeight;
+  }
+
+  private standAtReader(key: string): void {
+    const at = this.scroller.getBoundingClientRect().top + this.view.viewHeight / 3;
     const row = [...this.rows.querySelectorAll<HTMLElement>("[data-message-id]")].findLast(
       (candidate) => candidate.getBoundingClientRect().top <= at,
     );
     if (!row) return;
     const { messageId = "" } = row.dataset;
     this.fallbacks.set(key, { messageId, offset: at - row.getBoundingClientRect().top });
-    this.update();
   }
 
   private fallbackTop(key: string): number | null {
@@ -400,6 +408,11 @@ class MarginModel {
     const boxes = this.boxes();
     const { activeKey } = this.getChat();
     const active = boxes.find(({ key }) => key === activeKey);
+    if (active && !active.anchor && activeKey !== this.placedKey) {
+      // Just opened: `arrive` gives it its place in a moment, and until then nobody takes over.
+      this.write(boxes, this.placedKey, false);
+      return;
+    }
     // The one before was put away, or its text left the document.
     if (!active?.anchor && this.follow(boxes)) return;
     this.leftAt = null;

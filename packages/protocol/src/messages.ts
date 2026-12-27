@@ -212,6 +212,7 @@ import {
   DOC_THREADS_INBOUND_SCHEMAS,
   DOC_THREADS_OUTBOUND_SCHEMAS,
 } from "./doc-threads/rpc-schemas.js";
+export { DOC_THREADS_INBOUND_SCHEMAS };
 import {
   FLEET_BROWSER_INBOUND_SCHEMAS,
   FLEET_BROWSER_OUTBOUND_SCHEMAS,
@@ -5516,6 +5517,9 @@ export const ServerInfoStatusPayloadSchema = z
         // Threads on chat messages and pages, answered by the agent or by a fork of it, with
         // their answers streamed as doc_threads.answering events.
         chatThreads: z.boolean().optional(),
+        // COMPAT(threadsFromComposer): added 2026-12-27, remove gate after 2027-06-27.
+        // A forked thread can start without a selection, with attachments and a picked provider.
+        threadsFromComposer: z.boolean().optional(),
         // COMPAT(fleetBrowser): added 2026-11-15, remove gate after 2027-05-15.
         // Daemon serves fleet_browser.* RPCs and session.events accepts "fleet_browser.changed".
         fleetBrowser: z.boolean().optional(),

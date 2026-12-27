@@ -55,7 +55,11 @@ export type DocThreadMessage = z.infer<typeof DocThreadMessageSchema>;
  * The quote and its surroundings are in the anchor; its lines mean nothing here.
  */
 export const DocThreadSubjectSchema = z.object({
-  /** `message` or `page`. Open, so that a client can list threads on kinds it does not know. */
+  /**
+   * `message`, `page`, or `chat` for a thread on none of its text, whose `itemId` is empty and
+   * whose quote is the start of the question. Open, so that a client can list threads on kinds it
+   * does not know.
+   */
   kind: z.string(),
   /** The chat message, or the `show_page` call, the selection was made in. */
   itemId: z.string(),
@@ -66,7 +70,7 @@ export const DocThreadSubjectSchema = z.object({
 });
 export type DocThreadSubject = z.infer<typeof DocThreadSubjectSchema>;
 
-/** `fork`: a read-only copy of the agent that only this thread talks to. */
+/** `fork`: a copy of the agent that only this thread talks to. */
 export const DocThreadAnswererSchema = z.enum(["agent", "fork"]);
 export type DocThreadAnswerer = z.infer<typeof DocThreadAnswererSchema>;
 
@@ -108,6 +112,8 @@ export const DocThreadSchema = z.object({
   /** Missing for a thread on a file. */
   subject: DocThreadSubjectSchema.optional(),
   answeredBy: DocThreadAnswererSchema.optional(),
+  /** The agent that answers a forked thread, once there is one. Its permission requests show here. */
+  forkAgentId: z.string().optional(),
   /** The agent wrote something the user has not opened yet. */
   unread: z.boolean().optional(),
   /** The answer so far, while the agent writes it. */
