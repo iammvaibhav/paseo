@@ -384,23 +384,45 @@ describe("unarchive — peer targets", () => {
         });
         const workspaceId = created.workspace?.id;
         expect(workspaceId).toBeTruthy();
-        const { agentId } = await spawnWorker({
-          from: harness.clients.A,
-          host: "C",
-          provider: "claude/test-model",
-          initialPrompt: "unarchive worker",
-          title: "Unarchive worker",
-          workspaceId: workspaceId as string,
-        });
-        await waitForEvent(
-          harness.clients.C,
-          (e) => e.agentId === agentId && e.kind === "finished",
-          { label: "unarchive worker finished on C" },
-        );
+        const spawnFinished = async (title: string) => {
+          const { agentId } = await spawnWorker({
+            from: harness.clients.A,
+            host: "C",
+            provider: "claude/test-model",
+            initialPrompt: title,
+            title,
+            workspaceId: workspaceId as string,
+          });
+          await waitForEvent(
+            harness.clients.C,
+            (e) => e.agentId === agentId && e.kind === "finished",
+            { label: `${title} finished on C` },
+          );
+          return agentId;
+        };
+        const isArchived = async (id: string) =>
+          Boolean((await harness.clients.C.fetchAgent(id))?.agent.archivedAt);
+        const agentId = await spawnFinished("Unarchive worker");
+        const siblingId = await spawnFinished("Unarchive sibling");
 
-        // Archiving the workspace on C archives its agent with it.
+        // Archiving the workspace on C archives its agents with it.
         await harness.clients.C.archiveWorkspace(workspaceId as string);
-        expect((await harness.clients.C.fetchAgent(agentId))?.agent.archivedAt).toBeTruthy();
+        expect([await isArchived(agentId), await isArchived(siblingId)]).toEqual([true, true]);
+
+        // One agent comes back with its workspace, without the workspace's other agents.
+        const alone = await fleetExec(harness.clients.A, "fleet_unarchive_agent", {
+          agentId,
+          host: "C",
+        });
+        expect(alone).toMatchObject({
+          ok: true,
+          host: "C",
+          agentId,
+          unarchived: true,
+          restoredWorkspaceId: workspaceId,
+        });
+        expect([await isArchived(agentId), await isArchived(siblingId)]).toEqual([false, true]);
+        await harness.clients.C.archiveWorkspace(workspaceId as string);
 
         // Archived workspaces on a peer are not in the fleet index: pass host.
         const workspace = await fleetExec(harness.clients.A, "fleet_unarchive_workspace", {
@@ -412,9 +434,11 @@ describe("unarchive — peer targets", () => {
           host: "C",
           workspaceId,
           restoredWorkspace: true,
-          unarchivedAgentIds: [agentId],
         });
-        expect((await harness.clients.C.fetchAgent(agentId))?.agent.archivedAt).toBeNull();
+        expect([...(workspace.unarchivedAgentIds as string[])].sort()).toEqual(
+          [agentId, siblingId].sort(),
+        );
+        expect([await isArchived(agentId), await isArchived(siblingId)]).toEqual([false, false]);
         const liveWorkspaces = await harness.clients.C.fetchWorkspaces({ page: { limit: 200 } });
         expect(liveWorkspaces.entries.some((entry) => entry.id === workspaceId)).toBe(true);
 

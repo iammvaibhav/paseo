@@ -1884,7 +1884,8 @@ async function assemblePaseoDaemon({
   };
   // The app's Restore workspace, run by daemon machinery (fleet_unarchive_*)
   // instead of one client session: the same recovery service, then every
-  // session refreshes the restored workspace.
+  // session refreshes the restored workspace. Unlike the app's, it restores the
+  // workspace alone; its callers unarchive the agents they mean and report them.
   const workspaceRecoveryExternal = createWorkspaceRecoveryService({
     paseoHome: config.paseoHome,
     worktreesRoot: config.worktreesRoot,
@@ -1892,7 +1893,7 @@ async function assemblePaseoDaemon({
     getProject: (projectId) => projectRegistry.get(projectId),
     isDirectory: async (target) => (await stat(target).catch(() => null))?.isDirectory() ?? false,
     unarchiveWorkspace: async (workspace) => {
-      await workspaceProvisioning.ensureWorkspaceRecordUnarchived(workspace);
+      await workspaceProvisioning.ensureWorkspaceRecordUnarchived(workspace, null);
     },
   });
   const restoreWorkspaceExternal = async (workspaceId: string) => {

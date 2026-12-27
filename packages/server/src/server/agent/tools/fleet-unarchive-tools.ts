@@ -22,7 +22,8 @@ export interface FleetUnarchiveDependencies {
   /**
    * Restore an archived workspace the way the app's Restore does: unarchive
    * its record and project, recreate a worktree Paseo removed, and publish it
-   * to connected clients. Throws when the workspace cannot be restored.
+   * to connected clients. Its agents stay archived. Throws when the workspace
+   * cannot be restored.
    */
   restoreWorkspace: (workspaceId: string) => Promise<void>;
   /** Push a stored (not live) agent record to connected clients. */
