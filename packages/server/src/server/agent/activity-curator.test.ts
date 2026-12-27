@@ -696,6 +696,7 @@ it("bounds fork history to 100,000 characters while preserving the newest messag
     ],
     boundaryMessageId: "checkpoint",
   });
+  expect(result.attachment.title).toContain("oldest part left out");
   expect(result.attachment.text.length).toBeLessThanOrEqual(100_000);
   expect(result.attachment.text).toContain("[Earlier chat history omitted]");
   expect(result.attachment.text).toContain("[Assistant] Latest answer.");

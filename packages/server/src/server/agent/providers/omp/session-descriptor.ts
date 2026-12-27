@@ -750,11 +750,8 @@ export async function readActiveOmpEntryChain(
 }
 
 export interface CloneOmpSessionFileOptions {
-  /**
-   * Number of user turns to include in the clone.
-   * When omitted or when the session has fewer user turns, the full session is cloned.
-   */
-  targetUserTurnCount?: number;
+  /** Last entry of the active chain to copy. When omitted, the full session is cloned. */
+  throughEntryId?: string;
   /**
    * For a source in the middle of a turn: gives every call that has no result yet this one in
    * the clone. omp drops calls without a result on resume, so the clone would not know that the
@@ -778,14 +775,13 @@ export interface ClonedOmpSession {
  * not by the file: given a second file with the same id, it resumes that id's most recent
  * continuation, so the second fork of an agent opened the first fork's conversation.
  *
- * When `targetUserTurnCount` is specified and the session has more turns, the active entry chain
- * is sliced to that turn count.
+ * With `throughEntryId`, the copy holds only the chain that leads to that entry.
  */
 export async function cloneOmpSessionFile(
   sessionFile: string,
   options?: CloneOmpSessionFileOptions,
 ): Promise<ClonedOmpSession> {
-  const clone = await copyOmpSession(sessionFile, options?.targetUserTurnCount);
+  const clone = await copyOmpSession(sessionFile, options?.throughEntryId);
   if (options?.openCallResult !== undefined) {
     await settleOpenOmpCalls(clone.sessionFile, options.openCallResult);
   }
@@ -794,7 +790,7 @@ export async function cloneOmpSessionFile(
 
 async function copyOmpSession(
   sessionFile: string,
-  targetUserTurnCount: number | undefined,
+  throughEntryId: string | undefined,
 ): Promise<ClonedOmpSession> {
   const timestamp = new Date().toISOString();
   const sessionId = randomUUID();
@@ -809,12 +805,9 @@ async function copyOmpSession(
   }
 
   const forkHeader = JSON.stringify(createForkHeader(header.record, { sessionId, timestamp }));
-  const slice =
-    targetUserTurnCount === undefined
-      ? null
-      : await readChainThroughUserTurn(sessionFile, targetUserTurnCount);
-  if (slice) {
-    const entryLines = slice
+  if (throughEntryId !== undefined) {
+    const chain = await readActiveOmpEntryChain(sessionFile, throughEntryId);
+    const entryLines = chain
       .filter((entry) => entry.type !== "session")
       .map((entry) => JSON.stringify(entry));
     const lines = [...(titleLine ? [titleLine] : []), forkHeader, ...entryLines, ""];
@@ -896,21 +889,6 @@ function createForkHeader(
     titleSource,
     additionalDirectories,
   };
-}
-
-/** The active chain up to the end of a user turn, or null when the session ends before it. */
-async function readChainThroughUserTurn(
-  sessionFile: string,
-  targetUserTurnCount: number,
-): Promise<OmpSessionEntry[] | null> {
-  const orderedChain = await readActiveOmpEntryChain(sessionFile).catch(() => []);
-
-  const userEntries = orderedChain
-    .map((entry, index) => ({ index, entry }))
-    .filter((item) => item.entry.type === "message" && item.entry.message?.role === "user");
-
-  const cutIndex = userEntries[targetUserTurnCount]?.index ?? -1;
-  return cutIndex > 0 ? orderedChain.slice(0, cutIndex) : null;
 }
 
 interface LeadingSessionHeaders {

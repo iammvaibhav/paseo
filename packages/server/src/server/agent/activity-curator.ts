@@ -5,7 +5,11 @@ import { isLikelyExternalToolName } from "@getpaseo/protocol/tool-name-normaliza
 import { legacyAgentNotificationToolCall } from "@getpaseo/protocol/paseo-tool-presentation/index";
 import { isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
 import { buildToolCallDisplayModel } from "@getpaseo/protocol/tool-call-display";
-import { projectTimelineRows, selectItemsByProjectedLimit } from "./timeline-projection.js";
+import {
+  projectTimelineRows,
+  selectItemsByProjectedLimit,
+  type TimelineProjectionEntry,
+} from "./timeline-projection.js";
 
 const DEFAULT_MAX_ITEMS = 0;
 const MAX_TOOL_INPUT_CHARS = 400;
@@ -280,6 +284,9 @@ export function selectForkContextRows(input: {
   boundaryMessageId?: string | null;
 }): {
   items: AgentTimelineItem[];
+  /** The whole projected history, and where in it the boundary is; null without a boundary. */
+  projectedRows: TimelineProjectionEntry[];
+  boundaryIndex: number | null;
   boundaryCursor: { epoch: string; seq: number } | null;
   boundaryMessageId: string | null;
 } {
@@ -289,6 +296,8 @@ export function selectForkContextRows(input: {
   if (!boundaryCursor && !boundaryMessageId) {
     return {
       items: projectedRows.map((entry) => entry.item),
+      projectedRows,
+      boundaryIndex: null,
       boundaryCursor: null,
       boundaryMessageId: null,
     };
@@ -322,7 +331,7 @@ export function selectForkContextRows(input: {
     return [toolCallAtCheckpoint(row.item)];
   });
 
-  return { items, boundaryCursor, boundaryMessageId };
+  return { items, projectedRows, boundaryIndex, boundaryCursor, boundaryMessageId };
 }
 
 /**
@@ -340,11 +349,12 @@ function trimContextMetadata(value: string | null | undefined): string | null {
 }
 
 function buildForkContextText(input: {
+  intro?: string;
   body: string;
   agentTitle?: string | null;
   cwd?: string | null;
 }): string {
-  const header = ["Chat history from a previous Paseo agent."];
+  const header = [input.intro ?? "Chat history from a previous Paseo agent."];
   const agentTitle = trimContextMetadata(input.agentTitle);
   const cwd = trimContextMetadata(input.cwd);
   if (agentTitle) {
@@ -356,9 +366,14 @@ function buildForkContextText(input: {
   return `<chat-history-summary>\n${header.join("\n")}\n\n${input.body}\n</chat-history-summary>`;
 }
 
-function fitForkContextEntries(entries: ActivityEntry[], budget: number): string {
+function fitForkContextEntries(
+  entries: ActivityEntry[],
+  budget: number,
+): { body: string; isComplete: boolean } {
   const length = entries.reduce((total, entry) => total + entry.text.length + 1, -1);
-  if (length <= budget) return entries.map((entry) => entry.text).join("\n");
+  if (length <= budget) {
+    return { body: entries.map((entry) => entry.text).join("\n"), isComplete: true };
+  }
 
   const selected: string[] = [];
   let remaining = budget - FORK_HISTORY_OMITTED.length;
@@ -377,7 +392,7 @@ function fitForkContextEntries(entries: ActivityEntry[], budget: number): string
     selected.push(text);
     remaining -= size;
   }
-  return FORK_HISTORY_OMITTED + selected.toReversed().join("\n");
+  return { body: FORK_HISTORY_OMITTED + selected.toReversed().join("\n"), isComplete: false };
 }
 
 export function buildAgentForkContextAttachment(input: {
@@ -386,6 +401,8 @@ export function buildAgentForkContextAttachment(input: {
   boundaryMessageId?: string | null;
   agentTitle?: string | null;
   cwd?: string | null;
+  /** What the history is, for the agent that reads it. */
+  intro?: string;
 }): {
   attachment: TextAgentAttachment;
   itemCount: number;
@@ -403,21 +420,20 @@ export function buildAgentForkContextAttachment(input: {
     includeKinds: FORK_CONTEXT_KINDS,
     includeExternalToolInput: false,
   });
-  const metadata = { agentTitle: input.agentTitle, cwd: input.cwd };
+  const metadata = { intro: input.intro, agentTitle: input.agentTitle, cwd: input.cwd };
   const budget = MAX_FORK_CONTEXT_CHARS - buildForkContextText({ body: "", ...metadata }).length;
-  const body =
-    entries.length > 0 ? fitForkContextEntries(entries, budget) : "No chat history to display.";
+  const { body, isComplete } =
+    entries.length > 0
+      ? fitForkContextEntries(entries, budget)
+      : { body: "No chat history to display.", isComplete: true };
   return {
     attachment: {
       type: "text",
       mimeType: "text/plain",
       contextKind: "chat_history",
-      title: "Chat history",
-      text: buildForkContextText({
-        body,
-        agentTitle: input.agentTitle,
-        cwd: input.cwd,
-      }),
+      // The app shows the title on the attachment, so the user sees that the fork lacks something.
+      title: isComplete ? "Chat history" : "Chat history (too long, oldest part left out)",
+      text: buildForkContextText({ body, ...metadata }),
     },
     itemCount: selected.items.length,
     boundaryCursor: selected.boundaryCursor,

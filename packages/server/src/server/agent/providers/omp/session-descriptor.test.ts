@@ -295,14 +295,14 @@ describe("OMP session descriptor", () => {
     const transcript = `${JSON.stringify({ type: "message", id: "m1", parentId: "gone" })}\n`;
     await writeFile(source, transcript, "utf8");
 
-    const clone = await cloneOmpSessionFile(source, { targetUserTurnCount: 1 });
+    const clone = await cloneOmpSessionFile(source, { throughEntryId: "m1" });
     expect(await readFile(clone.sessionFile, "utf8")).toBe(transcript);
     await expect(restoreOmpSessionHeader(clone.sessionFile)).resolves.toBe(true);
     const [headerLine] = (await readFile(clone.sessionFile, "utf8")).split("\n");
     expect(JSON.parse(headerLine!)).toMatchObject({ type: "session", id: clone.sessionId });
   });
 
-  test("cloneOmpSessionFile with targetUserTurnCount slices session entries to the requested turn", async () => {
+  test("cloneOmpSessionFile with throughEntryId copies the session up to that entry", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "paseo-omp-session-clone-bounded-"));
     const source = path.join(
       root,
@@ -338,7 +338,7 @@ describe("OMP session descriptor", () => {
     ];
     await writeFile(source, lines.join("\n") + "\n", "utf8");
 
-    const clone = await cloneOmpSessionFile(source, { targetUserTurnCount: 1 });
+    const clone = await cloneOmpSessionFile(source, { throughEntryId: "assistant-1" });
     const cloneContent = await readFile(clone.sessionFile, "utf8");
     const cloneLines = cloneContent.trim().split("\n");
 
@@ -401,7 +401,7 @@ describe("OMP session descriptor", () => {
     ];
     await writeFile(source, lines.join("\n") + "\n", "utf8");
 
-    const clone = await cloneOmpSessionFile(source, { targetUserTurnCount: 1 });
+    const clone = await cloneOmpSessionFile(source, { throughEntryId: "assistant-1" });
     const cloneContent = await readFile(clone.sessionFile, "utf8");
     const cloneLines = cloneContent.trim().split("\n");
 
@@ -412,34 +412,6 @@ describe("OMP session descriptor", () => {
     expect(JSON.parse(cloneLines[3]!).type).toBe("service_tier_change");
     expect(JSON.parse(cloneLines[4]!).id).toBe("user-1");
     expect(JSON.parse(cloneLines[5]!).id).toBe("assistant-1");
-  });
-
-  test("cloneOmpSessionFile with targetUserTurnCount >= session turns copies every entry", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "paseo-omp-session-clone-bounded-full-"));
-    const source = path.join(
-      root,
-      "2026-08-04T00-00-00-000Z_019f0000-0000-7000-8000-000000000003.jsonl",
-    );
-    const lines = [
-      JSON.stringify({ type: "session", id: "root-1", parentId: null, cwd: root }),
-      JSON.stringify({
-        type: "message",
-        id: "user-1",
-        parentId: "root-1",
-        message: { role: "user", content: "first prompt" },
-      }),
-      JSON.stringify({
-        type: "message",
-        id: "assistant-1",
-        parentId: "user-1",
-        message: { role: "assistant", content: [{ type: "text", text: "first response" }] },
-      }),
-    ];
-    await writeFile(source, lines.join("\n") + "\n", "utf8");
-
-    const clone = await cloneOmpSessionFile(source, { targetUserTurnCount: 5 });
-    const [, ...entryLines] = (await readFile(clone.sessionFile, "utf8")).split("\n");
-    expect(entryLines).toEqual([...lines.slice(1), ""]);
   });
 
   test("cloneOmpSessionFile gives calls that are still running a result", async () => {
