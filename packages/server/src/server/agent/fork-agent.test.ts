@@ -52,7 +52,7 @@ function timelineRow(seq: number, item: AgentTimelineItem): AgentTimelineRow {
   return { seq, timestamp: `2026-07-30T10:20:3${seq}.400Z`, item };
 }
 
-/** A real OMP session JSONL on disk (large enough to not read as a stub). */
+/** An OMP session JSONL on disk with the scenario's default chat (too large to read as a stub). */
 function createSessionFile(fileName: string): string {
   const dir = mkdtempSync(path.join(tmpdir(), "fork-agent-omp-"));
   const file = path.join(dir, fileName);
@@ -62,9 +62,161 @@ function createSessionFile(fileName: string): string {
     cwd: "/tmp/project",
     timestamp: "2026-08-12T00:00:00.000Z",
   });
-  writeFileSync(file, sessionLine + "\n" + "x".repeat(3000) + "\n");
+  const chat = [
+    message("user-1", null, { role: "user", content: "first prompt" }),
+    message("entry-2", "user-1", {
+      role: "assistant",
+      responseId: "assistant-1",
+      content: [{ type: "text", text: "first answer" }],
+    }),
+  ];
+  writeFileSync(file, [sessionLine, ...chat, "x".repeat(3000), ""].join("\n"));
   return file;
 }
+
+function message(id: string, parentId: string | null, content: Record<string, unknown>): string {
+  return JSON.stringify({ type: "message", id, parentId, message: content });
+}
+
+/**
+ * A source that got messages from other agents, a thread and a schedule: omp holds them as prompts,
+ * the chat shows cards. The user steered "also the garage" while a tool ran, so the chat has it
+ * before the tool's end and omp after it.
+ */
+function createBusyHouseScenario() {
+  const dir = mkdtempSync(path.join(tmpdir(), "fork-agent-omp-house-"));
+  const sessionFile = path.join(dir, "house.jsonl");
+  const user = (content: string) => ({ role: "user", content });
+  const answer = (responseId: string, text: string, callId?: string) => ({
+    role: "assistant",
+    responseId,
+    content: [
+      { type: "text", text },
+      ...(callId ? [{ type: "toolCall", id: callId, name: "bash", arguments: {} }] : []),
+    ],
+  });
+  const result = (toolCallId: string) => ({
+    role: "toolResult",
+    toolCallId,
+    toolName: "bash",
+    content: [{ type: "text", text: `result of ${toolCallId}` }],
+  });
+  const messages: Array<[string, Record<string, unknown>]> = [
+    ["e1", user("<paseo-message kind=agent-message> from another agent")],
+    ["e2", answer("r1", "hello agent")],
+    ["e3", user("paint the kitchen")],
+    ["e4", answer("r2", "measuring", "call-1")],
+    ["e5", result("call-1")],
+    ["e6", user("also the garage")],
+    ["e7", answer("r3", "kitchen and garage planned")],
+    ["e8", user("<paseo-message kind=thread> a question beside the text")],
+    ["e9", answer("r4", "answered in the thread")],
+    ["e10", user("which color?")],
+    ["e11", answer("r5", "sage green")],
+    ["e12", user("and the door?")],
+    ["e13", answer("r6", "checking the door", "call-2")],
+  ];
+  writeFileSync(
+    sessionFile,
+    [
+      JSON.stringify({ type: "session", id: "house", cwd: "/tmp/project" }),
+      ...messages.map(([id, content], index) =>
+        message(id, index === 0 ? null : messages[index - 1]![0], content),
+      ),
+      "",
+    ].join("\n"),
+  );
+  const card = (callId: string): AgentTimelineItem => ({
+    type: "tool_call",
+    callId,
+    name: "agent_message",
+    status: "completed",
+    error: null,
+    detail: { type: "unknown", input: null, output: null },
+  });
+  const said = (text: string, messageId: string): AgentTimelineItem => ({
+    type: "assistant_message",
+    text,
+    messageId,
+  });
+  const items: Array<[AgentTimelineItem, string?]> = [
+    [card("paseo-agent-message:1")],
+    [said("hello agent", "r1")],
+    [{ type: "user_message", text: "paint the kitchen", messageId: "msg_1" }, "e3"],
+    [said("measuring", "r2")],
+    [{ type: "user_message", text: "also the garage", messageId: "msg_2" }, "e6"],
+    [card("call-1")],
+    [said("kitchen and garage planned", "r3")],
+    [card("paseo-agent-message:2")],
+    [{ type: "reasoning", text: "the thread has its answer" }],
+    [{ type: "user_message", text: "which color?", messageId: "msg_3" }, "e10"],
+    [said("sage green", "r5")],
+    [{ type: "user_message", text: "and the door?", messageId: "msg_4" }, "e12"],
+    [said("checking the door", "r6")],
+    [{ ...card("call-2"), status: "running" } as AgentTimelineItem],
+    [{ type: "user_message", text: "hurry up please", messageId: "msg_5" }],
+  ];
+  const timelineRows = items.map(([item, providerMessageId], index) => ({
+    seq: index + 1,
+    timestamp: "2026-07-30T10:20:30.400Z",
+    item,
+    providerMessageId,
+  }));
+  const scenario = createForkScenario({
+    persistence: { provider: "omp", sessionId: "house", nativeHandle: sessionFile },
+    timelineRows,
+  });
+  return {
+    async forkAt(seq?: number) {
+      const boundary = seq ? { cursor: { epoch: "epoch-1", seq } } : undefined;
+      const { strategy } = await scenario.fork(undefined, undefined, boundary);
+      expect(strategy).toBe("native");
+      const [handle] = scenario.resumeAgentFromPersistence.mock.calls[0] as unknown as [
+        AgentPersistenceHandle,
+      ];
+      const entries = readFileSync(handle.nativeHandle as string, "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .slice(1)
+        .map((line) => JSON.parse(line) as { id: string; message: Record<string, unknown> });
+      return { entries, prompt: JSON.stringify(scenario.firstTurnPrompt()) };
+    },
+  };
+}
+
+test.each([
+  ["the last finished answer, after cards that omp counts as prompts", 11, "e11"],
+  ["an answer the user steered a message into", 7, "e7"],
+  ["a tool call, with its result and the message steered meanwhile", 6, "e6"],
+  ["a turn that ends without text, up to the user's next message", 9, "e9"],
+])("an OMP fork ends at %s", async (_name, seq, lastEntryId) => {
+  const { entries, prompt } = await createBusyHouseScenario().forkAt(seq);
+  const lastIndex = Number(lastEntryId.slice(1));
+  expect(entries.map((entry) => entry.id)).toEqual(
+    Array.from({ length: lastIndex }, (_, index) => `e${index + 1}`),
+  );
+  expect(prompt).toBe('"continue from here"');
+});
+
+test("an OMP fork of a working agent holds the running call and what omp has not stored", async () => {
+  const { entries, prompt } = await createBusyHouseScenario().forkAt();
+  expect(entries).toHaveLength(14);
+  expect(entries.at(-1)?.message).toMatchObject({ role: "toolResult", toolCallId: "call-2" });
+  expect(prompt).toContain("hurry up please");
+  expect(prompt).not.toContain("and the door?");
+});
+
+test("forks from the chat when the OMP session file holds nothing of it", async () => {
+  const sessionFile = createSessionFile("other-session.jsonl");
+  const scenario = createForkScenario({
+    persistence: { provider: "omp", sessionId: "omp-session-1", nativeHandle: sessionFile },
+    timelineRows: [
+      timelineRow(1, { type: "assistant_message", messageId: "elsewhere", text: "lost answer" }),
+    ],
+  });
+  await expect(scenario.fork()).resolves.toMatchObject({ strategy: "snapshot" });
+  expect(JSON.stringify(scenario.firstTurnPrompt())).toContain("lost answer");
+});
 
 function createForkScenario(options?: {
   provider?: string;
@@ -120,7 +272,7 @@ function createForkScenario(options?: {
     vi.fn(() => ({
       epoch: "epoch-1",
       rows: options?.timelineRows ?? [
-        timelineRow(1, { type: "user_message", text: "first prompt" }),
+        timelineRow(1, { type: "user_message", text: "first prompt", messageId: "user-1" }),
         timelineRow(2, {
           type: "assistant_message",
           messageId: "assistant-1",

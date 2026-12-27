@@ -170,6 +170,14 @@ the projection keeps only its latest payload, so its state at the checkpoint can
 Plugin cards are not copied. A position from another epoch, or one that is gone, is refused;
 forking the current context remains available.
 
+A fork of an omp agent into a tab copies omp's session file instead of the rendered chat.
+`providers/omp/fork-cut.ts` finds the place in the file by the ids of messages and tool calls.
+Never find it by counting prompts: omp stores messages from agents, threads and schedules as
+prompts, while the chat shows them as cards, and a steered prompt has its row in the chat before
+omp stores it. What a running agent shows and omp has not stored yet goes along as an attachment on
+the fork's first message. A rendered chat is limited to 100,000 characters; when the oldest part
+does not fit, the attachment's title says so.
+
 ## Epoch rotation
 
 Rotate the epoch only when the numbering actually changes, such as a provider-history reconcile, a

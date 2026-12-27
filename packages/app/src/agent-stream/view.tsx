@@ -150,7 +150,7 @@ import {
 } from "@/workspace/file-open";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { useStableEvent } from "@/hooks/use-stable-event";
-import { useForkAgent } from "@/hooks/use-fork-agent";
+import { forkCopiesSession, useForkAgent } from "@/hooks/use-fork-agent";
 import { isWeb } from "@/constants/platform";
 import { glassOverlayStyle, type Theme } from "@/styles/theme";
 import { recordRenderProfileReasons } from "@/utils/render-profiler";
@@ -787,13 +787,17 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     // The in-flight turn forks with no boundary at all: `selectForkContextRows`
     // projects the whole timeline when neither boundary field is given, so the
     // fork carries everything up to now, including the response still streaming
-    // in front of the user.
+    // in front of the user. An agent whose session the host copies forks through
+    // the fork RPC, because the rendered chat has a length limit.
     const handleForkInFlightTurn: InFlightTurnForkHandler = useStableEvent(async (target) => {
       await forkAgent({
         agentId,
         agent: context,
         workspaceId: context.workspaceId,
         target,
+        ...(target === "tab" && forkCopiesSession(context)
+          ? { forkSource: { sourceAgentId: agentId } }
+          : {}),
       });
     });
 

@@ -15,7 +15,7 @@ export const meta = {
   hosts: 1,
   video: false,
   description:
-    "Forks of a real omp agent hold the conversation they were forked from: all of it, up to an earlier answer, while the source works, after a daemon restart, through the chat's fork button, and from another provider. What a fork learns stays in it: neither the next fork nor the source has it.",
+    "Forks of a real omp agent hold the conversation they were forked from: all of it, up to an earlier answer, up to an answer after another agent's message, while the source works, after a daemon restart, through the chat's fork buttons, and from another provider. What a fork learns stays in it: neither the next fork nor the source has it.",
 };
 
 const execFileAsync = promisify(execFile);
@@ -70,6 +70,41 @@ async function expectCodewords(ctx, agentId, { has, lacks = [] }) {
   return answer;
 }
 
+/** Forks the source with the last fork button in `scope`, asks in the new tab, returns the fork's id. */
+async function forkWithButton(ctx, scope) {
+  const { page } = ctx;
+  const { client, httpUrl, serverId } = ctx.host();
+  const agentIds = async () => (await client.fetchAgents()).entries.map((entry) => entry.agent.id);
+  const before = new Set(await agentIds());
+  await page.goto(
+    `${httpUrl}/h/${encodeURIComponent(serverId)}/workspace/${encodeURIComponent(state.workspaceId)}?open=agent:${encodeURIComponent(state.sourceId)}`,
+    { waitUntil: "domcontentloaded", timeout: UI_TIMEOUT_MS },
+  );
+  const trigger = page
+    .locator(`${scope} [data-testid="assistant-fork-menu-trigger"]:visible`)
+    .last();
+  await trigger.click({ timeout: UI_TIMEOUT_MS });
+  await page.locator('[data-testid="assistant-fork-menu-new-tab"]:visible').click();
+  await trigger.waitFor({ state: "hidden", timeout: UI_TIMEOUT_MS });
+  const composer = page.locator('[data-testid="message-input-root"]:visible').first();
+  await composer.locator("textarea, [contenteditable=true]").first().click();
+  await page.keyboard.type(ASK);
+  await page.keyboard.press("Enter");
+  let forkId;
+  for (const deadline = Date.now() + UI_TIMEOUT_MS; !forkId && Date.now() < deadline; ) {
+    await page.waitForTimeout(250);
+    forkId = (await agentIds()).find((id) => !before.has(id));
+  }
+  ctx.expect(Boolean(forkId), "sending the message in the fork's tab started no agent");
+  return forkId;
+}
+
+async function startWork(ctx) {
+  const { client } = ctx.host();
+  await client.sendAgentMessage(state.sourceId, WORK);
+  await client.waitForAgentUpsert(state.sourceId, (agent) => agent.status === "running", 30_000);
+}
+
 async function forkAndAsk(ctx, sourceId, expected, options) {
   const { agentId } = await ctx.host().client.forkAgent(sourceId, ASK, options);
   return { agentId, answer: await expectCodewords(ctx, agentId, expected) };
@@ -96,7 +131,23 @@ export const steps = [
         title: "Fork source",
       });
       state.sourceId = agent.id;
-      for (const word of [FIRST, SECOND]) await tell(ctx, agent.id, remember(word));
+      await tell(ctx, agent.id, remember(FIRST));
+      // omp stores a message from an agent as a prompt; the chat shows it as a card.
+      await client.sendAgentMessage(agent.id, "Reply with only NOTED. Use no tools.", {
+        sourceAgentId: agent.id,
+      });
+      for (const deadline = Date.now() + AGENT_TIMEOUT_MS; ; ) {
+        const items = await readTimeline(client, agent.id);
+        const card = items.findIndex((item) => item.type === "tool_call");
+        const noted = items
+          .slice(card + 1)
+          .some((item) => item.type === "assistant_message" && item.text.includes("NOTED"));
+        if (card > 0 && noted) break;
+        ctx.expect(Date.now() < deadline, "no answer to the message from an agent");
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      await client.waitForFinish(agent.id, AGENT_TIMEOUT_MS);
+      await tell(ctx, agent.id, remember(SECOND));
       return `${agent.id} (${state.model})`;
     },
   },
@@ -125,16 +176,26 @@ export const steps = [
     },
   },
   {
+    id: "last-answer",
+    label: "A fork at the last answer holds everything, though an agent's message came before it",
+    async run(ctx) {
+      const items = await readTimeline(ctx.host().client, state.sourceId);
+      const lastAnswer = items.findLast((item) => item.type === "assistant_message");
+      const { answer } = await forkAndAsk(
+        ctx,
+        state.sourceId,
+        { has: [FIRST, SECOND] },
+        { boundaryMessageId: lastAnswer.messageId },
+      );
+      return answer;
+    },
+  },
+  {
     id: "busy-source",
     label: "Forking a working agent leaves its turn alone",
     async run(ctx) {
       const { client } = ctx.host();
-      await client.sendAgentMessage(state.sourceId, WORK);
-      await client.waitForAgentUpsert(
-        state.sourceId,
-        (agent) => agent.status === "running",
-        30_000,
-      );
+      await startWork(ctx);
       const { answer } = await forkAndAsk(ctx, state.sourceId, { has: [FIRST, SECOND] });
       const { entries } = await client.fetchAgents();
       const during = entries.find((entry) => entry.agent.id === state.sourceId)?.agent.status;
@@ -180,28 +241,7 @@ export const steps = [
     label: "The chat's fork button opens a tab whose first message continues the conversation",
     async run(ctx) {
       const { page } = ctx;
-      const { client, httpUrl, serverId } = ctx.host();
-      const agentIds = async () =>
-        (await client.fetchAgents()).entries.map((entry) => entry.agent.id);
-      const before = new Set(await agentIds());
-      await page.goto(
-        `${httpUrl}/h/${encodeURIComponent(serverId)}/workspace/${encodeURIComponent(state.workspaceId)}?open=agent:${encodeURIComponent(state.sourceId)}`,
-        { waitUntil: "domcontentloaded", timeout: UI_TIMEOUT_MS },
-      );
-      const trigger = page.locator('[data-testid="assistant-fork-menu-trigger"]:visible').last();
-      await trigger.click({ timeout: UI_TIMEOUT_MS });
-      await page.locator('[data-testid="assistant-fork-menu-new-tab"]:visible').click();
-      await trigger.waitFor({ state: "hidden", timeout: UI_TIMEOUT_MS });
-      const composer = page.locator('[data-testid="message-input-root"]:visible').first();
-      await composer.locator("textarea, [contenteditable=true]").first().click();
-      await page.keyboard.type(ASK);
-      await page.keyboard.press("Enter");
-      let forkId;
-      for (const deadline = Date.now() + UI_TIMEOUT_MS; !forkId && Date.now() < deadline; ) {
-        await page.waitForTimeout(250);
-        forkId = (await agentIds()).find((id) => !before.has(id));
-      }
-      ctx.expect(Boolean(forkId), "sending the message in the fork's tab started no agent");
+      const forkId = await forkWithButton(ctx, "body");
       const answer = await expectCodewords(ctx, forkId, { has: [FIRST, SECOND] });
       await page
         .locator('[data-testid="agent-chat-scroll"]:visible')
@@ -209,6 +249,22 @@ export const steps = [
         .last()
         .waitFor({ timeout: UI_TIMEOUT_MS });
       await ctx.shot("fork-tab");
+      return answer;
+    },
+  },
+  {
+    id: "fork-button-busy",
+    label: "The fork button of the running turn opens a tab that knows the work under way",
+    async run(ctx) {
+      const { client } = ctx.host();
+      await startWork(ctx);
+      const forkId = await forkWithButton(ctx, '[data-testid="turn-working-indicator"]');
+      const answer = await expectCodewords(ctx, forkId, { has: [FIRST, SECOND] });
+      const asked = (await readTimeline(client, forkId))
+        .filter((item) => item.type === "user_message")
+        .map((item) => item.text);
+      ctx.expect(asked.includes(WORK), "the fork lacks the prompt of the running turn");
+      await finishTurn(ctx, state.sourceId, WORK);
       return answer;
     },
   },

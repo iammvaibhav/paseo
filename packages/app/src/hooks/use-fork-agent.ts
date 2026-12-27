@@ -63,9 +63,9 @@ export interface ForkAgentRequest {
   target: AssistantForkTarget;
   boundary?: ForkAgentBoundary;
   /**
-   * Set for completed-turn tab forks: the draft submits through the fork RPC so
-   * the daemon renders the transcript at submit time. The chat-history pill
-   * preloaded by this hook is a preview of that transcript.
+   * Set for tab forks that submit through the fork RPC: the daemon carries the
+   * history over at submit time. The chat-history pill preloaded by this hook
+   * is a preview of it.
    */
   forkSource?: WorkspaceDraftForkSource;
 }
@@ -82,15 +82,18 @@ function buildChatHistoryAttachment(input: {
   serverId: string;
   agentId: string;
   payload: Awaited<ReturnType<DaemonClient["buildAgentForkContext"]>>;
+  /** The host copies the agent's session, so the length limit of a rendered chat does not apply. */
+  copiesSession: boolean;
   missingAttachmentMessage: string;
 }): WorkspaceComposerAttachment {
-  if (!input.payload.attachment) {
+  const { attachment } = input.payload;
+  if (!attachment) {
     throw new Error(input.missingAttachmentMessage);
   }
   return {
     kind: "chat_history",
     id: `chat_history:${input.draftId}`,
-    attachment: input.payload.attachment,
+    attachment: input.copiesSession ? { ...attachment, title: "Chat history" } : attachment,
     source: {
       serverId: input.serverId,
       agentId: input.agentId,
@@ -99,6 +102,11 @@ function buildChatHistoryAttachment(input: {
       itemCount: input.payload.itemCount,
     },
   };
+}
+
+/** The host forks an Oh My Pi agent from a copy of its session, not from the rendered chat. */
+export function forkCopiesSession(agent: Pick<ForkAgentSource, "provider">): boolean {
+  return agent.provider === "omp";
 }
 
 function buildForkDraftSetup(agent: ForkAgentSource): WorkspaceDraftTabSetup | undefined {
@@ -207,6 +215,7 @@ export function useForkAgent(
           serverId,
           agentId,
           payload,
+          copiesSession: Boolean(forkSource) && forkCopiesSession(agent),
           missingAttachmentMessage: t("message.actions.forkFailed"),
         });
         useWorkspaceAttachmentsStore.getState().setWorkspaceAttachments({

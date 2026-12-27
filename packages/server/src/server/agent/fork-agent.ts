@@ -16,8 +16,15 @@ import type {
 import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
 import { resolveCreateAgentTitles } from "./create-agent-title.js";
 import { buildAgentPrompt } from "./prompt-attachments.js";
-import { cloneOmpSessionFile, locateOmpSessionFile } from "./providers/omp/session-descriptor.js";
+import { resolveOmpForkCut } from "./providers/omp/fork-cut.js";
+import {
+  cloneOmpSessionFile,
+  locateOmpSessionFile,
+  readActiveOmpEntryChain,
+} from "./providers/omp/session-descriptor.js";
 import type { AgentAttachment } from "../messages.js";
+
+const OPEN_CALL_RESULT = "[Still running when this copy was made. Its result is not known here.]";
 
 export interface ForkAgentBoundary {
   /** Daemon timeline position of the boundary assistant message. */
@@ -64,7 +71,9 @@ export interface ForkAgentResult {
  * Two strategies:
  * - native: the source is OMP with a durable session file. The file is copied
  *   (or sliced to the requested boundary) to a fresh path and the fork resumes
- *   from the copy, so it keeps the provider's own history and cache.
+ *   from the copy, so it keeps the provider's own history and cache. What a
+ *   running source shows and has not written to its file yet, such as the
+ *   answer it is streaming, goes along as text on the first prompt.
  * - snapshot: every other case (non-OMP source, provider switch, or no
  *   session file). A fresh session whose first prompt carries a chat-history
  *   text attachment rendered from the source timeline, sliced at exactly the
@@ -87,12 +96,10 @@ export async function forkAgentToSibling(input: ForkAgentInput): Promise<ForkAge
   // rendered transcript. Falls back to the snapshot path below.
   const native = await tryNativeSessionFork({ input, source, provisionalTitle });
   if (native) {
-    // The resumed session already carries the provider history; the first turn
-    // is only the caller's text (plus user attachments/images).
     await runForkFirstTurn({
       input,
       agentId: native.agentId,
-      attachments: input.attachments,
+      attachments: native.attachments,
     });
     return { agentId: native.agentId, strategy: "native" };
   }
@@ -152,14 +159,15 @@ function projectStoredAgentForFork(record: StoredAgentRecord): ManagedAgent {
 /**
  * Fork via the provider's own session: copy the source's OMP session JSONL to
  * a fresh file and resume a brand-new agent from the copy. Returns null when
- * the source cannot be cloned natively (not OMP, no session-file handle, or
- * the file is missing), so the caller falls back to the snapshot path.
+ * the source cannot be cloned natively (not OMP, no session-file handle, the
+ * file is missing or holds nothing of the chat), so the caller falls back to
+ * the snapshot path.
  */
 async function tryNativeSessionFork(params: {
   input: ForkAgentInput;
   source: ManagedAgent;
   provisionalTitle: string | null;
-}): Promise<{ agentId: string } | null> {
+}): Promise<{ agentId: string; attachments: AgentAttachment[] } | null> {
   const { input, source, provisionalTitle } = params;
 
   // Native clone+resume is only implemented for OMP session files today, and
@@ -174,11 +182,39 @@ async function tryNativeSessionFork(params: {
     return null;
   }
 
-  const targetUserTurnCount = await resolveForkTargetUserTurnCount(input);
-  const clone = await cloneOmpSessionFile(
-    resolvedFile,
-    targetUserTurnCount !== undefined ? { targetUserTurnCount } : undefined,
-  );
+  const timeline = await input.agentManager.fetchTimeline(input.sourceAgentId, {
+    direction: "tail",
+    limit: 0,
+  });
+  const { projectedRows, boundaryIndex } = selectForkContextRows({
+    rows: timeline.rows,
+    cursorBoundary: input.boundary?.cursor
+      ? { timelineEpoch: timeline.epoch, cursor: input.boundary.cursor }
+      : null,
+    boundaryMessageId: input.boundary?.messageId,
+  });
+  // Read after the timeline: a running source writes on, and what it wrote since is not missing.
+  const cut = resolveOmpForkCut({
+    chain: await readActiveOmpEntryChain(resolvedFile),
+    rows: projectedRows,
+    boundaryIndex,
+  });
+  if (!cut) {
+    return null;
+  }
+  const clone = await cloneOmpSessionFile(resolvedFile, {
+    openCallResult: OPEN_CALL_RESULT,
+    ...(cut.throughEntryId ? { throughEntryId: cut.throughEntryId } : {}),
+  });
+  const attachments = [...(input.attachments ?? [])];
+  if (cut.unwritten.length > 0) {
+    const unwritten = buildAgentForkContextAttachment({
+      rows: cut.unwritten.map(({ seqEnd: seq, timestamp, item }) => ({ seq, timestamp, item })),
+      intro:
+        "The end of the conversation above. It was still being written when this copy was made, so it is not among the messages above.",
+    });
+    attachments.push(unwritten.attachment);
+  }
   const forkConfig = buildNativeForkConfig({ input, source, provisionalTitle });
   const metadata = buildForkPersistenceMetadata(forkConfig, source.cwd);
 
@@ -197,7 +233,7 @@ async function tryNativeSessionFork(params: {
       initialTitle: provisionalTitle,
     },
   );
-  return { agentId: resumed.id };
+  return { agentId: resumed.id, attachments };
 }
 
 export interface ThreadForkInput {
@@ -280,9 +316,7 @@ function claudeReadOnlyConfig(source: AgentSessionConfig): Partial<AgentSessionC
 async function cloneThreadSession(source: ManagedAgent): Promise<AgentPersistenceHandle | null> {
   const file = await findOmpSessionFile(source);
   if (!file || !source.persistence) return null;
-  const clone = await cloneOmpSessionFile(file, {
-    openCallResult: "[Still running when this copy was made. Its result is not known here.]",
-  });
+  const clone = await cloneOmpSessionFile(file, { openCallResult: OPEN_CALL_RESULT });
   return {
     ...source.persistence,
     sessionId: clone.sessionId,
@@ -299,24 +333,6 @@ async function findOmpSessionFile(source: ManagedAgent): Promise<string | null> 
   const file = await locateOmpSessionFile(handle);
   const info = await stat(file).catch(() => null);
   return info?.isFile() && info.size > 0 ? file : null;
-}
-
-async function resolveForkTargetUserTurnCount(input: ForkAgentInput): Promise<number | undefined> {
-  if (!input.boundary?.cursor && !input.boundary?.messageId) {
-    return undefined;
-  }
-  const timeline = await input.agentManager.fetchTimeline(input.sourceAgentId, {
-    direction: "tail",
-    limit: 0,
-  });
-  const selected = selectForkContextRows({
-    rows: timeline.rows,
-    cursorBoundary: input.boundary.cursor
-      ? { timelineEpoch: timeline.epoch, cursor: input.boundary.cursor }
-      : null,
-    boundaryMessageId: input.boundary.messageId,
-  });
-  return selected.items.filter((item) => item.type === "user_message").length;
 }
 
 function buildForkPersistenceMetadata(
