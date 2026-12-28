@@ -20,7 +20,6 @@ import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useHostFeature } from "@/runtime/host-features";
 import type { Theme } from "@/styles/theme";
 import { copyToClipboard } from "@/utils/copy-to-clipboard";
-import { useAgentReminderMenu } from "@/agent-reminders/reminder-menu";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { revealProjectInSidebar } from "@/stores/sidebar-reveal-store";
 
@@ -113,17 +112,10 @@ export const SidebarAgentViewRowMenu = memo(function SidebarAgentViewRowMenu({
     });
   }, [agent.serverId, agent.workspaceId, isCompact, projectViewKey]);
 
-  const reminderMenu = useAgentReminderMenu({
-    serverId: agent.serverId,
-    agentId: agent.id,
-    testIDBase: `sidebar-agent-view-row-${agent.serverId}-${agent.id}`,
-  });
-
   return (
     <ContextMenuContent
       align="start"
       minWidth={180}
-      pages={reminderMenu.pages}
       testID={`sidebar-agent-view-row-menu-${agent.serverId}-${agent.id}`}
     >
       {menuActions.map((action) => {
@@ -159,7 +151,6 @@ export const SidebarAgentViewRowMenu = memo(function SidebarAgentViewRowMenu({
                 >
                   {t("sidebar.agentView.menu.copyReference")}
                 </ContextMenuItem>
-                {reminderMenu.trigger}
                 {canPin ? (
                   <ContextMenuItem
                     leading={isPinned ? MENU_UNPIN_ICON : MENU_PIN_ICON}

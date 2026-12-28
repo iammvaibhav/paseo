@@ -19,7 +19,6 @@ import {
   type WorkspaceTabPresentation,
 } from "@/screens/workspace/workspace-tab-presentation";
 import { useFilePanelOpenWithMenu, type FilePanelOpenWithMenu } from "@/file-panels";
-import { useAgentReminderMenu, type AgentReminderMenu } from "@/agent-reminders/reminder-menu";
 import { useToast } from "@/contexts/toast-context";
 import type { WorkspaceRef } from "@/workspace/ref";
 import { useFileTabMenu } from "@/screens/workspace/use-file-tab-menu";
@@ -181,7 +180,6 @@ function MobileWorkspaceTabOptionRow({
   menuTestIDBase,
   fallbackLabel,
   menuEntries,
-  reminderMenu,
   openWith,
   fileMenu,
 }: {
@@ -192,7 +190,6 @@ function MobileWorkspaceTabOptionRow({
   menuTestIDBase: string;
   fallbackLabel: string;
   menuEntries: WorkspaceTabMenuEntry[];
-  reminderMenu: AgentReminderMenu;
   openWith: FilePanelOpenWithMenu;
   fileMenu: ReactElement | null;
 }) {
@@ -204,12 +201,11 @@ function MobileWorkspaceTabOptionRow({
         menuTestIDBase={menuTestIDBase}
         presentationLabel={presentationLabel}
         menuEntries={menuEntries}
-        reminderMenu={reminderMenu}
         openWith={openWith}
         fileMenu={fileMenu}
       />
     ),
-    [fileMenu, menuEntries, menuTestIDBase, openWith, presentationLabel, reminderMenu],
+    [fileMenu, menuEntries, menuTestIDBase, openWith, presentationLabel],
   );
   return (
     <WorkspaceTabOptionRow
@@ -343,7 +339,6 @@ function MobileWorkspaceTabOption({
     tab,
     index: tabIndex,
     tabCount,
-    serverId: normalizedServerId,
     menuTestIDBase,
     showMarkDone,
     onMarkDone: handleMarkDone,
@@ -377,11 +372,6 @@ function MobileWorkspaceTabOption({
   );
   const fallbackLabel = getFallbackTabOptionLabel(tab, fallbackLabels);
   const openWith = useFilePanelOpenWithMenu({ workspace, tabId: tab.tabId }, menuTestIDBase);
-  const reminderMenu = useAgentReminderMenu({
-    serverId: normalizedServerId,
-    agentId: tab.target.kind === "agent" ? tab.target.agentId : "",
-    testIDBase: menuTestIDBase,
-  });
   const fileMenu = useFileTabMenu({
     workspace,
     tab,
@@ -398,22 +388,11 @@ function MobileWorkspaceTabOption({
         menuTestIDBase={menuTestIDBase}
         fallbackLabel={fallbackLabel}
         menuEntries={menuEntries}
-        reminderMenu={reminderMenu}
         openWith={openWith}
         fileMenu={fileMenu}
       />
     ),
-    [
-      selected,
-      active,
-      onPress,
-      menuTestIDBase,
-      fallbackLabel,
-      menuEntries,
-      reminderMenu,
-      openWith,
-      fileMenu,
-    ],
+    [selected, active, onPress, menuTestIDBase, fallbackLabel, menuEntries, openWith, fileMenu],
   );
 
   return (

@@ -1,6 +1,8 @@
 import React from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { useAgentWatches } from "@/agent-watches/watch-mark";
+import { AgentWatchDetails } from "@/agent-watches/watch-details";
 import { useCompactTimeAgo } from "@/hooks/use-time-ago";
 import { useSessionStore } from "@/stores/session-store";
 import { formatCompactTimeAgoAsProse } from "@/utils/time";
@@ -33,6 +35,7 @@ export function AgentTabTooltipBody({
   });
   const compactActivity = useCompactTimeAgo(lastActivityAt);
   const activity = formatCompactTimeAgoAsProse(compactActivity);
+  const watches = useAgentWatches(serverId, agentId);
 
   return (
     <View style={styles.tooltipAgentContent}>
@@ -48,6 +51,18 @@ export function AgentTabTooltipBody({
           </>
         ) : null}
       </View>
+      {watches ? (
+        <View style={styles.watches}>
+          {/* A tooltip takes no presses; the composer's mark opens the same list with Stop. */}
+          <AgentWatchDetails
+            serverId={serverId}
+            agentId={agentId}
+            watches={watches}
+            showTitle={false}
+            readOnly
+          />
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -60,6 +75,10 @@ const styles = StyleSheet.create((theme) => ({
   agentTooltipTitle: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
+  },
+  watches: {
+    paddingTop: theme.spacing[1.5],
+    maxWidth: 320,
   },
   tooltipAgentMetadata: {
     flexDirection: "row",

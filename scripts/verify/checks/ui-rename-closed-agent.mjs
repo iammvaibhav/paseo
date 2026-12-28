@@ -33,7 +33,7 @@ function tabSelector() {
 }
 
 function sidebarRowSelector(id) {
-  return `[data-testid^="sidebar-agent-view-row-"][data-testid$="-${id}"]:not([data-testid^="sidebar-agent-view-row-time-"]):not([data-testid^="sidebar-agent-view-row-reminder-"]):not([data-testid^="sidebar-agent-view-row-menu-"]):not([data-testid^="sidebar-agent-view-row-open-"])`;
+  return `[data-testid^="sidebar-agent-view-row-"][data-testid$="-${id}"]:not([data-testid^="sidebar-agent-view-row-time-"]):not([data-testid^="sidebar-agent-view-row-watches-"]):not([data-testid^="sidebar-agent-view-row-menu-"]):not([data-testid^="sidebar-agent-view-row-open-"])`;
 }
 
 async function waitForExit(pid, timeoutMs) {

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Logger } from "pino";
+import type { AgentWatchesConfig } from "@getpaseo/protocol/agent-watches";
 import type {
   MissionControlCentralConfig,
   MissionControlMode,
@@ -94,6 +95,8 @@ export interface ResolvedMissionControlCentralConfig {
   } | null;
   // Placement routing (routing.suggest.*). See protocol/routing.ts.
   routing: RoutingConfig;
+  // Where agent watches live in n8n, and which host talks to it. Never sent to clients.
+  agentWatches: AgentWatchesConfig | null;
   // Routing API keys. Never sent to clients (redactCentralConfigForClient).
   routingSecrets: RoutingSecrets;
 }
@@ -125,6 +128,7 @@ export const DEFAULT_CENTRAL_MISSION_CONTROL_CONFIG: ResolvedMissionControlCentr
   projectSettings: {},
   itsaplan: null,
   routing: {},
+  agentWatches: null,
   routingSecrets: {},
 };
 
@@ -300,6 +304,7 @@ const CENTRAL_CONFIG_KEYS: readonly (keyof ResolvedMissionControlCentralConfig)[
   "projectSettings",
   "itsaplan",
   "routing",
+  "agentWatches",
   "routingSecrets",
 ];
 
@@ -392,6 +397,7 @@ function resolveCentralConfig(
     projectSettings: stored.projectSettings ?? defaults.projectSettings,
     itsaplan: stored.itsaplan ?? defaults.itsaplan,
     routing: { ...defaults.routing, ...stored.routing },
+    agentWatches: stored.agentWatches ?? defaults.agentWatches,
     routingSecrets: { ...defaults.routingSecrets, ...stored.routingSecrets },
   };
 }
@@ -414,14 +420,18 @@ function mergeRoutingSecrets(
 }
 
 /**
- * The central config as a client may see it: routing API keys removed and
- * replaced by the list of keys that are set. Every config.get/patch response
+ * The central config as a client may see it: the agent watch connection
+ * removed, routing API keys replaced by the list of keys that are set. Every config.get/patch response
  * goes through this; peer replication does not (peers call the APIs too).
  */
 export function redactCentralConfigForClient(
   config: MissionControlCentralConfig | ResolvedMissionControlCentralConfig,
 ): MissionControlCentralConfig {
-  const { routingSecrets, ...rest } = config as MissionControlCentralConfig;
+  const {
+    routingSecrets,
+    agentWatches: _agentWatches,
+    ...rest
+  } = config as MissionControlCentralConfig;
   const routingSecretsSet = ROUTING_SECRET_KEYS.filter((key) => Boolean(routingSecrets?.[key]));
   return { ...rest, routingSecretsSet };
 }

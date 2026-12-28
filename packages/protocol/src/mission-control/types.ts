@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AgentWatchesConfigSchema } from "../agent-watches.js";
 import { ComposerDefaultsSchema, ComposerPreferencesSchema } from "../composer-preferences.js";
 import { ROUTING_SECRET_KEYS, RoutingConfigSchema, RoutingSecretsSchema } from "../routing.js";
 
@@ -780,6 +781,9 @@ export const MissionControlCentralConfigSchema = z.object({
   // Placement routing (routing.suggest.*): defaults, roots, profiles, models.
   // COMPAT(routingSuggest): added 2026-10-08.
   routing: RoutingConfigSchema.optional(),
+  // Agent watches (fleet_watch): which host talks to n8n, and where. Every
+  // other host asks that one. Never returned to a client.
+  agentWatches: AgentWatchesConfigSchema.nullable().optional(),
   // Routing API keys. Stored and replicated to peers, never returned to a
   // client: responses drop this key and list the set keys in
   // routingSecretsSet instead. A patch merges per key; "" clears a key.

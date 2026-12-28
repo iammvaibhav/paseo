@@ -25,7 +25,7 @@ export type AgentDirectoryEntry = Pick<
   | "createdAt"
   | "labels"
   | "projectPlacement"
-  | "reminder"
+  | "watches"
 > & {
   pendingPermissionCount?: number;
 };

@@ -184,8 +184,8 @@ import {
   PERSISTENT_NOTIFY_CLIENT,
   persistentTargetRef,
 } from "./mcp-fleet/persistent-notify.js";
-import { createAgentReminderService } from "./reminders/agent-reminder-service.js";
-import { createReminderAgentDescriber } from "./reminders/reminder-agent-info.js";
+import { createAgentWatchService } from "./agent-watches/service.js";
+import { executeFleetToolOnPeer } from "./agent/tools/fleet-wait.js";
 import { resolveVaultSecret, warmVaultSecrets } from "./secrets/vault-secret.js";
 import {
   createPaseoToolCatalog,
@@ -321,7 +321,11 @@ import {
 import { terminateWithTreeKill } from "../utils/tree-kill.js";
 import { withTimeout } from "../utils/promise-timeout.js";
 import { isHostnameAllowed, type HostnamesConfig } from "./hostnames.js";
-import { fleetHostNamesFromConfig } from "./peers/fleet-hosts.js";
+import {
+  createFleetHostResolver,
+  fleetHostNamesFromConfig,
+  LOCAL_FLEET_HOST,
+} from "./peers/fleet-hosts.js";
 import {
   createRequireBearerMiddleware,
   extractHttpBearerToken,
@@ -2624,33 +2628,49 @@ async function assemblePaseoDaemon({
     logger,
   });
   let stopPersistentNotify: (() => void) | null = null;
-  // "Remind me": reminders live with their agent on this host and POST
-  // paseo.agent.reminder through the finish notifier's delivery path.
-  const agentReminders = createAgentReminderService({
-    filePath: path.join(config.paseoHome, "agent-reminders.json"),
+  // n8n runs every watch; the hub host reads them there and the other hosts ask it.
+  const fleetHosts = createFleetHostResolver({
+    selfLabel: missionControlHostAlias ?? LOCAL_FLEET_HOST,
+    serverId,
+    hostname: getHostName(),
+    hostAlias: missionControlHostAlias,
+    hostNames: () => fleetHostNamesFromConfig(configuredHostnames),
+    hostAliases: () => centralMissionControlConfig.get().routing.hostAliases,
+    peerManager: {
+      getPeerStatuses: () => peerManager?.getPeerStatuses() ?? [],
+      getPeerIdentities: () => peerManager?.getPeerIdentities() ?? [],
+    },
+  });
+  const agentWatches = createAgentWatchService({
+    filePath: path.join(config.paseoHome, "agent-watches.json"),
     logger,
-    hostsAgent: async (agentId) => (await agentStorage.get(agentId)) !== null,
-    resolveTarget: (name) => loadNamedNotifyTargets().get(name) ?? null,
-    describeAgent: createReminderAgentDescriber({
-      agentManager,
-      agentStorage,
-      logger,
-      serverId,
-      hostLabel: () => missionControlHostAlias ?? getHostName(),
-      appBaseUrl: () => appBaseUrl,
-      readBucket: (agentId) => missionControlService.getLifecycleBucket(agentId),
-    }),
-    deliver: (input) => mcpFinishNotifier.deliver(input),
+    getConfig: () => centralMissionControlConfig.get().agentWatches,
+    resolveSecret: resolveVaultSecret,
+    isThisHost: (host) => {
+      const resolution = fleetHosts.resolve(host);
+      return resolution.ok && resolution.kind === "local";
+    },
+    peerClient: (host) => {
+      const resolution = fleetHosts.resolve(host);
+      return resolution.ok && resolution.kind === "peer"
+        ? (peerManager?.getPeerClient(resolution.peerName) ?? null)
+        : null;
+    },
+    runOnHub: async (client, args) => {
+      const outcome = await executeFleetToolOnPeer(client, "fleet_watch", args);
+      if (!outcome.ok) throw new Error(outcome.error);
+      return outcome.structuredContent;
+    },
     onChange: (agentId) => {
       if (agentManager.getAgent(agentId)) {
-        agentManager.notifyAgentState(agentId);
+        agentManager.republishAgentState(agentId);
         return;
       }
       void agentStorage
         .get(agentId)
         .then((record) => (record ? emitStoredAgentUpdateExternal(record) : undefined))
         .catch((error: unknown) => {
-          logger.warn({ err: error, agentId }, "agent reminder push failed");
+          logger.warn({ err: error, agentId }, "agent watch push failed");
         });
     },
   });
@@ -2990,7 +3010,8 @@ async function assemblePaseoDaemon({
     emitAgentRemoved: emitAgentRemovedExternal,
     restoreWorkspace: restoreWorkspaceExternal,
     emitStoredAgentUpdate: emitStoredAgentUpdateExternal,
-    agentReminders,
+    agentWatches,
+    messageReceipts: () => wsServer?.messageReceipts ?? null,
     persistentNotify,
     workspaceRegistry,
     projectRegistry,
@@ -3587,9 +3608,9 @@ async function assemblePaseoDaemon({
         logger.error({ err: error }, "Failed to restore mcp finish watches");
       });
       try {
-        await agentReminders.start();
+        await agentWatches.start();
       } catch (error) {
-        logger.error({ err: error }, "Failed to start agent reminders");
+        logger.error({ err: error }, "Failed to start agent watches");
       }
       // Before the server accepts prompts, so the first turns arm their persistent callbacks.
       stopPersistentNotify = persistentNotify.start();
@@ -3777,7 +3798,7 @@ async function assemblePaseoDaemon({
                 routingService,
                 agentSearchService,
                 unarchiveAgent,
-                agentReminders,
+                agentWatches,
                 fleetBrowser,
                 secureInput,
                 secretCards,
@@ -3958,7 +3979,7 @@ async function assemblePaseoDaemon({
         logger.warn({ err: error }, "Agent message dispatches did not finish before shutdown"),
       );
       agentManager.prepareForShutdown();
-      agentReminders.stop();
+      agentWatches.stop();
       stopPersistentNotify?.();
       // Before agents close: the shutdown's "closed" state is not the end of a watched run.
       await mcpFinishNotifier.suspend();

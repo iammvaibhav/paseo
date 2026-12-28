@@ -319,7 +319,7 @@ export interface TabStripProps {
   renderMenu: (tab: WorkspaceTabDescriptor, context: TabMenuContext) => ReactNode;
   /** A richer tooltip body than the tab's name, or null to show the name. */
   renderTooltip?: (tab: WorkspaceTabDescriptor, name: string) => ReactNode;
-  /** A mark after the tab's label, such as its agent's pending reminder. */
+  /** A mark after the tab's label, such as its agent's watches. */
   renderIndicator?: (tab: WorkspaceTabDescriptor) => ReactNode;
   renderNewTabMenu: () => ReactNode;
   externalDndContext?: boolean;

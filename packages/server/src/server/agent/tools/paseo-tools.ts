@@ -212,13 +212,14 @@ import {
 } from "../../fleet-browser/index.js";
 import { registerFleetControlTools } from "./fleet-control-tools.js";
 import { registerFleetUnarchiveTools } from "./fleet-unarchive-tools.js";
-import { registerFleetReminderTools } from "./fleet-reminder-tools.js";
+import { registerFleetWatchTool } from "./fleet-watch-tool.js";
 import { PersistentNotifyInputSchema, registerFleetNotifyTools } from "./fleet-notify-tools.js";
 import {
   validatePersistentNotify,
   type PersistentNotify,
 } from "../../mcp-fleet/persistent-notify.js";
-import type { AgentReminderService } from "../../reminders/agent-reminder-service.js";
+import type { AgentWatchService } from "../../agent-watches/service.js";
+import type { MessageReceipts } from "../../message-receipts/index.js";
 import {
   executeFleetToolOnPeer,
   readCurrentTurn,
@@ -309,8 +310,10 @@ export interface PaseoToolHostDependencies {
   restoreWorkspace?: (workspaceId: string) => Promise<void>;
   /** Push a stored (not live) agent record to every session. */
   emitStoredAgentUpdate?: (record: StoredAgentRecord) => Promise<void>;
-  /** Agent "Remind me" reminders on this host (fleet_remind_agent and friends). */
-  agentReminders?: AgentReminderService | null;
+  /** Watches that wake agents (fleet_watch). */
+  agentWatches?: AgentWatchService | null;
+  /** Which messages this host's agents already got, for a fleet_send_prompt retry. */
+  messageReceipts?: () => Pick<MessageReceipts, "send"> | null;
   /** Persistent callback targets of this host's agents (fleet_set_agent_notify). */
   persistentNotify?: PersistentNotify | null;
   workspaceRegistry?: Pick<
@@ -6241,7 +6244,15 @@ function createToolCatalog(
           .optional()
           .describe(
             'What the turn this prompt starts counts as for persistent callbacks filtered by turns: "reminder" ' +
-              "when the prompt follows a paseo.agent.reminder. Default prompt.",
+              "when a watch wakes the agent. Default prompt.",
+          ),
+        messageId: z
+          .string()
+          .min(1)
+          .max(200)
+          .optional()
+          .describe(
+            "Makes a retry safe: the agent gets a prompt with the same messageId and text only once.",
           ),
         images: z
           .array(FleetImageInputSchema)
@@ -6286,6 +6297,7 @@ function createToolCatalog(
         images: imageInputs,
         attachments: attachmentInputs,
         turnOrigin,
+        messageId,
       },
       context,
     ) => {
@@ -6361,6 +6373,7 @@ function createToolCatalog(
               missionControlService?.recordStopOrigin(stopAgentId, origin),
             ...(sender ? { source: promptSourceFromSender(sender) } : {}),
             turnOrigin: turnOrigin as TurnOrigin | undefined,
+            messageId,
             logger: childLogger,
           });
         } catch (error) {
@@ -6399,7 +6412,13 @@ function createToolCatalog(
         };
       };
       if (isFleetLocalTarget(targetHost)) {
-        return dispatchLocalPrompt();
+        return sendOnce({
+          receipts: options.messageReceipts?.() ?? null,
+          agentId,
+          messageId,
+          request: { tool: "fleet_send_prompt", prompt, mode: effectiveMode },
+          send: dispatchLocalPrompt,
+        });
       }
       const client = requirePeerClient(targetHost);
       const before = await Promise.resolve()
@@ -6409,6 +6428,7 @@ function createToolCatalog(
       const peerAttachments = await forwardUploadedFilesToPeer(attachments, client);
       const receipt = await client.sendAgentMessage(agentId, prompt, {
         dispatchMode: effectiveMode,
+        messageId,
         ...(images ? { images } : {}),
         ...(peerAttachments ? { attachments: peerAttachments } : {}),
         ...peerPromptSender(client, sender),
@@ -6474,13 +6494,9 @@ function createToolCatalog(
     paseoHome: options.paseoHome,
     chunkedUploads: options.chunkedUploads,
   });
-  registerFleetReminderTools({
+  registerFleetWatchTool({
     ...fleetControlOptions,
-    agentReminders: options.agentReminders,
-    listOnlinePeerHosts: () =>
-      (peerManager?.getPeerStatuses() ?? [])
-        .filter((peer) => peer.state === "online")
-        .map((peer) => peer.name),
+    agentWatches: options.agentWatches,
     callerAgentId,
   });
   registerFleetNotifyTools({ ...fleetControlOptions, persistentNotify: options.persistentNotify });
@@ -7375,6 +7391,43 @@ async function tryOmpLiveSteer(params: {
   }
   params.onOutOfBandSteer?.();
   return "steer";
+}
+
+/**
+ * Sends a fleet prompt to a local agent, at most once per `messageId`. The receipt is written
+ * once the agent has the prompt, so a send that failed can be repeated. A peer does the same
+ * for the messages it receives.
+ */
+async function sendOnce(input: {
+  receipts: Pick<MessageReceipts, "send"> | null;
+  agentId: string;
+  messageId: string | undefined;
+  request: { tool: string; prompt: string; mode: "steer" | "interrupt" };
+  send: () => Promise<PaseoToolResult>;
+}): Promise<PaseoToolResult> {
+  const { receipts, agentId, messageId, request, send } = input;
+  if (!messageId || !receipts) return send();
+  let sent: PaseoToolResult | null = null;
+  await receipts.send({
+    agentId,
+    messageId,
+    request,
+    send: async () => {
+      sent = await send();
+    },
+  });
+  return (
+    sent ?? {
+      content: [],
+      structuredContent: {
+        success: true,
+        deliveryMode: request.mode,
+        runStarted: false,
+        turnId: null,
+        guidance: "The agent already got this messageId; nothing was sent again.",
+      },
+    }
+  );
 }
 
 export async function dispatchLocalPromptMode(params: {

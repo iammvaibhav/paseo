@@ -29,7 +29,7 @@ import { useAgentGridStore } from "@/screens/mission-control/agent-grid/store";
 import { focusAgentInGrid } from "@/screens/mission-control/agent-grid/grid-glow";
 import { SidebarAgentHoverCard } from "./hover-card";
 import { SidebarAgentViewRowMenu } from "./row-menu";
-import { AgentReminderIndicator } from "@/agent-reminders/reminder-indicator";
+import { AgentWatchMark } from "@/agent-watches/watch-mark";
 
 const needsInputColorMapping = (theme: Theme) => ({
   color: theme.colors.background,
@@ -269,9 +269,12 @@ export const SidebarAgentViewRow = memo(function SidebarAgentViewRow({
               </Text>
             </View>
             <View style={styles.trailing}>
-              <AgentReminderIndicator
-                reminder={agent.reminder}
-                testID={`sidebar-agent-view-row-reminder-${agent.serverId}-${agent.id}`}
+              <AgentWatchMark
+                serverId={agent.serverId}
+                agentId={agent.id}
+                watches={agent.watches}
+                details="sheet"
+                testID={`sidebar-agent-view-row-watches-${agent.serverId}-${agent.id}`}
               />
               {timeLabel ? (
                 <Text
@@ -443,7 +446,7 @@ const styles = StyleSheet.create((theme) => ({
   titleHovered: {
     opacity: 1,
   },
-  // Holds the reminder glyph and the time on the title's line.
+  // Holds the watch mark and the time on the title's line.
   trailing: {
     height: 20,
     flexDirection: "row",

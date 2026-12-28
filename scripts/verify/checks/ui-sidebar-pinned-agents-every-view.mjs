@@ -19,7 +19,7 @@ let agentsLayout = null;
 let agentsHeadingBox = null;
 
 function rowSelector(agentId) {
-  return `[data-testid^="sidebar-agent-view-row-"][data-testid$="-${agentId}"]:not([data-testid^="sidebar-agent-view-row-time-"]):not([data-testid^="sidebar-agent-view-row-reminder-"])`;
+  return `[data-testid^="sidebar-agent-view-row-"][data-testid$="-${agentId}"]:not([data-testid^="sidebar-agent-view-row-time-"]):not([data-testid^="sidebar-agent-view-row-watches-"])`;
 }
 
 async function pinnedListAgentIds(page, listSelector) {

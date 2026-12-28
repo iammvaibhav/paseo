@@ -174,12 +174,10 @@ import { TOOL_CALL_ICON_NAMES } from "./agent-types.js";
 import { WORKSPACE_LABEL_COLORS } from "./workspace-labels.js";
 import { AgentSearchRequestSchema, AgentSearchResponseSchema } from "./agent-search.js";
 import {
-  AgentReminderCancelRequestSchema,
-  AgentReminderCancelResponseSchema,
-  AgentReminderSchema,
-  AgentReminderSetRequestSchema,
-  AgentReminderSetResponseSchema,
-} from "./agent-reminders.js";
+  AgentWatchCancelRequestSchema,
+  AgentWatchCancelResponseSchema,
+  AgentWatchesSchema,
+} from "./agent-watches.js";
 import {
   AgentModeSetRequestSchema,
   AgentModeSetResponseSchema,
@@ -1499,9 +1497,9 @@ export const AgentSnapshotPayloadSchema = z.object({
   bucket: z.enum(["needs_you", "running", "ready", "done", "idle"]).optional(),
   archivedAt: z.string().nullable().optional(),
   providerUnavailable: z.boolean().optional(),
-  // The agent's pending "Remind me" reminder; null/absent when none.
-  // COMPAT(agentReminders): added 2026-10-19, remove optional after 2027-04-19.
-  reminder: AgentReminderSchema.nullable().optional(),
+  // The n8n watches that wake this agent; null/absent when none.
+  // COMPAT(agentWatches): added 2026-12-28, remove optional after 2027-06-28.
+  watches: AgentWatchesSchema.nullable().optional(),
   // Private helper marker, retained for exact-ID snapshots and older wire messages.
   internal: z.boolean().optional(),
   // Background agent: hidden from default discovery, tabs, tracks and notifications.
@@ -2259,8 +2257,8 @@ export type PromptSender = z.infer<typeof PromptSenderSchema>;
 
 /**
  * What started an agent's turn: a fleet prompt (fleet_send_prompt / fleet_create_agent from any
- * client), a callback (an agent notification or another agent's message), a prompt that follows a
- * reminder, or Vaibhav typing in the app.
+ * client), a callback (an agent notification or another agent's message), a watch (a
+ * reminder or another n8n watch) waking it, or Vaibhav typing in the app.
  */
 export const TurnOriginSchema = z.enum(["prompt", "callback", "reminder", "app"]);
 export type TurnOrigin = z.infer<typeof TurnOriginSchema>;
@@ -4991,8 +4989,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   RoutingSuggestRequestSchema,
   RoutingProjectCreateRequestSchema,
   AgentSearchRequestSchema,
-  AgentReminderSetRequestSchema,
-  AgentReminderCancelRequestSchema,
+  AgentWatchCancelRequestSchema,
   AgentModeSetRequestSchema,
   ProjectIconSetRequestSchema,
   ProjectRemoveRequestSchema,
@@ -5910,9 +5907,6 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(agentUnarchive): added 2026-10-15, remove gate after 2027-04-15.
         // Fork clients from before upstream's unarchiveAgent gate agent.unarchive.* on it.
         agentUnarchive: z.boolean().optional(),
-        // COMPAT(agentReminders): added 2026-10-19, remove gate after 2027-04-19.
-        // agent.reminder.* (Remind me) and AgentSnapshotPayload.reminder.
-        agentReminders: z.boolean().optional(),
         // COMPAT(scratchWorkspace): added 2026-10-12, remove gate after 2027-04-12.
         // routing.project.create scratch responses carry the scratch project's
         // baseWorkspaceId (History Ask agents run there).
@@ -10119,8 +10113,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   RoutingSuggestResponseSchema,
   RoutingProjectCreateResponseSchema,
   AgentSearchResponseSchema,
-  AgentReminderSetResponseSchema,
-  AgentReminderCancelResponseSchema,
+  AgentWatchCancelResponseSchema,
   AgentModeSetResponseSchema,
   ProjectIconSetResponseSchema,
   ProjectRemoveResponseSchema,

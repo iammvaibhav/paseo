@@ -284,7 +284,7 @@ export interface McpFinishNotifier {
    */
   armStatusReport(input: ArmMcpStatusReportNotification): void;
   /**
-   * POST one event that no watch owns (e.g. paseo.agent.reminder) to a target,
+   * POST one event that no watch owns (e.g. paseo.agent.status_reported) to a target,
    * signed and retried like a finish event; every attempt is a delivery-log
    * row. Settles (never rejects) once delivered or given up on.
    */
@@ -1012,7 +1012,7 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
     }
   };
 
-  // Delivers one event that belongs to no watch (a status report, a reminder),
+  // Delivers one event that belongs to no watch (a status report),
   // retrying with backoff. Every attempt lands in the delivery log.
   const deliverEvent: McpFinishNotifier["deliver"] = async (input) => {
     const delivery = await prepareDelivery({

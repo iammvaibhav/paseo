@@ -56,7 +56,7 @@ import type { PageStore } from "./page-tools/page-store.js";
 import type { RoutingService } from "./routing/routing-service.js";
 import type { AgentSearchService } from "./agent-search/agent-search-service.js";
 import type { UnarchiveAgent } from "./agent/tools/fleet-unarchive-tools.js";
-import type { AgentReminderService } from "./reminders/agent-reminder-service.js";
+import type { AgentWatchService } from "./agent-watches/service.js";
 import type { SecretCardService } from "./secret-card/secret-card-service.js";
 import { SecretCardSession } from "./secret-card/session.js";
 import type { SecureInputService } from "./secure-input/secure-input-service.js";
@@ -337,9 +337,7 @@ const PEER_EXECUTABLE_TOOL_NAMES = new Set([
   "fleet_unarchive_workspace",
   "fleet_agent_status",
   "fleet_ticketize_agent",
-  "fleet_remind_agent",
-  "fleet_cancel_reminder",
-  "fleet_list_reminders",
+  "fleet_watch",
   "fleet_set_agent_notify",
 ]);
 import { resolveMissionControlMediaFetch } from "./mission-control/media.js";
@@ -728,8 +726,8 @@ export interface SessionOptions {
   agentSearchService?: AgentSearchService | null;
   /** Restores an agent's archived workspace along with the agent (agent.unarchive.*). */
   unarchiveAgent?: UnarchiveAgent | null;
-  /** Agent "Remind me" reminders (agent.reminder.*, AgentSnapshotPayload.reminder). */
-  agentReminders?: AgentReminderService | null;
+  /** What wakes this host's agents (agent.watch.cancel, AgentSnapshotPayload.watches). */
+  agentWatches?: AgentWatchService | null;
   /** Fleet browser windows of this daemon's agents (fleet_browser.*). */
   fleetBrowser?: FleetBrowserService | null;
   /** Secure input forms (secure_input.submit.request). */
@@ -1170,7 +1168,7 @@ function resolveOptionalSessionServices(options: SessionOptions) {
     routingService: options.routingService ?? null,
     agentSearchService: options.agentSearchService ?? null,
     unarchiveAgent: options.unarchiveAgent ?? null,
-    agentReminders: options.agentReminders ?? null,
+    agentWatches: options.agentWatches ?? null,
     secureInput: options.secureInput ?? null,
     resolveSourcePeer: options.resolveSourcePeer ?? (() => null),
   };
@@ -1265,7 +1263,7 @@ export class Session {
   private readonly routingService: RoutingService | null;
   private readonly agentSearchService: AgentSearchService | null;
   private readonly unarchiveAgent: UnarchiveAgent | null;
-  private readonly agentReminders: AgentReminderService | null;
+  private readonly agentWatches: AgentWatchService | null;
   private readonly secureInput: Pick<SecureInputService, "submit"> | null;
   private readonly resolveSourcePeer: (source?: object) => SessionSourcePeer | null;
   private readonly createNetworkTunnelTicket: SessionOptions["createNetworkTunnelTicket"];
@@ -1495,7 +1493,7 @@ export class Session {
     this.routingService = optionalServices.routingService;
     this.agentSearchService = optionalServices.agentSearchService;
     this.unarchiveAgent = optionalServices.unarchiveAgent;
-    this.agentReminders = optionalServices.agentReminders;
+    this.agentWatches = optionalServices.agentWatches;
     this.secureInput = optionalServices.secureInput;
     this.resolveSourcePeer = optionalServices.resolveSourcePeer;
     this.createNetworkTunnelTicket = createNetworkTunnelTicket;
@@ -3408,7 +3406,7 @@ export class Session {
     payload.title = storedRecord?.title ?? null;
     payload.archivedAt = storedRecord?.archivedAt ?? null;
     this.attachStopOrigin(payload);
-    this.attachReminder(payload);
+    this.attachWatches(payload);
     if (!payload.internal && !storedRecord?.internal && !payload.archivedAt) {
       payload.backgroundWork = this.agentManager.getAgentBackgroundWorkSummary(payload.id);
       payload.waitingOn = this.agentManager.getAgentWaitingOn(payload.id);
@@ -3417,10 +3415,19 @@ export class Session {
     return payload;
   }
 
-  private attachReminder(payload: AgentSnapshotPayload): void {
-    if (this.agentReminders) {
-      payload.reminder = this.agentReminders.getPending(payload.id);
-    }
+  private attachWatches(payload: AgentSnapshotPayload): void {
+    const watches = this.agentWatches?.forAgent(payload.id) ?? null;
+    // A watch still set for an archived agent is a leftover: nobody looks at that chat.
+    payload.watches =
+      watches && payload.archivedAt
+        ? {
+            ...watches,
+            items: watches.items.map((watch) => ({
+              ...watch,
+              problem: watch.problem ?? "Its agent is archived",
+            })),
+          }
+        : watches;
   }
 
   private async attachLifecycleBucket(payload: AgentSnapshotPayload): Promise<void> {
@@ -3538,7 +3545,7 @@ export class Session {
   ): AgentSnapshotPayload {
     const payload = this.agentProjector.projectStored(record, { registeredProviders });
     this.attachStopOrigin(payload);
-    this.attachReminder(payload);
+    this.attachWatches(payload);
     return payload;
   }
 
@@ -5369,10 +5376,8 @@ export class Session {
         return this.handleRoutingSuggestRequest(msg);
       case "agent.search.request":
         return this.handleAgentSearchRequest(msg);
-      case "agent.reminder.set.request":
-        return this.handleAgentReminderSetRequest(msg);
-      case "agent.reminder.cancel.request":
-        return this.handleAgentReminderCancelRequest(msg);
+      case "agent.watch.cancel.request":
+        return this.handleAgentWatchCancelRequest(msg);
       case "routing.project.create.request":
         return this.handleRoutingProjectCreateRequest(msg);
       case "agent.agent_mode.set.request":
@@ -6518,60 +6523,24 @@ export class Session {
     }
   }
 
-  private async handleAgentReminderSetRequest(
-    request: Extract<SessionInboundMessage, { type: "agent.reminder.set.request" }>,
+  private async handleAgentWatchCancelRequest(
+    request: Extract<SessionInboundMessage, { type: "agent.watch.cancel.request" }>,
   ): Promise<void> {
-    const { agentId, requestId } = request;
+    const { agentId, watchId, requestId } = request;
+    const respond = (cancelled: boolean, error: string | null) =>
+      this.emit({
+        type: "agent.watch.cancel.response",
+        payload: { requestId, agentId, watchId, cancelled, error },
+      });
     try {
-      if (!this.agentReminders) {
-        throw new Error("Reminders are not available on this host");
+      if (!this.agentWatches) {
+        throw new Error("Watches are not available on this host");
       }
-      const { reminder } = await this.agentReminders.set({
-        agentId,
-        remindAt: new Date(request.remindAt),
-        note: request.note ?? null,
-        createdBy: "app",
-      });
-      this.emit({
-        type: "agent.reminder.set.response",
-        payload: { requestId, agentId, reminder, error: null },
-      });
+      const watches = this.agentWatches.forAgent(agentId)?.items ?? [];
+      const known = watches.some((watch) => watch.id === watchId);
+      respond(known && (await this.agentWatches.cancel(watchId)) !== null, null);
     } catch (error) {
-      this.emit({
-        type: "agent.reminder.set.response",
-        payload: {
-          requestId,
-          agentId,
-          reminder: null,
-          error: getErrorMessageOr(error, "Setting the reminder failed"),
-        },
-      });
-    }
-  }
-
-  private async handleAgentReminderCancelRequest(
-    request: Extract<SessionInboundMessage, { type: "agent.reminder.cancel.request" }>,
-  ): Promise<void> {
-    const { agentId, requestId } = request;
-    try {
-      if (!this.agentReminders) {
-        throw new Error("Reminders are not available on this host");
-      }
-      const cancelled = await this.agentReminders.cancel(agentId);
-      this.emit({
-        type: "agent.reminder.cancel.response",
-        payload: { requestId, agentId, cancelled: cancelled !== null, error: null },
-      });
-    } catch (error) {
-      this.emit({
-        type: "agent.reminder.cancel.response",
-        payload: {
-          requestId,
-          agentId,
-          cancelled: false,
-          error: getErrorMessageOr(error, "Cancelling the reminder failed"),
-        },
-      });
+      respond(false, getErrorMessageOr(error, "Cancelling the watch failed"));
     }
   }
 

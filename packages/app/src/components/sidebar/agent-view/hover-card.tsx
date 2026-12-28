@@ -1,6 +1,7 @@
 import { useMemo, type PropsWithChildren, type ReactElement, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { withUnistyles } from "react-native-unistyles";
+import { View } from "react-native";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import Folder from "lucide-react-native/icons/folder";
 import FolderGit2 from "lucide-react-native/icons/folder-git-2";
 import {
@@ -10,6 +11,7 @@ import {
   HoverCardInfoRow,
   SidebarRowHoverCard,
 } from "@/components/workspace-hover-card";
+import { AgentWatchDetails } from "@/agent-watches/watch-details";
 import type { AggregatedAgent } from "@/hooks/use-aggregated-agents";
 import { useSessionStore } from "@/stores/session-store";
 import { shortenPath } from "@/utils/shorten-path";
@@ -85,6 +87,26 @@ function SidebarAgentHoverCardContent({
           testID="hover-card-agent-cwd"
         />
       ) : null}
+      {agent.watches ? (
+        <View style={styles.watches}>
+          <AgentWatchDetails
+            serverId={agent.serverId}
+            agentId={agent.id}
+            watches={agent.watches}
+            showTitle
+          />
+        </View>
+      ) : null}
     </>
   );
 }
+
+const styles = StyleSheet.create((theme) => ({
+  watches: {
+    paddingTop: theme.spacing[2],
+    paddingHorizontal: theme.spacing[3],
+    paddingBottom: theme.spacing[3],
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.border,
+  },
+}));

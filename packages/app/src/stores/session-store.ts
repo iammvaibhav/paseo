@@ -2,7 +2,7 @@ import equal from "fast-deep-equal";
 import { create } from "zustand";
 import { subscribeWithSelector } from "zustand/middleware";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import type { AgentReminder } from "@getpaseo/protocol/agent-reminders";
+import type { AgentWatches } from "@getpaseo/protocol/agent-watches";
 import type { ViewedTimelineOwner } from "@/timeline/viewed-timeline-sync";
 import type { AgentDirectoryEntry } from "@/types/agent-directory";
 import {
@@ -135,8 +135,8 @@ export interface Agent {
   metadata?: Record<string, JsonValue>;
   projectPlacement?: ProjectPlacementPayload | null;
   providerUnavailable?: boolean;
-  /** Pending "Remind me" reminder; null when none, absent on older daemons. */
-  reminder?: AgentReminder | null;
+  /** What will wake it; null when nothing, absent on older daemons. */
+  watches?: AgentWatches | null;
 }
 
 export type AgentOverlay = (agent: Agent) => Agent;
@@ -2577,7 +2577,7 @@ export const useSessionStore = create<SessionStore>()(
             bucket: agent.bucket,
             createdAt: agent.createdAt,
             labels: agent.labels,
-            reminder: agent.reminder ?? null,
+            watches: agent.watches ?? null,
           });
         }
         return entries;

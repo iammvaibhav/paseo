@@ -107,7 +107,7 @@ export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
     ...projectAttentionFields(agent),
     ...(agent.bucket ? { bucket: agent.bucket } : {}),
     archivedAt: agent.archivedAt?.toISOString() ?? null,
-    ...(agent.reminder !== undefined ? { reminder: agent.reminder } : {}),
+    ...(agent.watches !== undefined ? { watches: agent.watches } : {}),
     ...(agent.background ? { background: true } : {}),
   };
 }
@@ -175,7 +175,7 @@ export function normalizeAgentSnapshot(snapshot: AgentSnapshotPayload, serverId:
     parentAgentId,
     labels: snapshot.labels,
     providerUnavailable: snapshot.providerUnavailable === true,
-    reminder: snapshot.reminder,
+    watches: snapshot.watches,
     metadata: snapshot.metadata,
   };
 }

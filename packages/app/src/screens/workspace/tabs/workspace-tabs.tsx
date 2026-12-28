@@ -1,7 +1,6 @@
 import React, { useCallback, useMemo, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
-import { AgentReminderIndicator } from "@/agent-reminders/reminder-indicator";
-import { useAgentReminder } from "@/agent-reminders/reminder-menu";
+import { AgentWatchMark, useAgentWatches } from "@/agent-watches/watch-mark";
 import type { PaneHost } from "@/panels/panel-manifest";
 import { AgentTabTooltipBody, toSingleLineTitle } from "@/screens/workspace/tabs/agent-tab-tooltip";
 import { TabMenu } from "@/screens/workspace/tabs/tab-menu";
@@ -127,10 +126,10 @@ export function WorkspaceTabs({
   const renderIndicator = useCallback(
     (tab: WorkspaceTabDescriptor) =>
       tab.target.kind === "agent" ? (
-        <AgentTabReminderIndicator
+        <AgentTabWatchMark
           serverId={workspace.serverId}
           agentId={tab.target.agentId}
-          testID={`workspace-tab-reminder-${buildDeterministicWorkspaceTabId(tab.target)}`}
+          testID={`workspace-tab-watches-${buildDeterministicWorkspaceTabId(tab.target)}`}
         />
       ) : null,
     [workspace.serverId],
@@ -167,8 +166,8 @@ export function WorkspaceTabs({
   );
 }
 
-/** The clock on an agent tab with a pending reminder. */
-function AgentTabReminderIndicator({
+/** The mark on the tab of an agent that something will wake. */
+function AgentTabWatchMark({
   serverId,
   agentId,
   testID,
@@ -177,5 +176,13 @@ function AgentTabReminderIndicator({
   agentId: string;
   testID: string;
 }) {
-  return <AgentReminderIndicator reminder={useAgentReminder(serverId, agentId)} testID={testID} />;
+  return (
+    <AgentWatchMark
+      serverId={serverId}
+      agentId={agentId}
+      watches={useAgentWatches(serverId, agentId)}
+      details="none"
+      testID={testID}
+    />
+  );
 }

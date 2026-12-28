@@ -94,7 +94,7 @@ export const BUILTIN_TOOL_METADATA = {
   send_terminal_keys: { group: "orchestration", scope: "both", permission: "workspace.write" },
 
   // Fleet orchestration (fork): cross-host agent/workspace/project control, Mission Control,
-  // transcripts, waits, reminders, callbacks, files, memory, pages, secure input, secret cards, file threads,
+  // transcripts, waits, watches, callbacks, files, memory, pages, secure input, secret cards, file threads,
   // and fleet browser windows. They share the orchestration group: none of them has a purpose
   // the other groups cover, and the fleet browser must not depend on the (off-by-default)
   // browser group, which gates Paseo's own browser automation.
@@ -123,9 +123,7 @@ export const BUILTIN_TOOL_METADATA = {
   fleet_unarchive_agent: { group: "orchestration", scope: "both", permission: "workspace.write" },
   fleet_move_agent: { group: "orchestration", scope: "both", permission: "workspace.write" },
   fleet_set_agent_notify: { group: "orchestration", scope: "both", permission: "workspace.write" },
-  fleet_remind_agent: { group: "orchestration", scope: "both", permission: "workspace.write" },
-  fleet_cancel_reminder: { group: "orchestration", scope: "both", permission: "workspace.write" },
-  fleet_list_reminders: { group: "orchestration", scope: "both", permission: "workspace.read" },
+  fleet_watch: { group: "orchestration", scope: "both", permission: "workspace.write" },
   fleet_create_project: { group: "orchestration", scope: "both", permission: "workspace.manage" },
   fleet_rename_project: { group: "orchestration", scope: "both", permission: "workspace.manage" },
   fleet_archive_project: { group: "orchestration", scope: "both", permission: "workspace.manage" },

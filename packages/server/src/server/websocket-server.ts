@@ -264,7 +264,7 @@ import type { PageStore } from "./page-tools/page-store.js";
 import type { RoutingService } from "./routing/routing-service.js";
 import type { AgentSearchService } from "./agent-search/agent-search-service.js";
 import type { UnarchiveAgent } from "./agent/tools/fleet-unarchive-tools.js";
-import type { AgentReminderService } from "./reminders/agent-reminder-service.js";
+import type { AgentWatchService } from "./agent-watches/service.js";
 import type { FleetBrowserService } from "./fleet-browser/index.js";
 import type { SecretCardService } from "./secret-card/secret-card-service.js";
 import type { SecureInputService } from "./secure-input/secure-input-service.js";
@@ -1124,7 +1124,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly routingService: RoutingService | null;
   private readonly agentSearchService: AgentSearchService | null;
   private readonly unarchiveAgent: UnarchiveAgent | null;
-  private readonly agentReminders: AgentReminderService | null;
+  private readonly agentWatches: AgentWatchService | null;
   private readonly fleetBrowser: FleetBrowserService | null;
   private readonly secureInput: Pick<SecureInputService, "submit"> | null;
   private readonly secretCards: SecretCardService | null;
@@ -1220,7 +1220,7 @@ export class VoiceAssistantWebSocketServer {
       routingService?: RoutingService | null;
       agentSearchService?: AgentSearchService | null;
       unarchiveAgent?: UnarchiveAgent | null;
-      agentReminders?: AgentReminderService | null;
+      agentWatches?: AgentWatchService | null;
       fleetBrowser?: FleetBrowserService | null;
       secureInput?: Pick<SecureInputService, "submit"> | null;
       secretCards?: SecretCardService | null;
@@ -1254,7 +1254,7 @@ export class VoiceAssistantWebSocketServer {
     this.routingService = websocketServices?.routingService ?? null;
     this.agentSearchService = websocketServices?.agentSearchService ?? null;
     this.unarchiveAgent = websocketServices?.unarchiveAgent ?? null;
-    this.agentReminders = websocketServices?.agentReminders ?? null;
+    this.agentWatches = websocketServices?.agentWatches ?? null;
     this.fleetBrowser = websocketServices?.fleetBrowser ?? null;
     this.secureInput = websocketServices?.secureInput ?? null;
     this.secretCards = websocketServices?.secretCards ?? null;
@@ -2635,7 +2635,7 @@ export class VoiceAssistantWebSocketServer {
       routingService: this.routingService,
       agentSearchService: this.agentSearchService,
       unarchiveAgent: this.unarchiveAgent,
-      agentReminders: this.agentReminders,
+      agentWatches: this.agentWatches,
       fleetBrowser: this.fleetBrowser,
       secureInput: this.secureInput,
       secretCards: this.secretCards,
@@ -4217,8 +4217,6 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(agentUnarchive): added 2026-10-15, remove gate after 2027-04-15. Fork clients
         // from before upstream's unarchiveAgent gate agent.unarchive.* on it.
         ...(this.unarchiveAgent ? { agentUnarchive: true } : {}),
-        // COMPAT(agentReminders): added 2026-10-19, remove gate after 2027-04-19.
-        ...(this.agentReminders ? { agentReminders: true } : {}),
         // COMPAT(fleetBrowser): added 2026-11-15, remove gate after 2027-05-15.
         ...(this.fleetBrowser ? { fleetBrowser: true } : {}),
         // COMPAT(secretCards): added 2026-12-23, remove gate after 2027-06-23.

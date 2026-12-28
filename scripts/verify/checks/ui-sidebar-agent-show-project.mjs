@@ -18,7 +18,7 @@ const PROJECT_COUNT = 18;
 const agents = [];
 
 function rowSelector(agentId) {
-  return `[data-testid^="sidebar-agent-view-row-"][data-testid$="-${agentId}"]:not([data-testid^="sidebar-agent-view-row-time-"]):not([data-testid^="sidebar-agent-view-row-reminder-"])`;
+  return `[data-testid^="sidebar-agent-view-row-"][data-testid$="-${agentId}"]:not([data-testid^="sidebar-agent-view-row-time-"]):not([data-testid^="sidebar-agent-view-row-watches-"])`;
 }
 
 function makeRepo(root, name) {

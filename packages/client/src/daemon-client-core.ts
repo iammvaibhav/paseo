@@ -249,7 +249,6 @@ import { isReservedRelayRouteId } from "@getpaseo/protocol/connection-offer-wire
 import { isRelayClientWebSocketUrl } from "@getpaseo/protocol/daemon-endpoints";
 import type { RoutingProjectCreateResponse, RoutingSuggestion } from "@getpaseo/protocol/routing";
 import type { AgentSearchResponse } from "@getpaseo/protocol/agent-search";
-import type { AgentReminder } from "@getpaseo/protocol/agent-reminders";
 import {
   asUint8Array,
   decodeTerminalStreamFrame,
@@ -4730,34 +4729,12 @@ export class DaemonClientCore {
     return payload;
   }
 
-  /** Set the agent's "Remind me" reminder, replacing a pending one (features.agentReminders). */
-  async setAgentReminder(input: {
-    agentId: string;
-    remindAt: string;
-    note?: string | null;
-  }): Promise<AgentReminder> {
+  /** Stop one of the agent's watches in n8n; false when it had no such watch. */
+  async cancelAgentWatch(agentId: string, watchId: string): Promise<boolean> {
     const payload = await this.sendCorrelatedSessionRequest({
-      message: {
-        type: "agent.reminder.set.request",
-        agentId: input.agentId,
-        remindAt: input.remindAt,
-        note: input.note ?? null,
-      },
-      responseType: "agent.reminder.set.response",
-      timeout: 10_000,
-    });
-    if (payload.error || !payload.reminder) {
-      throw new Error(payload.error ?? "Setting the reminder failed");
-    }
-    return payload.reminder;
-  }
-
-  /** Cancel the agent's pending reminder; false when it had none (features.agentReminders). */
-  async cancelAgentReminder(agentId: string): Promise<boolean> {
-    const payload = await this.sendCorrelatedSessionRequest({
-      message: { type: "agent.reminder.cancel.request", agentId },
-      responseType: "agent.reminder.cancel.response",
-      timeout: 10_000,
+      message: { type: "agent.watch.cancel.request", agentId, watchId },
+      responseType: "agent.watch.cancel.response",
+      timeout: 30_000,
     });
     if (payload.error) {
       throw new Error(payload.error);

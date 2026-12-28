@@ -18,7 +18,7 @@ export const PERSISTENT_NOTIFY_DESCRIPTION =
   "Callback targets the agent keeps for every turn, not just this call's: each entry is " +
   '{target: "<webhook name>" | {agent: "<agent id>"}, context?, messages?: "final" | "all", turns?: ' +
   '["prompt" | "callback" | "reminder" | "app"]}. turns filters by what started the turn: a fleet ' +
-  "prompt, a callback (another agent's message or notification), a prompt after a reminder, or a " +
+  "prompt, a callback (another agent's message or notification), a watch waking the agent, or a " +
   'person in the app; omitted = every turn. messages "all" also streams intermediate messages when ' +
   "the target is configured with intermediateMessages; default is what the target takes. Each turn " +
   "calls back these entries plus the notifyTargets of the call that started it, once per target: " +

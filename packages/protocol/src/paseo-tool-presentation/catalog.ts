@@ -445,17 +445,11 @@ export const PASEO_TOOL_CATALOG = {
     completedLabel: "Set agent callbacks",
     context: targetAgent(),
   },
-  fleet_remind_agent: {
-    label: "Set reminder",
-    completedLabel: "Set reminder",
-    context: fieldOrTargetAgent("note"),
+  fleet_watch: {
+    label: "Set watch",
+    completedLabel: "Set watch",
+    context: field("label", "action"),
   },
-  fleet_cancel_reminder: {
-    label: "Cancel reminder",
-    completedLabel: "Canceled reminder",
-    context: targetAgent(),
-  },
-  fleet_list_reminders: { label: "List reminders", completedLabel: "Listed reminders" },
   fleet_create_project: {
     label: "Create project",
     completedLabel: "Created project",

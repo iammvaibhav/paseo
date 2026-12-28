@@ -13,7 +13,7 @@ const CHECK_LABEL_VALUE = "ui-search-relevance-order";
 const QUERY = "traffic flow";
 const UUID_SUFFIX = /-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 const ROW_PART_PREFIX =
-  /^sidebar-agent-view-row-(time|reminder|menu|open|copy|stop|mark|clear|archive)-/;
+  /^sidebar-agent-view-row-(time|watches|menu|open|copy|stop|mark|clear|archive)-/;
 
 let target = null;
 let decoy = null;

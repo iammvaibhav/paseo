@@ -89,6 +89,7 @@ import {
   DraftAgentControls,
   type DraftAgentControlsProps,
 } from "@/composer/agent-controls";
+import { ComposerWatchMark } from "@/agent-watches/watch-mark";
 import { ContextWindowMeter } from "@/components/context-window-meter";
 import { useImageAttachmentPicker } from "@/hooks/use-image-attachment-picker";
 import {
@@ -2398,8 +2399,11 @@ function ComposerContentImpl({
   const showsUsage = mode.showUsage;
   const beforeVoiceContent = useMemo(
     () =>
-      (hasAgent && showsUsage) || showForkButton ? (
+      hasAgent || showForkButton ? (
         <>
+          {hasAgent ? (
+            <ComposerWatchMark serverId={serverId} agentId={agentId} glyph={toolbarGlyph} />
+          ) : null}
           {hasAgent && showsUsage ? (
             <View style={styles.contextWindowMeterSlot}>
               <ContextWindowMeter

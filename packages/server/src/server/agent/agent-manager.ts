@@ -6726,6 +6726,15 @@ export class AgentManager implements DaemonPermissionHost {
     this.emitState(agent);
   }
 
+  /** Sends an agent's state again unchanged, for a fact a session attaches to it (its watches). */
+  republishAgentState(agentId: string): void {
+    const agent = this.agents.get(agentId);
+    if (!agent || agent.internal) {
+      return;
+    }
+    this.emitState(agent, { persist: "changes" });
+  }
+
   async clearAgentAttention(agentId: string): Promise<void> {
     return this.runLifecycleMutation(agentId, () => this.clearAgentAttentionUnlocked(agentId));
   }

@@ -22,7 +22,7 @@ let older = null;
 let newer = null;
 
 function rowSelector(agentId) {
-  return `[data-testid^="sidebar-agent-view-row-"][data-testid$="-${agentId}"]:not([data-testid^="sidebar-agent-view-row-time-"]):not([data-testid^="sidebar-agent-view-row-reminder-"])`;
+  return `[data-testid^="sidebar-agent-view-row-"][data-testid$="-${agentId}"]:not([data-testid^="sidebar-agent-view-row-time-"]):not([data-testid^="sidebar-agent-view-row-watches-"])`;
 }
 
 async function pollFor(fetchValue, description, timeoutMs = 30_000) {
@@ -47,7 +47,7 @@ async function sectionsOf(page) {
     ].filter((node) => !/-(title|chevron)$/.test(node.getAttribute("data-testid")));
     const rows = [...document.querySelectorAll('[data-testid^="sidebar-agent-view-row-"]')].filter(
       (node) =>
-        !/^sidebar-agent-view-row-(time|reminder|menu|open|copy|stop|mark|clear|archive|pin)-/.test(
+        !/^sidebar-agent-view-row-(time|watches|menu|open|copy|stop|mark|clear|archive|pin)-/.test(
           node.getAttribute("data-testid"),
         ),
     );

@@ -13,7 +13,6 @@ import FolderPlus from "lucide-react-native/icons/folder-plus";
 import Pencil from "lucide-react-native/icons/pencil";
 import RotateCw from "lucide-react-native/icons/rotate-cw";
 import X from "lucide-react-native/icons/x";
-import { useAgentReminderMenu, type AgentReminderMenu } from "@/agent-reminders/reminder-menu";
 import { MoveAgentModal } from "@/components/move-agent-modal";
 import {
   ContextMenuContent,
@@ -116,7 +115,6 @@ export function TabMenu({
         tab,
         index,
         tabCount,
-        serverId: workspace.serverId,
         showMarkDone: agentActions.showMarkDone,
         onMarkDone: agentActions.markDone,
         onCopyResumeCommand: commands.copy.resumeCommand,
@@ -147,16 +145,13 @@ export function TabMenu({
       paneId,
       tab,
       tabCount,
-      workspace.serverId,
     ],
   );
-  const reminderMenu = useTabReminderMenu(menuEntries, contextMenuTestId);
   const content = {
     workspace,
     tab,
     testId: contextMenuTestId,
     entries: menuEntries,
-    reminderMenu,
   };
 
   return (
@@ -169,19 +164,6 @@ export function TabMenu({
       {agentActions.moveModal}
     </>
   );
-}
-
-/** The tab's "Remind me" submenu; inert for tabs without an agent. */
-function useTabReminderMenu(
-  entries: readonly WorkspaceTabMenuEntry[],
-  fallbackTestID: string,
-): AgentReminderMenu {
-  const entry = entries.find((candidate) => candidate.kind === "remind-me");
-  return useAgentReminderMenu({
-    serverId: entry?.serverId ?? "",
-    agentId: entry?.agentId ?? "",
-    testIDBase: entry?.testIDBase ?? fallbackTestID,
-  });
 }
 
 /** Mark done, move and open-in-new-window for one tab, and the move dialog they open. */
@@ -290,7 +272,6 @@ interface TabMenuContentProps {
   tab: WorkspaceTabDescriptor;
   testId: string;
   entries: readonly WorkspaceTabMenuEntry[];
-  reminderMenu: AgentReminderMenu;
 }
 
 function FileTabMenuContent(props: TabMenuContentProps) {
@@ -304,18 +285,19 @@ function renderTabMenuContent({
   tab,
   testId,
   entries,
-  reminderMenu,
   openWith,
 }: TabMenuContentProps & { openWith?: ReturnType<typeof useFilePanelOpenWithMenu> }) {
-  const pages = openWith ? [...reminderMenu.pages, ...openWith.pages] : reminderMenu.pages;
   return (
-    <ContextMenuContent align="start" minWidth={DROPDOWN_WIDTH} pages={pages} testID={testId}>
+    <ContextMenuContent
+      align="start"
+      minWidth={DROPDOWN_WIDTH}
+      pages={openWith?.pages}
+      testID={testId}
+    >
       {entries.map((entry) => {
         switch (entry.kind) {
           case "separator":
             return <ContextMenuSeparator key={entry.key} />;
-          case "remind-me":
-            return <Fragment key={entry.key}>{reminderMenu.trigger}</Fragment>;
           case "file-actions":
             return (
               <FileTabMenu key={entry.key} workspace={workspace} tab={tab} testIDBase={testId} />
