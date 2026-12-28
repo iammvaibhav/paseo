@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnDaemonHost, waitForDaemonHealth } from "../lib/daemon.mjs";
 import { isPidAlive } from "../lib/procs.mjs";
-import { startFakeN8n } from "../fixtures/fake-n8n.mjs";
+import { serveFakeN8n } from "../fixtures/fake-n8n.mjs";
 
 export const meta = {
   name: "agent-watches",
@@ -13,10 +13,11 @@ export const meta = {
   hosts: 2,
   video: true,
   description:
-    "fleet_watch sets a reminder in n8n with one call, from the host that talks to n8n and from " +
-    "another one; the agent shows it in the sidebar and in its chat, with mail and webhook watches " +
-    "and broken ones; Stop in the app, a change and a deletion in n8n show up; the hub wakes a " +
-    "closed agent once, even when a run is repeated; n8n being down leaves a note.",
+    "fleet_watch sets watches in n8n with one call, from the host that talks to n8n and from " +
+    "another one: a reminder, and a WhatsApp answer with a check and a deadline. The workflows run " +
+    "in a stand-in for n8n and wake real agents, also a closed one, once. The agent shows its " +
+    "watches in the sidebar and in its chat; Stop in the app, changes in n8n, failures and n8n " +
+    "being down show up.",
 };
 
 const DESKTOP = { width: 1280, height: 720 };
@@ -31,6 +32,9 @@ const serverRequire = createRequire(
 );
 const importFromServer = (specifier) =>
   import(pathToFileURL(serverRequire.resolve(specifier)).href);
+
+const SHOP = "919876543210@c.us";
+const SHOP_CHECK = `return {"wake": event["chat"] == "${SHOP}", "details": "they wrote"}`;
 
 const state = { n8n: null, mcp: null, local: null, closed: null, peer: null, ids: {} };
 
@@ -75,7 +79,34 @@ async function watchFrom(host, args) {
   return response.structuredContent;
 }
 
-const wake = (args) => state.mcp.callTool({ name: "fleet_send_prompt", arguments: args });
+/** The tools the workflows call: wake-ups are real, and this script stands for ToolHive. */
+let refuse = null;
+async function tool(name, args) {
+  if (name === "paseo-fleet_send_prompt") {
+    if (refuse) throw new Error(refuse);
+    return state.mcp.callTool({ name: "fleet_send_prompt", arguments: args });
+  }
+  if (name === "waha-chats-overview") {
+    const message = (id, from) => ({
+      lastMessage: { id, from, fromMe: false, body: "hello", timestamp: Date.now() / 1000 },
+    });
+    const response = JSON.stringify([message("m1", SHOP), message("m2", "911111111111@c.us")]);
+    return { content: [{ type: "text", text: { response } }] };
+  }
+  if (name === "execute_tool_script" && args.script === SHOP_CHECK) {
+    const wake = args.data.event.chat === SHOP;
+    return { content: [{ type: "text", text: { wake, details: "they wrote" } }] };
+  }
+  throw new Error(`script execution failed: ${args.script ?? name}`);
+}
+
+const rows = () => state.n8n.tables[state.n8n.config.tableId];
+const rowOf = (watchId) => rows().find(({ watch_id }) => watch_id === watchId);
+/** Make a watch due now instead of waiting for its time. */
+const makeDue = (watchId, column = "next_run") => {
+  rowOf(watchId)[column] = new Date(Date.now() - 1_000).toISOString();
+  return rowOf(watchId)[column];
+};
 
 async function userMessages(host, agent, needle) {
   const { entries } = await host.client.fetchAgentTimeline(agent.id, {
@@ -127,11 +158,11 @@ export const steps = [
   {
     id: "setup",
     label: "Two hosts, one of which talks to n8n; three agents, one of them closed",
-    narrate: "n8n holds a mail watch, a webhook watch and one that is switched off.",
+    narrate: "n8n holds a mail watch and a webhook watch.",
     async run(ctx) {
       const hub = ctx.host("commander");
       const peer = ctx.host("peer-b");
-      const n8n = await startFakeN8n();
+      const n8n = await serveFakeN8n({ tool });
       state.n8n = n8n;
 
       const create = async (host, title) => {
@@ -174,34 +205,37 @@ export const steps = [
         nodes,
         settings: { timezone: "Asia/Kolkata" },
       });
-      n8n.state.workflows = [
-        workflow("TimeHub", "Agent reminder hub", [trigger("scheduleTrigger"), send]),
-        workflow("MailHub", "Gmail watch hub", [trigger("scheduleTrigger"), send]),
+      n8n.workflows.push(
         workflow("Shop", "[agent claims] WhatsApp reply from the repair shop", [
           trigger("webhook"),
           target,
           send,
         ]),
-      ];
-      n8n.state.tables.MailTable0000001 = [
-        {
-          id: 90,
-          createdAt: new Date(Date.now() - 5 * 86_400_000).toISOString(),
-          sub_id: "hdfc",
-          agent_id: state.local.id,
-          label: "mail from HDFC about the claim",
-          instructions: "Read it",
-          expires_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
-        },
-      ];
-      const keepHubsAlive = () => {
-        for (const id of ["TimeHub", "MailHub"]) {
-          n8n.state.runs[id] = { status: "success", startedAt: new Date().toISOString() };
+      );
+      n8n.runs.push({ workflowId: "Shop", status: "success", startedAt: now });
+      rows().push({
+        id: 90,
+        createdAt: new Date(Date.now() - 5 * 86_400_000).toISOString(),
+        watch_id: "hdfc",
+        source: "gmail",
+        account: "work",
+        agent_id: state.local.id,
+        label: "mail from HDFC about the claim",
+        prompt: "Read it",
+        last_run: now,
+        failures: 0,
+        lock: "",
+        ends_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+      });
+      // The shared workflows run every minute; without that they count as dead.
+      const keepAlive = () => {
+        for (const workflowId of [n8n.config.workflowId, n8n.config.mailWorkflowId]) {
+          const startedAt = new Date().toISOString();
+          n8n.runs.push({ workflowId, status: "success", startedAt });
         }
       };
-      keepHubsAlive();
-      setInterval(keepHubsAlive, 20_000).unref();
-      n8n.state.runs.Shop = { status: "success", startedAt: now };
+      keepAlive();
+      setInterval(keepAlive, 20_000).unref();
 
       const { hashSync } = (await importFromServer("bcryptjs")).default;
       const configPath = path.join(hub.home, "config.json");
@@ -218,10 +252,7 @@ export const steps = [
         hubHost: "commander",
         n8nUrl: n8n.url,
         apiKey: n8n.apiKey,
-        timeTableId: "TimeTable0000001",
-        timeHubWorkflowId: "TimeHub",
-        mailTableId: "MailTable0000001",
-        mailHubWorkflowId: "MailHub",
+        ...n8n.config,
       };
       for (const host of [hub, peer]) {
         const answer = await host.client.missionControlConfigPatch({ agentWatches });
@@ -238,7 +269,7 @@ export const steps = [
   {
     id: "one-call",
     label:
-      "One fleet_watch call sets a repeating reminder; an agent on the other host sets its own",
+      "One fleet_watch call sets a reminder, or waits for a WhatsApp answer until a deadline; the other host's agent sets its own",
     narrate: "The same tool works on the host without n8n access.",
     async run(ctx) {
       const { watch } = await callTool("fleet_watch", {
@@ -251,6 +282,33 @@ export const steps = [
       state.ids.visa = watch.id;
       ctx.expect(watch.frequency === "Every day at 09:00", `frequency: ${watch.frequency}`);
       ctx.expect(watch.nextAt.endsWith("T03:30:00.000Z"), `09:00 in Kolkata: ${watch.nextAt}`);
+
+      const shop = await callTool("fleet_watch", {
+        action: "create",
+        agentId: state.local.id,
+        source: "whatsapp",
+        prompt: "Tell Vaibhav what the shop wrote.",
+        label: "the shop answers about the battery",
+        check: SHOP_CHECK,
+        deadline: new Date(Date.now() + 3 * 86_400_000).toISOString(),
+        deadlinePrompt: "Ask Vaibhav whether to call the shop.",
+      });
+      state.ids.shop = shop.watch.id;
+      ctx.expect(shop.watch.once && shop.watch.deadlineAt, JSON.stringify(shop.watch));
+      const tried = shop.trial.runs.map((run) => run.wake).join();
+      ctx.expect(tried === "true,false", `the trial shows what would have matched: ${tried}`);
+      ctx.expect(!JSON.stringify(shop.trial).includes("hello"), "without what people wrote");
+      const broken = await callTool("fleet_watch", {
+        action: "create",
+        agentId: state.local.id,
+        source: "whatsapp",
+        prompt: "x",
+        check: "return oops",
+      });
+      ctx.expect(
+        broken.ok === false && broken.error.includes("return oops") && rows().length === 3,
+        `a check that fails is refused: ${broken.error}`,
+      );
 
       const missing = await callTool("fleet_watch", {
         action: "create",
@@ -291,6 +349,10 @@ export const steps = [
         "check the visa status",
         "Every day at 09:00",
         "mail from HDFC about the claim",
+        "New mail",
+        "the shop answers about the battery",
+        "WhatsApp messages",
+        "deadline ",
         "Watching since",
         "last checked",
         "ends ",
@@ -321,10 +383,8 @@ export const steps = [
         const value = await ctx.page.getByTestId("composer-watches-details").innerText();
         return value.includes("check the visa portal") ? value : null;
       }, "the open card to follow the change");
-      const saved = state.n8n.state.tables.TimeTable0000001.find(
-        ({ watch_id }) => `time:${watch_id}` === state.ids.visa,
-      );
-      ctx.expect(saved.cron === "30 18 * * 1,4", `n8n has ${saved.cron}`);
+      const { schedule } = rowOf(state.ids.visa);
+      ctx.expect(schedule === "30 18 * * 1,4", `n8n has ${schedule}`);
       return `card updated after ${text.seconds} s`;
     },
   },
@@ -344,19 +404,51 @@ export const steps = [
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 25 });
       await stop.click();
       const { seconds } = await waitFor(
-        async () =>
-          !state.n8n.state.tables.TimeTable0000001.some(
-            ({ watch_id }) => `time:${watch_id}` === state.ids.visa,
-          ),
+        async () => rowOf(state.ids.visa) === undefined,
         "the row to leave n8n",
         10_000,
       );
       await waitFor(
-        async () => (await watchesOf(ctx.host(), state.local)).items.length === 2,
-        "the agent to show the two watches that are left",
+        async () => (await watchesOf(ctx.host(), state.local)).items.length === 3,
+        "the agent to show the three watches that are left",
         5_000,
       );
       return `gone from n8n after ${seconds} s`;
+    },
+  },
+  {
+    id: "answer",
+    label:
+      "Nothing by the deadline wakes the agent; the shop's message does too and ends the watch",
+    narrate: "Three events: somebody else, the deadline, the shop.",
+    async run(ctx) {
+      const hub = ctx.host();
+      const event = (id, from) =>
+        state.n8n.event("whatsapp", {
+          id,
+          from,
+          body: "SECRET WORDS",
+          timestamp: Date.now() / 1000,
+        });
+      await event("other", "911111111111@c.us");
+      ctx.expect(rowOf(state.ids.shop).last_run, "the check ran on somebody else's message");
+      makeDue(state.ids.shop, "deadline");
+      await state.n8n.tick();
+      await waitFor(
+        async () => (await userMessages(hub, state.local, "whether to call the shop")).length === 1,
+        "the deadline's prompt",
+      );
+      ctx.expect(rowOf(state.ids.shop).deadline === "", "the watch goes on without the deadline");
+      await event("false_919876543210@c.us_1", SHOP);
+      const { value } = await waitFor(async () => {
+        const found = await userMessages(hub, state.local, "what the shop wrote");
+        return found.length > 0 ? found : null;
+      }, "the shop's answer");
+      const { text } = value[0].item;
+      ctx.expect(value.length === 1 && text.includes("they wrote"), text);
+      ctx.expect(!text.includes("SECRET"), "the prompt has ids, not the message");
+      ctx.expect(rowOf(state.ids.shop) === undefined, "the watch is over");
+      return text.replaceAll("\n", " | ");
     },
   },
   {
@@ -364,9 +456,9 @@ export const steps = [
     label: "Switched off and deleted in n8n shows up within a minute",
     narrate: "The switched-off watch turns red; the deleted mail watch disappears.",
     async run(ctx) {
-      const { state: n8n } = state.n8n;
+      const { n8n } = state;
       n8n.workflows.find(({ id }) => id === "Shop").active = false;
-      n8n.tables.MailTable0000001 = [];
+      n8n.tables[n8n.config.tableId] = rows().filter(({ watch_id }) => watch_id !== "hdfc");
       const { value, seconds } = await waitFor(async () => {
         const watches = await watchesOf(ctx.host(), state.local);
         return watches?.items.length === 1 && watches.items[0].problem ? watches : null;
@@ -381,9 +473,8 @@ export const steps = [
   },
   {
     id: "wakes-closed-agent-once",
-    label:
-      "A due one-off wakes a closed agent once, though n8n repeats the run, and removes itself",
-    narrate: "The first run is cut off before n8n saves it, so the next minute sends it again.",
+    label: "A due one-off wakes a closed agent once, though two runs overlap, and removes itself",
+    narrate: "Its row is put back once more, as if n8n had died before saving.",
     async run(ctx) {
       const hub = ctx.host();
       await waitFor(
@@ -400,21 +491,14 @@ export const steps = [
         label: "water the plants",
         inMinutes: 1,
       });
-      const early = await state.n8n.tick(wake);
-      ctx.expect(early.due.length === 0, "nothing is due yet");
-      // Make it due now instead of waiting the minute.
-      const saved = state.n8n.state.tables.TimeTable0000001.find(
-        ({ watch_id }) => `time:${watch_id}` === watch.id,
-      );
-      saved.next_at = new Date(Date.now() - 1_000).toISOString();
-
-      const [first, twin] = await Promise.all([
-        state.n8n.tick(wake, { crash: true }),
-        state.n8n.tick(wake, { crash: true }),
-      ]);
-      ctx.expect(first.due.length === 1 && twin.due.length === 1, "both runs found it due");
-      const again = await state.n8n.tick(wake);
-      ctx.expect(again.next[0]?.action === "delete", JSON.stringify(again.next));
+      await state.n8n.tick();
+      ctx.expect(rowOf(watch.id).last_run === "", "nothing is due yet");
+      makeDue(watch.id);
+      const copy = { ...rowOf(watch.id) };
+      await Promise.all([state.n8n.tick(), state.n8n.tick()]);
+      ctx.expect(rowOf(watch.id) === undefined, "the one-off removed itself");
+      rows().push(copy);
+      await state.n8n.tick();
       const { value: messages } = await waitFor(async () => {
         const found = await userMessages(hub, state.closed, "Water the plants.");
         return found.length > 0 ? found : null;
@@ -422,12 +506,6 @@ export const steps = [
       await new Promise((resolve) => setTimeout(resolve, 2_000));
       const all = await userMessages(hub, state.closed, "Water the plants.");
       ctx.expect(all.length === 1, `one prompt after three runs, got ${all.length}`);
-      ctx.expect(
-        !state.n8n.state.tables.TimeTable0000001.some(
-          ({ watch_id }) => `time:${watch_id}` === watch.id,
-        ),
-        "the one-off removed itself",
-      );
       const { seconds } = await waitFor(
         async () => (await watchesOf(hub, state.closed)) === null,
         "the sign to disappear",
@@ -437,44 +515,43 @@ export const steps = [
   },
   {
     id: "failing-wake",
-    label: "A wake-up that fails is kept, retried and shown as broken; then it gets through",
+    label:
+      "A wake-up that fails is tried again and turns red after ten times; then it gets through",
     narrate: "A repeating reminder for the agent on the other host.",
     async run(ctx) {
-      const hub = ctx.host();
       const peer = ctx.host("peer-b");
-      const created = await callTool("fleet_watch", {
+      const { watch } = await callTool("fleet_watch", {
         action: "create",
         agentId: state.peer.id,
         prompt: "Read the news.",
         label: "read the news",
         repeat: "daily 08:00",
       });
-      const saved = state.n8n.state.tables.TimeTable0000001.find(
-        ({ watch_id }) => `time:${watch_id}` === created.watch.id,
-      );
-      const due = new Date(Date.now() - 1_000).toISOString();
-      saved.next_at = due;
-      const refuse = async () => ({
-        isError: true,
-        content: [{ type: "text", text: 'Host "macbook" is unreachable' }],
-      });
-      for (let run = 0; run < 3; run += 1) await state.n8n.tick(refuse);
-      ctx.expect(saved.next_at === due && saved.attempts === 3, JSON.stringify(saved));
+      const due = makeDue(watch.id);
+      refuse = 'Host "macbook" is unreachable';
+      for (let minute = 0; minute < 10; minute += 1) {
+        await state.n8n.tick();
+        // The minutes between the tries.
+        rowOf(watch.id).failed_at = new Date(Date.now() - 31 * 60_000).toISOString();
+      }
+      const saved = rowOf(watch.id);
+      ctx.expect(saved.next_run === due && saved.failures === 10, JSON.stringify(saved));
       const { value, seconds } = await waitFor(async () => {
         const items = (await watchesOf(peer, state.peer))?.items ?? [];
-        return items.find((watch) => watch.id === created.watch.id && watch.problem) ?? null;
+        return items.find(({ id, problem }) => id === watch.id && problem) ?? null;
       }, "the broken reminder on the other host");
-      ctx.expect(value.problem.includes('Host "macbook" is unreachable'), value.problem);
+      ctx.expect(value.problem.includes(refuse), value.problem);
 
-      const { next } = await state.n8n.tick(wake);
-      ctx.expect(next[0].attempts === 0 && next[0].next_at > due, JSON.stringify(next));
+      refuse = null;
+      await state.n8n.tick();
+      ctx.expect(rowOf(watch.id).failures === 0, JSON.stringify(rowOf(watch.id)));
       await waitFor(
         async () => (await userMessages(peer, state.peer, "Read the news.")).length === 1,
         "the prompt on the other host",
       );
       const list = await callTool("fleet_watch", { action: "list", agentId: state.peer.id });
-      ctx.expect(hub && list.watches.length === 2, `list: ${list.watches.length}`);
-      return `"${value.problem}" shown after ${seconds} s; next ${next[0].next_at}`;
+      ctx.expect(list.watches.length === 2, `list: ${list.watches.length}`);
+      return `"${value.problem}" shown after ${seconds} s; next ${rowOf(watch.id).next_run}`;
     },
   },
   {
@@ -482,7 +559,7 @@ export const steps = [
     label: "On a phone, a tap on the sign opens the list with Stop",
     narrate: "Phone width: in the chat and in the agent list.",
     async run(ctx) {
-      state.n8n.state.workflows.find(({ id }) => id === "Shop").active = true;
+      state.n8n.workflows.find(({ id }) => id === "Shop").active = true;
       await callTool("fleet_watch", {
         action: "create",
         agentId: state.local.id,

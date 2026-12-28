@@ -8,10 +8,23 @@ import {
   type AgentWatch,
   type AgentWatches,
   type AgentWatchesConfig,
+  type WatchSource,
 } from "@getpaseo/protocol/agent-watches";
 import { writeJsonFileAtomic } from "../atomic-file.js";
-import { createN8nApi, type N8nApi, type N8nRow } from "./n8n-api.js";
-import { findWatchWorkflows, readN8nWatches, readTimeRow } from "./n8n-watches.js";
+import {
+  createN8nApi,
+  WatchTrialSchema,
+  type N8nApi,
+  type N8nRow,
+  type N8nValue,
+  type WatchTrial,
+} from "./n8n-api.js";
+import {
+  findWatchWorkflows,
+  readN8nWatches,
+  readRow,
+  type WatchTableConfig,
+} from "./n8n-watches.js";
 import type { WatchTime } from "./watch-time.js";
 
 /**
@@ -26,22 +39,41 @@ const PEER_REFRESH_MS = 20_000;
 /** A missed read or two is not worth a note. */
 const STALE_AFTER_MS = 90_000;
 
-export interface CreateTimeWatchInput {
+export interface CreateWatchInput {
   agentId: string;
   prompt: string;
   label: string;
-  time: WatchTime;
+  source: WatchSource;
+  /** Which mailbox, for "gmail"; else "". */
+  account: string;
+  /** For "cron" only. */
+  time: WatchTime | null;
+  timeZone: string;
+  /** The script that decides whether to wake the agent; null always wakes it. */
+  check: string | null;
+  /** End with the first wake-up. */
+  once: boolean;
+  deadline: Date | null;
+  deadlinePrompt: string;
   until: Date | null;
   createdBy: string;
 }
 
-export interface ChangeTimeWatchInput {
+/** Null takes the check, the deadline or the end away. */
+export interface ChangeWatchInput extends Partial<
+  Pick<
+    CreateWatchInput,
+    "prompt" | "label" | "check" | "once" | "deadline" | "deadlinePrompt" | "until"
+  >
+> {
   watchId: string;
-  prompt?: string;
-  label?: string;
   time?: WatchTime;
-  /** Null removes the end. */
-  until?: Date | null;
+}
+
+export interface SavedWatch {
+  watch: AgentWatch;
+  /** What a new check said about what is there now. */
+  trial: WatchTrial | null;
 }
 
 export interface AgentWatchService {
@@ -51,8 +83,9 @@ export interface AgentWatchService {
   forAgent(agentId: string): AgentWatches | null;
   /** Every watch in n8n, read now; the last state (staleSince set) when it cannot be read. */
   list(): Promise<AgentWatches>;
-  create(input: CreateTimeWatchInput): Promise<AgentWatch>;
-  change(input: ChangeTimeWatchInput): Promise<AgentWatch>;
+  /** Both refuse a check that fails its trial. */
+  create(input: CreateWatchInput): Promise<SavedWatch>;
+  change(input: ChangeWatchInput): Promise<SavedWatch>;
   /** Stop a watch of any kind; null when there is no such watch. */
   cancel(watchId: string): Promise<AgentWatch | null>;
 }
@@ -85,19 +118,39 @@ const HubAnswerSchema = z.object({
   ok: z.boolean(),
   watches: z.array(AgentWatchSchema).optional(),
   watch: AgentWatchSchema.nullable().optional(),
+  trial: WatchTrialSchema.nullable().optional(),
   staleSince: z.string().nullable().optional(),
   error: z.string().optional(),
 });
 
 function timeColumns(time: WatchTime) {
-  return {
-    cron: time.cron ?? "",
-    time_zone: time.timeZone,
-    next_at: time.nextAt.toISOString(),
-    attempts: 0,
-    last_error: "",
-    last_attempt_at: "",
+  const next = time.nextAt.toISOString();
+  return { schedule: time.cron ?? next, time_zone: time.timeZone, next_run: next };
+}
+
+/** What only a change of a watch does: try it again now, whatever failed before. */
+const FRESH_START = { failures: 0, failed_at: "", last_error: "", lock: "" };
+
+const instantColumn = (value: Date | null | undefined) =>
+  value === undefined ? undefined : (value?.toISOString() ?? "");
+
+function changedColumns(input: ChangeWatchInput): Record<string, N8nValue> {
+  const { prompt, label, time, check, once, deadline, deadlinePrompt, until } = input;
+  const columns: Record<string, N8nValue | undefined> = {
+    ...FRESH_START,
+    prompt,
+    label,
+    once,
+    deadline: instantColumn(deadline),
+    deadline_prompt: deadlinePrompt,
+    ends_at: instantColumn(until),
+    ...(time ? timeColumns(time) : {}),
+    // Another script may keep another state.
+    ...(check !== undefined ? { check: check ?? "", state: "" } : {}),
   };
+  return Object.fromEntries(
+    Object.entries(columns).filter((entry): entry is [string, N8nValue] => entry[1] !== undefined),
+  );
 }
 
 export function createAgentWatchService(options: AgentWatchServiceOptions): AgentWatchService {
@@ -120,6 +173,14 @@ export function createAgentWatchService(options: AgentWatchServiceOptions): Agen
     return config;
   };
 
+  const requireTable = (config: AgentWatchesConfig): WatchTableConfig => {
+    const { tableId, workflowId, mailWorkflowId } = config;
+    if (!tableId || !workflowId || !mailWorkflowId) {
+      throw new Error("Central config agentWatches lacks tableId, workflowId or mailWorkflowId");
+    }
+    return { ...config, tableId, workflowId, mailWorkflowId };
+  };
+
   const n8n = (config: AgentWatchesConfig): N8nApi =>
     createApi({
       baseUrl: config.n8nUrl,
@@ -138,25 +199,30 @@ export function createAgentWatchService(options: AgentWatchServiceOptions): Agen
     return answer;
   };
 
-  const readN8n = async (config: AgentWatchesConfig): Promise<AgentWatch[]> => {
+  const readN8n = async (config: WatchTableConfig): Promise<AgentWatch[]> => {
     const api = n8n(config);
-    const [workflows, timeRows, mailRows, busRows] = await Promise.all([
+    const [workflows, rows, busRows] = await Promise.all([
       api.listWorkflows(),
-      api.rows(config.timeTableId),
-      api.rows(config.mailTableId),
+      api.rows(config.tableId),
       config.busTableId ? api.rows(config.busTableId) : [],
     ]);
-    const runs = await Promise.all([
-      api
-        .lastRun(config.mailHubWorkflowId, { withOutput: true })
-        .then((run) => [config.mailHubWorkflowId, run] as const),
-      ...[
-        config.timeHubWorkflowId,
-        ...findWatchWorkflows(workflows, config).map(({ id }) => id),
-      ].map(async (id) => [id, await api.lastRun(id)] as const),
-    ]);
-    const state = { workflows, timeRows, mailRows, busRows, runs: new Map(runs) };
-    return readN8nWatches(state, config, now());
+    const watched = [
+      config.workflowId,
+      config.mailWorkflowId,
+      ...findWatchWorkflows(workflows, config).map(({ id }) => id),
+    ];
+    const runs = await Promise.all(watched.map(async (id) => [id, await api.lastRun(id)] as const));
+    return readN8nWatches({ workflows, rows, busRows, runs: new Map(runs) }, config, now());
+  };
+
+  /** Try a check on what is there now; throws what is wrong with it. */
+  const tryCheck = async (
+    config: AgentWatchesConfig,
+    watch: { source: string; account: string; check: string; timeZone: string },
+  ): Promise<WatchTrial> => {
+    const trial = await n8n(config).tryCheck(watch);
+    if (!trial.ok) throw new Error(`The check was refused, nothing is saved: ${trial.error}`);
+    return trial;
   };
 
   const staleSince = (): string | null => {
@@ -198,7 +264,7 @@ export function createAgentWatchService(options: AgentWatchServiceOptions): Agen
     try {
       let next: AgentWatch[];
       if (options.isThisHost(config.hubHost)) {
-        next = await readN8n(config);
+        next = await readN8n(requireTable(config));
         hubStaleSince = null;
       } else {
         const answer = await askHub(config, { action: "list", all: true });
@@ -239,6 +305,16 @@ export function createAgentWatchService(options: AgentWatchServiceOptions): Agen
     timer.unref?.();
   };
 
+  const askToSave = async (
+    config: AgentWatchesConfig,
+    args: Record<string, unknown>,
+  ): Promise<SavedWatch> => {
+    const answer = await askHub(config, args);
+    if (!answer.watch) throw new Error("The hub host did not return the watch");
+    await readAfterWrite();
+    return { watch: answer.watch, trial: answer.trial ?? null };
+  };
+
   const load = async () => {
     let raw: string;
     try {
@@ -253,16 +329,14 @@ export function createAgentWatchService(options: AgentWatchServiceOptions): Agen
     readAt = Date.parse(stored.data.readAt);
   };
 
-  const timeRow = async (api: N8nApi, config: AgentWatchesConfig, watchId: string) => {
-    const rowId = /^time:(.+)$/.exec(watchId)?.[1];
-    if (!rowId) {
-      throw new Error(
-        `Only a time watch can be changed. Cancel "${watchId}" and set it up again (skill agent-watch)`,
-      );
+  const findRow = async (config: WatchTableConfig, watchId: string): Promise<N8nRow> => {
+    if (watchId.startsWith("flow:")) {
+      throw new Error(`"${watchId}" is an n8n workflow of its own: change it in n8n`);
     }
-    const row = (await api.rows(config.timeTableId)).find((entry) => entry.watch_id === rowId);
+    const rows = await n8n(config).rows(config.tableId);
+    const row = rows.find((entry) => entry.watch_id === watchId);
     if (!row) throw new Error(`There is no watch "${watchId}"`);
-    return { rowId, row };
+    return row;
   };
 
   return {
@@ -288,69 +362,65 @@ export function createAgentWatchService(options: AgentWatchServiceOptions): Agen
 
     async create(input) {
       const config = requireConfig();
-      const { agentId, prompt, label, time, until, createdBy } = input;
-      if (!options.isThisHost(config.hubHost)) {
-        const answer = await askHub(config, {
-          action: "create",
-          agentId,
-          prompt,
-          label,
-          ...hubTimeArgs(time),
-          ...(until ? { until: until.toISOString() } : {}),
-          createdBy,
-        });
-        await readAfterWrite();
-        return answer.watch!;
-      }
+      if (!options.isThisHost(config.hubHost)) return askToSave(config, createArgs(input));
+      const table = requireTable(config);
+      const { agentId, source, account, time, timeZone, check } = input;
+      const trial = check ? await tryCheck(config, { source, account, check, timeZone }) : null;
       const row = {
         watch_id: randomBytes(5).toString("hex"),
+        source,
+        ...(time ? timeColumns(time) : { schedule: "", time_zone: timeZone, next_run: "" }),
+        account,
+        check: check ?? "",
+        state: "",
         agent_id: agentId,
-        prompt,
-        label,
-        ...timeColumns(time),
-        ends_at: until?.toISOString() ?? "",
-        last_fired_at: "",
-        created_by: createdBy,
+        prompt: input.prompt,
+        once: input.once,
+        deadline: input.deadline?.toISOString() ?? "",
+        deadline_prompt: input.deadlinePrompt,
+        label: input.label,
+        ends_at: input.until?.toISOString() ?? "",
+        created_by: input.createdBy,
+        last_run: "",
+        ...FRESH_START,
       };
-      await n8n(config).insertRow(config.timeTableId, row);
-      logger.info({ watchId: row.watch_id, agentId, nextAt: row.next_at }, "agent watch set");
+      await n8n(config).insertRow(table.tableId, row);
+      logger.info({ watchId: row.watch_id, agentId, source }, "agent watch set");
       await readAfterWrite();
-      return (
-        watches.find((watch) => watch.id === `time:${row.watch_id}`) ??
-        readTimeRow({ ...row, id: 0, createdAt: new Date(now()).toISOString() }, null, null)
-      );
+      const watch =
+        watches.find(({ id }) => id === row.watch_id) ??
+        readRow({ ...row, id: 0, createdAt: new Date(now()).toISOString() }, null, null);
+      return { watch, trial };
     },
 
     async change(input) {
       const config = requireConfig();
-      if (!options.isThisHost(config.hubHost)) {
-        const { watchId, prompt, label, time, until } = input;
-        const answer = await askHub(config, {
-          action: "change",
-          watchId,
-          ...(prompt !== undefined ? { prompt } : {}),
-          ...(label !== undefined ? { label } : {}),
-          ...(time ? hubTimeArgs(time) : {}),
-          ...(until !== undefined ? { until: until?.toISOString() ?? "" } : {}),
-        });
-        await readAfterWrite();
-        return answer.watch!;
+      if (!options.isThisHost(config.hubHost)) return askToSave(config, changeArgs(input));
+      const table = requireTable(config);
+      const row = await findRow(table, input.watchId);
+      const { time, check, deadline, deadlinePrompt } = input;
+      if (time && row.source !== "cron") {
+        throw new Error(`A ${row.source} watch has no schedule; it can have a deadline`);
       }
-      const api = n8n(config);
-      const { rowId, row } = await timeRow(api, config, input.watchId);
-      const data = {
-        ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
-        ...(input.label !== undefined ? { label: input.label } : {}),
-        ...(input.time ? timeColumns(input.time) : {}),
-        ...(input.until !== undefined ? { ends_at: input.until?.toISOString() ?? "" } : {}),
-      };
-      await api.updateRows(config.timeTableId, { watch_id: rowId }, data);
-      logger.info({ watchId: rowId, agentId: row.agent_id }, "agent watch changed");
+      if (deadline && !(deadlinePrompt ?? row.deadline_prompt)) {
+        throw new Error("deadline needs deadlinePrompt: what to do when nothing came by then");
+      }
+      const trial = check
+        ? await tryCheck(config, {
+            source: String(row.source),
+            account: String(row.account ?? ""),
+            check,
+            timeZone: time?.timeZone ?? String(row.time_zone),
+          })
+        : null;
+      const data = changedColumns(input);
+      await n8n(config).updateRows(table.tableId, { watch_id: input.watchId }, data);
+      logger.info({ watchId: input.watchId, agentId: row.agent_id }, "agent watch changed");
       await readAfterWrite();
-      return (
-        watches.find((watch) => watch.id === input.watchId) ??
-        readTimeRow({ ...row, ...data } as N8nRow, null, null)
-      );
+      const watch =
+        watches.find(({ id }) => id === input.watchId) ??
+        readRow({ ...row, ...data } as N8nRow, null, null);
+      return { watch, trial };
     },
 
     async cancel(watchId) {
@@ -365,12 +435,9 @@ export function createAgentWatchService(options: AgentWatchServiceOptions): Agen
       // Only what is listed as a watch can be cancelled: never a hub or an unrelated workflow.
       const watch = watches.find((entry) => entry.id === watchId);
       if (!watch) return null;
-      const api = n8n(config);
-      const id = watchId.slice(watchId.indexOf(":") + 1);
-      if (watchId.startsWith("time:")) await api.deleteRows(config.timeTableId, { watch_id: id });
-      else if (watchId.startsWith("mail:"))
-        await api.deleteRows(config.mailTableId, { sub_id: id });
-      else await api.archiveWorkflow(id);
+      const workflowId = /^flow:(.+)$/.exec(watchId)?.[1];
+      if (workflowId) await n8n(config).archiveWorkflow(workflowId);
+      else await n8n(config).deleteRows(requireTable(config).tableId, { watch_id: watchId });
       logger.info({ watchId, agentId: watch.agentId }, "agent watch cancelled");
       await readAfterWrite();
       return watch;
@@ -379,9 +446,36 @@ export function createAgentWatchService(options: AgentWatchServiceOptions): Agen
 }
 
 /** A resolved time as the hub host's fleet_watch takes it: nothing left to interpret. */
-function hubTimeArgs(time: WatchTime): Record<string, unknown> {
+function timeArgs(time: WatchTime | null | undefined): Record<string, unknown> {
+  if (!time) return {};
   return {
     ...(time.cron ? { repeat: time.cron } : { at: time.nextAt.toISOString() }),
     timeZone: time.timeZone,
+  };
+}
+
+function createArgs(input: CreateWatchInput): Record<string, unknown> {
+  const { time, check, deadline, deadlinePrompt, account, until, ...rest } = input;
+  return {
+    action: "create",
+    ...rest,
+    ...timeArgs(time),
+    ...(account ? { account } : {}),
+    ...(check ? { check } : {}),
+    ...(deadline ? { deadline: deadline.toISOString(), deadlinePrompt } : {}),
+    ...(until ? { until: until.toISOString() } : {}),
+  };
+}
+
+function changeArgs(input: ChangeWatchInput): Record<string, unknown> {
+  const { time, check, deadline, until, ...rest } = input;
+  return {
+    action: "change",
+    ...rest,
+    ...timeArgs(time),
+    // "" takes it away.
+    ...(check !== undefined ? { check: check ?? "" } : {}),
+    ...(deadline !== undefined ? { deadline: deadline?.toISOString() ?? "" } : {}),
+    ...(until !== undefined ? { until: until?.toISOString() ?? "" } : {}),
   };
 }

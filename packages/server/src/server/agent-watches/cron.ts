@@ -4,8 +4,8 @@
  * expression (n8n's, seconds first) is read without its seconds. A time a
  * daylight-saving change skips fires an hour later.
  *
- * Self-contained on purpose: scripts/n8n/reminder-hub.mjs copies this function's
- * source into the n8n hub, so Paseo and n8n agree on every next time. Refer to
+ * Self-contained on purpose: scripts/n8n/agent-watches.mjs copies this function's
+ * source into the n8n workflows, so Paseo and n8n agree on every next time. Refer to
  * nothing outside it.
  */
 export function nextCronRun(expression: string, timeZone: string, afterMs: number): number | null {

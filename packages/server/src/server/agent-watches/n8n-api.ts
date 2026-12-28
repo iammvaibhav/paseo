@@ -1,6 +1,12 @@
-/** The few n8n public API calls agent watches need. */
+import { z } from "zod";
+
+/** The few n8n calls agent watches need: its public API and one webhook. */
 
 const TIMEOUT_MS = 20_000;
+/** A trial runs the script on up to five items. */
+const TRIAL_TIMEOUT_MS = 180_000;
+/** The webhook of the workflow "Agent watches: try a check" (scripts/n8n/agent-watches.mjs). */
+const TRIAL_PATH = "/webhook/agent-watch-trial";
 const PAGE_SIZE = 250;
 
 export interface N8nNode {
@@ -20,24 +26,40 @@ export interface N8nWorkflow {
   settings?: { timezone?: string } | null;
 }
 
-export interface N8nItem {
-  json?: Record<string, unknown>;
-}
-
 export interface N8nRun {
   status: string;
   startedAt: string | null;
-  /** Only with data: each node's last output, by node name. */
-  output?: Record<string, N8nItem[]>;
 }
 
 export type N8nValue = string | number | boolean | null;
 export type N8nRow = Record<string, N8nValue> & { id: number; createdAt: string };
 
+/** What a check said about what is there now: one run, or one per recent mail or message. */
+export const WatchTrialSchema = z.object({
+  ok: z.boolean(),
+  error: z.string().optional(),
+  runs: z.array(
+    z.object({
+      event: z.record(z.string(), z.unknown()).optional(),
+      wake: z.boolean(),
+      state: z.unknown().optional(),
+      details: z.string(),
+    }),
+  ),
+});
+export type WatchTrial = z.infer<typeof WatchTrialSchema>;
+
 export interface N8nApi {
+  /** Run a check script as a watch would; wakes nobody and saves nothing. */
+  tryCheck(trial: {
+    source: string;
+    account: string;
+    check: string;
+    timeZone: string;
+  }): Promise<WatchTrial>;
   listWorkflows(): Promise<N8nWorkflow[]>;
   /** The workflow's newest finished run; null when it never ran (or n8n pruned it). */
-  lastRun(workflowId: string, options?: { withOutput?: boolean }): Promise<N8nRun | null>;
+  lastRun(workflowId: string): Promise<N8nRun | null>;
   archiveWorkflow(workflowId: string): Promise<void>;
   rows(tableId: string): Promise<N8nRow[]>;
   insertRow(tableId: string, row: Record<string, N8nValue>): Promise<void>;
@@ -48,16 +70,6 @@ export interface N8nApi {
     data: Record<string, N8nValue>,
   ): Promise<void>;
   deleteRows(tableId: string, where: Record<string, N8nValue>): Promise<void>;
-}
-
-interface RawExecution {
-  status: string;
-  startedAt: string | null;
-  data?: {
-    resultData?: {
-      runData?: Record<string, Array<{ data?: { main?: Array<N8nItem[] | null> } }>>;
-    };
-  };
 }
 
 function rowFilter(where: Record<string, N8nValue>) {
@@ -76,9 +88,14 @@ export function createN8nApi(options: {
   /** Read per call and never put in an error. */
   apiKey: () => Promise<string>;
 }): N8nApi {
-  const base = `${options.baseUrl.replace(/\/$/, "")}/api/v1`;
+  const base = options.baseUrl.replace(/\/$/, "");
 
-  const call = async <T>(method: string, path: string, body?: unknown): Promise<T> => {
+  const request = async (
+    method: string,
+    path: string,
+    body?: unknown,
+    timeoutMs = TIMEOUT_MS,
+  ): Promise<unknown> => {
     const response = await fetch(`${base}${path}`, {
       method,
       headers: {
@@ -86,15 +103,17 @@ export function createN8nApi(options: {
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     }).catch((error: unknown) => {
       throw new Error("n8n cannot be reached", { cause: error });
     });
     if (!response.ok) {
       throw new Error(`n8n answered ${response.status} to ${method} ${path.split("?")[0]}`);
     }
-    return (await response.json()) as T;
+    return response.json();
   };
+  const call = async <T>(method: string, path: string, body?: unknown): Promise<T> =>
+    (await request(method, `/api/v1${path}`, body)) as T;
 
   const listAll = async <T>(path: string): Promise<T[]> => {
     const all: T[] = [];
@@ -112,30 +131,17 @@ export function createN8nApi(options: {
   };
 
   return {
+    tryCheck: async (trial) =>
+      WatchTrialSchema.parse(await request("POST", TRIAL_PATH, trial, TRIAL_TIMEOUT_MS)),
+
     listWorkflows: () => listAll<N8nWorkflow>("/workflows"),
 
-    async lastRun(workflowId, { withOutput = false } = {}) {
-      // Two, because the newest may still be running.
-      const query = new URLSearchParams({
-        workflowId,
-        limit: "2",
-        ...(withOutput ? { includeData: "true" } : {}),
-      });
-      const { data } = await call<{ data: RawExecution[] }>("GET", `/executions?${query}`);
+    async lastRun(workflowId) {
+      // A few, because the newest may still be running.
+      const query = new URLSearchParams({ workflowId, limit: "5" });
+      const { data } = await call<{ data: N8nRun[] }>("GET", `/executions?${query}`);
       const run = data.find(({ status }) => !["new", "running", "waiting"].includes(status));
-      if (!run) return null;
-      const nodes = Object.entries(run.data?.resultData?.runData ?? {});
-      return {
-        status: run.status,
-        startedAt: run.startedAt,
-        ...(withOutput
-          ? {
-              output: Object.fromEntries(
-                nodes.map(([name, runs]) => [name, runs.at(-1)?.data?.main?.[0] ?? []]),
-              ),
-            }
-          : {}),
-      };
+      return run ? { status: run.status, startedAt: run.startedAt } : null;
     },
 
     async archiveWorkflow(workflowId) {

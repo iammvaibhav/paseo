@@ -3,8 +3,8 @@ import type { AgentWatch } from "@getpaseo/protocol/agent-watches";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import type {
   AgentWatchService,
-  ChangeTimeWatchInput,
-  CreateTimeWatchInput,
+  ChangeWatchInput,
+  CreateWatchInput,
 } from "../../agent-watches/service.js";
 import { createProviderSnapshotManagerStub } from "../../test-utils/session-stubs.js";
 import type { AgentManager } from "../agent-manager.js";
@@ -32,8 +32,8 @@ const watch = (id: string, agentId: string): AgentWatch => ({
 });
 
 describe("fleet_watch", () => {
-  let created: CreateTimeWatchInput[];
-  let changed: ChangeTimeWatchInput[];
+  let created: CreateWatchInput[];
+  let changed: ChangeWatchInput[];
   let watches: AgentWatchService;
 
   beforeEach(() => {
@@ -45,18 +45,18 @@ describe("fleet_watch", () => {
       stop: () => {},
       forAgent: () => null,
       list: async () => ({
-        items: [watch("time:a", ME), watch("mail:b", OTHER)],
+        items: [watch("a", ME), watch("b", OTHER)],
         staleSince: null,
       }),
       create: async (input) => {
         created.push(input);
-        return watch("time:new", input.agentId);
+        return { watch: watch("new", input.agentId), trial: null };
       },
       change: async (input) => {
         changed.push(input);
-        return watch(input.watchId, ME);
+        return { watch: watch(input.watchId, ME), trial: null };
       },
-      cancel: async (id) => (id === "time:a" ? watch(id, ME) : null),
+      cancel: async (id) => (id === "a" ? watch(id, ME) : null),
     };
     return () => vi.useRealTimers();
   });
@@ -90,17 +90,24 @@ describe("fleet_watch", () => {
       { action: "create", prompt: "Water the plants.\nBoth rooms.", repeat: "daily 09:00" },
       ME,
     );
-    expect(answer).toMatchObject({ ok: true, watch: { id: "time:new", agentId: ME } });
+    expect(answer).toMatchObject({ ok: true, watch: { id: "new", agentId: ME } });
     expect(created).toEqual([
       {
         agentId: ME,
         prompt: "Water the plants.\nBoth rooms.",
         label: "Water the plants.",
+        source: "cron",
+        account: "",
         time: {
           cron: "0 9 * * *",
           timeZone: "Asia/Kolkata",
           nextAt: new Date("2026-12-29T03:30:00Z"),
         },
+        timeZone: "Asia/Kolkata",
+        check: null,
+        once: false,
+        deadline: null,
+        deadlinePrompt: "",
         until: null,
         createdBy: `agent:${ME}`,
       },
@@ -121,26 +128,78 @@ describe("fleet_watch", () => {
     expect(created).toMatchObject([{ agentId: ME, createdBy: "toolhive" }]);
   });
 
-  test("change sends only what was given; an empty until removes the end", async () => {
-    await call({ action: "change", watchId: "time:a", label: "new words", until: "" }, ME);
-    expect(changed).toEqual([{ watchId: "time:a", label: "new words", until: null }]);
+  test("one call waits for an answer on WhatsApp, with a deadline", async () => {
+    const check = 'return {"wake": event["chat"] == "919876543210@c.us"}';
+    await call(
+      {
+        action: "create",
+        source: "whatsapp",
+        prompt: "Tell Vaibhav what they wrote.",
+        check,
+        deadline: "2027-01-01T18:00",
+        deadlinePrompt: "Ask Vaibhav whether to remind them.",
+      },
+      ME,
+    );
+    expect(created).toMatchObject([
+      {
+        source: "whatsapp",
+        account: "",
+        time: null,
+        check,
+        once: true,
+        deadline: new Date("2027-01-01T12:30:00Z"),
+        deadlinePrompt: "Ask Vaibhav whether to remind them.",
+      },
+    ]);
+  });
+
+  test("a schedule with a check ends with the first wake-up unless told otherwise", async () => {
+    const base = { action: "create", prompt: "x", repeat: "every 10 minutes", check: "return {}" };
+    await call(base, ME);
+    await call({ ...base, once: false }, ME);
+    expect(created.map(({ once }) => once)).toEqual([true, false]);
+  });
+
+  test("refuses what does not go together", async () => {
+    const error = async (args: Record<string, unknown>) =>
+      (await call({ action: "create", prompt: "x", ...args }, ME)).error;
+    expect(await error({ source: "slack", at: "18:00" })).toContain("only go with source cron");
+    expect(await error({ source: "gmail" })).toContain("account");
+    expect(await error({ source: "slack", account: "work" })).toContain("account");
+    expect(await error({ source: "slack", deadline: "18:00" })).toContain("go together");
+    expect(await error({ source: "cron" })).toContain("exactly one of");
+    expect(await call({ action: "change", watchId: "a", source: "slack" }, ME)).toMatchObject({
+      error: expect.stringContaining("cannot be changed"),
+    });
+    expect([created, changed]).toEqual([[], []]);
+  });
+
+  test('change sends only what was given; "" takes something away', async () => {
+    await call(
+      { action: "change", watchId: "a", label: "new words", until: "", check: "", deadline: "" },
+      ME,
+    );
+    expect(changed).toEqual([
+      { watchId: "a", label: "new words", until: null, check: null, deadline: null },
+    ]);
   });
 
   test("list is about one agent unless all is asked for", async () => {
     const ids = async (args: Record<string, unknown>) =>
       ((await call({ action: "list", ...args }, ME)).watches as AgentWatch[]).map(({ id }) => id);
-    expect(await ids({})).toEqual(["time:a"]);
-    expect(await ids({ all: true })).toEqual(["time:a", "mail:b"]);
+    expect(await ids({})).toEqual(["a"]);
+    expect(await ids({ all: true })).toEqual(["a", "b"]);
   });
 
   test("says what is wrong instead of failing silently", async () => {
-    expect(await call({ action: "cancel", watchId: "time:gone" }, ME)).toEqual({
+    expect(await call({ action: "cancel", watchId: "gone" }, ME)).toEqual({
       ok: false,
-      error: 'There is no watch "time:gone"',
+      error: 'There is no watch "gone"',
     });
     expect(
       await call({ action: "create", prompt: "x", at: "18:00", until: "2027-01-31" }, ME),
-    ).toMatchObject({ ok: false, error: "until only goes with repeat" });
+    ).toMatchObject({ ok: false, error: "until does not go with at or inMinutes: they run once" });
     watches.create = async () => {
       throw new Error("n8n answered 401 to POST /data-tables");
     };

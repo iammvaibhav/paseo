@@ -10,6 +10,9 @@ import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { describeWatchTime, deviceTimeZone, differsFromDevice } from "./watch-time";
 
+/** The sources worth a word: a reminder's times speak for themselves. */
+const SOURCE_NAMES = ["gmail", "whatsapp", "slack"] as const;
+
 /** "Tomorrow 9:00 AM", "Today 3:40 PM", "Mon, Oct 26 9:00 AM" in the device's time zone. */
 export function useFormatWatchTime(): (at: string) => string {
   const { t } = useTranslation();
@@ -71,6 +74,24 @@ export function AgentWatchDetails({
   );
 }
 
+/** Why it is broken in red, or what went wrong last while it is still being tried again. */
+function WatchTrouble({ watch }: { watch: AgentWatch }) {
+  const { t } = useTranslation();
+  if (watch.problem) {
+    return (
+      <Text style={styles.problem} testID={`agent-watch-problem-${watch.id}`}>
+        {watch.problem}
+      </Text>
+    );
+  }
+  if (!watch.lastError) return null;
+  return (
+    <Text style={styles.meta} numberOfLines={3} testID={`agent-watch-error-${watch.id}`}>
+      {t("watches.lastError", { error: watch.lastError })}
+    </Text>
+  );
+}
+
 function WatchEntry({
   serverId,
   agentId,
@@ -122,6 +143,10 @@ function WatchEntry({
   }, [agentId, serverId, t, toast, watch.id, watch.label]);
   const handleStop = useCallback(() => void stop(), [stop]);
 
+  const sourceName = SOURCE_NAMES.find((name) => name === watch.source);
+  const deadline = watch.deadlineAt
+    ? t("watches.deadline", { when: formatWhen(watch.deadlineAt) })
+    : null;
   let next = watch.nextAt ? formatWhen(watch.nextAt) : null;
   if (next && !isTimed) next = t("watches.checks", { when: next });
   let frequency = watch.frequency ?? (isTimed && next ? t("watches.once") : null);
@@ -131,7 +156,12 @@ function WatchEntry({
     const timeZone = zone.split("/").at(-1)!.replaceAll("_", " ");
     frequency = t("watches.inZone", { frequency, timeZone });
   }
-  const schedule = [next, frequency];
+  const schedule = [
+    sourceName ? t(`watches.source.${sourceName}`) : null,
+    next,
+    frequency,
+    deadline,
+  ];
   const history = [
     // A reminder is about its next time; for a watch on something, how long it has waited matters.
     !isTimed && watch.createdAt ? t("watches.since", { when: formatDay(watch.createdAt) }) : null,
@@ -145,11 +175,7 @@ function WatchEntry({
         <Text style={styles.label} numberOfLines={3}>
           {watch.label}
         </Text>
-        {watch.problem ? (
-          <Text style={styles.problem} testID={`agent-watch-problem-${watch.id}`}>
-            {watch.problem}
-          </Text>
-        ) : null}
+        <WatchTrouble watch={watch} />
         {[schedule, history].map((parts, index) => {
           const line = parts.filter(Boolean).join(" · ");
           return line ? (

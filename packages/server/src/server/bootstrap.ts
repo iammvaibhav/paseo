@@ -2657,7 +2657,8 @@ async function assemblePaseoDaemon({
         : null;
     },
     runOnHub: async (client, args) => {
-      const outcome = await executeFleetToolOnPeer(client, "fleet_watch", args);
+      // Setting a watch may try its check there first.
+      const outcome = await executeFleetToolOnPeer(client, "fleet_watch", args, 200_000);
       if (!outcome.ok) throw new Error(outcome.error);
       return outcome.structuredContent;
     },

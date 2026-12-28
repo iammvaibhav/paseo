@@ -2,21 +2,35 @@ import { z } from "zod";
 
 /**
  * Agent watches: what will wake an agent. n8n runs every one of them (a row of
- * a shared hub, or a workflow of its own) and is the source of truth; Paseo
- * reads them, shows them on the agent, and sets or cancels them.
+ * its table, or a workflow of its own) and is the source of truth; Paseo reads
+ * them, shows them on the agent, and sets or cancels them.
  */
 
+/** What starts a watch's run: a clock, or something that comes in. */
+export const WATCH_SOURCES = ["cron", "gmail", "whatsapp", "slack"] as const;
+export type WatchSource = (typeof WATCH_SOURCES)[number];
+
 export const AgentWatchSchema = z.object({
-  /** "time:<id>", "mail:<sub_id>" or "flow:<n8n workflow id>". */
+  /** Its id in the table, or "flow:<n8n workflow id>" for a workflow of its own. */
   id: z.string(),
   /** The agent it wakes. */
   agentId: z.string(),
   /** "time" (a reminder), "mail", "event" (something pushes) or "poll" (n8n keeps checking). */
   kind: z.string(),
+  // COMPAT(watchSources): the optional fields were added 2026-12-29; remove optional after 2027-06-29.
+  /** A WatchSource; null for a workflow of its own. */
+  source: z.string().nullable().optional(),
   /** What it waits for, in plain words. */
   label: z.string(),
-  /** What the agent does when woken; only known for a hub's rows. */
+  /** What the agent does when woken; not known for a workflow of its own. */
   instructions: z.string().nullable(),
+  /** The script that decides whether to wake the agent. */
+  check: z.string().nullable().optional(),
+  /** It ends with the first wake-up. */
+  once: z.boolean().optional(),
+  /** ISO instant at which the agent is woken with `deadlinePrompt` unless it was woken before. */
+  deadlineAt: z.string().nullable().optional(),
+  deadlinePrompt: z.string().nullable().optional(),
   /** ISO instant it was set at. */
   createdAt: z.string().nullable(),
   /** ISO instant of the next wake-up or check; null for a watch without a clock. */
@@ -30,6 +44,8 @@ export const AgentWatchSchema = z.object({
   endsAt: z.string().nullable(),
   /** Why it cannot be trusted right now; null while it works. */
   problem: z.string().nullable(),
+  /** What went wrong in its last run, also while it is not a problem yet. */
+  lastError: z.string().nullable().optional(),
   /** The n8n workflow that runs it. */
   url: z.string().nullable(),
 });
@@ -74,12 +90,19 @@ export const AgentWatchesConfigSchema = z.object({
   n8nWebUrl: z.string().optional(),
   /** n8n API key: an aside:// vault reference. */
   apiKey: z.string(),
-  /** Data table and workflow of the reminder hub (scripts/n8n/reminder-hub.mjs). */
-  timeTableId: z.string(),
-  timeHubWorkflowId: z.string(),
-  /** Data table and workflow of the shared Gmail watch hub. */
-  mailTableId: z.string(),
-  mailHubWorkflowId: z.string(),
+  // COMPAT(watchTable): the table replaced the two hubs on 2026-12-29. A daemon from before
+  // needs the four hub ids and a config without the table's ids must still parse; remove the
+  // hub ids, and optional from the others, after 2027-06-29.
+  timeTableId: z.string().optional(),
+  timeHubWorkflowId: z.string().optional(),
+  mailTableId: z.string().optional(),
+  mailHubWorkflowId: z.string().optional(),
+  /** The data table, one row per watch (scripts/n8n/agent-watches.mjs). */
+  tableId: z.string().optional(),
+  /** The workflow that runs every minute and gets the events. */
+  workflowId: z.string().optional(),
+  /** The workflow that looks for new mail. */
+  mailWorkflowId: z.string().optional(),
   /** The agent event bus: watches subscribed to it are dead while it is off. */
   busTableId: z.string().optional(),
   busWorkflowId: z.string().optional(),

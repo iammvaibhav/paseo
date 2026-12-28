@@ -3326,6 +3326,13 @@ export const en = {
     },
     once: "once",
     checks: "Next check: {{when}}",
+    source: {
+      gmail: "New mail",
+      whatsapp: "WhatsApp messages",
+      slack: "Slack mentions and DMs",
+    },
+    deadline: "deadline {{when}}",
+    lastError: "Trying again: {{error}}",
     since: "Watching since {{when}}",
     inZone: "{{frequency}} ({{timeZone}} time)",
     lastWoke: "last woke it {{ago}}",

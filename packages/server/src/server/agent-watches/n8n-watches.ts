@@ -1,28 +1,33 @@
 import type { AgentWatch, AgentWatchesConfig } from "@getpaseo/protocol/agent-watches";
 import { describeCron, nextCronRun } from "./cron.js";
-import type { N8nItem, N8nNode, N8nRow, N8nRun, N8nWorkflow } from "./n8n-api.js";
+import type { N8nNode, N8nRow, N8nRun, N8nWorkflow } from "./n8n-api.js";
 import { DEFAULT_WATCH_TIME_ZONE } from "./watch-time.js";
 
 /**
  * What n8n holds, read as agent watches:
- * - every row of the reminder hub's table and of the Gmail hub's table;
+ * - every row of the table that scripts/n8n/agent-watches.mjs works on;
  * - every other workflow with a schedule or webhook that calls
- *   fleet_send_prompt with a fixed agent id (the agent-watch skill's templates,
- *   and workflows written by hand).
+ *   fleet_send_prompt with a fixed agent id: a watch of its own.
  */
 
-/** Failed wake-ups in a row before a reminder counts as broken; the hub keeps trying. */
-export const WAKE_FAILURES_BEFORE_PROBLEM = 3;
-/** Both hubs run every minute; this long without a run means they stopped. */
+/** Failed runs in a row before a watch counts as broken; n8n keeps trying. */
+export const FAILURES_BEFORE_PROBLEM = 10;
+/** The shared workflows run every minute; this long without a run means they stopped. */
 const HUB_SILENT_AFTER_MS = 5 * 60_000;
 const UUID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 
+/** The config once the table exists; see AgentWatchesConfigSchema. */
+export type WatchTableConfig = AgentWatchesConfig & {
+  tableId: string;
+  workflowId: string;
+  mailWorkflowId: string;
+};
+
 export interface N8nWatchState {
   workflows: N8nWorkflow[];
-  timeRows: N8nRow[];
-  mailRows: N8nRow[];
+  rows: N8nRow[];
   busRows: N8nRow[];
-  /** Newest finished run by workflow id, for every candidate and both hubs. */
+  /** Newest finished run by workflow id, for every candidate and the shared workflows. */
   runs: ReadonlyMap<string, N8nRun | null>;
 }
 
@@ -78,9 +83,9 @@ function wakesAgents(workflow: N8nWorkflow): boolean {
 /** Workflows that are a watch of their own, so their last run is worth reading. */
 export function findWatchWorkflows(
   workflows: readonly N8nWorkflow[],
-  config: AgentWatchesConfig,
+  config: WatchTableConfig,
 ): N8nWorkflow[] {
-  const hubs = new Set([config.timeHubWorkflowId, config.mailHubWorkflowId, config.busWorkflowId]);
+  const hubs = new Set([config.workflowId, config.mailWorkflowId, config.busWorkflowId]);
   return workflows.filter(
     (workflow) =>
       !hubs.has(workflow.id) && wakesAgents(workflow) && targetAgents(workflow).length > 0,
@@ -173,7 +178,7 @@ function nextOf(cron: string | null, timeZone: string, now: number): string | nu
 /**
  * The plain words set with the watch: a line "Paseo watch: <what it waits for>"
  * in a sticky note or a code comment, with an optional "Ends: <date>" line. The
- * agent-watch skill's templates write them; n8n's API does not return a
+ * agent-watch skill asks for them; n8n's API does not return a
  * workflow's description.
  */
 function readNote(workflow: N8nWorkflow): { label: string; endsAt: string | null } | null {
@@ -242,47 +247,48 @@ function hubProblem(
   return null;
 }
 
-export function readTimeRow(row: N8nRow, problem: string | null, url: string | null): AgentWatch {
-  const cron = text(row.cron);
-  const failures = Number(row.attempts ?? 0);
-  const wakeProblem =
-    failures >= WAKE_FAILURES_BEFORE_PROBLEM
-      ? `Could not wake the agent ${failures} times, still trying: ${text(row.last_error) ?? "unknown error"}`
-      : null;
+/** How a watch shows: a reminder, a check that repeats, mail, or something that comes in. */
+function kindOf(row: N8nRow): string {
+  if (row.source === "gmail") return "mail";
+  if (row.source !== "cron") return "event";
+  return text(row.check) ? "poll" : "time";
+}
+
+export function readRow(row: N8nRow, problem: string | null, url: string | null): AgentWatch {
+  const isCron = row.source === "cron";
+  const schedule = isCron ? text(row.schedule) : null;
+  const repeats = schedule !== null && !/^\d{4}-/.test(schedule);
+  const failures = Number(row.failures ?? 0);
+  const lastError = text(row.last_error);
   return {
-    id: `time:${row.watch_id}`,
+    id: String(row.watch_id),
     agentId: String(row.agent_id),
-    kind: "time",
-    label: text(row.label) ?? "Reminder",
+    kind: kindOf(row),
+    source: text(row.source),
+    label: text(row.label) ?? "Watch",
     instructions: text(row.prompt),
+    check: text(row.check),
+    once: row.once === true,
     createdAt: instant(row.createdAt),
-    nextAt: instant(row.next_at),
-    frequency: cron ? describeCron(cron) : null,
+    nextAt: isCron ? instant(row.next_run || null) : null,
+    frequency: repeats ? describeCron(schedule) : null,
     timeZone: text(row.time_zone),
-    lastRunAt: instant(row.last_fired_at),
-    endsAt: instant(row.ends_at),
-    problem: wakeProblem ?? problem,
+    deadlineAt: instant(row.deadline || null),
+    deadlinePrompt: text(row.deadline_prompt),
+    lastRunAt: instant(row.last_run || null),
+    endsAt: instant(row.ends_at || null),
+    problem:
+      failures >= FAILURES_BEFORE_PROBLEM
+        ? `Failed ${failures} times in a row, still trying: ${lastError ?? "unknown error"}`
+        : problem,
+    lastError,
     url,
   };
 }
 
-/** Subscriptions whose Gmail search failed in the hub's last run, which itself reads as a success. */
-function failedMailSearches(run: N8nRun | null | undefined): ReadonlySet<string> {
-  // The hub's search node keeps the order of the watches it was given.
-  const watches = run?.output?.["Watches to check"] ?? [];
-  const searches = run?.output?.["Search Gmail"] ?? [];
-  const failed = (item: N8nItem | undefined) => {
-    const answer = strings(item?.json?.content).join("\n");
-    return !answer.includes("Message ID: ") && !answer.includes("No messages found");
-  };
-  return new Set(
-    watches.flatMap(({ json }, index) => (failed(searches[index]) ? [String(json?.sub_id)] : [])),
-  );
-}
-
 export function readN8nWatches(
   state: N8nWatchState,
-  config: AgentWatchesConfig,
+  config: WatchTableConfig,
   now: number,
 ): AgentWatch[] {
   const webUrl = (config.n8nWebUrl ?? config.n8nUrl).replace(/\/$/, "");
@@ -291,39 +297,27 @@ export function readN8nWatches(
   const hub = (workflowId: string, name: string) =>
     hubProblem(byId.get(workflowId), state.runs.get(workflowId), name, now);
 
-  const timeProblem = hub(config.timeHubWorkflowId, "The reminder hub");
-  const mailProblem = hub(config.mailHubWorkflowId, "The Gmail watch hub");
-  const mailRun = state.runs.get(config.mailHubWorkflowId);
-  const failedSearches = failedMailSearches(mailRun);
+  const problem = hub(config.workflowId, "The workflow for watches");
+  const mailProblem = hub(config.mailWorkflowId, "The workflow for new mail");
   const bus = config.busWorkflowId ? byId.get(config.busWorkflowId) : undefined;
+  const busProblem =
+    config.busWorkflowId && !bus?.active ? "The event bus in n8n is switched off" : null;
+  const sourceProblems: Record<string, string | null> = {
+    gmail: mailProblem,
+    whatsapp: busProblem,
+    slack: busProblem,
+  };
+  const soonest = (watch: AgentWatch) => watch.nextAt ?? watch.deadlineAt ?? "9";
 
   return [
-    ...state.timeRows.map((row) => readTimeRow(row, timeProblem, url(config.timeHubWorkflowId))),
-    ...state.mailRows.map(
-      (row): AgentWatch => ({
-        id: `mail:${row.sub_id}`,
-        agentId: String(row.agent_id),
-        kind: "mail",
-        label: text(row.label) ?? `Mail matching ${row.query}`,
-        instructions: text(row.instructions),
-        createdAt: instant(row.createdAt),
-        nextAt: null,
-        frequency: null,
-        timeZone: null,
-        lastRunAt: mailRun?.startedAt ?? null,
-        endsAt: instant(row.expires_at),
-        problem:
-          mailProblem ??
-          (failedSearches.has(String(row.sub_id)) ? "The last mail search failed" : null),
-        url: url(config.mailHubWorkflowId),
-      }),
+    ...state.rows.map((row) =>
+      readRow(row, problem ?? sourceProblems[String(row.source)] ?? null, url(config.workflowId)),
     ),
     ...findWatchWorkflows(state.workflows, config).flatMap((workflow) =>
       readWorkflow(workflow, state, bus, { now, url }),
     ),
   ].sort(
     (a, b) =>
-      (a.nextAt ?? "9").localeCompare(b.nextAt ?? "9") ||
-      (a.createdAt ?? "").localeCompare(b.createdAt ?? ""),
+      soonest(a).localeCompare(soonest(b)) || (a.createdAt ?? "").localeCompare(b.createdAt ?? ""),
   );
 }

@@ -23,17 +23,35 @@ export interface WatchTime {
   nextAt: Date;
 }
 
-/** "daily 09:00", "weekdays 09:00", "mon,thu 18:00" or a 5-field cron expression, as cron. */
+/** "every 10 minutes", "hourly": cron can only say intervals that divide the hour or the day. */
+function intervalToCron(text: string): string | null {
+  if (text === "hourly") return "0 * * * *";
+  const [, count, unit] = /^every(?: (\d+))? (minute|hour)s?$/.exec(text) ?? [];
+  if (!unit) return null;
+  const every = Number(count ?? 1);
+  const whole = unit === "minute" ? 60 : 24;
+  if (every < 1 || every >= whole || whole % every !== 0) {
+    throw new Error(
+      `"${text}" does not divide ${unit === "minute" ? "the hour" : "the day"} evenly: use ${unit === "minute" ? "1, 2, 3, 4, 5, 6, 10, 12, 15, 20 or 30 minutes" : "1, 2, 3, 4, 6, 8 or 12 hours"}, or a 5-field cron expression`,
+    );
+  }
+  const field = every === 1 ? "*" : `*/${every}`;
+  return unit === "minute" ? `${field} * * * *` : `0 ${field} * * *`;
+}
+
+/** "daily 09:00", "weekdays 09:00", "mon,thu 18:00", "every 10 minutes" or a 5-field cron expression, as cron. */
 export function repeatToCron(repeat: string): string {
   const text = repeat.trim();
   if (text.split(/\s+/).length === 5 && !text.includes(":")) return text;
+  const interval = intervalToCron(text.toLowerCase().replace(/\s+/g, " "));
+  if (interval) return interval;
   const words = text
     .toLowerCase()
     .split(/[\s,]+/)
     .filter((word) => !["every", "weekly", "on", "at", "and"].includes(word));
   const clock = CLOCK_TIME.exec(words.pop() ?? "");
   const invalid = new Error(
-    `repeat "${repeat}" is not understood. Use "daily 09:00", "weekdays 09:00", "mon,thu 18:00" or a 5-field cron expression`,
+    `repeat "${repeat}" is not understood. Use "daily 09:00", "weekdays 09:00", "mon,thu 18:00", "every 10 minutes" or a 5-field cron expression`,
   );
   if (!clock) throw invalid;
   const time = `${Number(clock[2])} ${Number(clock[1])}`;
@@ -86,10 +104,12 @@ export function assertTimeZone(timeZone: string): void {
   }
 }
 
-/** The end of a repeating watch: a date means the end of that day. */
-export function resolveUntil(until: string, timeZone: string, now: Date): Date {
-  const date = /^\d{4}-\d{2}-\d{2}$/.test(until.trim()) ? `${until.trim()}T23:59` : until;
-  return resolveAt(date, timeZone, now);
+/** The end or the deadline of a watch: a date means the end of that day. */
+export function resolveMoment(moment: string, timeZone: string, now: Date): Date {
+  const text = moment.trim();
+  const at = resolveAt(/^\d{4}-\d{2}-\d{2}$/.test(text) ? `${text}T23:59` : text, timeZone, now);
+  if (at <= now) throw new Error(`${at.toISOString()} is in the past`);
+  return at;
 }
 
 /** The time a fleet_watch call names; throws a message for the caller. */
