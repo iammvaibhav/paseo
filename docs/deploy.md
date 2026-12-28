@@ -187,6 +187,8 @@ systemctl --user restart paseo-daemon.service
 systemctl --user status paseo-daemon.service
 ```
 
+Agents run their commands in the unit's cgroup. The unit sets `OOMPolicy=continue`, so a command the kernel's OOM killer takes fails alone; systemd's default stops the daemon with it. The policy applies as soon as the unit file is reloaded (`systemctl --user daemon-reload`), without a restart.
+
 ### Rolling back
 
 Hosts keep only the running release, so going back means shipping a new commit: revert the bad commit on `vaibhav/customizations` and deploy. Change detection redeploys exactly the components the revert touches.

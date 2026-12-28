@@ -153,6 +153,10 @@ Environment=PASEO_HOME=$PASEO_HOME
 ExecStart=$ROOT/current/bin/paseo daemon run --home $PASEO_HOME
 Restart=always
 RestartSec=5
+# Every command an agent runs is in this cgroup. When the kernel's OOM killer
+# takes one, only that command fails; the default (stop) would stop the daemon
+# and every agent with it.
+OOMPolicy=continue
 # SIGTERM goes to the CLI only; it stops the supervisor, which stops the worker
 # and its agents. KillMode=process leaves other cgroup members alone: a deploy
 # launched from an agent shell lives in this cgroup and must survive the
