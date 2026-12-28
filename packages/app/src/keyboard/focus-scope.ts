@@ -60,6 +60,10 @@ export function resolveKeyboardFocusScope(input: {
     return "message-input";
   }
 
+  if (candidates.some((element) => Boolean(element.closest("[data-testid='thread-input']")))) {
+    return commandCenterOpen ? "command-center" : "thread-input";
+  }
+
   if (candidates.some(isEditableElement)) {
     return commandCenterOpen ? "command-center" : "editable";
   }

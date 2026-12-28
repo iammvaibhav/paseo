@@ -3519,6 +3519,8 @@ export const en = {
     wholeChat: "Whole chat",
     forkNeedsChat: "There is no chat to fork yet. Send a message first.",
     forkUnsupported: "This agent cannot be forked.",
+    forkSend: "Send thread message to a fork",
+    forkOnlyNew: "Only a new thread on a message or a page can go to a fork.",
     summaryRow: "Summary from thread",
     pill_one: "{{count}} thread",
     pill_other: "{{count}} threads",

@@ -3034,6 +3034,8 @@ export const ko: TranslationResources = {
     wholeChat: "전체 채팅",
     forkNeedsChat: "아직 포크할 채팅이 없습니다. 먼저 메시지를 보내세요.",
     forkUnsupported: "이 에이전트는 포크할 수 없습니다.",
+    forkSend: "스레드 메시지를 포크로 보내기",
+    forkOnlyNew: "메시지나 페이지의 새 스레드만 포크로 보낼 수 있습니다.",
     summaryRow: "스레드 요약",
     pill_one: "스레드 {{count}}개",
     pill_other: "스레드 {{count}}개",

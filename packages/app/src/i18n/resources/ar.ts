@@ -3043,6 +3043,8 @@ export const ar: TranslationResources = {
     wholeChat: "المحادثة كاملة",
     forkNeedsChat: "لا توجد محادثة لنسخها بعد. أرسل رسالة أولاً.",
     forkUnsupported: "لا يمكن نسخ هذا الوكيل.",
+    forkSend: "إرسال رسالة المناقشة إلى نسخة",
+    forkOnlyNew: "يمكن إرسال مناقشة جديدة على رسالة أو صفحة فقط إلى نسخة.",
     summaryRow: "ملخص من المناقشة",
     pill_zero: "المناقشات: {{count}}",
     pill_one: "المناقشات: {{count}}",

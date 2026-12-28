@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { createRegistriesRoot } from "@/core-actions/testing";
 import { FileSourceView } from "@/file-panels/source/readonly/view.native";
+import { ToastProvider } from "@/contexts/toast-context";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { EditorComments, EditorCommentsModel } from "./editor/index.web";
 import type { LineRange } from "./lines";
@@ -95,7 +96,9 @@ describe("the native source view", () => {
         <QueryClientProvider client={new QueryClient()}>
           <ViewportProvider>
             <PortalProvider>
-              <Screen />
+              <ToastProvider>
+                <Screen />
+              </ToastProvider>
             </PortalProvider>
           </ViewportProvider>
         </QueryClientProvider>,
@@ -197,7 +200,9 @@ describe("comments in the editor", () => {
         <QueryClientProvider client={new QueryClient()}>
           <ViewportProvider>
             <PortalProvider>
-              <Comments />
+              <ToastProvider>
+                <Comments />
+              </ToastProvider>
             </PortalProvider>
           </ViewportProvider>
         </QueryClientProvider>,

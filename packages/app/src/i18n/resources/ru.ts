@@ -3074,6 +3074,8 @@ export const ru: TranslationResources = {
     wholeChat: "Весь чат",
     forkNeedsChat: "Пока нет чата для копирования. Сначала отправьте сообщение.",
     forkUnsupported: "Этого агента нельзя скопировать.",
+    forkSend: "Отправить сообщение обсуждения копии",
+    forkOnlyNew: "Копии можно отправить только новое обсуждение сообщения или страницы.",
     summaryRow: "Итог обсуждения",
     pill_one: "Обсуждений: {{count}}",
     pill_few: "Обсуждений: {{count}}",

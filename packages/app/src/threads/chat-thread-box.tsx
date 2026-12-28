@@ -76,9 +76,11 @@ function NewThreadBox({
     [draftKey, updateDraft],
   );
   const send = useCallback(
-    async (body: string) => {
+    async (body: string, { toFork }: { toFork: boolean }) => {
+      if (toFork) setByFork(true);
       setSent(key, body);
-      const threadId = await start({ ...thread, body, answeredBy: byFork ? "fork" : "agent" });
+      const answeredBy = byFork || toFork ? "fork" : "agent";
+      const threadId = await start({ ...thread, body, answeredBy });
       if (threadId === null) {
         setSent(key, null);
         return false;
@@ -87,14 +89,14 @@ function NewThreadBox({
       showStarted(key, threadId);
       return true;
     },
-    [byFork, draftKey, key, setSent, showStarted, start, thread, updateDraft],
+    [byFork, draftKey, key, setByFork, setSent, showStarted, start, thread, updateDraft],
   );
   const messages = useMemo(
     (): ThreadBoxMessage[] => (sent === null ? [] : [{ author: "user", body: sent, ts: SENDING }]),
     [sent],
   );
-  const offersFork =
-    !isOnChat && chat.provider !== null && canForkForThread(chat.provider) && sent === null;
+  const canFork = chat.provider !== null && canForkForThread(chat.provider);
+  const offersFork = !isOnChat && canFork && sent === null;
   const forkToggle = useMemo(
     () => (offersFork ? <ForkToggle value={byFork} onChange={setByFork} /> : undefined),
     [byFork, offersFork, setByFork],
@@ -111,6 +113,7 @@ function NewThreadBox({
       draft={draft.text}
       onDraftChange={changeText}
       composerLeading={forkToggle}
+      forkRefusal={canFork ? null : t("threads.forkUnsupported")}
       onSend={send}
       onSendAgain={noop}
       onSetClosed={null}
@@ -208,6 +211,8 @@ function StartedThreadBox({
     () => forkAgentId && <ForkPermissions serverId={chat.serverId} agentId={forkAgentId} />,
     [chat.serverId, forkAgentId],
   );
+  const canFork = chat.provider !== null && canForkForThread(chat.provider);
+  const forkRefusal = canFork ? t("threads.forkOnlyNew") : t("threads.forkUnsupported");
   const isOnChat = isOnWholeChat(thread);
   const quote = thread.subject ? thread.anchor.quote : placeOf(thread, t);
   return (
@@ -223,6 +228,7 @@ function StartedThreadBox({
       draft={draft.text}
       onDraftChange={changeText}
       composerLeading={summarize}
+      forkRefusal={byFork ? null : forkRefusal}
       permissions={permissions}
       footer={summary}
       onSend={send}

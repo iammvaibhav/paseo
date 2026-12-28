@@ -3077,6 +3077,8 @@ export const es: TranslationResources = {
     wholeChat: "Todo el chat",
     forkNeedsChat: "Aún no hay chat que bifurcar. Envía un mensaje primero.",
     forkUnsupported: "Este agente no se puede bifurcar.",
+    forkSend: "Enviar el mensaje del hilo a una bifurcación",
+    forkOnlyNew: "Solo un hilo nuevo sobre un mensaje o una página puede ir a una bifurcación.",
     summaryRow: "Resumen del hilo",
     pill_one: "{{count}} hilo",
     pill_other: "{{count}} hilos",

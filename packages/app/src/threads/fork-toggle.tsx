@@ -1,11 +1,13 @@
 import { useCallback, useMemo } from "react";
-import { Text } from "react-native";
+import { Text, View } from "react-native";
 import GitFork from "lucide-react-native/icons/git-fork";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { TOOLBAR_DISC_SIZE } from "@/components/ui/control-geometry";
 import { PressHighlight } from "@/components/ui/press-highlight";
+import { Shortcut } from "@/components/ui/shortcut";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useShortcutKeys } from "@/keyboard";
 import type { Theme } from "@/styles/theme";
 
 const ThemedFork = withUnistyles(GitFork);
@@ -22,6 +24,7 @@ export function ForkToggle({
 }) {
   const { t } = useTranslation();
   const toggle = useCallback(() => onChange(!value), [onChange, value]);
+  const sendKeys = useShortcutKeys("paseo/thread.message-to-fork");
   const accessibilityState = useMemo(() => ({ checked: value }), [value]);
   return (
     <Tooltip delayDuration={500} enabledOnDesktop enabledOnMobile={false}>
@@ -41,9 +44,17 @@ export function ForkToggle({
         </PressHighlight>
       </TooltipTrigger>
       <TooltipContent side="bottom" align="start" offset={8} maxWidth={260}>
-        <Text style={styles.tooltip}>
-          {value ? t("threads.forkOnHint") : t("threads.forkOffHint")}
-        </Text>
+        <View style={styles.tooltipContent}>
+          <Text style={styles.tooltip}>
+            {value ? t("threads.forkOnHint") : t("threads.forkOffHint")}
+          </Text>
+          {sendKeys ? (
+            <View style={styles.shortcut}>
+              <Text style={styles.label}>{t("threads.forkSend")}</Text>
+              <Shortcut chord={sendKeys} />
+            </View>
+          ) : null}
+        </View>
       </TooltipContent>
     </Tooltip>
   );
@@ -64,5 +75,12 @@ const styles = StyleSheet.create((theme) => ({
   toggleOn: { backgroundColor: theme.colors.surface3, marginLeft: 0 },
   label: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   labelOn: { color: theme.colors.foreground },
+  tooltipContent: { gap: theme.spacing[2] },
   tooltip: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
+  shortcut: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: theme.spacing[2],
+  },
 }));

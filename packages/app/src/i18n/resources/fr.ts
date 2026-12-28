@@ -3096,6 +3096,8 @@ export const fr: TranslationResources = {
     wholeChat: "Tout le chat",
     forkNeedsChat: "Aucun chat à dupliquer. Envoyez d’abord un message.",
     forkUnsupported: "Cet agent ne peut pas être dupliqué.",
+    forkSend: "Envoyer le message du fil à une copie",
+    forkOnlyNew: "Seul un nouveau fil sur un message ou une page peut être envoyé à une copie.",
     summaryRow: "Résumé du fil",
     pill_one: "{{count}} fil",
     pill_other: "{{count}} fils",

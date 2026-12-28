@@ -1125,6 +1125,75 @@ export const steps = [
     },
   },
   {
+    id: "fork-key",
+    label: "Cmd+Shift+Enter in a thread's field sends to a fork",
+    narrate: "In a new thread the key turns Fork on and sends. A reply to the agent stays unsent.",
+    async run(ctx) {
+      const { page } = ctx;
+      const { client } = ctx.host();
+      const key = "ControlOrMeta+Shift+Enter";
+      const field = page.getByTestId("message-input-root").getByRole("textbox").first();
+      await field.fill("Stays here");
+      const before = (await threads(ctx)).length;
+      const rows = (await client.fetchAgentTimeline(state.agentId, { limit: 0 })).entries.length;
+      const write = async (text) => {
+        await openBox(page).getByTestId("thread-input").fill(text);
+        await page.keyboard.press(key);
+      };
+      const start = async () => {
+        await page.waitForTimeout(400);
+        await scrollToPhrase(page);
+        await page.mouse.wheel(0, -100);
+        await page.waitForTimeout(200);
+        await selectPhrase(page);
+        await page.getByTestId("thread-start").click();
+        await openBox(page).getByTestId("thread-fork-toggle").waitFor({ timeout: UI_TIMEOUT_MS });
+      };
+      await start();
+      await openBox(page).getByTestId("thread-fork-toggle").hover();
+      await page.getByText("Send thread message to a fork").waitFor({ timeout: UI_TIMEOUT_MS });
+      await ctx.shot("fork-key-tooltip");
+      const first = "By key: which door? One short sentence.";
+      await write(first);
+      const forked = await answered(ctx, first, 2);
+      ctx.expect(forked.answeredBy === "fork", `A fork answers: ${forked.answeredBy}`);
+      await openBox(page).getByTestId("thread-message-agent").waitFor({ timeout: UI_TIMEOUT_MS });
+      await write("Reply by key: say it again, shorter.");
+      await answered(ctx, first, 4);
+      const after = (await client.fetchAgentTimeline(state.agentId, { limit: 0 })).entries.length;
+      ctx.expect(after === rows, `The agent's chat did not change (${rows} → ${after})`);
+      await openBox(page).getByTestId("thread-close").click();
+
+      await start();
+      const second = "By Enter: which colour is the lantern? One word.";
+      await openBox(page).getByTestId("thread-input").fill(second);
+      await page.keyboard.press("Enter");
+      const plain = await answered(ctx, second, 2);
+      ctx.expect(plain.answeredBy === "agent", `Enter still asks the agent: ${plain.answeredBy}`);
+      await openBox(page).getByTestId("thread-message-agent").waitFor({ timeout: UI_TIMEOUT_MS });
+      const kept = "Not for the agent";
+      await write(kept);
+      await page.getByText("Only a new thread on a message or a page").waitFor({ timeout: 3_000 });
+      await ctx.shot("fork-key-refused");
+      ctx.expect(
+        (await openBox(page).getByTestId("thread-input").inputValue()) === kept,
+        "The refused text stays in the field",
+      );
+      ctx.expect(
+        (await threadOf(ctx, second)()).messages.length === 2,
+        "The agent did not get the refused text",
+      );
+      await openBox(page).getByTestId("thread-close").click();
+      ctx.expect(
+        (await field.innerText()).trim() === "Stays here",
+        "The chat's own field kept its text",
+      );
+      ctx.expect((await threads(ctx)).length === before + 2, "The key started no other thread");
+      await field.fill("");
+      return `fork: ${forked.messages[1].body.slice(0, 60)}`;
+    },
+  },
+  {
     id: "page",
     label: "A thread on the text of a page in the chat",
     narrate: "The agent shows a page. The user asks about a sentence on it.",

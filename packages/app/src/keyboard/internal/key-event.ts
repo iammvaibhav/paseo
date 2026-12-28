@@ -4,6 +4,7 @@ import { parseChordString, resolveModifiers, type KeyCombo } from "../shortcut-s
 export type KeyboardFocusScope =
   | "terminal"
   | "message-input"
+  | "thread-input"
   | "command-center"
   | "editable"
   | "browser"

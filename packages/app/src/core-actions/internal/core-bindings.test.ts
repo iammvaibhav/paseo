@@ -375,6 +375,18 @@ describe("keyboard-shortcuts", () => {
       action: "paseo/message-input.fork-in-background",
     },
     {
+      name: "matches Cmd+Shift+Enter in a thread's field to send to a fork",
+      event: { key: "Enter", code: "Enter", metaKey: true, shiftKey: true },
+      context: { isMac: true, focusScope: "thread-input" },
+      action: "paseo/thread.message-to-fork",
+    },
+    {
+      name: "matches Ctrl+Shift+Enter in a thread's field on non-mac",
+      event: { key: "Enter", code: "Enter", ctrlKey: true, shiftKey: true },
+      context: { isMac: false, focusScope: "thread-input" },
+      action: "paseo/thread.message-to-fork",
+    },
+    {
       name: "matches Cmd+Shift+W to close pane on macOS",
       event: { key: "W", code: "KeyW", metaKey: true, shiftKey: true },
       context: { isMac: true },

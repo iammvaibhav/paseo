@@ -2982,6 +2982,8 @@ export const zhCN: TranslationResources = {
     wholeChat: "整个对话",
     forkNeedsChat: "还没有可分支的对话。请先发送一条消息。",
     forkUnsupported: "此智能体无法分支。",
+    forkSend: "将讨论串消息发送给分支",
+    forkOnlyNew: "只有针对消息或页面的新讨论串才能发送给分支。",
     summaryRow: "讨论串摘要",
     pill_one: "{{count}} 个讨论串",
     pill_other: "{{count}} 个讨论串",

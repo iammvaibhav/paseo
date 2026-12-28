@@ -3034,6 +3034,8 @@ export const ja: TranslationResources = {
     wholeChat: "チャット全体",
     forkNeedsChat: "フォークするチャットがまだありません。先にメッセージを送信してください。",
     forkUnsupported: "このエージェントはフォークできません。",
+    forkSend: "スレッドのメッセージをフォークに送信",
+    forkOnlyNew: "フォークに送信できるのは、メッセージまたはページ上の新しいスレッドだけです。",
     summaryRow: "スレッドの要約",
     pill_one: "{{count}} 件のスレッド",
     pill_other: "{{count}} 件のスレッド",

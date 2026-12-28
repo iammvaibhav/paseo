@@ -36,6 +36,8 @@ It starts with the model, effort, mode and options the original has at that mome
 
 **From the message field**, Cmd+Shift+Enter (Ctrl+Shift+Enter elsewhere) sends the text and its attachments to a new fork instead of the agent. Its thread is on the chat as a whole (subject kind `chat`), so it has no highlight and no mark. The box opens where the reader is and leaves the cursor in the field; on a phone, and after a restart, the thread is in the list only. If the fork cannot start, the host keeps no thread and the message comes back into the field. "Toggle maximize pane" has the same key everywhere else.
 
+**In a thread's own field** the same key turns Fork on and sends. In a thread that a fork answers it sends like Enter. Where a message cannot go to a fork, it says why and keeps the text: only a new thread on a message or a page has the toggle, so not a reply to the agent, and not a comment in the file viewer.
+
 | Provider      | Same agent | Fork                                     |
 | ------------- | ---------- | ---------------------------------------- |
 | omp           | Yes        | Yes, a clone of the session              |

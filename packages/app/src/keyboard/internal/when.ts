@@ -4,6 +4,7 @@ import type { KeyboardFocusScope, KeyboardShortcutContext } from "./key-event";
 const ALL_FOCUS_SCOPES: readonly KeyboardFocusScope[] = [
   "terminal",
   "message-input",
+  "thread-input",
   "command-center",
   "editable",
   "browser",
@@ -12,6 +13,7 @@ const ALL_FOCUS_SCOPES: readonly KeyboardFocusScope[] = [
 
 const EDITABLE_FOCUS_SCOPES: ReadonlySet<KeyboardFocusScope> = new Set([
   "message-input",
+  "thread-input",
   "editable",
 ]);
 
@@ -19,7 +21,7 @@ const EDITABLE_FOCUS_SCOPES: ReadonlySet<KeyboardFocusScope> = new Set([
 export interface WhenClause {
   mac?: boolean;
   desktop?: boolean;
-  /** Focus is on a text control (`message-input` or `editable` focus scope). */
+  /** Focus is on a text control (`message-input`, `thread-input` or `editable` focus scope). */
   editable?: boolean;
   /** Focus is on a terminal. */
   terminal?: boolean;

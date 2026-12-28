@@ -61,6 +61,7 @@ export function ThreadView({
         answeredByFork={thread.answeredBy === "fork"}
         closed={thread.status === "resolved"}
         autoFocus={false}
+        forkRefusal={thread.answeredBy === "fork" ? null : t("threads.forkOnlyNew")}
         draft={draft.text}
         onDraftChange={changeText}
         onSend={send}

@@ -6,5 +6,5 @@ export function registerFocusedTextInput(): () => void {
 
 export function hasFocusedTextInput(): boolean {
   const scope = resolveKeyboardFocusScope({ target: null, commandCenterOpen: false });
-  return scope === "editable" || scope === "message-input";
+  return scope === "editable" || scope === "message-input" || scope === "thread-input";
 }
