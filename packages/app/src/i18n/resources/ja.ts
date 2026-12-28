@@ -521,6 +521,7 @@ export const ja: TranslationResources = {
     },
     page: {
       building: "ページを作成中…",
+      loading: "ページを読み込み中…",
       fullSize: "フルサイズ",
       close: "閉じる",
       openInBrowser: "ブラウザで開く",

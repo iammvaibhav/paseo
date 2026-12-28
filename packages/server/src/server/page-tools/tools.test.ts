@@ -1,10 +1,10 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, truncate, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { PaseoToolResult } from "../agent/tools/types.js";
-import { PageStore } from "./page-store.js";
-import { registerPageTools } from "./tools.js";
+import { PAGE_PART_BYTES, PageStore } from "./page-store.js";
+import { PAGE_FILE_MAX_BYTES, registerPageTools } from "./tools.js";
 
 type Handler = (input: unknown) => Promise<PaseoToolResult>;
 
@@ -54,6 +54,17 @@ describe("show_page", () => {
     expect(fromShell.isError).toBe(true);
   });
 
+  it("takes a file far over the limit for html, and refuses one over its own", async () => {
+    const file = path.join(dir, "film.html");
+    await writeFile(file, "<p>film</p>");
+    await truncate(file, PAGE_FILE_MAX_BYTES);
+    expect((await showPage({ title: "x", path: "film.html" })).isError).toBeUndefined();
+    await truncate(file, PAGE_FILE_MAX_BYTES + 1);
+    const refused = await showPage({ title: "x", path: "film.html" });
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0]?.text).toContain("up to 25 MB");
+  });
+
   it("returns the read error for a missing file", async () => {
     const result = await showPage({ title: "x", path: "missing.html" });
 
@@ -63,6 +74,34 @@ describe("show_page", () => {
 });
 
 describe("PageStore", () => {
+  it("gives a page in parts that add up to it, cutting no character in two", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "page-store-"));
+    try {
+      const store = new PageStore(dir);
+      // Characters of one to four bytes, shifted so that the cuts fall at every place in them.
+      for (const shift of ["", "a", "aa", "aaa"]) {
+        const html = `${shift}${"é€😀x".repeat(120_000)}`;
+        const id = await store.save(html);
+        const parts: string[] = [];
+        let offset: number | null = 0;
+        while (offset !== null) {
+          const part = await store.getPart(id, offset);
+          expect(Buffer.byteLength(part!.html)).toBeLessThanOrEqual(PAGE_PART_BYTES);
+          parts.push(part!.html);
+          offset = part!.nextOffset;
+        }
+        expect(parts.length).toBeGreaterThan(2);
+        expect(parts.join("") === html).toBe(true);
+      }
+      expect(await store.getPart(`pg_${"0".repeat(24)}`, 0)).toBeNull();
+      expect(await store.getPart("../../etc/passwd", 0)).toBeNull();
+      const id = await store.save("<p>x</p>");
+      expect(await store.getPart(id, 0)).toEqual({ html: "<p>x</p>", nextOffset: null });
+      expect(await store.getPart(id, 99)).toEqual({ html: "", nextOffset: null });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
   it("refuses ids that are not page ids", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "page-store-"));
     try {

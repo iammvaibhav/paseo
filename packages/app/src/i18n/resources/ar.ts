@@ -522,6 +522,7 @@ export const ar: TranslationResources = {
     },
     page: {
       building: "جارٍ إنشاء الصفحة…",
+      loading: "جارٍ تحميل الصفحة…",
       fullSize: "الحجم الكامل",
       close: "إغلاق",
       openInBrowser: "فتح في المتصفح",

@@ -21,6 +21,7 @@ import type { PageThemeTokens } from "@getpaseo/protocol/page/theme";
 import type { PluginPage } from "@getpaseo/plugin/client";
 import { PageFrame } from "@/components/page-frame/page-frame";
 import { pageStateStore } from "@/components/page-frame/page-state-store";
+import { storedPages } from "@/components/page-frame/stored-pages";
 import { buildPageThemeTokens } from "@/components/page-frame/page-theme";
 import type { PageFrameProps, PageSource } from "@/components/page-frame/types";
 import { useSendToAgent } from "@/components/page-frame/use-send-to-agent";
@@ -31,7 +32,7 @@ import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { useGlobalOverlayLayer } from "@/lib/overlay-root";
 import { PluginPageItems } from "@/plugins/page-items";
 import { useHostFeature } from "@/runtime/host-features";
-import { useHostRuntimeSnapshot } from "@/runtime/host-runtime";
+import { isHostRuntimeConnected, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { SPACING, type Theme } from "@/styles/theme";
 import { WindowChromeRootRegion, WindowChromeSafeArea } from "@/utils/desktop-window";
 import { openExternalUrl } from "@/utils/open-external-url";
@@ -76,24 +77,23 @@ function readShowPageInput(detail: ToolCallDetail): ShowPageInput | null {
   return null;
 }
 
-// Stored pages are content-addressed, so a fetched page never changes.
-const storedPageCache = new Map<string, string>();
-
 function useStoredPage(serverId: string, pageId: string | null, active: boolean): ResolvedSource {
   const { t } = useTranslation();
-  const client = useHostRuntimeSnapshot(serverId)?.client ?? null;
+  const snapshot = useHostRuntimeSnapshot(serverId);
+  const client = snapshot?.client ?? null;
+  // A connection lost halfway through a page fails it; the next one starts it again.
+  const isConnected = isHostRuntimeConnected(snapshot);
   const key = `${serverId}\u0000${pageId ?? ""}`;
-  const cached = storedPageCache.get(key);
+  const cached = storedPages.get(key);
   const [loaded, setLoaded] = useState<{ key: string; result: ResolvedSource } | null>(null);
 
   useEffect(() => {
-    if (!active || !pageId || !client || cached !== undefined) return;
+    if (!active || !pageId || !client || !isConnected || cached !== undefined) return;
     let cancelled = false;
     const load = async () => {
       let result: ResolvedSource;
       try {
-        const html = await client.getPageContent(pageId);
-        storedPageCache.set(key, html);
+        const html = await storedPages.load(key, () => client.getPageContent(pageId));
         result = { state: "ready", source: { kind: "html", html } };
       } catch (error) {
         result = {
@@ -107,7 +107,7 @@ function useStoredPage(serverId: string, pageId: string | null, active: boolean)
     return () => {
       cancelled = true;
     };
-  }, [active, cached, client, key, pageId, t]);
+  }, [active, cached, client, isConnected, key, pageId, t]);
 
   if (!active) return { state: "pending" };
   if (!pageId) return { state: "error", message: t("message.page.failed") };
@@ -201,16 +201,35 @@ function useResolvedSource(serverId: string, source: PageSource | null): Resolve
   return needsProxy ? proxied : { state: "ready", source };
 }
 
+const SLOW_LOAD_MS = 700;
+
+/** True once the page has been loading for a moment: a big one can take long on a phone. */
+function useIsSlow(shown: boolean, resolved: ResolvedSource): boolean {
+  const [isSlow, setIsSlow] = useState(false);
+  const isLoading = shown && resolved.state === "pending";
+  useEffect(() => {
+    if (!isLoading) return;
+    const timer = setTimeout(() => setIsSlow(true), SLOW_LOAD_MS);
+    return () => {
+      clearTimeout(timer);
+      setIsSlow(false);
+    };
+  }, [isLoading]);
+  return isSlow;
+}
+
 /** The line shown instead of the page, or null when the page renders. */
 function pageNote(input: {
   complete: boolean;
   shown: boolean;
   resolved: ResolvedSource;
+  isSlow: boolean;
   t: TFunction;
 }): string | null {
   if (!input.complete) return input.t("message.page.building");
   if (!input.shown) return input.t("message.page.failed");
   if (input.resolved.state === "error") return input.resolved.message;
+  if (input.resolved.state === "pending" && input.isSlow) return input.t("message.page.loading");
   return null;
 }
 
@@ -316,6 +335,7 @@ function ShowPageCardImpl({
   const complete = status !== "running";
   const shown = status === "completed";
   const resolved = usePageSource(serverId, input?.source ?? null, shown);
+  const isSlow = useIsSlow(shown, resolved);
   const page = usePluginPage(input, resolved, shownAt, stateKey);
   const fullSize = useFullSize(stateKey);
   const isStateLoaded = useSyncExternalStore(pageStateStore.subscribe, pageStateStore.isLoaded);
@@ -337,7 +357,7 @@ function ShowPageCardImpl({
   }, [externalUrl]);
 
   if (!tokens) return null;
-  const note = pageNote({ complete, shown, resolved, t });
+  const note = pageNote({ complete, shown, resolved, isSlow, t });
   const body =
     note === null && resolved.state === "ready" && isStateLoaded ? (
       <PageThreads itemId={itemId} title={title}>

@@ -23,7 +23,11 @@ export interface RegisterPageToolsOptions {
   resolveCallerCwd: () => string | null;
 }
 
+/** The most markup in a tool call, which the model writes out. */
 export const PAGE_HTML_MAX_LENGTH = 512_000;
+const PAGE_FILE_MAX_MB = 25;
+/** A guard against the wrong file, far above a page with a film and its voice inside. */
+export const PAGE_FILE_MAX_BYTES = PAGE_FILE_MAX_MB * 1024 * 1024;
 export const PAGE_MIN_HEIGHT = 80;
 export const PAGE_MAX_HEIGHT = 2000;
 const PAGE_DEFAULT_PREVIEW_WIDTH = 760;
@@ -68,7 +72,7 @@ const PagePathSchema = z
   .trim()
   .min(1)
   .describe(
-    "Path to an HTML file on this machine, absolute or relative to your working directory. Paseo reads it, so you never repeat the markup in a tool call.",
+    `Path to an HTML file on this machine, absolute or relative to your working directory, up to ${PAGE_FILE_MAX_MB} MB, so audio and images can be inside it as data URLs. Paseo reads it, so you never repeat the markup in a tool call.`,
   );
 
 const PageUrlSchema = z
@@ -89,7 +93,9 @@ const ShowPageInputSchema = z
       .min(1)
       .max(PAGE_HTML_MAX_LENGTH)
       .optional()
-      .describe("The page markup itself, for a small page you write once."),
+      .describe(
+        "The page markup itself, for a small page you write once. At most 512,000 characters; use path for more.",
+      ),
     url: PageUrlSchema.optional().describe(
       "An http(s) URL to embed instead of HTML, such as an app you started (http://localhost:5173). A localhost URL means this daemon's machine; Paseo proxies it to the reader.",
     ),
@@ -152,9 +158,10 @@ async function readPageFile(
   try {
     const info = await stat(resolved);
     if (!info.isFile()) return { error: `${resolved} is not a file.` };
-    if (info.size > PAGE_HTML_MAX_LENGTH) {
+    if (info.size > PAGE_FILE_MAX_BYTES) {
+      const megabytes = (info.size / 1024 / 1024).toFixed(1);
       return {
-        error: `${resolved} is ${info.size} bytes; pages are limited to ${PAGE_HTML_MAX_LENGTH}.`,
+        error: `${resolved} is ${megabytes} MB; a page can be up to ${PAGE_FILE_MAX_MB} MB.`,
       };
     }
     html = await readFile(resolved, "utf8");

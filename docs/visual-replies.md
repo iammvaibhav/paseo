@@ -53,7 +53,11 @@ An inline HTML page is as tall as its content, however long. Its frame never scr
 
 A page is often 10–30 KB. With only `html`, every preview and the final show repeats that markup as tool-call output, so agents saved the page to a file and called the tools from omp `eval`. A call from inside `eval` is recorded as `eval`, so nothing rendered. `path` makes the cheap call the direct one: write the file once, `preview_page({ path })`, edit, preview again, `show_page({ title, path })`.
 
-The client renders from the `show_page` call in the transcript: `html` and `url` from its input, a `path` page by fetching its id with `page.content.get`. The id is in the result text, because providers return MCP results in different shapes and text survives all of them. The store is content-addressed, so a page shown twice is stored once, and later edits to the file do not change a page already shown. Nothing deletes stored pages yet.
+The client renders from the `show_page` call in the transcript: `html` and `url` from its input, a `path` page by fetching its id with `page.content.get`. The id is in the result text, because providers return MCP results in different shapes and text survives all of them. The store is content-addressed, so a page shown twice is stored once, and later edits to the file do not change a page already shown. Nothing deletes stored pages yet, whatever their size.
+
+A `path` page can be up to 25 MB, so a film can carry its voice as a data URL. The number only guards against the wrong file. `html` stops at 512,000 characters, because the model writes those out. The client asks for a stored page in 512 KB parts (`offset` and `nextOffset` of `page.content.get`): messages to a client go out one after another, and a 20 MB page in one message stopped the daemon for up to half a second and held up everything else on a phone's connection for 17 seconds, past the request's own timeout. A client from before the parts still gets the whole page in one message.
+
+The app keeps pages it has read in memory, up to 60 million characters together (`stored-pages.ts`), so a row that scrolls back in does not fetch its page again. Its document does load again.
 
 `show_page` rejects `html` or a file with no tag (`$(cat page.html)` passed as text), and the card shows a note instead of rendering a rejected call.
 
@@ -124,5 +128,7 @@ The preview uses Playwright's managed Chromium headless shell. When it is missin
 `node scripts/verify/run.mjs show-page-viewer --up` covers the viewer itself: a runtime-Mermaid page that arrives under a hidden chat, and the full-size viewer's backdrop, header geometry and Escape handling, as the macOS desktop app on the glass theme (a faked desktop host), in a plain browser, and at phone width.
 
 `node scripts/verify/run.mjs show-page-send --up --no-itsaplan --no-code-server` answers a quiz page with a real agent: idle and running, wide and at phone width, after a reload, in the full-size viewer, in a fork and in an archived chat.
+
+`node scripts/verify/run.mjs show-page-large --up --no-itsaplan --no-code-server` shows a 20 MB page with sound inside: it arrives in parts, plays, is not fetched again after its row scrolled away, and says that it is loading when that takes long.
 
 `node scripts/verify/run.mjs show-page-inline-height --up` covers the frame height with classic scrollbars drawn: a page like the one first reported, `<details>`, a late chart, wide tables, a 27,000 px page, viewport-sized and endlessly growing pages, growth above the reader, tab switches, row remounts, phone and wide panes, both themes, a URL page, and the full-size viewer. `show-page-scroll` covers page state across tab eviction and row remounts, and `show-page-hidden-tab-scroll` covers the hidden frame on Electron.

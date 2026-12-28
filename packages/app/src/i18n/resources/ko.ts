@@ -516,6 +516,7 @@ export const ko: TranslationResources = {
     },
     page: {
       building: "페이지 생성 중…",
+      loading: "페이지 불러오는 중…",
       fullSize: "전체 크기",
       close: "닫기",
       openInBrowser: "브라우저에서 열기",

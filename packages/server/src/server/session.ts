@@ -721,7 +721,7 @@ export interface SessionOptions {
   principalId?: string;
   browserToolsBroker?: BrowserToolsBroker | null;
   pagePortProxy?: Pick<PagePortProxy, "open"> | null;
-  pageStore?: Pick<PageStore, "get"> | null;
+  pageStore?: Pick<PageStore, "get" | "getPart"> | null;
   routingService?: RoutingService | null;
   agentSearchService?: AgentSearchService | null;
   /** Restores an agent's archived workspace along with the agent (agent.unarchive.*). */
@@ -1259,7 +1259,7 @@ export class Session {
   );
   private readonly browserToolsBroker: SessionOptions["browserToolsBroker"];
   private readonly pagePortProxy: Pick<PagePortProxy, "open"> | null;
-  private readonly pageStore: Pick<PageStore, "get"> | null;
+  private readonly pageStore: Pick<PageStore, "get" | "getPart"> | null;
   private readonly routingService: RoutingService | null;
   private readonly agentSearchService: AgentSearchService | null;
   private readonly unarchiveAgent: UnarchiveAgent | null;
@@ -4231,7 +4231,11 @@ export class Session {
   private async handlePageContentGet(
     msg: Extract<SessionInboundMessage, { type: "page.content.get.request" }>,
   ): Promise<void> {
-    const respond = (payload: { html: string | null; error: string | null }) =>
+    const respond = (payload: {
+      html: string | null;
+      nextOffset?: number | null;
+      error: string | null;
+    }) =>
       this.emit({
         type: "page.content.get.response",
         payload: { requestId: msg.requestId, ...payload },
@@ -4241,8 +4245,13 @@ export class Session {
       return;
     }
     try {
-      const html = await this.pageStore.get(msg.pageId);
-      respond(html === null ? { html: null, error: "Page not found" } : { html, error: null });
+      const page =
+        msg.offset === undefined
+          ? { html: await this.pageStore.get(msg.pageId) }
+          : await this.pageStore.getPart(msg.pageId, msg.offset);
+      respond(
+        page?.html == null ? { html: null, error: "Page not found" } : { ...page, error: null },
+      );
     } catch (error) {
       respond({ html: null, error: getErrorMessageOr(error, "Failed to read page") });
     }

@@ -5937,11 +5937,28 @@ export class DaemonClientCore {
 
   /** The markup of a page an agent published from a file (`show_page` with `path`). */
   async getPageContent(pageId: string): Promise<string> {
+    const parts: string[] = [];
+    // COMPAT(pageContentParts): added in v0.22.5, remove after 2027-06-28. A host from before this
+    // ignores the offset and sends the whole page, without a next one.
+    let offset: number | null = 0;
+    while (offset !== null) {
+      const part = await this.getPageContentPart(pageId, offset);
+      parts.push(part.html);
+      offset = part.nextOffset;
+    }
+    return parts.join("");
+  }
+
+  private async getPageContentPart(
+    pageId: string,
+    offset: number,
+  ): Promise<{ html: string; nextOffset: number | null }> {
     const requestId = this.createRequestId();
     const message = this.codec.parseInbound({
       type: "page.content.get.request",
       requestId,
       pageId,
+      offset,
     });
     const payload = await this.sendRequest({
       requestId,
@@ -5955,7 +5972,7 @@ export class DaemonClientCore {
     if (payload.error || payload.html === null) {
       throw new Error(payload.error ?? "Page not found");
     }
-    return payload.html;
+    return { html: payload.html, nextOffset: payload.nextOffset ?? null };
   }
 
   /**
