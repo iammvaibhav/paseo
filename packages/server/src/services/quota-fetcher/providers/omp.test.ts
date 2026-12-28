@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -1275,6 +1275,161 @@ describe("OmpQuotaProvider", () => {
 
     // No billing or OAuth token endpoint may be called for disabled accounts.
     expect(requestedUrls).toEqual([]);
+  });
+});
+
+describe("OmpQuotaProvider logins", () => {
+  const claudeReport = (fetchedAt: number) => ({
+    provider: "anthropic",
+    fetchedAt,
+    limits: [{ id: "anthropic:5h", label: "Claude 5 Hour", amount: { usedFraction: 0.2 } }],
+    metadata: { email: "claude@example.com" },
+  });
+  const idsOf = (usage: unknown) =>
+    (Array.isArray(usage) ? usage : [usage]).map((card) => card.providerId);
+
+  function setup(input: {
+    brokerUrl?: string;
+    output: () => unknown;
+    findBrokerHostUsage?: ConstructorParameters<typeof OmpQuotaProvider>[0]["findBrokerHostUsage"];
+  }) {
+    const dir = mkdtempSync(join(tmpdir(), "omp-usage-logins-"));
+    tempDirs.push(dir);
+    if (input.brokerUrl) {
+      writeFileSync(join(dir, "config.yml"), `auth:\n  broker:\n    url: ${input.brokerUrl}\n`);
+    }
+    const commands: string[] = [];
+    const requestedUrls: string[] = [];
+    const provider = new OmpQuotaProvider({
+      logger: createTestLogger(),
+      agentDbPath: join(dir, "agent.db"),
+      findBrokerHostUsage: input.findBrokerHostUsage,
+      fetch: (async (url: RequestInfo | URL) => {
+        requestedUrls.push(String(url));
+        return new Response(null, { status: 404 });
+      }) as unknown as typeof fetch,
+      usageCommandRunner: async ({ args }) => {
+        commands.push(args.join(" "));
+        return {
+          stdout: args[1] === "--json" ? JSON.stringify(input.output()) : "",
+          stderr: "",
+        };
+      },
+    });
+    return { provider, dbPath: join(dir, "agent.db"), commands, requestedUrls };
+  }
+
+  const antigravityLogin = {
+    access: "old_access",
+    refresh: "old_refresh",
+    expires: 1,
+    email: "agy@example.com",
+  };
+
+  it("shows no card for a login the user signed out or replaced", async () => {
+    if (!(await canRunSqlite3())) return;
+    const { provider, dbPath, requestedUrls } = setup({
+      output: () => ({ reports: [claudeReport(Date.now())] }),
+    });
+    await createOauthCredentialDb(
+      dbPath,
+      "google-antigravity",
+      antigravityLogin,
+      "logged out by user",
+    );
+    await createOauthCredentialDb(
+      dbPath,
+      "antigravity-cli",
+      antigravityLogin,
+      "logged out by user",
+    );
+    await createOauthCredentialDb(
+      dbPath,
+      "anthropic",
+      { ...antigravityLogin, email: "claude@example.com" },
+      "replaced by credential 23",
+    );
+
+    expect(idsOf(await provider.fetchUsage())).toEqual(["omp-claude"]);
+    expect(requestedUrls).toEqual([]);
+  });
+
+  it("ignores the local logins a broker client still has from before the broker", async () => {
+    if (!(await canRunSqlite3())) return;
+    const { provider, dbPath, requestedUrls } = setup({
+      brokerUrl: "http://broker.example.com:8770",
+      output: () => ({ reports: [claudeReport(Date.now())] }),
+    });
+    await createOauthCredentialDb(dbPath, "google-antigravity", antigravityLogin);
+
+    expect(idsOf(await provider.fetchUsage())).toEqual(["omp-claude"]);
+    expect(requestedUrls).toEqual([]);
+  });
+
+  it("takes the broker host's cards without running omp, and fails with it instead of asking itself", async () => {
+    let down = false;
+    const asked: string[] = [];
+    const card = { displayName: "Claude", status: "available", planLabel: null, windows: [] };
+    const { provider, commands } = setup({
+      brokerUrl: "http://broker.example.com:8770",
+      output: () => ({ reports: [] }),
+      findBrokerHostUsage: (host) => ({
+        readUsage: async ({ fresh }) => {
+          asked.push(`${host} fresh=${fresh}`);
+          if (down) throw new Error('Host "prod" unreachable');
+          return [
+            { ...card, providerId: "omp-claude", groupId: "omp-claude", refreshing: true },
+            { ...card, providerId: "claude" },
+          ] as never;
+        },
+      }),
+    });
+
+    // Only the broker's accounts; prod's own native Claude login is not this host's.
+    expect(await provider.fetchUsage({ fresh: true })).toEqual([
+      { ...card, providerId: "omp-claude", groupId: "omp-claude" },
+    ]);
+    down = true;
+    await expect(provider.fetchUsage()).rejects.toThrow('Host "prod" unreachable');
+    expect(asked).toEqual(["broker.example.com fresh=true", "broker.example.com fresh=false"]);
+    expect(commands).toEqual([]);
+  });
+
+  it("drops OMP's cache for a fresh read, at most once a minute", async () => {
+    const { provider, commands } = setup({
+      output: () => ({ reports: [claudeReport(Date.now())] }),
+    });
+    await provider.fetchUsage();
+    expect(commands).not.toContain("usage invalidate");
+    await provider.fetchUsage({ fresh: true });
+    await provider.fetchUsage({ fresh: true });
+    expect(commands.filter((command) => command === "usage invalidate")).toHaveLength(1);
+    expect(commands.filter((command) => command.includes("reset"))).toEqual([]);
+  });
+
+  it("says a fresh read got the old report back, or none at all", async () => {
+    let output: unknown = { reports: [claudeReport(Date.now() - 3 * 60_000)] };
+    const held = setup({ output: () => output });
+    // Three minutes is normal for OMP's cache, but not after it was dropped.
+    expect(await held.provider.fetchUsage()).not.toHaveProperty("refreshError");
+    expect(await held.provider.fetchUsage({ fresh: true })).toMatchObject({
+      refreshError: "Anthropic is rate-limiting usage checks",
+    });
+    expect(held.provider.isUpstreamFailing()).toBe(true);
+
+    output = {
+      reports: [],
+      accountsWithoutUsage: [
+        { provider: "anthropic", type: "oauth", email: "claude@example.com" },
+        { provider: "opencode-go", type: "api_key" },
+      ],
+    };
+    expect(await held.provider.fetchUsage()).toMatchObject({
+      providerId: "omp-claude",
+      status: "unavailable",
+      accountEmail: "claude@example.com",
+      error: "Anthropic is rate-limiting usage checks",
+    });
   });
 });
 

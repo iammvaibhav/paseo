@@ -249,6 +249,7 @@ import {
   ProviderUsageService,
   type ProviderUsageListResult,
 } from "../services/quota-fetcher/service.js";
+import type { BrokerHostUsage } from "../services/quota-fetcher/omp-broker.js";
 import { getProcessMemoryDiagnostics, getProcessUptimeSeconds } from "./process-diagnostics.js";
 import {
   CLIENT_SHUTDOWN_RPC_REASON,
@@ -1471,6 +1472,7 @@ export class VoiceAssistantWebSocketServer {
     });
     this.providerUsageService = new ProviderUsageService({
       logger: this.logger,
+      findBrokerHostUsage: (host) => this.findPeerUsage(host),
       onUsageRefreshed: (result) => this.broadcastProviderUsageUpdated(result),
       onProviderRefreshed: (result) =>
         this.broadcastProviderUsageUpdated(result, result.providerId),
@@ -4824,6 +4826,26 @@ export class VoiceAssistantWebSocketServer {
 
   private broadcastDaemonConfigChanged(config: MutableDaemonConfig): void {
     this.broadcast(this.createDaemonConfigChangedMessage(config));
+  }
+
+  /** Plan usage for the fleet_plan_usage tool: read from the providers now. */
+  readPlanUsage(): Promise<ProviderUsageListResult> {
+    return this.providerUsageService.readUsage({ fresh: true });
+  }
+
+  private findPeerUsage(host: string): BrokerHostUsage | null {
+    const name = this.peerManager?.findPeerNameByHost(host);
+    if (!name) return null;
+    return {
+      readUsage: async ({ fresh }) => {
+        const client = this.peerManager?.getPeerClient(name);
+        if (!client || this.peerManager?.getPeerStatus(name)?.state !== "online") {
+          throw new Error(`Host "${name}", which reads plan usage, is offline`);
+        }
+        const usage = await client.listProviderUsage({ forceRefresh: fresh, waitForRefresh: true });
+        return usage.providers;
+      },
+    };
   }
 
   private broadcastProviderUsageUpdated(

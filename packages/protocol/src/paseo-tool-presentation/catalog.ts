@@ -356,6 +356,11 @@ export const PASEO_TOOL_CATALOG = {
 
   // Fleet (agents and workspaces across hosts)
   fleet_list_hosts: { label: "List fleet hosts", completedLabel: "Listed fleet hosts" },
+  fleet_plan_usage: {
+    label: "Read plan usage",
+    completedLabel: "Read plan usage",
+    context: field("provider"),
+  },
   fleet_list_agents: {
     label: "List fleet agents",
     completedLabel: "Listed fleet agents",

@@ -8613,6 +8613,7 @@ export class DaemonClientCore {
     requestId?: string;
     forceRefresh?: boolean;
     providerId?: string;
+    waitForRefresh?: boolean;
   }): Promise<ProviderUsageListPayload> {
     return this.sendNamespacedCorrelatedSessionRequest({
       requestId: options?.requestId,
@@ -8620,6 +8621,7 @@ export class DaemonClientCore {
         type: "provider.usage.list.request",
         ...(options?.forceRefresh ? { forceRefresh: true } : {}),
         ...(options?.providerId ? { providerId: options.providerId } : {}),
+        ...(options?.waitForRefresh ? { waitForRefresh: true } : {}),
       },
     });
   }

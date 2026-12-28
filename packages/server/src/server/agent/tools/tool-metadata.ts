@@ -100,6 +100,7 @@ export const BUILTIN_TOOL_METADATA = {
   // browser group, which gates Paseo's own browser automation.
   report_status: { group: "orchestration", scope: "agent", permission: "workspace.write" },
   fleet_list_hosts: { group: "orchestration", scope: "both", permission: "daemon.read" },
+  fleet_plan_usage: { group: "orchestration", scope: "both", permission: "daemon.read" },
   fleet_list_models: { group: "orchestration", scope: "both", permission: "daemon.read" },
   fleet_list_agents: { group: "orchestration", scope: "both", permission: "workspace.read" },
   fleet_list_inventory: { group: "orchestration", scope: "both", permission: "workspace.read" },

@@ -3047,6 +3047,10 @@ async function assemblePaseoDaemon({
     },
     routingService,
     memoryService,
+    readPlanUsage: () => {
+      if (!wsServer) throw new Error("The daemon is still starting. Try again in a moment.");
+      return wsServer.readPlanUsage();
+    },
     secureInput,
     secretCards,
     resolveDocThreads: docThreadsService ? () => docThreadsService : null,

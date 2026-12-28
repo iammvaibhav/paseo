@@ -105,6 +105,11 @@ function isRetiredProviderUsage(usage: ProviderUsage): boolean {
   );
 }
 
+/** False for a provider nobody is signed in to: the daemon has no numbers and no error for it. */
+export function hasProviderLogin(usage: ProviderUsage): boolean {
+  return usage.status !== "unavailable" || Boolean(usage.error ?? usage.refreshError);
+}
+
 function isBackedByEnabledProvider(
   usage: ProviderUsage,
   enabledProviderIds: ReadonlySet<string>,
@@ -135,7 +140,7 @@ export function mergeProviderUsageReports(
     const enabledProviderIds = new Set(report.enabledProviderIds);
 
     for (const sourceUsage of report.view.payload.providers) {
-      if (isRetiredProviderUsage(sourceUsage)) continue;
+      if (isRetiredProviderUsage(sourceUsage) || !hasProviderLogin(sourceUsage)) continue;
       const normalized = normalizeProviderUsage(sourceUsage);
       const { usage } = normalized;
       if (!isBackedByEnabledProvider(usage, enabledProviderIds)) continue;

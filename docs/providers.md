@@ -406,6 +406,12 @@ Plan usage does not use usage sources: `provider.usage.list.request` is answered
 
 Provider plan usage is fetch-on-demand. The app calls `provider.usage.list.request` through React Query, the daemon returns the normalized `ProviderUsage` list directly, and pushes fold later refreshes into it. Opening the sidebar popup refreshes every provider; opening the other two refreshes numbers older than a minute.
 
+**One host reads OMP's accounts.** The logins live in OMP's auth broker, so the daemon on the broker's host reads them, and every other daemon asks that one over its peer connection. No setting names the host: a daemon takes it from OMP's own `auth.broker.url` (Flotilla's `omp` bundle) and matches it to a peer. A broker on a host without a fleet daemon leaves each host reading for itself. While the broker's host is down, the others keep its last numbers with their time and the reason, retry after 10, 20, then every 30 minutes, and never ask the providers themselves. The numbers are in memory: a daemon restarted during the outage has none and shows the error alone.
+
+**A refresh someone asks for goes to the provider.** The Refresh button, opening the views, and the `fleet_plan_usage` tool all run `omp usage invalidate` before `omp usage --json`; background refreshes accept OMP's 5-minute cache. A second request within a minute gets the numbers of the first, because Anthropic blocks its usage endpoint for up to an hour when it is polled too often. OMP keeps such a block through an invalidation, so a report older than the request means the provider refused, and the card says so.
+
+**Only accounts with a login show.** A login that was signed out or replaced leaves a row in the broker host's `agent.db`, and hosts that had local logins before they became broker clients still have those rows, unread by OMP. Neither counts as a login. One that broke (a failed token refresh) stays visible with its error.
+
 To add plan usage for a provider, add `packages/server/src/services/quota-fetcher/providers/<provider>.ts` and register it in `packages/server/src/services/quota-fetcher/manifest.ts`. The provider file exports only its fetcher class; provider auth, endpoint constants, API schemas, and normalization helpers stay private in that file. A fetcher owns provider auth/API parsing and returns the generic shape:
 
 - `providerId`, `displayName`, `status`, and optional `planLabel`

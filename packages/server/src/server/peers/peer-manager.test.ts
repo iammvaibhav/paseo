@@ -151,6 +151,25 @@ describe("PeerManager reconcile", () => {
   });
 });
 
+describe("PeerManager findPeerNameByHost", () => {
+  it("finds the peer behind another service's address, by its address or its short name", async () => {
+    const manager = new PeerManager({
+      logger: pino({ level: "silent" }),
+      peers: [
+        { name: "macbook", url: "tcp://127.0.0.2:1" },
+        { name: "prod", url: "tcp://127.0.0.3:1" },
+      ],
+    });
+    try {
+      expect(manager.findPeerNameByHost("127.0.0.3")).toBe("prod");
+      expect(manager.findPeerNameByHost("prod.netbird.cloud")).toBe("prod");
+      expect(manager.findPeerNameByHost("127.0.0.1")).toBeNull();
+    } finally {
+      await manager.close();
+    }
+  });
+});
+
 describe("PeerManager lastSeen", () => {
   it("restores a sleeping peer's lastSeenAt from the persisted file after a restart", async () => {
     const dir = mkdtempSync(join(tmpdir(), "peer-last-seen-"));

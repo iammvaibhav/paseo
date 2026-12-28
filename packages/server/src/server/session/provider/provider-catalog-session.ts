@@ -558,10 +558,11 @@ export class ProviderCatalogSession {
     msg: Extract<SessionInboundMessage, { type: "provider.usage.list.request" }>,
   ): Promise<void> {
     try {
-      const usage = await this.providerUsageService.listUsage({
-        forceRefresh: msg.forceRefresh === true,
-        providerId: msg.providerId,
-      });
+      const forceRefresh = msg.forceRefresh === true;
+      const { providerId } = msg;
+      const usage = await (msg.waitForRefresh
+        ? this.providerUsageService.readUsage({ fresh: forceRefresh, providerId })
+        : this.providerUsageService.listUsage({ forceRefresh, providerId }));
       this.host.emit({
         type: "provider.usage.list.response",
         payload: {

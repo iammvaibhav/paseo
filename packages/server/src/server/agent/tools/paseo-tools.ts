@@ -254,6 +254,7 @@ import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-confi
 import type { RoutingService } from "../../routing/routing-service.js";
 import type { MemoryService } from "../../memory/service.js";
 import { registerMemoryTools } from "./memory-tools.js";
+import { type ReadPlanUsage, registerPlanUsageTool } from "./plan-usage-tool.js";
 import { registerSecureInputTools } from "../../secure-input/secure-input-tools.js";
 import type { SecureInputService } from "../../secure-input/secure-input-service.js";
 import { registerSecretCardTools } from "../../secret-card/secret-card-tools.js";
@@ -414,6 +415,8 @@ export interface PaseoToolHostDependencies {
   routingService?: RoutingService | null;
   /** fleet-memory (memory_search/get/write, fleet_playbook). Absent → not offered. */
   memoryService?: MemoryService | null;
+  /** Reads the subscriptions' usage now (fleet_plan_usage). Absent → not offered. */
+  readPlanUsage?: ReadPlanUsage | null;
   /** Masked form cards for secrets (request_secure_input). Absent → not offered. */
   secureInput?: SecureInputService | null;
   /** Cards that show the user a secret (show_secret). Absent → not offered. */
@@ -5611,6 +5614,8 @@ function createToolCatalog(
     resolveAgentName: async (agentId) => (await options.agentStorage.get(agentId))?.name ?? null,
     hostLabel,
   });
+
+  registerPlanUsageTool({ registerTool, readPlanUsage: options.readPlanUsage });
 
   registerTool(
     "fleet_list_hosts",

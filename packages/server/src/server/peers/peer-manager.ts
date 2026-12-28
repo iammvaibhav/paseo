@@ -297,6 +297,21 @@ export class PeerManager {
     }));
   }
 
+  /**
+   * The configured name of the peer at a host name or address, as another service's URL gives
+   * it: the peer's own address, a DNS name it serves, or its short name.
+   */
+  findPeerNameByHost(host: string): string | null {
+    const wanted = host.toLowerCase();
+    const peer = this.peers.find(
+      ({ config, hostNames }) =>
+        URL.parse(resolvePeerWebSocketUrl(config.url))?.hostname === wanted ||
+        hostNames.includes(wanted) ||
+        config.name.toLowerCase() === wanted.split(".")[0],
+    );
+    return peer?.config.name ?? null;
+  }
+
   getPeerStatus(name: string): MissionControlPeerStatus | null {
     return this.findPeer(name)?.status ?? null;
   }

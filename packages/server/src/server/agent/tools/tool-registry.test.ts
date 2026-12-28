@@ -298,7 +298,7 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
     );
 
     // A daemon registers these only with a service the minimal deps leave out: file threads, the
-    // fleet browser, fleet memory, the upload store, page previews, secure input and secret cards.
+    // fleet browser, plan usage, fleet memory, the upload store, page previews, secure input and secret cards.
     const serviceToolNames = new Set([
       "comment_on_file",
       "list_threads",
@@ -307,6 +307,7 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
       "fleet_browser_handoff",
       "fleet_browser_list",
       "fleet_browser_open",
+      "fleet_plan_usage",
       "fleet_playbook",
       "memory_get",
       "memory_search",

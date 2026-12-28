@@ -148,6 +148,22 @@ describe("mergeProviderUsageReports", () => {
     ]);
   });
 
+  it("drops a provider without a login but keeps one whose login broke", () => {
+    const signedOut = usage({ providerId: "omp-a", displayName: "A", status: "unavailable" });
+    const broken = usage({
+      providerId: "omp-b",
+      displayName: "B",
+      status: "unavailable",
+      error: "Token expired — re-authenticate in OMP",
+    });
+
+    const merged = mergeProviderUsageReports([
+      readyReport("host-a", "2026-12-28T08:00:00.000Z", [signedOut, broken], ["omp"]),
+    ]);
+
+    expect(merged.map((entry) => entry.providerId)).toEqual(["omp-b"]);
+  });
+
   it("holds back every card from a host until its provider snapshot is loaded", () => {
     const heldOmp = usage({
       providerId: "omp-codex:a@b",

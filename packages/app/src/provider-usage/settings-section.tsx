@@ -8,6 +8,7 @@ import { settingsStyles } from "@/styles/settings";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { providerUsageCopy } from "./copy";
 import { ProviderUsageList } from "./list";
+import { hasProviderLogin } from "./sidebar-menu-data";
 import type { ProviderUsageView } from "./types";
 
 export function ProviderUsageSettingsSection({
@@ -77,7 +78,8 @@ function ProviderUsageBody({
     );
   }
 
-  if (view.payload.providers.length === 0) {
+  const providers = view.payload.providers.filter(hasProviderLogin);
+  if (providers.length === 0) {
     return (
       <View style={[settingsStyles.card, styles.emptyCard]}>
         <Text style={styles.emptyText}>{providerUsageCopy.empty}</Text>
@@ -87,7 +89,7 @@ function ProviderUsageBody({
 
   return (
     <ProviderUsageList
-      providers={view.payload.providers}
+      providers={providers}
       listFetchedAt={view.payload.fetchedAt}
       serverIdForUsage={hostOfUsage}
     />

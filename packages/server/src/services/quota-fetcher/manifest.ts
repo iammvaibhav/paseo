@@ -65,7 +65,12 @@ export const PROVIDER_USAGE_FETCHERS: readonly ProviderUsageFetcherManifestEntry
   {
     providerId: "omp",
     agentProviderIds: ["omp"],
-    create: (options) => new OmpQuotaProvider({ logger: options.logger, fetch: options.fetch }),
+    create: (options) =>
+      new OmpQuotaProvider({
+        logger: options.logger,
+        fetch: options.fetch,
+        findBrokerHostUsage: options.findBrokerHostUsage,
+      }),
   },
 ];
 

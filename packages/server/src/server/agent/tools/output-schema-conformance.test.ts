@@ -712,6 +712,7 @@ const TOOL_INPUTS: Record<string, Record<string, unknown>> = {
 const FORK_TOOLS_WITHOUT_FIXTURES = new Set([
   "report_status",
   "fleet_list_hosts",
+  "fleet_plan_usage",
   "fleet_list_models",
   "fleet_list_agents",
   "fleet_list_inventory",

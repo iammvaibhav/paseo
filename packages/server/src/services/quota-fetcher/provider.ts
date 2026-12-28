@@ -1,5 +1,6 @@
 import type { Logger } from "pino";
 import type { ProviderUsage } from "../../server/messages.js";
+import type { FindBrokerHostUsage } from "./omp-broker.js";
 
 export type ProviderApiFetch = typeof fetch;
 
@@ -12,8 +13,11 @@ export interface ProviderUsageFetcher {
   /**
    * One fetcher may expand into multiple usage cards (e.g. OMP multi-provider auth).
    * Return a single card or an array of cards.
+   *
+   * `fresh` means someone asked for the numbers of this moment: skip caches between Paseo and
+   * the provider, as far as the provider's rate limits allow.
    */
-  fetchUsage(): Promise<ProviderUsage | ProviderUsage[]>;
+  fetchUsage(options?: { fresh?: boolean }): Promise<ProviderUsage | ProviderUsage[]>;
   /**
    * True when the last fetchUsage() returned, but some of its cards are old data the upstream
    * would not refresh (a rate-limited usage endpoint). The service then backs off background
@@ -41,6 +45,7 @@ export interface ProviderUsageResetRedeemResult {
 export interface ProviderUsageFetcherFactoryOptions {
   logger: Logger;
   fetch?: ProviderApiFetch;
+  findBrokerHostUsage?: FindBrokerHostUsage;
 }
 
 export interface ProviderUsageFetcherManifestEntry {

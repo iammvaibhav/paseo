@@ -2850,6 +2850,9 @@ export const ProviderUsageListRequestMessageSchema = z.object({
   // COMPAT(fastProviderUsage): added 2026-09-30, remove gate after 2027-03-30.
   // Scope refresh/response to one provider; absent means every provider.
   providerId: z.string().optional(),
+  // Answer when the refresh is done, not at once with the cached cards. Another daemon that
+  // shows this host's usage sets it. Added 2026-12-28 (fork); older daemons ignore it.
+  waitForRefresh: z.boolean().optional(),
 });
 
 // Spends one saved rate-limit reset (Claude's "Reset limits" grants) on a usage card's

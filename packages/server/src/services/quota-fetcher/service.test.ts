@@ -1971,6 +1971,77 @@ describe("ProviderUsageService refresh status", () => {
     service.dispose();
   });
 
+  it("answers readUsage with the numbers of its own read, shared by calls at the same moment", async () => {
+    const reads: Array<{ fresh: boolean; finish: (usedPct: number) => void }> = [];
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      cacheTtlMs: 0,
+      fetchers: [
+        {
+          providerId: "omp",
+          displayName: "OMP",
+          fetchUsage: (options) => {
+            if (reads.length === 0) {
+              reads.push({ fresh: options?.fresh === true, finish: () => {} });
+              return Promise.resolve([claudeCard()]);
+            }
+            return new Promise<ProviderUsage[]>((resolve) => {
+              reads.push({
+                fresh: options?.fresh === true,
+                finish: (usedPct) =>
+                  resolve([claudeCard({ windows: [{ id: "5h", label: "5 Hour", usedPct }] })]),
+              });
+            });
+          },
+        },
+      ],
+    });
+    await service.listUsage();
+    // A background refresh is under way: its answer may come from a cache.
+    await service.listUsage();
+    const first = service.readUsage({ fresh: true });
+    const second = service.readUsage({ fresh: true, providerId: "omp-claude" });
+    reads[1]!.finish(40);
+    await vi.waitFor(() => expect(reads).toHaveLength(3));
+    reads[2]!.finish(55);
+
+    for (const result of [await first, await second]) {
+      expect(result.providers[0]!.windows).toEqual([expect.objectContaining({ usedPct: 55 })]);
+    }
+    expect(reads.map((read) => read.fresh)).toEqual([false, false, true]);
+    service.dispose();
+  });
+
+  it("keeps an account's last numbers when only that account cannot be read", async () => {
+    let failing = false;
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      fetchers: [
+        {
+          providerId: "omp",
+          displayName: "OMP",
+          fetchUsage: async () => [
+            failing
+              ? claudeCard({ status: "unavailable", windows: [], error: "rate-limited" })
+              : claudeCard({ fetchedAt: "2026-12-16T06:53:00.000Z" }),
+          ],
+        },
+      ],
+    });
+    const before = (await service.listUsage()).providers[0]!;
+    failing = true;
+    const { providers } = await service.readUsage({ fresh: true });
+    expect(providers).toEqual([
+      expect.objectContaining({
+        status: "available",
+        windows: before.windows,
+        fetchedAt: "2026-12-16T06:53:00.000Z",
+        refreshError: "rate-limited",
+      }),
+    ]);
+    service.dispose();
+  });
+
   // Regression for a stuck in-flight lock: a fetch that never settles must not block every
   // later refresh of that provider.
   it("times out a hung fetch, reports it, and lets the next forced refresh run", async () => {
