@@ -6413,7 +6413,7 @@ function createToolCatalog(
       };
       if (isFleetLocalTarget(targetHost)) {
         return sendOnce({
-          receipts: options.messageReceipts?.() ?? null,
+          messageReceipts: options.messageReceipts,
           agentId,
           messageId,
           request: { tool: "fleet_send_prompt", prompt, mode: effectiveMode },
@@ -7399,13 +7399,14 @@ async function tryOmpLiveSteer(params: {
  * for the messages it receives.
  */
 async function sendOnce(input: {
-  receipts: Pick<MessageReceipts, "send"> | null;
+  messageReceipts: PaseoToolHostDependencies["messageReceipts"];
   agentId: string;
   messageId: string | undefined;
   request: { tool: string; prompt: string; mode: "steer" | "interrupt" };
   send: () => Promise<PaseoToolResult>;
 }): Promise<PaseoToolResult> {
-  const { receipts, agentId, messageId, request, send } = input;
+  const { agentId, messageId, request, send } = input;
+  const receipts = input.messageReceipts?.();
   if (!messageId || !receipts) return send();
   let sent: PaseoToolResult | null = null;
   await receipts.send({
