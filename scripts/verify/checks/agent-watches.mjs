@@ -351,8 +351,11 @@ export const steps = [
         "the row to leave n8n",
         10_000,
       );
-      const left = await watchesOf(ctx.host(), state.local);
-      ctx.expect(left.items.length === 2, `two watches left: ${left.items.length}`);
+      await waitFor(
+        async () => (await watchesOf(ctx.host(), state.local)).items.length === 2,
+        "the agent to show the two watches that are left",
+        5_000,
+      );
       return `gone from n8n after ${seconds} s`;
     },
   },
@@ -524,7 +527,10 @@ export const steps = [
         prompt: "x",
         inMinutes: 5,
       });
-      ctx.expect(refused.ok === false && refused.error, "create fails with an error");
+      ctx.expect(
+        refused.ok === false && refused.error.startsWith("n8n cannot be reached"),
+        `create says why it failed: ${refused.error}`,
+      );
       const { value, seconds } = await waitFor(
         async () => {
           const watches = await watchesOf(ctx.host(), state.local);

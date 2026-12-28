@@ -17,7 +17,7 @@ A watch is anything that will wake an agent later: a reminder at a time, mail th
 
 - The time is one of `repeat` (`daily 09:00`, `weekdays 09:00`, `mon,thu 18:00`, or 5-field cron), `at`, or `inMinutes`. The time zone defaults to Asia/Kolkata.
 - The target is the calling agent. A caller through ToolHive is unknown to the daemon and must pass its own `agentId`.
-- `change` takes time watches only. `list` and `cancel` take every kind.
+- `change` takes time watches only. `list` and `cancel` take every kind. Cancelling a workflow archives all of it, also the parts that do more than wake an agent; the app says so before it does.
 
 Other kinds of watch are set up in n8n as the `agent-watch` skill describes. They appear in Paseo by themselves.
 

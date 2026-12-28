@@ -3338,6 +3338,8 @@ export const en = {
     confirm: {
       title: "Stop this watch?",
       message: "{{label}} will no longer wake the agent.",
+      workflowMessage:
+        "This archives the n8n workflow behind {{label}}, with everything else it does. You can restore it in n8n.",
       action: "Stop watch",
     },
     toast: {

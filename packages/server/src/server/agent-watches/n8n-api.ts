@@ -87,6 +87,8 @@ export function createN8nApi(options: {
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       signal: AbortSignal.timeout(TIMEOUT_MS),
+    }).catch((error: unknown) => {
+      throw new Error("n8n cannot be reached", { cause: error });
     });
     if (!response.ok) {
       throw new Error(`n8n answered ${response.status} to ${method} ${path.split("?")[0]}`);

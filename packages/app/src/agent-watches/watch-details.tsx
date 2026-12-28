@@ -93,7 +93,13 @@ function WatchEntry({
   const stop = useCallback(async () => {
     const confirmed = await confirmDialog({
       title: t("watches.confirm.title"),
-      message: t("watches.confirm.message", { label: watch.label }),
+      // A workflow of its own may do more than wake the agent, such as a nightly backup.
+      message: t(
+        watch.id.startsWith("flow:")
+          ? "watches.confirm.workflowMessage"
+          : "watches.confirm.message",
+        { label: watch.label },
+      ),
       confirmLabel: t("watches.confirm.action"),
       destructive: true,
     });
