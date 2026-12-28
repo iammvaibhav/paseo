@@ -13,6 +13,7 @@ import { createChatRailShift } from "@/chat-rail/shift.web";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { usePaneFocus } from "@/panels/pane-context";
 import { chatEdges, columnEdges } from "./chat-edges.web";
+import { createComposerLane } from "./composer-lane.web";
 import {
   isWritten,
   useChatThreads,
@@ -167,14 +168,19 @@ function useMargin(host: HTMLElement | null, isUsed: boolean): number | null {
         gutter: Number.parseFloat(getComputedStyle(rows).paddingLeft),
       });
       const isBeside = placement.kind === "margin";
+      const boxLeft = column.right - chat.left + MARK_LANE;
       rail.set(isBeside ? placement.shift : 0);
-      setLeft(isBeside ? column.right - chat.left + MARK_LANE : null);
+      if (isBeside) lane.open({ left: boxLeft, shift: placement.shift });
+      else lane.close();
+      setLeft(isBeside ? boxLeft : null);
     };
+    const lane = createComposerLane(rows, () => measure());
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(scroller);
     return () => {
       observer.disconnect();
+      lane.release();
       rail.release();
       setLeft(null);
     };

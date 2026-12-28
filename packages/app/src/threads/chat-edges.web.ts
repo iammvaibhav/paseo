@@ -1,9 +1,10 @@
+import { laneHeight } from "./composer-lane.web";
 import type { Box } from "./placement";
 
-/** The part of the window a chat's scroll container shows its rows in, without its scrollbar. */
+/** The part of the window a chat's scroll container shows its text in, without its scrollbar. */
 export function chatEdges(scroller: HTMLElement): Box {
   const { left, top, bottom } = scroller.getBoundingClientRect();
-  return { left, top, bottom, right: left + scroller.clientWidth };
+  return { left, top, bottom: bottom - laneHeight(scroller), right: left + scroller.clientWidth };
 }
 
 const MAX_DEPTH = 8;
