@@ -2985,6 +2985,9 @@ export const zhCN: TranslationResources = {
     summaryRow: "讨论串摘要",
     pill_one: "{{count}} 个讨论串",
     pill_other: "{{count}} 个讨论串",
+    archiveFinishedAction: "归档已完成的后台讨论串",
+    archived_one: "已归档 {{count}} 个讨论串",
+    archived_other: "已归档 {{count}} 个讨论串",
   },
   voiceCall: {
     title: "语音通话",

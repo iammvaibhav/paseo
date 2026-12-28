@@ -17,6 +17,7 @@ export async function openDocThreads(options: {
   logger: Logger;
   agentStorage: AgentStorage;
   agentManager: AgentManager;
+  hasQueuedMessages(agentId: string): boolean;
 }): Promise<{ service: DocThreadsService; store: DocThreadStore } | null> {
   const { agentManager, agentStorage, logger } = options;
   const store = await DocThreadStore.open({
@@ -35,6 +36,7 @@ export async function openDocThreads(options: {
         agentManager,
         agentStorage,
         sender,
+        hasQueuedMessages: options.hasQueuedMessages,
         logger,
         ...input,
       }),

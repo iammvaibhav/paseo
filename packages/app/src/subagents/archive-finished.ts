@@ -46,11 +46,23 @@ export interface ArchiveFinishedSubagentsDeps {
   reportError?: (error: unknown) => void;
 }
 
-export interface ArchiveFinishedSubagents {
+export interface ArchiveFinished<Row, Outcome> {
   getState(): ArchiveFinishedState;
-  setRows(rows: readonly SubagentRow[]): void;
+  setRows(rows: readonly Row[]): void;
   subscribe(listener: () => void): () => void;
-  archiveFinished(): Promise<ArchiveFinishedOutcome>;
+  archiveFinished(): Promise<Outcome>;
+}
+
+export type ArchiveFinishedSubagents = ArchiveFinished<SubagentRow, ArchiveFinishedOutcome>;
+
+export interface ArchiveFinishedDeps<Row, Outcome> {
+  isFinished: (row: Row) => boolean;
+  identity: (row: Row) => string;
+  /** Archives the rows that are still finished. The failed ones to offer again are identities. */
+  archive: (
+    rows: readonly Row[],
+  ) => Promise<{ outcome: Outcome; errors: unknown[]; retryableFailureIds: Set<string> }>;
+  reportError?: (error: unknown) => void;
 }
 
 // A closed agent has no live runtime (finished, or released by idle cleanup), so it is
@@ -82,10 +94,6 @@ function canArchiveManagedSubagent(
   );
 }
 
-function eligibleSignature(rows: readonly SubagentRow[]): string {
-  return identitySignature(rowIdentities(rows));
-}
-
 function managedRowIdentity(address: AgentAddress): string {
   return `paseo:${address.serverId}:${address.agentId}`;
 }
@@ -96,10 +104,6 @@ function providerRowIdentity(id: string): string {
 
 function rowIdentity(row: SubagentRow): string {
   return row.kind === "paseo" ? managedRowIdentity(row.address) : providerRowIdentity(row.id);
-}
-
-function rowIdentities(rows: readonly SubagentRow[]): Set<string> {
-  return new Set(rows.map(rowIdentity));
 }
 
 function identitySignature(ids: ReadonlySet<string>): string {
@@ -121,7 +125,26 @@ export function createArchiveFinishedSubagents(
   initialRows: readonly SubagentRow[],
   deps: ArchiveFinishedSubagentsDeps,
 ): ArchiveFinishedSubagents {
-  let eligibleRows = initialRows.filter(isFinishedSubagent);
+  return createArchiveFinished(initialRows, {
+    isFinished: isFinishedSubagent,
+    identity: rowIdentity,
+    archive: async (rows) => {
+      const { outcome, retryableFailureIds } = await runArchiveFinished(rows, deps);
+      const errors = outcome.failures.map((failure) => failure.error);
+      return { outcome, errors, retryableFailureIds };
+    },
+    reportError: deps.reportError,
+  });
+}
+
+/** The bulk action of a list: what it covers now, and which rows to offer again after a failure. */
+export function createArchiveFinished<Row, Outcome>(
+  initialRows: readonly Row[],
+  deps: ArchiveFinishedDeps<Row, Outcome>,
+): ArchiveFinished<Row, Outcome> {
+  const eligibleSignature = (rows: readonly Row[]) =>
+    identitySignature(new Set(rows.map(deps.identity)));
+  let eligibleRows = initialRows.filter(deps.isFinished);
   let signature = eligibleSignature(eligibleRows);
   let failedSignature: string | null = null;
   let state: ArchiveFinishedState = {
@@ -138,8 +161,8 @@ export function createArchiveFinishedSubagents(
     publish();
   };
 
-  const setRows = (rows: readonly SubagentRow[]) => {
-    const nextEligibleRows = rows.filter(isFinishedSubagent);
+  const setRows = (rows: readonly Row[]) => {
+    const nextEligibleRows = rows.filter(deps.isFinished);
     const nextSignature = eligibleSignature(nextEligibleRows);
     const eligibilityChanged = signature !== nextSignature;
     eligibleRows = nextEligibleRows;
@@ -156,14 +179,15 @@ export function createArchiveFinishedSubagents(
   };
 
   const archiveFinished = () => {
-    if (eligibleRows.length === 0) {
-      return Promise.resolve(emptyOutcome());
+    const snapshot = eligibleRows;
+    const run = deps.archive(snapshot);
+    if (snapshot.length === 0) {
+      return run.then(({ outcome }) => outcome);
     }
 
-    const snapshot = eligibleRows;
-    return runArchiveFinished(snapshot, deps).then(({ outcome, retryableFailureIds }) => {
-      if (outcome.failures.length > 0) {
-        deps.reportError?.(outcome.failures[0].error);
+    return run.then(({ outcome, errors, retryableFailureIds }) => {
+      if (errors.length > 0) {
+        deps.reportError?.(errors[0]);
       }
       failedSignature =
         retryableFailureIds.size > 0 ? identitySignature(retryableFailureIds) : null;

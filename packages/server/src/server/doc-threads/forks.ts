@@ -1,4 +1,5 @@
 import type { Logger } from "pino";
+import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import type { AgentManager, AgentManagerEvent } from "../agent/agent-manager.js";
 import type {
   AgentPersistenceHandle,
@@ -21,7 +22,7 @@ export interface ThreadForkEvents {
   writing(threadId: string, text: string): void;
   answered(threadId: string, text: string): void;
   ended(threadId: string, error: string | null): void;
-  /** It began or stopped waiting for a permission. */
+  /** It began or stopped waiting for a permission, or having work of its own left. */
   waiting(threadId: string): void;
 }
 
@@ -62,6 +63,8 @@ export class ThreadForks {
   private readonly quiet = new Set<string>();
   /** One message at a time per thread, so that two do not make two forks. */
   private readonly tails = new Map<string, Promise<unknown>>();
+  /** What the threads last heard of `isBusy`. */
+  private readonly busy = new Map<string, boolean>();
 
   constructor(
     private readonly options: {
@@ -69,6 +72,8 @@ export class ThreadForks {
       agentManager: AgentManager;
       agentStorage: AgentStorage;
       sender: AgentSender;
+      /** Whether messages wait in the agent's queue. */
+      hasQueuedMessages(agentId: string): boolean;
       registry: ThreadForkRegistry;
       events: ThreadForkEvents;
       logger: Logger;
@@ -122,6 +127,7 @@ export class ThreadForks {
     if (!agentId) return;
     this.threads.delete(agentId);
     this.turns.delete(agentId);
+    this.busy.delete(threadId);
     const record = await this.options.agentStorage.get(agentId);
     if (record && !record.archivedAt) {
       await this.options.agentManager.archiveAgentForClient(agentId);
@@ -132,6 +138,15 @@ export class ThreadForks {
     const { agentId } = this.options.registry.get(threadId);
     const agent = agentId ? this.options.agentManager.getAgent(agentId) : null;
     return (agent?.pendingPermissions.size ?? 0) > 0;
+  }
+
+  /** A message is on its way to the fork, or it or an agent it started has something left to do. */
+  isBusy(threadId: string): boolean {
+    if (this.tails.has(threadId)) return true;
+    const { agentId } = this.options.registry.get(threadId);
+    if (!agentId) return false;
+    const { agentManager, hasQueuedMessages } = this.options;
+    return agentManager.hasUnfinishedWork(agentId) || hasQueuedMessages(agentId);
   }
 
   private enqueue<T>(threadId: string, run: () => Promise<T>): Promise<T> {
@@ -189,9 +204,30 @@ export class ThreadForks {
   }
 
   private follow(event: AgentManagerEvent): void {
-    if (event.type !== "agent_stream") return;
-    const threadId = this.threads.get(event.agentId);
-    if (threadId) this.followTurn(threadId, event.agentId, event.event);
+    if (this.threads.size === 0) return;
+    if (event.type === "agent_stream") {
+      const threadId = this.threads.get(event.agentId);
+      if (threadId) this.followTurn(threadId, event.agentId, event.event);
+      return;
+    }
+    const agentId = changedAgentOf(event);
+    const threadId = agentId && this.threadAbove(agentId);
+    if (!threadId) return;
+    const isBusy = this.isBusy(threadId);
+    if (this.busy.get(threadId) === isBusy) return;
+    this.busy.set(threadId, isBusy);
+    this.options.events.waiting(threadId);
+  }
+
+  /** The thread of a fork, or of the one that started this agent. */
+  private threadAbove(agentId: string): string | undefined {
+    let current: string | null = agentId;
+    while (current) {
+      const threadId = this.threads.get(current);
+      if (threadId) return threadId;
+      current = getParentAgentIdFromLabels(this.options.agentManager.getAgent(current)?.labels);
+    }
+    return undefined;
   }
 
   private followTurn(threadId: string, agentId: string, event: AgentStreamEvent): void {
@@ -245,6 +281,23 @@ export class ThreadForks {
     const answer = turn.answer.trim();
     turn.answer = "";
     if (answer) this.options.events.answered(threadId, answer);
+  }
+}
+
+/** The agent whose own work may have begun or ended. */
+function changedAgentOf(event: AgentManagerEvent): string | null {
+  switch (event.type) {
+    case "agent_state":
+      return event.agent.id;
+    case "background_work":
+    case "waiting_on":
+      return event.agentId;
+    case "provider_subagent":
+      return event.event.type === "upsert"
+        ? event.event.subagent.parentAgentId
+        : event.event.parentAgentId;
+    default:
+      return null;
   }
 }
 

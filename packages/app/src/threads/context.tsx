@@ -373,6 +373,12 @@ export function ChatThreadsProvider({
     },
     [chatKey, minimise, setModelClosed],
   );
+  const closeIfFinished = useStableEvent(async (threadId: string) => {
+    const isClosed = (await model?.closeIfFinished(threadId)) ?? false;
+    const box = readBoxes(chatKey).find((candidate) => isBoxOf(candidate, threadId));
+    if (isClosed && box) minimise(box.key);
+    return isClosed;
+  });
 
   const activeKey = current?.activeKey ?? null;
   const focus = current?.focus ?? null;
@@ -392,6 +398,7 @@ export function ChatThreadsProvider({
     return {
       ...model,
       setClosed,
+      closeIfFinished,
       serverId,
       agentId,
       provider,
@@ -409,6 +416,7 @@ export function ChatThreadsProvider({
     activate,
     activeKey,
     agentId,
+    closeIfFinished,
     focus,
     heldBoxes,
     minimise,

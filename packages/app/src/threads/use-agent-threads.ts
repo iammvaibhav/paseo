@@ -47,6 +47,8 @@ export interface AgentThreads {
   reply(threadId: string, body: string): Promise<boolean>;
   sendAgain(thread: DocThread): Promise<boolean>;
   setClosed(threadId: string, closed: boolean): Promise<boolean>;
+  /** False when it has begun to work again and stays open. Throws when the host refused. */
+  closeIfFinished(threadId: string): Promise<boolean>;
   markRead(threadId: string): void;
   /** Null when the fork could not write one, after saying why. */
   summarize(threadId: string): Promise<string | null>;
@@ -171,6 +173,16 @@ export function useAgentThreads(serverId: string, agentId: string | null): Agent
           null
         );
       },
+      async closeIfFinished(threadId) {
+        const request = { cwd: "", threadId, resolved: true, onlyIfFinished: true };
+        const { error, thread } = await client.docThreadsRequest(
+          "doc_threads.resolve.request",
+          request,
+        );
+        if (error !== null) throw new Error(error);
+        await queryClient.invalidateQueries({ queryKey });
+        return thread?.status === "resolved";
+      },
       markRead(threadId) {
         void run(() => client.docThreadsRequest("doc_threads.mark_read.request", { threadId }));
       },
@@ -193,7 +205,7 @@ export function useAgentThreads(serverId: string, agentId: string | null): Agent
         );
       },
     } satisfies AgentThreads;
-  }, [agentId, client, isLoaded, run, serverId, supported, threads]);
+  }, [agentId, client, isLoaded, queryClient, queryKey, run, serverId, supported, threads]);
 }
 
 /** One without a selection is answered once its fork runs. */

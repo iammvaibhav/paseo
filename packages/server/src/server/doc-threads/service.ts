@@ -87,7 +87,7 @@ export interface DocThreadsServiceOptions {
   createForks(input: {
     registry: ThreadForkRegistry;
     events: ThreadForkEvents;
-  }): Pick<ThreadForks, "send" | "ask" | "remove" | "needsPermission">;
+  }): Pick<ThreadForks, "send" | "ask" | "remove" | "needsPermission" | "isBusy">;
   now?: () => string;
   logger: Logger;
 }
@@ -395,6 +395,7 @@ export class DocThreadsService {
 
   async resolveThread(input: ResolveDocThreadInput): Promise<DocThread> {
     const record = this.requireThread(input.threadId);
+    if (input.onlyIfFinished && !this.isFinished(record)) return await this.toWire(record);
     this.store.setStatus(record.id, input.resolved ? "resolved" : "open", this.now());
     if (input.resolved) {
       this.store.markSeen(record.id);
@@ -403,6 +404,11 @@ export class DocThreadsService {
     const updated = this.requireThread(input.threadId);
     this.changed(updated);
     return await this.toWire(updated);
+  }
+
+  private isFinished({ answeredBy, id }: DocThreadRecord): boolean {
+    if (this.delivery.stateOf(id).state === "working") return false;
+    return answeredBy !== "fork" || !this.forks.isBusy(id);
   }
 
   /** The agent was archived or deleted. Its threads stay; a later question brings the fork back. */
@@ -516,6 +522,7 @@ export class DocThreadsService {
         this.forks.needsPermission(record.id),
       ...(answering === undefined ? {} : { answering }),
       delivery: this.delivery.stateOf(record.id),
+      finished: this.isFinished(record),
     };
     if (record.subject) return { ...shared, ...(agentTitle ? { agentTitle } : {}) };
     return {

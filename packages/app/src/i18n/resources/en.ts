@@ -3522,6 +3522,9 @@ export const en = {
     summaryRow: "Summary from thread",
     pill_one: "{{count}} thread",
     pill_other: "{{count}} threads",
+    archiveFinishedAction: "Archive finished background threads",
+    archived_one: "{{count}} thread archived",
+    archived_other: "{{count}} threads archived",
   },
   voiceCall: {
     title: "Voice call",
@@ -5418,7 +5421,7 @@ type ProjectConfirmationPluralKey =
   `${"workspaceCount" | "agentCount" | "runningAgentCount"}_${PluralCategory}`;
 type DeviceCountPluralKey = `deviceCount_${PluralCategory}`;
 type LabelDeletePluralKey = `deleteMessage_${PluralCategory}`;
-type ThreadCountPluralKey = `pill_${PluralCategory}`;
+type ThreadCountPluralKey = `${"pill" | "archived"}_${PluralCategory}`;
 type ProjectSuggestionsPluralKey = `addSelected_${PluralCategory}`;
 type VoiceCallPluralKey = `messages_${PluralCategory}`;
 type FileThreadCountPluralKey = `count_${PluralCategory}`;

@@ -68,6 +68,7 @@ class FakeForks {
   readonly asked: Array<ForkMessage & { answer(text: string): void }> = [];
   readonly removed: string[] = [];
   isWaiting = false;
+  busy = false;
   refusal: Error | null = null;
 
   constructor(readonly events: ThreadForkEvents) {}
@@ -84,6 +85,9 @@ class FakeForks {
   }
   needsPermission() {
     return this.isWaiting;
+  }
+  isBusy() {
+    return this.busy;
   }
 }
 let forks: FakeForks;
@@ -729,6 +733,21 @@ describe("Threads in the chat", () => {
     service.removeForks("ag-1");
     expect(forks.removed).toEqual([id]);
     expect(await list()).toHaveLength(2);
+  });
+
+  it("archives a finished thread, and leaves one that works again", async () => {
+    const { id } = await start("fork");
+    const archive = () =>
+      service.resolveThread({ cwd: "", threadId: id, resolved: true, onlyIfFinished: true });
+    expect(await archive()).toMatchObject({ status: "open", finished: false });
+    forks.events.ended(id, "The model failed.");
+    forks.busy = true;
+    expect(await archive()).toMatchObject({ status: "open", finished: false });
+    expect(forks.removed).toEqual([]);
+    forks.busy = false;
+    expect((await list())[0]).toMatchObject({ finished: true, delivery: { state: "failed" } });
+    expect(await archive()).toMatchObject({ status: "resolved" });
+    expect(forks.removed).toEqual([id]);
   });
 
   it("removes the fork when the thread is closed", async () => {

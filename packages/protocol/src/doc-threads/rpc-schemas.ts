@@ -89,10 +89,15 @@ export const DocThreadsReplyResponseSchema = response("doc_threads.reply.respons
   thread: DocThreadSchema.nullable(),
 });
 
+/**
+ * With `onlyIfFinished`, a thread that has begun to work again stays open, and comes back so.
+ * COMPAT(finishedThreads): only for a daemon that sends `finished`; an older one closes it.
+ */
 export const DocThreadsResolveRequestSchema = request("doc_threads.resolve.request", {
   cwd: z.string(),
   threadId: z.string(),
   resolved: z.boolean(),
+  onlyIfFinished: z.boolean().optional(),
 });
 export const DocThreadsResolveResponseSchema = response("doc_threads.resolve.response", {
   thread: DocThreadSchema.nullable(),

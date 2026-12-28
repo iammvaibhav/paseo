@@ -3061,6 +3061,9 @@ export const ptBR: TranslationResources = {
     summaryRow: "Resumo da conversa paralela",
     pill_one: "{{count}} conversa paralela",
     pill_other: "{{count}} conversas paralelas",
+    archiveFinishedAction: "Arquivar conversas paralelas em segundo plano concluídas",
+    archived_one: "{{count}} conversa paralela arquivada",
+    archived_other: "{{count}} conversas paralelas arquivadas",
   },
   voiceCall: {
     title: "Chamada de voz",

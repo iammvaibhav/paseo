@@ -3079,6 +3079,11 @@ export const ru: TranslationResources = {
     pill_few: "Обсуждений: {{count}}",
     pill_many: "Обсуждений: {{count}}",
     pill_other: "Обсуждений: {{count}}",
+    archiveFinishedAction: "Архивировать завершенные фоновые обсуждения",
+    archived_one: "Архивировано обсуждений: {{count}}",
+    archived_few: "Архивировано обсуждений: {{count}}",
+    archived_many: "Архивировано обсуждений: {{count}}",
+    archived_other: "Архивировано обсуждений: {{count}}",
   },
   voiceCall: {
     title: "Голосовой звонок",

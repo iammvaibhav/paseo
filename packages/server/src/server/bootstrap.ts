@@ -2739,6 +2739,11 @@ async function assemblePaseoDaemon({
     logger,
     agentStorage,
     agentManager,
+    // Held messages wait too, but are not pending.
+    hasQueuedMessages: (agentId) =>
+      wsServer !== null &&
+      (wsServer.agentMessages.hasPending(agentId) ||
+        wsServer.agentMessages.pendingMessageIds(agentId).length > 0),
   });
   const docThreadsService = docThreadsRuntime?.service ?? null;
   if (docThreadsService) {

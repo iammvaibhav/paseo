@@ -6,6 +6,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { toErrorMessage } from "@/utils/error-messages";
 import {
   createArchiveFinishedSubagents,
+  type ArchiveFinished,
   type ArchiveFinishedOutcome,
   type ArchiveFinishedState,
   type ArchiveFinishedSubagents,
@@ -69,6 +70,13 @@ export function useArchiveFinishedSubagents({
       }),
     [parentAgentId, parentSubagentId, runtime, serverId, toast],
   );
+  return useArchiveFinishedRows(archiveFinished, rows);
+}
+
+export function useArchiveFinishedRows<Row, Outcome>(
+  archiveFinished: ArchiveFinished<Row, Outcome>,
+  rows: readonly Row[],
+): ArchiveFinishedState & { archiveFinished: () => Promise<Outcome> } {
   const state = useSyncExternalStore(
     archiveFinished.subscribe,
     archiveFinished.getState,

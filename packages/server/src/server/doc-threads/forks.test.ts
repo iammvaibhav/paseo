@@ -1,4 +1,5 @@
 import { beforeEach, expect, test, vi } from "vitest";
+import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import type { AgentManagerEvent } from "../agent/agent-manager.js";
 import type { AgentStreamEvent, AgentTimelineItem } from "../agent/agent-sdk-types.js";
@@ -23,17 +24,22 @@ function setup(saved: { agentId: string | null; session: string | null }) {
   const sent: Array<{ agentId: string; prompt: unknown }> = [];
   let publish = (_event: AgentManagerEvent) => {};
   let finish = () => {};
+  const unfinished = new Set<string>();
+  const queued = new Set<string>();
   const forks = new ThreadForks({
     paseoHome: "/nowhere",
     agentManager: {
       subscribe: (listener: typeof publish) => (publish = listener),
       hasInFlightRun: () => false,
-      getAgent: () => null,
+      hasUnfinishedWork: (id: string) => unfinished.has(id),
+      getAgent: (id: string) =>
+        id === "child" ? { labels: { [PARENT_AGENT_ID_LABEL]: "fork-1" } } : null,
       getLastAssistantMessage: async () => "- Keep it",
       archiveAgentForClient: async (id: string) => void log.push(`archive ${id}`),
     } as never,
     agentStorage: { get: async (id: string) => records.get(id) ?? null } as never,
     logger: createTestLogger(),
+    hasQueuedMessages: (id) => queued.has(id),
     sender: {
       async send(input) {
         sent.push(input);
@@ -72,7 +78,21 @@ function setup(saved: { agentId: string | null; session: string | null }) {
     introduction: "A copy.",
     question,
   });
-  return { forks, log, sent, emit, say, show, message, finish: () => finish() };
+  const changeState = (id: string) =>
+    publish({ type: "agent_state", agent: { id } } as AgentManagerEvent);
+  return {
+    forks,
+    log,
+    sent,
+    emit,
+    say,
+    show,
+    message,
+    unfinished,
+    queued,
+    changeState,
+    finish: () => finish(),
+  };
 }
 
 test("tells a new fork where it is, and an existing one only the question", async () => {
@@ -132,6 +152,29 @@ test("keeps the summary out of the thread", async () => {
   expect(await summary).toBe("- Keep it");
   emit({ type: "turn_completed" });
   expect(log).toEqual([]);
+});
+
+test("is busy while anything of the fork is left, and says when that changes", async () => {
+  const { forks, log, sent, message, unfinished, queued, changeState } = setup({
+    agentId: "fork-1",
+    session: null,
+  });
+  const sending = forks.send(message("Why?"));
+  expect(forks.isBusy("t")).toBe(true);
+  await sending;
+  await vi.waitFor(() => expect(forks.isBusy("t")).toBe(false));
+  expect(sent).toHaveLength(1);
+  queued.add("fork-1");
+  expect(forks.isBusy("t")).toBe(true);
+  queued.clear();
+
+  unfinished.add("fork-1");
+  changeState("child");
+  changeState("fork-1");
+  changeState("stranger");
+  unfinished.clear();
+  changeState("child");
+  expect(log).toEqual(["waiting", "waiting"]);
 });
 
 test("archives the fork with its thread, and one that was still starting", async () => {

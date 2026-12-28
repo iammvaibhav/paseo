@@ -134,6 +134,8 @@ export function SubagentsTrack({
         {showArchiveFinished && onArchiveFinished ? (
           <ComposerTrackActions divided={rows.length > 0}>
             <ArchiveFinishedRow
+              label={t("subagents.archiveFinishedAction")}
+              testIDPrefix="subagents-track"
               status={archiveFinishedStatus}
               closesOnSelect={closesOnArchiveFinished}
               onPress={onArchiveFinished}
@@ -165,11 +167,15 @@ export function SubagentsTrack({
  * Bulk archive, as a row above the list rather than an icon next to the count. The pill has no
  * header to hang an icon off, and a destructive-ish action reads better with its name attached.
  */
-function ArchiveFinishedRow({
+export function ArchiveFinishedRow({
+  label,
+  testIDPrefix,
   status,
   closesOnSelect,
   onPress,
 }: {
+  label: string;
+  testIDPrefix: string;
   status: ArchiveFinishedStatus;
   closesOnSelect: boolean;
   onPress: () => void;
@@ -192,10 +198,10 @@ function ArchiveFinishedRow({
           uniProps={active ? foregroundColorMapping : foregroundMutedColorMapping}
         />
         <Text style={styles.rowLabel} numberOfLines={1}>
-          {t("subagents.archiveFinishedAction")}
+          {label}
         </Text>
         {status.kind === "failed" ? (
-          <Text style={styles.rowTrailing} testID="subagents-track-archive-failed">
+          <Text style={styles.rowTrailing} testID={`${testIDPrefix}-archive-failed`}>
             {t("subagents.archiveFinishedRetry", {
               failed: status.failedCount,
               total: status.totalCount,
@@ -204,13 +210,13 @@ function ArchiveFinishedRow({
         ) : null}
       </>
     ),
-    [status, t],
+    [label, status, t, testIDPrefix],
   );
 
   return (
     <ComposerTrackRow
-      accessibilityLabel={t("subagents.archiveFinishedAction")}
-      testID="subagents-track-archive-finished"
+      accessibilityLabel={label}
+      testID={`${testIDPrefix}-archive-finished`}
       // Dispatch synchronously across all platforms (bypassing MenuContext's iOS teardown delay),
       // then close immediately when zero rows remain.
       closeOnSelect={false}

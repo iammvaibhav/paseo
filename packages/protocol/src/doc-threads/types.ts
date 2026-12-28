@@ -126,6 +126,12 @@ export const DocThreadSchema = z.object({
   agentTitle: z.string().optional(),
   placement: DocThreadPlacementSchema.optional(),
   delivery: DocThreadDeliverySchema.optional(),
+  /**
+   * Nothing runs or waits for the user in it: no turn, message on its way, permission request,
+   * background job or subagent. COMPAT(finishedThreads): a daemon that sends it also reads
+   * `onlyIfFinished`. Added 2026-12-28.
+   */
+  finished: z.boolean().optional(),
   anchor: DocThreadAnchorSchema,
   messages: z.array(DocThreadMessageSchema),
   status: DocThreadStatusSchema,

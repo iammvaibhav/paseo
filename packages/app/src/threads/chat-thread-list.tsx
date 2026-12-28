@@ -6,15 +6,19 @@ import { placeOf } from "./chat-thread-box";
 import { useChatThreads } from "./context";
 import { isAnswering, isUnanswered } from "./state";
 import { ThreadList, type ThreadListItem } from "./thread-list";
+import { useArchiveFinishedThreads } from "./use-archive-finished-threads";
+
+const NO_THREADS: readonly DocThread[] = [];
 
 /** The open threads of the chat around it, on messages, pages and files. */
 export function ChatThreadList() {
   const { t } = useTranslation();
   const chat = useChatThreads();
-  const threads = chat?.threads;
+  const threads = chat?.threads ?? NO_THREADS;
+  const archiveFinished = useArchiveFinishedThreads(chat, threads);
   const items = useMemo(
     () =>
-      (threads ?? [])
+      threads
         .filter((thread) => thread.status === "open")
         .toReversed()
         .map((thread) => toItem(thread, t)),
@@ -24,7 +28,16 @@ export function ChatThreadList() {
   const setClosed = chat?.setClosed;
   const open = useCallback((threadId: string) => openThread?.(threadId), [openThread]);
   const close = useCallback((threadId: string) => void setClosed?.(threadId, true), [setClosed]);
-  return <ThreadList threads={items} onOpen={open} onClose={close} />;
+  return (
+    <ThreadList
+      threads={items}
+      onOpen={open}
+      onClose={close}
+      finishedCount={archiveFinished.eligibleCount}
+      archiveFinishedStatus={archiveFinished.status}
+      onArchiveFinished={archiveFinished.archiveFinished}
+    />
+  );
 }
 
 function toItem(thread: DocThread, t: TFunction): ThreadListItem {

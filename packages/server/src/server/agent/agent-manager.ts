@@ -3703,6 +3703,25 @@ export class AgentManager implements DaemonPermissionHost {
     );
   }
 
+  /** Something of the agent runs, waits or will go on, or of the agents it started, at any depth. */
+  hasUnfinishedWork(agentId: string): boolean {
+    if (
+      this.agents.get(agentId)?.lifecycle === "initializing" ||
+      this.hasInFlightRun(agentId) ||
+      this.hasPendingActivity(agentId) ||
+      this.backgroundWork.list(agentId).length > 0 ||
+      this.getAgentWaitingOn(agentId) > 0 ||
+      this.runningProviderSubagents.has(agentId)
+    ) {
+      return true;
+    }
+    for (const child of this.agents.values()) {
+      if (getParentAgentIdFromLabels(child.labels) !== agentId) continue;
+      if (this.hasUnfinishedWork(child.id)) return true;
+    }
+    return false;
+  }
+
   /** Counts the agents each agent awaits, and announces a change in that count. */
   setAwaitedAgents(awaited: AwaitedAgents): void {
     this.awaitedAgents = awaited;

@@ -3050,6 +3050,13 @@ export const ar: TranslationResources = {
     pill_few: "المناقشات: {{count}}",
     pill_many: "المناقشات: {{count}}",
     pill_other: "المناقشات: {{count}}",
+    archiveFinishedAction: "أرشفة مناقشات الخلفية المكتملة",
+    archived_zero: "المناقشات المؤرشفة: {{count}}",
+    archived_one: "المناقشات المؤرشفة: {{count}}",
+    archived_two: "المناقشات المؤرشفة: {{count}}",
+    archived_few: "المناقشات المؤرشفة: {{count}}",
+    archived_many: "المناقشات المؤرشفة: {{count}}",
+    archived_other: "المناقشات المؤرشفة: {{count}}",
   },
   voiceCall: {
     title: "مكالمة صوتية",

@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import {
+  ComposerTrackActions,
   ComposerTrackMark,
   ComposerTrackPill,
   ComposerTrackRow,
@@ -13,6 +14,8 @@ import {
 } from "@/composer/tracks";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative } from "@/constants/platform";
+import type { ArchiveFinishedStatus } from "@/subagents";
+import { ArchiveFinishedRow } from "@/subagents/track";
 import type { Theme } from "@/styles/theme";
 
 const ThemedCheck = withUnistyles(Check);
@@ -34,10 +37,17 @@ export function ThreadList({
   threads,
   onOpen,
   onClose,
+  finishedCount,
+  archiveFinishedStatus,
+  onArchiveFinished,
 }: {
   threads: readonly ThreadListItem[];
   onOpen(threadId: string): void;
   onClose(threadId: string): void;
+  /** How many of the threads `onArchiveFinished` covers. */
+  finishedCount: number;
+  archiveFinishedStatus: ArchiveFinishedStatus;
+  onArchiveFinished(): void;
 }) {
   const { t } = useTranslation();
   const label = t("threads.pill", { count: threads.length });
@@ -50,6 +60,17 @@ export function ThreadList({
   if (threads.length === 0) return null;
   return (
     <ComposerTrackPill testID="thread-list" segments={segments} panelTitle={t("threads.title")}>
+      {finishedCount > 0 || archiveFinishedStatus.kind === "failed" ? (
+        <ComposerTrackActions>
+          <ArchiveFinishedRow
+            label={t("threads.archiveFinishedAction")}
+            testIDPrefix="thread-list"
+            status={archiveFinishedStatus}
+            closesOnSelect={finishedCount === threads.length}
+            onPress={onArchiveFinished}
+          />
+        </ComposerTrackActions>
+      ) : null}
       {threads.map((item) => (
         <ThreadRow key={item.id} item={item} onOpen={onOpen} onClose={onClose} />
       ))}
