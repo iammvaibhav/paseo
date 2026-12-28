@@ -49,9 +49,11 @@ export function rowToSidebarStateBucket(row: LifecycleRow): SidebarStateBucket {
     case "ready":
       return "attention";
     case "needs_you":
-      return row.agent.status === "error" || row.agent.attentionReason === "error"
-        ? "failed"
-        : "needs_input";
+      // Either it waits for a permission, or its last turn failed. A failure stays one after the
+      // agent was opened, which clears attentionReason.
+      return row.agent.pendingPermissionCount || row.agent.attentionReason === "permission"
+        ? "needs_input"
+        : "failed";
     case "done":
     case "dormant":
       return "done";

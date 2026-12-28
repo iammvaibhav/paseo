@@ -174,6 +174,9 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
   persistentNotify: z.array(PersistentNotifyEntrySchema).optional(),
   lastError: z.string().nullable().optional(),
   lastSettledTurnId: z.string().nullable().optional(),
+  // The last turn failed or was cut off by a daemon stop, and none has started since. Opening the
+  // agent clears its attention, not this.
+  lastTurnFailed: z.boolean().optional(),
   requiresAttention: z.boolean().optional(),
   attentionReason: z.enum(["finished", "error", "permission"]).nullable().optional(),
   attentionTimestamp: z.string().nullable().optional(),
@@ -382,7 +385,22 @@ function mergeStoredAgentSnapshot(
     record.previousSessions = previousSessions;
   }
   record.resumeOnStartup = stillOwesResume(existing, agent.lifecycle);
+  if (lastTurnFailed(record, existing)) record.lastTurnFailed = true;
   return record;
+}
+
+/** Whether the newest turn ended in a failure, read off the snapshot or kept from the record. */
+function lastTurnFailed(
+  snapshot: StoredAgentRecord,
+  existing: StoredAgentRecord | null | undefined,
+): boolean {
+  if (snapshot.lastStatus === "running") return false;
+  if (snapshot.lastStatus === "error" || snapshot.attentionReason === "error") return true;
+  // A turn can start and end between two snapshots.
+  if (snapshot.lastSettledTurnId && snapshot.lastSettledTurnId !== existing?.lastSettledTurnId) {
+    return false;
+  }
+  return existing?.lastTurnFailed ?? existing?.lastStatus === "error";
 }
 
 /** A turn that ends owes no resume. Opening a stored agent also reaches idle, without a turn. */

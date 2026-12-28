@@ -118,6 +118,13 @@ test("opt-out consumes pending recovery and excludes archived, private, owned an
     expect((await storage.get("running"))?.resumeOnStartup).toBe(true);
     enabled = false;
     await recovery.prepareStartup();
+    // Nothing continues the turn the stop cut off, so the agent shows as failed.
+    expect(await storage.get("running")).toMatchObject({
+      lastTurnFailed: true,
+      requiresAttention: true,
+      attentionReason: "error",
+    });
+    expect((await storage.get("archived"))?.lastTurnFailed).toBeUndefined();
     enabled = true;
     recovery.resumePending();
     expect(dispatched).toEqual([]);

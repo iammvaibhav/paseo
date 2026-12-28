@@ -269,6 +269,16 @@ describe("deriveLifecycleBucket — canonical lifecycle buckets (spec 01)", () =
     expect(deriveLifecycleBucket(baseInput({ attentionReason: "error" }))).toBe("needs_you");
   });
 
+  it("a failed or cut-off last turn stays needs_you after it was read, until a run, a stop or Done", () => {
+    const failed = { lastStatus: "closed", lastTurnFailed: true };
+    expect(deriveLifecycleBucket(baseInput(failed))).toBe("needs_you");
+    expect(deriveLifecycleBucket(baseInput({ ...failed, reviewState: "ready" }))).toBe("needs_you");
+    expect(deriveLifecycleBucket(baseInput({ ...failed, running: true }))).toBe("running");
+    expect(deriveLifecycleBucket(baseInput({ ...failed, stopOrigin: "user" }))).toBe("done");
+    expect(deriveLifecycleBucket(baseInput({ ...failed, reviewState: "done" }))).toBe("done");
+    expect(deriveLifecycleBucket(baseInput({ ...failed, reviewState: "cleared" }))).toBe("idle");
+  });
+
   it("pending proposal -> needs_you", () => {
     expect(deriveLifecycleBucket(baseInput({ pendingProposalCount: 1 }))).toBe("needs_you");
   });

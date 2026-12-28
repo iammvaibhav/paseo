@@ -40,6 +40,7 @@ interface StoredAgentRecord {
   lastStatus?: string;
   requiresAttention?: boolean;
   attentionReason?: "finished" | "error" | "permission" | null;
+  lastTurnFailed?: boolean;
   internal?: boolean;
   archivedAt?: string | null;
   labels?: Record<string, string>;
@@ -492,6 +493,7 @@ function buildRows(
       running: lastStatus === "running" || lastStatus === "initializing",
       reviewState,
       stopOrigin,
+      lastTurnFailed: record.lastTurnFailed,
     });
 
     const disagreements: AuditRow["disagreements"] = [];

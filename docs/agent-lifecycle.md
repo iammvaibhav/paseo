@@ -19,6 +19,10 @@ Settings → Host → Daemon to resume interrupted agents after graceful shutdow
 reopens the saved provider conversation and settings, then sends `Resume working.`. Customize
 the prompt with `agents.resumePrompt` or the same settings page.
 Disabling recovery consumes pending intent; enabling it later does not revive old work.
+With recovery off, a stop only marks the turns it cut off: they show as failed until you prompt the
+agent. Deploys are the exception. They prompt the agents they stopped themselves
+(`scripts/deploy-nudge.mjs`), so turn recovery on only together with a change to deploy: both at
+once prompt an agent twice.
 
 Only agents recorded as running qualify. Idle and initializing agents stay inactive. Archived
 agents or workspaces, private helpers and Hub-owned executions retain their own lifecycle.

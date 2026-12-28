@@ -63,7 +63,7 @@ describe("sidebar agent view model", () => {
   describe("buildSidebarAgentViewSections", () => {
     const emptyMapping = new Map<string, string>();
 
-    it("lists Running (needs you first), then one Recent list newest first, without dormant", () => {
+    it("lists Running (needs you first), then one Recent list newest first, closed agents included", () => {
       const needsYouRow = makeRow({ id: "1", bucket: "needs_you", sortTime: 20 });
       const runningRow = makeRow({ id: "2", bucket: "running" });
       const readyRow = makeRow({ id: "3", bucket: "ready", sortTime: 10 });
@@ -91,7 +91,7 @@ describe("sidebar agent view model", () => {
 
       expect(keysOf(sections)).toEqual(["running", "recent"]);
       expect(sections[0].rows).toEqual([needsYouRow, runningRow]);
-      expect(sections[1].rows).toEqual([doneRow, readyRow, olderReadyRow]);
+      expect(sections[1].rows).toEqual([dormantRow, doneRow, readyRow, olderReadyRow]);
     });
 
     it("hoists pinned agents of any bucket into Pinned, newest pin first unless reordered", () => {

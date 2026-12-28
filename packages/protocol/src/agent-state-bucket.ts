@@ -33,6 +33,11 @@ export interface LifecycleBucketInput {
   running: boolean;
   reviewState: "none" | "ready" | "done" | "cleared";
   stopOrigin: "user" | "machinery" | "system" | null;
+  /**
+   * The last turn failed or was cut off by a daemon stop, and no turn has started since. Unlike
+   * the "error" attention, opening the agent does not clear it.
+   */
+  lastTurnFailed?: boolean;
 }
 
 /**
@@ -44,8 +49,9 @@ export interface LifecycleBucketInput {
  * 2. running — running
  * 3. done — stopOrigin=="user" && reviewState=="none"
  * 4. done — reviewState=="done"
- * 5. ready — reviewState=="ready"
- * 6. idle — includes reviewState=="cleared" (Clear removes the row)
+ * 5. needs_you — lastTurnFailed (until the agent runs again, or is marked done)
+ * 6. ready — reviewState=="ready"
+ * 7. idle — includes reviewState=="cleared" (Clear removes the row)
  */
 export function deriveLifecycleBucket(input: LifecycleBucketInput): LifecycleBucket {
   const userStopped = input.stopOrigin === "user";
@@ -68,6 +74,9 @@ export function deriveLifecycleBucket(input: LifecycleBucketInput): LifecycleBuc
   }
   if (input.reviewState === "done") {
     return "done";
+  }
+  if (input.lastTurnFailed && !userStopped && input.reviewState !== "cleared") {
+    return "needs_you";
   }
   if (input.reviewState === "ready") {
     return "ready";

@@ -11,12 +11,13 @@ import {
 } from "@/components/sidebar/sidebar-search-rank";
 
 /**
- * Pinned agents, then Running (agents waiting on you first, then running
- * ones), then one Recent list of every other unarchived agent (ready, done)
- * newest first. Status shows in each row's dot, so marking an agent done
- * changes its dot without moving it. Closed (dormant) agents show only when
- * pinned. While a search narrows the view, one ranked Results section replaces
- * all of them.
+ * Pinned agents, then Running (agents waiting on you or whose last turn failed
+ * first, then running ones), then one Recent list of every other agent newest
+ * first. Every unarchived agent is in one of them: archiving is the only way
+ * out of the list, so opening or stopping an agent never loses it. Status shows
+ * in each row's dot, so marking an agent done changes its dot without moving
+ * it. While a search narrows the view, one ranked Results section replaces all
+ * of them.
  */
 export type SidebarAgentViewSectionKey = "pinned" | "running" | "recent" | "results";
 
@@ -105,7 +106,7 @@ export function buildSidebarAgentViewSections(
         needsYou.push(row);
       } else if (group.bucket === "running") {
         running.push(row);
-      } else if (group.bucket !== "dormant") {
+      } else {
         recent.push(row);
       }
     }

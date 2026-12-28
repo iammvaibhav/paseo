@@ -955,6 +955,26 @@ describe("AgentStorage", () => {
     expect(written).toEqual([]);
   });
 
+  test("a failed last turn stays on the record until another turn starts", async () => {
+    const after = async (overrides: Parameters<typeof createManagedAgent>[0]) => {
+      await storage.applySnapshot(createManagedAgent({ id: "failing", ...overrides }));
+      return Boolean((await storage.get("failing"))?.lastTurnFailed);
+    };
+    const settled = (turn: string) => ({ lastSettledTurnId: turn });
+
+    expect(await after({ lifecycle: "running" })).toBe(false);
+    expect(await after({ lifecycle: "error", ...settled("t1") })).toBe(true);
+    // Closed by a restart, then opened again: no turn has run.
+    expect(await after({ lifecycle: "closed", ...settled("t1") })).toBe(true);
+    expect(await after({ lifecycle: "idle", ...settled("t1") })).toBe(true);
+    expect(await after({ lifecycle: "running", ...settled("t1") })).toBe(false);
+    expect(await after({ lifecycle: "idle", ...settled("t2") })).toBe(false);
+
+    // A turn so short that no snapshot saw it running.
+    expect(await after({ lifecycle: "error", ...settled("t3") })).toBe(true);
+    expect(await after({ lifecycle: "idle", ...settled("t4") })).toBe(false);
+  });
+
   test("imports the JSON records once, then moves the directory aside", async () => {
     await writeRecordFile("root.json", { id: "root" });
     await writeRecordFile("project/nested.json", { id: "nested" });

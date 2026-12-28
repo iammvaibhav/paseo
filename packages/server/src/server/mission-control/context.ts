@@ -426,6 +426,7 @@ function lifecycleBucket(
     running,
     reviewState: reviewState ?? "none",
     stopOrigin,
+    lastTurnFailed: record.lastTurnFailed,
   });
 }
 

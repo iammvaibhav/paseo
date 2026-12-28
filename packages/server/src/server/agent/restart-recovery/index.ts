@@ -166,9 +166,24 @@ export function createRestartRecovery(deps: Dependencies) {
           (record.resumeOnStartup === true || record.lastStatus === "running") &&
           (await eligible(record));
         const lastStatus = isMidTurn(record.lastStatus) ? "closed" : record.lastStatus;
+        // A graceful stop marks the turns it cuts off. After a crash or a kill nothing did.
+        const cutOff =
+          record.lastStatus === "running" && !resumes && !record.archivedAt && !record.background;
         // The daemon does not listen until this loop ends, so skip records that would not change.
         if (Boolean(record.resumeOnStartup) !== resumes || record.lastStatus !== lastStatus) {
-          await deps.storage.upsert({ ...record, resumeOnStartup: resumes, lastStatus });
+          await deps.storage.upsert({
+            ...record,
+            resumeOnStartup: resumes,
+            lastStatus,
+            ...(cutOff
+              ? {
+                  lastTurnFailed: true,
+                  requiresAttention: true,
+                  attentionReason: "error" as const,
+                  attentionTimestamp: new Date().toISOString(),
+                }
+              : {}),
+          });
         }
         if (resumes) pending.set(record.id, createPendingResume());
       }

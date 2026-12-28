@@ -863,6 +863,7 @@ export class MissionControlService {
       running: live?.lifecycle === "running" || live?.lifecycle === "initializing",
       reviewState,
       stopOrigin: this.store.getStopOrigin(agentId),
+      lastTurnFailed: record?.lastTurnFailed,
     });
   }
 

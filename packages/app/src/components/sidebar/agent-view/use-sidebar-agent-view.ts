@@ -30,8 +30,7 @@ export interface SidebarAgentViewInput {
 export function useSidebarAgentView(options: SidebarAgentViewInput): SidebarAgentViewModel {
   const { enabled, allHostProjects, search } = options;
 
-  // Every unarchived agent is a candidate: Done agents list at any age, like Ready, and closed
-  // (dormant) agents reach the view when pinned or matched by a search. The model drops the rest.
+  // Every unarchived agent lists, whatever its bucket or age.
   const { groups, isInitialLoad } = useMissionControlLifecycle({
     enabled,
     showAll: true,

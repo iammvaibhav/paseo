@@ -9262,6 +9262,13 @@ describe("an agent closed by a daemon stop", () => {
       expect(stored?.lastStatus).toBe("closed");
       expect(stored?.requiresAttention).toBe(true);
       expect(stored?.attentionReason).toBe("error");
+
+      // Opening the agent reads the error. The turn is still unfinished.
+      await manager.clearAgentAttention(agentId);
+      expect(await storage.get(agentId)).toMatchObject({
+        requiresAttention: false,
+        lastTurnFailed: true,
+      });
     } finally {
       rmSync(workdir, { recursive: true, force: true });
     }
