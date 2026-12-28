@@ -1,6 +1,7 @@
 import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import type { Logger } from "pino";
+import { docThreadState, isWaitingForReply } from "@getpaseo/protocol/doc-threads/state";
 import type {
   DocThread,
   DocThreadAnchor,
@@ -119,7 +120,10 @@ export class DocThreadsService {
       { send: (message) => this.forks.send(message) },
       {
         thread: (threadId) => this.store.getThreadRecord(threadId),
-        answered: (threadId) => !isWaitingForReply(this.store.getThreadRecord(threadId)),
+        answered: (threadId) => {
+          const thread = this.store.getThreadRecord(threadId);
+          return !thread || !isWaitingForReply(thread);
+        },
         postAgentReply: (threadId, body) => {
           this.append(this.requireThread(threadId), { author: "agent", body, ts: this.now() });
         },
@@ -407,12 +411,22 @@ export class DocThreadsService {
   }
 
   private isFinished(thread: DocThreadRecord): boolean {
+    return docThreadState({ ...thread, ...this.factsOf(thread) }) === "read";
+  }
+
+  /** What is known of a thread only while the daemon runs, next to what is stored. */
+  private factsOf(thread: DocThreadRecord) {
     const { answeredBy, id } = thread;
-    if (this.delivery.stateOf(id).state === "working") return false;
-    if (this.delivery.answerOf(id) !== undefined) return false;
-    if (answeredBy === "fork" && this.forks.isBusy(id)) return false;
-    // A thread the user started in the background is done like a subagent: also failed or unread.
-    return isOnWholeChat(thread) || !(isWaitingForReply(thread) || hasUnreadMessage(thread));
+    const answering = this.delivery.answerOf(id);
+    return {
+      unread:
+        hasUnreadMessage(thread) ||
+        this.forks.needsPermission(id) ||
+        this.delivery.hasUnseenFailure(id),
+      ...(answering === undefined ? {} : { answering }),
+      delivery: this.delivery.stateOf(id),
+      busy: answeredBy === "fork" && this.forks.isBusy(id),
+    };
   }
 
   /** The agent was archived or deleted. Its threads stay; a later question brings the fork back. */
@@ -430,7 +444,8 @@ export class DocThreadsService {
 
   markRead(threadId: string): void {
     const record = this.requireThread(threadId);
-    if (this.store.markSeen(threadId)) this.changed(record);
+    const hadFailure = this.delivery.markFailureSeen(threadId);
+    if (this.store.markSeen(threadId) || hadFailure) this.changed(record);
   }
 
   /** What the user and the fork decided, for the user to check before it goes. */
@@ -518,12 +533,9 @@ export class DocThreadsService {
       ...wire
     } = record;
     const agentTitle = await this.agents.getAgentTitle(record.agentId);
-    const answering = this.delivery.answerOf(record.id);
     const shared = {
       ...wire,
-      unread: hasUnreadMessage(record) || this.forks.needsPermission(record.id),
-      ...(answering === undefined ? {} : { answering }),
-      delivery: this.delivery.stateOf(record.id),
+      ...this.factsOf(record),
       finished: this.isFinished(record),
     };
     if (record.subject) return { ...shared, ...(agentTitle ? { agentTitle } : {}) };
@@ -534,12 +546,6 @@ export class DocThreadsService {
       placement: placement ?? placeRecord(record, await readTextFile(filePath)),
     };
   }
-}
-
-/** A summary is the user's too, but goes to the main agent. */
-function isWaitingForReply(thread: DocThreadRecord | null): boolean {
-  const last = thread?.messages.at(-1);
-  return last?.author === "user" && last.kind !== "summary";
 }
 
 function hasUnreadMessage({ messages, seenMessages }: DocThreadRecord): boolean {

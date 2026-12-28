@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, type ReactNode, type Ref } from "react";
 import {
   ScrollView,
   Text,
@@ -37,6 +37,7 @@ export interface ThreadBoxMessage {
 }
 
 export interface ThreadBoxProps {
+  ref?: Ref<View>;
   /** The selected text; null when the box already stands at it. */
   quote: string | null;
   /** Opens what the quote names: the file of a thread on one. */
@@ -74,6 +75,7 @@ export interface ThreadBoxProps {
  * stands at a chat message, a page and a line of a file, so it knows nothing about its anchor.
  */
 export function ThreadBox({
+  ref,
   quote,
   onPressQuote,
   title,
@@ -98,7 +100,7 @@ export function ThreadBox({
   const isNew = messages.length === 0;
   const toggleClosed = useCallback(() => onSetClosed?.(!closed), [closed, onSetClosed]);
   return (
-    <View style={styles.box} testID="thread-box">
+    <View ref={ref} style={styles.box} testID="thread-box">
       <View style={styles.header}>
         {quote ? (
           <View style={styles.quote} testID="thread-quote">
@@ -254,9 +256,11 @@ function ThreadProgressRow({
     return (
       <View style={styles.progress} testID="thread-failed">
         <Text style={styles.failure}>{progress.error}</Text>
-        <Button size="sm" variant="ghost" onPress={onSendAgain} testID="thread-send-again">
-          {t("threads.sendAgain")}
-        </Button>
+        {progress.canSendAgain ? (
+          <Button size="sm" variant="ghost" onPress={onSendAgain} testID="thread-send-again">
+            {t("threads.sendAgain")}
+          </Button>
+        ) : null}
       </View>
     );
   }

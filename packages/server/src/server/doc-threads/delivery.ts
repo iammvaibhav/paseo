@@ -50,7 +50,7 @@ export interface DocThreadsReplies {
 export class DocThreadsDelivery {
   private readonly states = new Map<
     string,
-    { delivery: DocThreadDelivery; attempt: number; byFork: boolean }
+    { delivery: DocThreadDelivery; attempt: number; byFork: boolean; isSeen: boolean }
   >();
   private readonly answers = new Map<string, string>();
   private attempts = 0;
@@ -67,7 +67,19 @@ export class DocThreadsDelivery {
     if (!state) return IDLE;
     // A fork answers one question after the other, so a reply does not mean it is done.
     const answered = !state.byFork && this.replies.answered(threadId);
-    return state.delivery.state === "working" && answered ? IDLE : state.delivery;
+    return answered ? IDLE : state.delivery;
+  }
+
+  hasUnseenFailure(threadId: string): boolean {
+    return this.stateOf(threadId).state === "failed" && !this.states.get(threadId)?.isSeen;
+  }
+
+  /** False when there was none. */
+  markFailureSeen(threadId: string): boolean {
+    const state = this.states.get(threadId);
+    if (!state || !this.hasUnseenFailure(threadId)) return false;
+    state.isSeen = true;
+    return true;
   }
 
   /** The answer so far; undefined until its first word. */
@@ -89,7 +101,7 @@ export class DocThreadsDelivery {
         (thread) => (this.states.get(thread.id)?.attempt ?? 0) <= attempt,
       );
       for (const thread of current) {
-        this.states.set(thread.id, { delivery, attempt, byFork });
+        this.states.set(thread.id, { delivery, attempt, byFork, isSeen: false });
         this.answers.delete(thread.id);
       }
       if (current.length > 0) this.replies.changed(current);

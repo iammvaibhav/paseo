@@ -154,7 +154,9 @@ export class ThreadForks {
     const result = previous.catch(() => undefined).then(run);
     this.tails.set(threadId, result);
     const clear = () => {
-      if (this.tails.get(threadId) === result) this.tails.delete(threadId);
+      if (this.tails.get(threadId) !== result) return;
+      this.tails.delete(threadId);
+      this.announceBusy(threadId);
     };
     void result.then(clear, clear);
     return result;
@@ -212,7 +214,10 @@ export class ThreadForks {
     }
     const agentId = changedAgentOf(event);
     const threadId = agentId && this.threadAbove(agentId);
-    if (!threadId) return;
+    if (threadId) this.announceBusy(threadId);
+  }
+
+  private announceBusy(threadId: string): void {
     const isBusy = this.isBusy(threadId);
     if (this.busy.get(threadId) === isBusy) return;
     this.busy.set(threadId, isBusy);

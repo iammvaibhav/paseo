@@ -25,10 +25,11 @@ Clients keep no thread state except unsent text (`drafts.ts`) and which threads 
 
 The fork is a [background agent](agent-lifecycle.md#background-visibility) with the original as its parent. That keeps it out of tabs, lists, notifications and the original's notify targets, while everything else works as for any agent: its jobs and subagents go on after the answer, a daemon restart does not end it, and what it writes when a job finishes comes into the thread. If it asks for a permission, the request stands in the thread and the thread counts as unread. Closing the thread, or archiving the agent, archives the fork; a later message brings it back.
 
-**Archive finished threads** in the threads list closes every thread of the chat that is done, the way **Archive finished subagents** does for subagents. The daemon decides when the request arrives (`isFinished` in `service.ts`), so a thread that has begun again stays open. The two kinds end differently:
+**Archive finished threads** in the threads list closes every thread of the chat that is done, the way **Archive finished subagents** does for subagents. The daemon decides when the request arrives (`isFinished` in `service.ts`), so a thread that has begun again stays open. The rule is the same for every kind of thread, and it is the one the dot in the list shows: `docThreadState` in `packages/protocol/src/doc-threads/state.ts` decides both. A thread with a dot stays, one without goes:
 
-- One sent from the message field is done when nothing of the fork is left: no turn, queued message, permission request or background job, and none in the agents it started. Like a subagent, it is also done when it failed or its answer is unread.
-- One on text, a page or a file also has to be answered and read. Closing it takes away its mark.
+- Blue: an answer is on its way, or the fork or an agent it started has something left to do, such as a background job or a queued message.
+- Red: the user's last message was not answered, or the fork failed later and the user has not seen that yet.
+- Green: an answer or a permission request he has not seen.
 
 The only way back in the app is the toast's **Undo**, which also brings back the marks; no list shows closed threads.
 
@@ -88,7 +89,7 @@ Open threads stand in the right margin like the comments of a Google Doc, any nu
 
 The boxes are inside the chat's scrolling content (`margin-host.ts`), so the browser moves them with the text. A box placed from a scroll handler lags behind by a frame. Because of that the boxes also reach down beside the message box: the scroll container itself is that much higher, cut to an L with `clip-path`, and its content has the same height added at the end (`composer-lane.web.ts`). A box that goes on below the window fades out at its edge. Where the message box is too wide for that, the boxes end above it. Heights change while an answer streams; only a new active thread, or one that opens or goes, animates.
 
-An answer is unread until the thread is opened on any client; the daemon keeps that (`seen_messages`).
+An answer is unread until its box is in front of the user on any client: at least half of it on screen, in an app that has the focus (`use-mark-read.ts`). A box that stands open while he is somewhere else does not count; the daemon keeps that (`seen_messages`).
 
 Native iOS and Android start a thread from the selection menu of an agent message (`message-selection-menu.tsx`). A native view reports only the chosen text and where it starts in that view. A message has many views: each table, quote and code block has its own, and streaming, `<details>` and diagrams cut the message into parts. `message-quote.ts` finds the text in what the message shows and stores the surroundings the web would store. If the same words stand at the same offset in two views of one part, the first one gets the thread.
 

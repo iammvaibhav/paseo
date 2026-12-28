@@ -151,7 +151,8 @@ test("keeps the summary out of the thread", async () => {
   finish();
   expect(await summary).toBe("- Keep it");
   emit({ type: "turn_completed" });
-  expect(log).toEqual([]);
+  // Only that the work on it is over.
+  expect(log).toEqual(["waiting"]);
 });
 
 test("is busy while anything of the fork is left, and says when that changes", async () => {
@@ -163,6 +164,7 @@ test("is busy while anything of the fork is left, and says when that changes", a
   expect(forks.isBusy("t")).toBe(true);
   await sending;
   await vi.waitFor(() => expect(forks.isBusy("t")).toBe(false));
+  expect(log.splice(0)).toEqual(["waiting"]);
   expect(sent).toHaveLength(1);
   queued.add("fork-1");
   expect(forks.isBusy("t")).toBe(true);
@@ -187,5 +189,5 @@ test("archives the fork with its thread, and one that was still starting", async
   ready({ agentId: "fork-1", attachments: [] });
   await Promise.all([sending, removed]);
   emit({ type: "turn_canceled", reason: "Archived" });
-  expect(log).toEqual(["archive fork-1"]);
+  expect(log).toEqual(["archive fork-1", "waiting"]);
 });

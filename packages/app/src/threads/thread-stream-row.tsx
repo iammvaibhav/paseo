@@ -4,6 +4,7 @@ import GitFork from "lucide-react-native/icons/git-fork";
 import MessageSquare from "lucide-react-native/icons/message-square-text";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
+import { isAnswering } from "@getpaseo/protocol/doc-threads/state";
 import type { DocThread } from "@getpaseo/protocol/doc-threads/types";
 import { ExpandableBadge } from "@/components/message";
 import type { AgentToolCallItem } from "@/types/stream";
@@ -11,7 +12,6 @@ import { useInstalledPlugin } from "@/plugins/registry";
 import { pluginWorkspaceLayoutSource } from "@/plugins/workspace-layout";
 import { artifactOfRow, type ThreadArtifact } from "./artifact-thread";
 import { useChatThreads } from "./context";
-import { isAnswering } from "./state";
 
 const ANSWERED = "answered_in_thread";
 const SUMMARY = "summary_from_thread";

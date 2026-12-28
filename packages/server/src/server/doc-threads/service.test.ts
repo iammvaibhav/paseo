@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { docThreadState, type DocThreadState } from "@getpaseo/protocol/doc-threads/state";
 import type { DocThread, DocThreadAnchor } from "@getpaseo/protocol/doc-threads/types";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { DocThreadsError, DocThreadsService, type DocThreadChangedEvent } from "./service.js";
@@ -735,41 +736,113 @@ describe("Threads in the chat", () => {
     expect(await list()).toHaveLength(2);
   });
 
-  it("archives a finished background thread, and leaves one that works again", async () => {
+  const ask = (
+    answeredBy: "agent" | "fork",
+    place: Partial<Parameters<DocThreadsService["createThread"]>[0]>,
+  ) =>
+    service.createThread({
+      cwd: "/repo",
+      agentId: "ag-1",
+      answeredBy,
+      anchor,
+      body: "Why not a hash?",
+      send: true,
+      ...place,
+    });
+  const page = { kind: "page", itemId: "call-1", title: "Plan" };
+  const chat = { kind: "chat", itemId: "" };
+  const archive = (threadId: string) =>
+    service.resolveThread({ cwd: "", threadId, resolved: true, onlyIfFinished: true });
+  const agentFails = async () => {
+    await runner.endTurn(null, true);
+    await vi.waitFor(async () => expect((await list())[0]!.delivery!.state).toBe("failed"));
+  };
+
+  describe.each([
+    ["on a message", "agent", { subject }],
+    ["on a page", "agent", { subject: page }],
+    ["on a file", "agent", { path: "notes.md" }],
+    ["on a message, by a fork", "fork", { subject }],
+    ["on a page, by a fork", "fork", { subject: page }],
+    ["on a file, by a fork", "fork", { path: "notes.md" }],
+    ["on the whole chat", "fork", { subject: chat }],
+  ] as const)("archiving a finished thread %s", (_kind, answeredBy, place) => {
+    const answer = async (id: string, body: string) => {
+      if (answeredBy === "fork") {
+        forks.events.answered(id, body);
+        forks.events.ended(id, null);
+      } else {
+        await service.replyToThread({ cwd: "", threadId: id, body }, "agent");
+      }
+    };
+    /** The dot the list shows, which has to agree with what archiving does. */
+    const stays = async (id: string, dot: DocThreadState) => {
+      expect(docThreadState((await list())[0]!)).toBe(dot);
+      expect(await archive(id)).toMatchObject({ status: "open", finished: false });
+    };
+
+    it("leaves it while it runs, then until its answer is read", async () => {
+      const { id } = await ask(answeredBy, place);
+      await stays(id, "running");
+      await answer(id, "It costs a pass.");
+      await stays(id, "unread");
+      service.markRead(id);
+      expect(docThreadState((await list())[0]!)).toBe("read");
+      // The next question, and an answer nobody has read.
+      await service.replyToThread({ cwd: "", threadId: id, body: "Uuids?", send: true }, "user");
+      await stays(id, "running");
+      await answer(id, "They change.");
+      await stays(id, "unread");
+      service.markRead(id);
+      expect(await archive(id)).toMatchObject({ status: "resolved" });
+    });
+
+    it("leaves one without an answer, also once that has been seen", async () => {
+      const { id } = await ask(answeredBy, place);
+      if (answeredBy === "fork") forks.events.ended(id, "The model failed.");
+      else await agentFails();
+      await stays(id, "failed");
+      service.markRead(id);
+      await stays(id, "failed");
+      expect(forks.removed).toEqual([]);
+    });
+  });
+
+  it("leaves a thread whose fork still has work or a request, though its answer is read", async () => {
     const { id } = await startFromField("Check the listeners");
-    const archive = () =>
-      service.resolveThread({ cwd: "", threadId: id, resolved: true, onlyIfFinished: true });
-    expect(await archive()).toMatchObject({ status: "open", finished: false });
-    forks.events.ended(id, "The model failed.");
+    forks.events.answered(id, "All gone.");
+    forks.events.ended(id, null);
+    service.markRead(id);
     forks.busy = true;
-    expect(await archive()).toMatchObject({ status: "open", finished: false });
-    expect(forks.removed).toEqual([]);
+    expect(docThreadState((await list())[0]!)).toBe("running");
+    expect(await archive(id)).toMatchObject({ status: "open" });
     forks.busy = false;
-    expect((await list())[0]).toMatchObject({ finished: true, delivery: { state: "failed" } });
-    expect(await archive()).toMatchObject({ status: "resolved" });
+    forks.isWaiting = true;
+    expect(docThreadState((await list())[0]!)).toBe("unread");
+    expect(await archive(id)).toMatchObject({ status: "open" });
+    forks.isWaiting = false;
+    expect(await archive(id)).toMatchObject({ status: "resolved" });
     expect(forks.removed).toEqual([id]);
   });
 
-  it("archives a thread on a selection once its answer has been read", async () => {
+  it("leaves a thread that failed after its answer until the failure has been seen", async () => {
+    const { id } = await startFromField("Check the listeners");
+    forks.events.answered(id, "All gone.");
+    forks.events.ended(id, null);
+    service.markRead(id);
+    forks.events.working(id);
+    forks.events.ended(id, "The model failed.");
+    expect(docThreadState((await list())[0]!)).toBe("failed");
+    expect(await archive(id)).toMatchObject({ status: "open" });
+    service.markRead(id);
+    expect(await archive(id)).toMatchObject({ status: "resolved" });
+  });
+
+  it("forgets a failure of the agent once it answers after all", async () => {
     const { id } = await start("agent");
-    const archive = () =>
-      service.resolveThread({ cwd: "", threadId: id, resolved: true, onlyIfFinished: true });
-    const say = (body: string, author: "agent" | "user") =>
-      service.replyToThread({ cwd: "", threadId: id, body }, author);
-    expect(await archive()).toMatchObject({ status: "open", finished: false });
-    await say("It costs a pass.", "agent");
-    expect(await archive()).toMatchObject({ status: "open", finished: false });
-    service.markRead(id);
-    expect((await list())[0]).toMatchObject({ finished: true });
-    // The agent begins another answer.
-    runner.writeReply!({ threadId: id, text: "Also" });
-    expect((await list())[0]).toMatchObject({ finished: false });
-    await say("Also a lock.", "agent");
-    await say("And uuids?", "user");
-    expect(await archive()).toMatchObject({ status: "open", finished: false });
-    await say("They change.", "agent");
-    service.markRead(id);
-    expect(await archive()).toMatchObject({ status: "resolved" });
+    await agentFails();
+    await service.replyToThread({ cwd: "", threadId: id, body: "A pass." }, "agent");
+    expect(docThreadState((await list())[0]!)).toBe("unread");
   });
 
   it("removes the fork when the thread is closed", async () => {

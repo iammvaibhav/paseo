@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
+import { isAnswering } from "@getpaseo/protocol/doc-threads/state";
 import type { DocThread } from "@getpaseo/protocol/doc-threads/types";
 import { canForkForThread } from "@getpaseo/protocol/doc-threads/forks";
 import { Button } from "@/components/ui/button";
@@ -11,7 +12,8 @@ import { isWeb } from "@/constants/platform";
 import { newThreadDraftKey, type ChatThreads } from "./context";
 import { isSummaryBehind, keepsSummary, useThreadDraft, useThreadDrafts } from "./drafts";
 import { ForkToggle } from "./fork-toggle";
-import { isAnswering, progressOf, WAITING } from "./state";
+import { progressOf, WAITING } from "./state";
+import { useMarkRead } from "./use-mark-read";
 import { ThreadBox, type ThreadBoxMessage } from "./thread-box";
 import { isOnWholeChat, type OpenBox } from "./open-threads";
 import { ForkPermissions } from "./permission-cards";
@@ -147,9 +149,7 @@ function StartedThreadBox({
   const [sending, setSending] = useState<string | null>(null);
   const byFork = thread.answeredBy === "fork";
   const closed = thread.status === "resolved";
-  useEffect(() => {
-    if (thread.unread) markRead(thread.id);
-  }, [markRead, thread.id, thread.unread]);
+  const boxRef = useMarkRead(thread, markRead);
   const changeText = useCallback(
     (text: string) => updateDraft(draftKey, { text }),
     [draftKey, updateDraft],
@@ -217,6 +217,7 @@ function StartedThreadBox({
   const quote = thread.subject ? thread.anchor.quote : placeOf(thread, t);
   return (
     <ThreadBox
+      ref={boxRef}
       quote={isOnChat ? null : quote}
       title={isOnChat ? placeOf(thread, t) : undefined}
       onPressQuote={thread.subject ? undefined : showFile}

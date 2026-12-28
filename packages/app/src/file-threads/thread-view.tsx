@@ -1,4 +1,4 @@
-import { useCallback, useEffect, type ReactNode } from "react";
+import { useCallback, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
@@ -6,6 +6,7 @@ import type { DocThread } from "@getpaseo/protocol/doc-threads/types";
 import { useThreadDraft, useThreadDrafts } from "@/threads/drafts";
 import { progressOf } from "@/threads/state";
 import { ThreadBox } from "@/threads/thread-box";
+import { useMarkRead } from "@/threads/use-mark-read";
 
 /** What a thread box can do. Each resolves false when the host refused, after saying why. */
 export interface ThreadActions {
@@ -42,9 +43,7 @@ export function ThreadView({
   );
   const minimise = useCallback(() => onMinimise?.(thread.id), [onMinimise, thread.id]);
   const { markRead } = actions;
-  useEffect(() => {
-    if (thread.unread) markRead(thread.id);
-  }, [markRead, thread.id, thread.unread]);
+  const boxRef = useMarkRead(thread, markRead);
   const isOutdated = thread.placement?.outdated === true;
   return (
     <FileThreadCard testID={`file-thread-${thread.id}`}>
@@ -54,6 +53,7 @@ export function ThreadView({
         </Text>
       ) : null}
       <ThreadBox
+        ref={boxRef}
         quote={isOutdated ? thread.anchor.quote : null}
         title={thread.agentTitle ?? undefined}
         messages={thread.messages}

@@ -4,6 +4,7 @@ import Check from "lucide-react-native/icons/check";
 import GitFork from "lucide-react-native/icons/git-fork";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import type { DocThreadState } from "@getpaseo/protocol/doc-threads/state";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import {
   ComposerTrackActions,
@@ -28,7 +29,7 @@ export interface ThreadListItem {
   title: string;
   /** What the thread is about: the start of the selection, a page, or a line of a file. */
   place: string;
-  state: "answering" | "new" | "failed" | "read";
+  state: DocThreadState;
   answeredByFork: boolean;
 }
 
@@ -53,9 +54,9 @@ export function ThreadList({
   const label = t("threads.pill", { count: threads.length });
   const segments = useMemo((): ComposerTrackPillSegment[] => {
     const has = (state: ThreadListItem["state"]) => threads.some((item) => item.state === state);
-    if (has("answering")) return [{ bucket: "running", text: label }];
+    if (has("running")) return [{ bucket: "running", text: label }];
     if (has("failed")) return [{ bucket: "failed", text: label }];
-    return [{ bucket: has("new") ? "attention" : null, text: label }];
+    return [{ bucket: has("unread") ? "attention" : null, text: label }];
   }, [label, threads]);
   if (threads.length === 0) return null;
   return (
@@ -99,7 +100,7 @@ function ThreadRow({
     >
       {({ active }) => (
         <>
-          <View style={styles.mark}>
+          <View style={styles.mark} testID={`thread-dot-${item.state}`}>
             <ComposerTrackMark bucket={BUCKETS[item.state]} />
           </View>
           <View style={styles.text}>
@@ -123,8 +124,8 @@ function ThreadRow({
 }
 
 const BUCKETS = {
-  answering: "running",
-  new: "attention",
+  running: "running",
+  unread: "attention",
   failed: "failed",
   read: null,
 } as const;

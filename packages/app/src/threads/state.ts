@@ -1,20 +1,17 @@
+import { isAnswering, isUnanswered } from "@getpaseo/protocol/doc-threads/state";
 import type { DocThread } from "@getpaseo/protocol/doc-threads/types";
-
-/** Whether the user is waiting for an answer in the thread. */
-export function isAnswering(thread: DocThread): boolean {
-  return thread.answering !== undefined || thread.delivery?.state === "working";
-}
-
-/** The user's last message was not answered, and nobody is on it. */
-export function isUnanswered(thread: DocThread): boolean {
-  const last = thread.messages.at(-1);
-  return !isAnswering(thread) && last?.author === "user" && last.kind !== "summary";
-}
 
 /** What happens to the user's last message. */
 export type ThreadProgress =
   /** On its way: the agent takes it at its next step. */
-  { state: "waiting" } | { state: "answering"; text: string } | { state: "failed"; error: string };
+  | { state: "waiting" }
+  | { state: "answering"; text: string }
+  | {
+      state: "failed";
+      error: string;
+      /** False when it failed after an answer: there is no message to send again. */
+      canSendAgain: boolean;
+    };
 
 export const WAITING: ThreadProgress = { state: "waiting" };
 
@@ -23,8 +20,10 @@ export function progressOf(thread: DocThread, notAnswered: string): ThreadProgre
   if (isAnswering(thread)) {
     return thread.answeredBy === "fork" ? { state: "answering", text: "" } : WAITING;
   }
-  if (thread.status === "resolved" || !isUnanswered(thread)) return null;
-  return { state: "failed", error: thread.delivery?.error ?? notAnswered };
+  const canSendAgain = isUnanswered(thread);
+  const hasFailed = canSendAgain || thread.delivery?.state === "failed";
+  if (thread.status === "resolved" || !hasFailed) return null;
+  return { state: "failed", error: thread.delivery?.error ?? notAnswered, canSendAgain };
 }
 
 /**

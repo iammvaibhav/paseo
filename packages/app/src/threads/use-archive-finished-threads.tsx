@@ -1,5 +1,6 @@
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import { docThreadState } from "@getpaseo/protocol/doc-threads/state";
 import type { DocThread } from "@getpaseo/protocol/doc-threads/types";
 import { ActionUndoToast } from "@/components/ui/action-undo-toast";
 import { useToast } from "@/contexts/toast-context";
@@ -77,7 +78,9 @@ export function useArchiveFinishedThreads(chat: ChatThreads | null, threads: rea
   const archiveFinished = useMemo(
     () =>
       createArchiveFinished<DocThread, string[]>([], {
-        isFinished: (thread) => thread.status === "open" && thread.finished === true,
+        // Without `finished` the host would close a thread that has begun again.
+        isFinished: (thread) =>
+          thread.status === "open" && thread.finished === true && docThreadState(thread) === "read",
         identity: (thread) => thread.id,
         archive,
         reportError,

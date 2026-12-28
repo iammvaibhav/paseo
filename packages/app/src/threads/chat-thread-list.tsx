@@ -1,10 +1,10 @@
 import { useCallback, useMemo } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
+import { docThreadState } from "@getpaseo/protocol/doc-threads/state";
 import type { DocThread } from "@getpaseo/protocol/doc-threads/types";
 import { placeOf } from "./chat-thread-box";
 import { useChatThreads } from "./context";
-import { isAnswering, isUnanswered } from "./state";
 import { ThreadList, type ThreadListItem } from "./thread-list";
 import { useArchiveFinishedThreads } from "./use-archive-finished-threads";
 
@@ -45,13 +45,7 @@ function toItem(thread: DocThread, t: TFunction): ThreadListItem {
     id: thread.id,
     title: thread.messages[0]?.body.replace(/\s+/g, " ") ?? "",
     place: placeOf(thread, t),
-    state: stateOf(thread),
+    state: docThreadState(thread),
     answeredByFork: thread.answeredBy === "fork",
   };
-}
-
-function stateOf(thread: DocThread): ThreadListItem["state"] {
-  if (isAnswering(thread)) return "answering";
-  if (isUnanswered(thread)) return "failed";
-  return thread.unread ? "new" : "read";
 }

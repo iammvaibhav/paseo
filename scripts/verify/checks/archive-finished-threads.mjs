@@ -8,26 +8,38 @@ export const meta = {
   hosts: 1,
   video: false,
   description:
-    "Archive finished threads closes the finished and the failed thread sent from the message " +
-    "field, and the read ones on selected text and on a file. One that runs, one that waits for a " +
-    "permission, one whose subagent runs, and those on text that are unread, unanswered or " +
-    "running stay. Undo opens the closed ones again, with their marks.",
+    "Archive finished threads closes the threads without a dot and leaves the others, whatever " +
+    "they are about and whoever answers: on a message, a page, a file, or sent from the message " +
+    "field. Undo opens the closed ones again. An answer in a box nobody sees stays unread.",
 };
 
 const TIMEOUT_MS = 180_000;
 const UI_TIMEOUT_MS = 20_000;
+/** Sent from the message field. */
 const QUESTIONS = {
-  finished: "Finished: reply with only GREEN. Use no tools.",
+  chatRead: "Chat, read: reply with only GREEN. Use no tools.",
+  chatUnread: "Chat, unread: reply with only GOLD. Use no tools.",
+  chatElsewhere: "Chat, read elsewhere: reply with only TEAL. Use no tools.",
   parent: "Parent of a subagent: reply with only BLUE. Use no tools.",
   failed: "Failed: run `sleep 170` with your shell tool, then reply with only RED.",
   running: "Running: run `sleep 175` with your shell tool, then reply with only GREY.",
   waiting: "Waiting for a permission: reply with only PINK. Use no tools.",
 };
-/** On words of the agent's answer, or on the file. */
+const PAGE = { kind: "page", itemId: "page-1", title: "Plan" };
+/** On words of the agent's answer, on a page, or on the file. */
 const SELECTIONS = {
   textRead: { quote: "door", body: "Text, read: which colour is it? One word." },
   textUnread: { quote: "window", body: "Text, unread: which colour is it? One word." },
+  forkRead: { quote: "blue", body: "Fork, read: which thing is it? One word.", answeredBy: "fork" },
+  forkUnread: {
+    quote: "green",
+    body: "Fork, unread: which thing is it? One word.",
+    answeredBy: "fork",
+  },
+  pageRead: { quote: "plan", body: "Page, read: say OK.", subject: PAGE, answeredBy: "fork" },
+  pageUnread: { quote: "plan", body: "Page, unread: say OK.", subject: PAGE, answeredBy: "fork" },
   fileRead: { quote: "lamp", body: "File, read: what is this line? One word.", path: "notes.txt" },
+  fileUnread: { quote: "lamp", body: "File, unread: what is it? One word.", path: "notes.txt" },
   textUnanswered: { quote: "roof", body: "Text, unanswered", send: false },
   textRunning: {
     quote: "wall",
@@ -35,7 +47,32 @@ const SELECTIONS = {
     answeredBy: "fork",
   },
 };
-const CLOSED = "failed,fileRead,finished,textRead";
+/** The dot each has in the list. */
+const DOTS = {
+  chatRead: "read",
+  chatElsewhere: "read",
+  textRead: "read",
+  forkRead: "read",
+  pageRead: "read",
+  fileRead: "read",
+  chatUnread: "unread",
+  textUnread: "unread",
+  forkUnread: "unread",
+  pageUnread: "unread",
+  fileUnread: "unread",
+  parent: "running",
+  running: "running",
+  waiting: "running",
+  textRunning: "running",
+  failed: "failed",
+  textUnanswered: "failed",
+};
+const CLOSED = Object.keys(DOTS)
+  .filter((name) => DOTS[name] === "read")
+  .toSorted()
+  .join();
+/** Read before the app opens. The other one with no dot is read on another client later. */
+const READ = ["chatRead", "parent", "textRead", "forkRead", "pageRead", "fileRead"];
 const state = { ids: {} };
 
 async function poll(read, accept, describe, timeoutMs = TIMEOUT_MS) {
@@ -74,10 +111,22 @@ const create = async (ctx, name, fields) => {
   state.ids[name] = thread.id;
 };
 
+/** The dot of each thread as the list shows it. */
+async function dots(page) {
+  const shown = await page.evaluate(() =>
+    [...document.querySelectorAll("[data-testid^='thread-row-']")].map((row) => [
+      row.dataset.testid.slice("thread-row-".length),
+      row.querySelector("[data-testid^='thread-dot-']")?.dataset.testid.slice("thread-dot-".length),
+    ]),
+  );
+  const byId = new Map(shown);
+  return Object.fromEntries(Object.entries(state.ids).map(([name, id]) => [name, byId.get(id)]));
+}
+
 export const steps = [
   {
     id: "threads",
-    label: "A chat with a finished, a failed, a running and a waiting thread",
+    label: "A chat with read, unread, running and failed threads of every kind",
     async run(ctx) {
       const { client, home, httpUrl, serverId } = ctx.host();
       const root = path.join(fs.realpathSync(home), `threads-${ctx.stack.runId}`);
@@ -100,6 +149,8 @@ export const steps = [
           "The door is blue.\n\nThe window is green.\n\nThe roof is red.\n\nThe wall is white.",
       });
       state.agentId = agent.id;
+      state.settings = settings;
+      state.workspaceId = workspace.id;
       await client.waitForFinish(agent.id, TIMEOUT_MS);
       await Promise.all(
         Object.entries(QUESTIONS).map(([name, body]) =>
@@ -116,24 +167,21 @@ export const steps = [
       const answer = entries.findLast(({ item }) => item.type === "assistant_message").item;
       for (const [name, { quote, path: file, ...fields }] of Object.entries(SELECTIONS)) {
         await create(ctx, name, {
-          ...(file ? { path: file } : { subject: { kind: "message", itemId: answer.messageId } }),
+          ...(file
+            ? { path: file }
+            : { subject: fields.subject ?? { kind: "message", itemId: answer.messageId } }),
           anchor: { quote, startLine: 1, endLine: 1 },
           send: true,
           ...fields,
         });
       }
+      const quick = Object.keys(DOTS).filter((name) => DOTS[name] === "unread");
       const started = await poll(
         () => threads(ctx),
-        (all) =>
-          all.finished.finished &&
-          all.parent.finished &&
-          all.waiting.finished &&
-          all.textRead.unread &&
-          all.textUnread.unread &&
-          all.fileRead.unread,
+        (all) => [...quick, ...READ, "chatElsewhere", "waiting"].every((name) => all[name].unread),
         "the short answers did not finish",
       );
-      for (const name of ["textRead", "fileRead"]) {
+      for (const name of READ) {
         ctx.expect(!started[name].finished, `${name} is not finished before it is read`);
         await request(ctx, "doc_threads.mark_read.request", { threadId: state.ids[name] });
       }
@@ -155,18 +203,13 @@ export const steps = [
       const all = await poll(
         () => threads(ctx),
         (now) =>
-          now.finished.finished &&
-          now.failed.finished &&
           now.failed.delivery.state === "failed" &&
-          !now.parent.finished &&
-          !now.running.finished &&
-          !now.waiting.finished &&
+          now.parent.busy &&
           now.waiting.unread &&
-          now.textRead.finished &&
-          now.fileRead.finished &&
-          !now.textUnread.finished &&
-          !now.textUnanswered.finished &&
-          !now.textRunning.finished,
+          now.waiting.delivery.state === "working" &&
+          Object.keys(DOTS).every(
+            (name) => now[name].finished === (DOTS[name] === "read" && name !== "chatElsewhere"),
+          ),
         "the threads did not reach their states",
       );
       await ctx.page.setViewportSize({ width: 1400, height: 900 });
@@ -180,7 +223,7 @@ export const steps = [
   },
   {
     id: "archive",
-    label: "The row closes the finished ones of both kinds, and nothing else",
+    label: "The row closes the threads without a dot, and nothing else",
     async run(ctx) {
       const { page } = ctx;
       const { client } = ctx.host();
@@ -189,6 +232,14 @@ export const steps = [
       await page.getByTestId("thread-list").first().click({ timeout: UI_TIMEOUT_MS });
       const row = page.getByTestId("thread-list-archive-finished");
       await row.waitFor({ timeout: UI_TIMEOUT_MS });
+      ctx.expect((await dots(page)).chatElsewhere === "unread", "Not read on any client yet");
+      await request(ctx, "doc_threads.mark_read.request", { threadId: state.ids.chatElsewhere });
+      await poll(
+        () => dots(page),
+        (shown) => Object.keys(DOTS).every((name) => shown[name] === DOTS[name]),
+        "the list does not show the expected dots",
+        UI_TIMEOUT_MS,
+      );
       // The panel and the toast fade in.
       await page.waitForTimeout(500);
       await ctx.shot("list");
@@ -236,6 +287,47 @@ export const steps = [
     },
   },
   {
+    id: "unseen",
+    label: "An answer in an open box counts as read only once the box is in front of the user",
+    async run(ctx) {
+      const { page } = ctx;
+      const other = await ctx.host().client.createAgent({
+        ...state.settings,
+        workspaceId: state.workspaceId,
+        title: "Other agent",
+        initialPrompt: "Reply with only OK. Use no tools.",
+      });
+      // Wide enough for the box to stand beside the chat, where it stays open.
+      await page.setViewportSize({ width: 1600, height: 900 });
+      // The list is still open.
+      await page.getByTestId(`thread-row-${state.ids.chatRead}`).click({ timeout: UI_TIMEOUT_MS });
+      const box = page.getByTestId("thread-box");
+      await box.waitFor({ timeout: UI_TIMEOUT_MS });
+      const tab = (id) => page.getByTestId(`workspace-tab-agent_${id}`).first();
+      await tab(other.id).click({ timeout: UI_TIMEOUT_MS });
+      await box.waitFor({ state: "hidden", timeout: UI_TIMEOUT_MS });
+      const isMounted = (await box.count()) > 0;
+      await request(ctx, "doc_threads.reply.request", {
+        threadId: state.ids.chatRead,
+        body: "And now reply with only SILVER.",
+        send: true,
+      });
+      const answered = (all) => all.chatRead.messages.length === 4 && !all.chatRead.busy;
+      await poll(() => threads(ctx), answered, "the fork did not answer again");
+      await page.waitForTimeout(2_000);
+      ctx.expect((await threads(ctx)).chatRead.unread, "Unread while another tab is in front");
+      await tab(state.agentId).click();
+      await box.waitFor({ timeout: UI_TIMEOUT_MS });
+      await poll(
+        () => threads(ctx),
+        (all) => all.chatRead.finished,
+        "the answer is not read once its box shows",
+        UI_TIMEOUT_MS,
+      );
+      return `the hidden box was mounted: ${isMounted}`;
+    },
+  },
+  {
     id: "later",
     label: "On a phone, a thread is offered once its subagent is done",
     async run(ctx) {
@@ -261,7 +353,9 @@ export const steps = [
         UI_TIMEOUT_MS,
       );
       ctx.expect(
-        ["waiting", "textUnread", "textUnanswered"].every((name) => after[name] === "open"),
+        ["waiting", "chatUnread", "textUnread", "forkUnread", "textUnanswered"].every(
+          (name) => after[name] === "open",
+        ),
         `The others stay: ${JSON.stringify(after)}`,
       );
       return JSON.stringify(after);

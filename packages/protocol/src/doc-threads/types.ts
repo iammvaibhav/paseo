@@ -114,7 +114,7 @@ export const DocThreadSchema = z.object({
   answeredBy: DocThreadAnswererSchema.optional(),
   /** The agent that answers a forked thread, once there is one. Its permission requests show here. */
   forkAgentId: z.string().optional(),
-  /** The agent wrote something the user has not opened yet. */
+  /** The agent wrote something, asks for a permission or failed, and the user has not seen it. */
   unread: z.boolean().optional(),
   /** The answer so far, while the agent writes it. */
   answering: z.string().optional(),
@@ -126,9 +126,10 @@ export const DocThreadSchema = z.object({
   agentTitle: z.string().optional(),
   placement: DocThreadPlacementSchema.optional(),
   delivery: DocThreadDeliverySchema.optional(),
+  /** Set by a daemon that sends `finished`: its fork, or an agent that one started, has work left. */
+  busy: z.boolean().optional(),
   /**
-   * Nothing runs or waits for the user in it: no turn, message on its way, permission request,
-   * background job or subagent. One on a selection or a file is also answered and read.
+   * `docThreadState` is `read`: nothing runs or waits for the user in it, and he has seen it all.
    * COMPAT(finishedThreads): a daemon that sends it also reads `onlyIfFinished`. Added 2026-12-28.
    */
   finished: z.boolean().optional(),

@@ -3,9 +3,9 @@ import { Text } from "react-native";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { isAnswering, isUnanswered } from "@getpaseo/protocol/doc-threads/state";
 import type { DocThread } from "@getpaseo/protocol/doc-threads/types";
 import { PressHighlight } from "@/components/ui/press-highlight";
-import { isAnswering, isUnanswered } from "@/threads/state";
 import type { Theme } from "@/styles/theme";
 
 const ThemedChevron = withUnistyles(ChevronRight);
