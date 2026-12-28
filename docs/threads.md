@@ -29,7 +29,9 @@ The fork is a [background agent](agent-lifecycle.md#background-visibility) with 
 
 - Blue: an answer is on its way, or the fork or an agent it started has something left to do, such as a background job or a queued message.
 - Red: the user's last message was not answered, or the fork failed later and the user has not seen that yet.
-- Green: an answer or a permission request he has not seen.
+- Green: an answer he has not seen, or a thread whose box stands open; the tooltip says which. An open box may be scrolled out of view, and a click on its row brings it back. Once it is minimised, its thread has no dot.
+
+Which boxes are open is known only to the device (`open-threads.ts`). A thread that is open on another device is therefore archived when nothing else keeps it. Its box stays there, closed, with the button to reopen the thread.
 
 The only way back in the app is the toast's **Undo**, which also brings back the marks; no list shows closed threads.
 

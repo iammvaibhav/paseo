@@ -3048,6 +3048,8 @@ export const ja: TranslationResources = {
     pill_one: "{{count}} 件のスレッド",
     pill_other: "{{count}} 件のスレッド",
     archiveFinishedAction: "完了したスレッドをアーカイブ",
+    dotUnread: "新しい回答",
+    dotOpen: "表示中",
     archived_one: "{{count}}件のスレッドをアーカイブしました",
     archived_other: "{{count}}件のスレッドをアーカイブしました",
   },

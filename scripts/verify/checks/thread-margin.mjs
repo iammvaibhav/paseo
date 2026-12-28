@@ -227,6 +227,7 @@ export const steps = [
       await page.emulateMedia({ colorScheme: "dark" });
       await page.goto(`${httpUrl}/h/${serverId}/workspace/${workspace.id}?open=agent:${agent.id}`);
       await page.getByTestId("thread-list").first().waitFor({ timeout: UI_TIMEOUT_MS });
+      await page.getByText("Room 25 of the house").waitFor({ timeout: UI_TIMEOUT_MS });
       await toEnd(page);
     },
   },

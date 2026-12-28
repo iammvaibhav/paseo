@@ -10,7 +10,8 @@ export const meta = {
   description:
     "Archive finished threads closes the threads without a dot and leaves the others, whatever " +
     "they are about and whoever answers: on a message, a page, a file, or sent from the message " +
-    "field. Undo opens the closed ones again. An answer in a box nobody sees stays unread.",
+    "field. Undo opens the closed ones again. One whose box stands open on this device has a " +
+    "green dot and stays until it is minimised. An answer in a box nobody sees stays unread.",
 };
 
 const TIMEOUT_MS = 180_000;
@@ -287,6 +288,146 @@ export const steps = [
     },
   },
   {
+    id: "open",
+    label: "Threads that stand open have a green dot and stay until they are minimised",
+    async run(ctx) {
+      const { page } = ctx;
+      const opened = ["chatRead", "textRead", "forkRead", "pageRead", "fileRead"];
+      const bodies = {
+        ...QUESTIONS,
+        ...Object.fromEntries(Object.entries(SELECTIONS).map(([name, { body }]) => [name, body])),
+      };
+      // Low enough that the boxes do not all fit.
+      await page.setViewportSize({ width: 1600, height: 700 });
+      const row = (name) => page.getByTestId(`thread-row-${state.ids[name]}`);
+      const box = (name) => page.locator("[data-thread-frame]").filter({ hasText: bodies[name] });
+      const list = page.getByTestId("thread-list").first();
+      // The list is still open.
+      for (const name of opened) {
+        if (name !== opened[0]) await list.click();
+        await row(name).click({ timeout: UI_TIMEOUT_MS });
+        await box(name).waitFor({ timeout: UI_TIMEOUT_MS });
+        await page.waitForTimeout(500);
+      }
+
+      // Scrolled away in either direction, a click on the row brings the box back as a whole.
+      const isInView = (name) =>
+        box(name).evaluate((frame) => {
+          const { top, bottom } = frame.getBoundingClientRect();
+          const view = document
+            .querySelector("[data-testid='agent-chat-scroll']")
+            .getBoundingClientRect();
+          return top >= view.top - 1 && bottom <= view.bottom + 1;
+        });
+      let broughtBack = 0;
+      for (const end of [0, 1e6]) {
+        for (const name of opened) {
+          await page
+            .getByTestId("agent-chat-scroll")
+            .evaluate((element, top) => element.scrollTo({ top }), end);
+          await page.waitForTimeout(400);
+          if (await isInView(name)) continue;
+          await list.click();
+          await row(name).click();
+          await poll(() => isInView(name), Boolean, `${name} is not in view`, UI_TIMEOUT_MS);
+          broughtBack += 1;
+        }
+      }
+      ctx.expect(broughtBack >= 3, `${broughtBack} boxes were out of view`);
+
+      // Another device has a thread open that is not open here.
+      const context = await page
+        .context()
+        .browser()
+        .newContext({
+          viewport: { width: 1600, height: 900 },
+          storageState: await page.context().storageState(),
+        });
+      const device = await context.newPage();
+      await device.goto(page.url());
+      await device.getByTestId("thread-list").first().click({ timeout: UI_TIMEOUT_MS });
+      await device.getByTestId(`thread-row-${state.ids.chatElsewhere}`).click();
+      const elsewhere = device
+        .locator("[data-thread-frame]")
+        .filter({ hasText: QUESTIONS.chatElsewhere });
+      await elsewhere.waitFor({ timeout: UI_TIMEOUT_MS });
+
+      await list.click();
+      const isOpen = (name) => opened.includes(name);
+      await poll(
+        () => dots(page),
+        (shown) =>
+          opened.every((name) => shown[name] === "open") &&
+          shown.chatElsewhere === "read" &&
+          ["chatUnread", "textUnread", "fileUnread"].every((name) => shown[name] === "unread") &&
+          shown.running === "running" &&
+          shown.textUnanswered === "failed",
+        "the list does not show the open threads",
+        UI_TIMEOUT_MS,
+      );
+      for (const [name, text] of [
+        ["chatRead", "Open"],
+        ["textUnread", "New answer"],
+      ]) {
+        await row(name).locator("[data-testid^='thread-dot-']").hover();
+        await page.getByText(text, { exact: true }).waitFor({ timeout: UI_TIMEOUT_MS });
+        await ctx.shot(`dot-${name}`);
+      }
+      const archive = page.getByTestId("thread-list-archive-finished");
+      await archive.click();
+      const stayed = await poll(
+        () => statuses(ctx),
+        (all) => all.chatElsewhere === "resolved",
+        "the minimised thread was not closed",
+        UI_TIMEOUT_MS,
+      );
+      await page.waitForTimeout(1_000);
+      ctx.expect(
+        Object.entries(await statuses(ctx)).every(
+          ([name, status]) => status === "open" || ["chatElsewhere", "parent"].includes(name),
+        ),
+        `Everything else stays: ${JSON.stringify(stayed)}`,
+      );
+      await elsewhere.getByRole("button", { name: "Reopen thread" }).waitFor({
+        timeout: UI_TIMEOUT_MS,
+      });
+      await context.close();
+
+      // Minimised where they stand, they lose the dot and go.
+      await page.keyboard.press("Escape");
+      for (const name of opened) {
+        await list.click();
+        await row(name).click();
+        await page.waitForTimeout(400);
+        await box(name).getByTestId("thread-minimise").click();
+        await box(name).waitFor({ state: "detached", timeout: UI_TIMEOUT_MS });
+      }
+      await list.click();
+      await poll(
+        () => dots(page),
+        (shown) => opened.every((name) => shown[name] === "read"),
+        "a minimised thread still has a dot",
+        UI_TIMEOUT_MS,
+      );
+      await archive.click();
+      await poll(
+        () => statuses(ctx),
+        (all) =>
+          Object.keys(all).every(
+            (name) =>
+              ["chatElsewhere", "parent"].includes(name) ||
+              all[name] === (isOpen(name) ? "resolved" : "open"),
+          ),
+        "the minimised threads were not closed",
+        UI_TIMEOUT_MS,
+      );
+      await page.getByText("5 threads archived").or(page.getByText("6 threads archived")).waitFor();
+      await page.getByTestId("threads-archived-undo").last().click();
+      await row("chatRead").waitFor({ timeout: UI_TIMEOUT_MS });
+      return `${broughtBack} boxes brought back into view`;
+    },
+  },
+  {
     id: "unseen",
     label: "An answer in an open box counts as read only once the box is in front of the user",
     async run(ctx) {
@@ -340,6 +481,20 @@ export const steps = [
       await page.setViewportSize({ width: 390, height: 844 });
       await page.reload();
       await page.getByTestId("thread-list").first().click({ timeout: UI_TIMEOUT_MS });
+      // Its sheet covers the list, so a thread is minimised before it can be archived here.
+      await page.getByTestId(`thread-row-${state.ids.forkUnread}`).click();
+      const sheet = page.getByTestId("thread-sheet");
+      await sheet.waitFor({ timeout: UI_TIMEOUT_MS });
+      await poll(
+        () => threads(ctx),
+        (all) => all.forkUnread.finished,
+        "the answer in the sheet is not read",
+        UI_TIMEOUT_MS,
+      );
+      await page.keyboard.press("Escape");
+      await sheet.waitFor({ state: "hidden", timeout: UI_TIMEOUT_MS });
+      await page.getByTestId("thread-list").first().click({ timeout: UI_TIMEOUT_MS });
+      ctx.expect((await dots(page)).forkUnread === "read", "No dot once the sheet is closed");
       const row = page.getByTestId("thread-list-archive-finished");
       await row.waitFor({ timeout: UI_TIMEOUT_MS });
       // The panel and the toast fade in.
@@ -348,12 +503,12 @@ export const steps = [
       await row.click();
       const after = await poll(
         () => statuses(ctx),
-        (all) => all.parent === "resolved",
+        (all) => all.parent === "resolved" && all.forkUnread === "resolved",
         "the thread was not closed",
         UI_TIMEOUT_MS,
       );
       ctx.expect(
-        ["waiting", "chatUnread", "textUnread", "forkUnread", "textUnanswered"].every(
+        ["waiting", "chatUnread", "textUnread", "textUnanswered"].every(
           (name) => after[name] === "open",
         ),
         `The others stay: ${JSON.stringify(after)}`,

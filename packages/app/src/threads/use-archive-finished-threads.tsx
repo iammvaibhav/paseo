@@ -1,6 +1,6 @@
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { docThreadState } from "@getpaseo/protocol/doc-threads/state";
+import type { DocThreadState } from "@getpaseo/protocol/doc-threads/state";
 import type { DocThread } from "@getpaseo/protocol/doc-threads/types";
 import { ActionUndoToast } from "@/components/ui/action-undo-toast";
 import { useToast } from "@/contexts/toast-context";
@@ -9,6 +9,11 @@ import { createArchiveFinished } from "@/subagents/archive-finished";
 import { useArchiveFinishedRows } from "@/subagents/use-archive-finished";
 import { WORKSPACE_ARCHIVE_UNDO_WINDOW_MS } from "@/workspace/archive-undo";
 import type { ChatThreads } from "./context";
+
+interface ThreadWithState {
+  thread: DocThread;
+  state: DocThreadState;
+}
 
 interface ArchivedThreads {
   archivedIds: string[];
@@ -57,11 +62,14 @@ function ThreadsArchivedToast({
   );
 }
 
-export function useArchiveFinishedThreads(chat: ChatThreads | null, threads: readonly DocThread[]) {
+export function useArchiveFinishedThreads(
+  chat: ChatThreads | null,
+  threads: readonly ThreadWithState[],
+) {
   const toast = useToast();
-  const archive = useStableEvent(async (rows: readonly DocThread[]) => {
+  const archive = useStableEvent(async (rows: readonly ThreadWithState[]) => {
     const { archivedIds, ...failed } = await archiveThreads(
-      rows,
+      rows.map(({ thread }) => thread),
       async (threadId) => (await chat?.closeIfFinished(threadId)) ?? false,
     );
     if (chat && archivedIds.length > 0) {
@@ -77,11 +85,10 @@ export function useArchiveFinishedThreads(chat: ChatThreads | null, threads: rea
   );
   const archiveFinished = useMemo(
     () =>
-      createArchiveFinished<DocThread, string[]>([], {
+      createArchiveFinished<ThreadWithState, string[]>([], {
         // Without `finished` the host would close a thread that has begun again.
-        isFinished: (thread) =>
-          thread.status === "open" && thread.finished === true && docThreadState(thread) === "read",
-        identity: (thread) => thread.id,
+        isFinished: ({ state, thread }) => state === "read" && thread.finished === true,
+        identity: ({ thread }) => thread.id,
         archive,
         reportError,
       }),

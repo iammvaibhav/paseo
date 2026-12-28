@@ -3532,6 +3532,8 @@ export const en = {
     pill_one: "{{count}} thread",
     pill_other: "{{count}} threads",
     archiveFinishedAction: "Archive finished threads",
+    dotUnread: "New answer",
+    dotOpen: "Open",
     archived_one: "{{count}} thread archived",
     archived_other: "{{count}} threads archived",
   },

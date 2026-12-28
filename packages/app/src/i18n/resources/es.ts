@@ -3090,6 +3090,8 @@ export const es: TranslationResources = {
     pill_one: "{{count}} hilo",
     pill_other: "{{count}} hilos",
     archiveFinishedAction: "Archivar hilos finalizados",
+    dotUnread: "Nueva respuesta",
+    dotOpen: "Abierto",
     archived_one: "{{count}} hilo archivado",
     archived_other: "{{count}} hilos archivados",
   },

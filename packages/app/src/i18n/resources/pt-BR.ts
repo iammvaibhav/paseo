@@ -3072,6 +3072,8 @@ export const ptBR: TranslationResources = {
     pill_one: "{{count}} conversa paralela",
     pill_other: "{{count}} conversas paralelas",
     archiveFinishedAction: "Arquivar conversas paralelas concluídas",
+    dotUnread: "Nova resposta",
+    dotOpen: "Aberta",
     archived_one: "{{count}} conversa paralela arquivada",
     archived_other: "{{count}} conversas paralelas arquivadas",
   },
