@@ -118,7 +118,8 @@ beforeEach(async () => {
       },
       getMessage: async () => chatMessage,
       getAgentTitle: async (agentId) => `Title of ${agentId}`,
-      canFork: async (agentId) => agentId !== "ag-2",
+      forkRefusal: async (agentId) =>
+        agentId === "ag-2" ? "This agent cannot answer from a fork" : null,
       listAgents: async () =>
         [...agentWorkspaces].map(([agentId, { cwd }]) => ({
           agentId,
@@ -308,7 +309,7 @@ describe("A database from before chat threads", () => {
     expect(opened.getThreadRecord("dth_old")).toMatchObject({
       path: "a.ts",
       answeredBy: "agent",
-      seenMessages: 2,
+      hasUnreadMessage: false,
     });
     opened.close();
   });
@@ -848,6 +849,128 @@ describe("Threads in the chat", () => {
     expect(docThreadState((await list())[0]!)).toBe("unread");
   });
 
+  describe("a thread that goes to a fork later", () => {
+    const texts = async () =>
+      (await list())[0]!.messages.map(({ author, body, kind }) =>
+        [author, body, ...(kind ? [kind] : [])].join(" "),
+      );
+    const dot = async () => docThreadState((await list())[0]!);
+    const reply = (threadId: string, body: string, answeredBy?: "fork") =>
+      service.replyToThread({ cwd: "", threadId, body, send: true, answeredBy }, "user");
+    const answer = (threadId: string, body: string) =>
+      service.replyToThread({ cwd: "", threadId, body }, "agent", "ag-1");
+    const forkAnswers = (id: string, body: string) => {
+      forks.events.answered(id, body);
+      forks.events.ended(id, null);
+    };
+
+    it.each([
+      ["on a message", { subject }],
+      ["on a page", { subject: page }],
+      ["on a file", { path: "notes.md" }],
+    ] as const)("%s keeps its messages, and the agent hears no more of it", async (_k, place) => {
+      const { id } = await ask("agent", place);
+      await answer(id, "It costs a pass.");
+      const thread = await reply(id, "And uuids?", "fork");
+      expect(thread).toMatchObject({ id, answeredBy: "fork", delivery: { state: "working" } });
+      expect(forks.sent).toHaveLength(1);
+      expect(forks.sent[0]).toMatchObject({ question: "And uuids?", news: null });
+      const { introduction } = forks.sent[0]!;
+      expect(introduction).toContain("[user] Why not a hash?\n\n[agent] It costs a pass.");
+      expect(introduction).toContain("do not call reply_to_thread");
+      expect(introduction).not.toContain("still about to answer");
+      forkAnswers(id, "They change.");
+      await reply(id, "Always?");
+      expect(forks.sent[1]).toMatchObject({ question: "Always?", news: null });
+      expect(runner.sent).toHaveLength(1);
+      expect(await texts()).toEqual([
+        "user Why not a hash?",
+        "agent It costs a pass.",
+        "user And uuids? fork",
+        "agent They change.",
+        "user Always?",
+      ]);
+      const summary = service.summarize(id);
+      expect(forks.asked[0]!.question).toContain("only up to the point where you took over");
+      forks.asked[0]!.answer("- Keep it");
+      expect(await summary).toBe("- Keep it");
+    });
+
+    it("leaves the message the agent already has to the agent", async () => {
+      const { id } = await start("agent");
+      await reply(id, "And uuids?", "fork");
+      expect(forks.sent[0]!.introduction).toContain("still about to answer what is unanswered");
+      forkAnswers(id, "They change.");
+      service.markRead(id);
+      // The agent still owes its answer.
+      expect(docThreadState((await list())[0]!)).toBe("running");
+      expect(await archive(id)).toMatchObject({ status: "open" });
+      await answer(id, "A hash costs a pass.");
+      expect(docThreadState((await list())[0]!)).toBe("unread");
+      expect(await texts()).toEqual([
+        "user Why not a hash?",
+        "agent A hash costs a pass.",
+        "user And uuids? fork",
+        "agent They change.",
+      ]);
+      await runner.endTurn("Done");
+      expect(await texts()).toHaveLength(4);
+      await reply(id, "Always?");
+      expect(forks.sent[1]!.news).toContain("> A hash costs a pass.");
+      forkAnswers(id, "Yes.");
+      await reply(id, "Sure?");
+      expect(forks.sent[2]!.news).toBeNull();
+      forkAnswers(id, "Yes.");
+      service.markRead(id);
+      expect(await archive(id)).toMatchObject({ status: "resolved" });
+    });
+
+    it("takes the agent's answer from its chat when it does not use the tool", async () => {
+      const { id } = await start("agent");
+      await reply(id, "And uuids?", "fork");
+      await runner.endTurn("A hash costs a pass.");
+      await expect.poll(texts, { timeout: 10_000 }).toHaveLength(3);
+      expect((await texts())[1]).toBe("agent A hash costs a pass.");
+      expect((await list())[0]!.delivery).toEqual({ state: "working" });
+    });
+
+    it("does not wait for an agent that ends without an answer", async () => {
+      const { id } = await start("agent");
+      await reply(id, "And uuids?", "fork");
+      forkAnswers(id, "They change.");
+      service.markRead(id);
+      await runner.endTurn(null, true);
+      await expect.poll(dot, { timeout: 10_000 }).toBe("read");
+    });
+
+    it("stays the agent's when no fork can start", async () => {
+      const { id } = await start("agent");
+      forks.refusal = new Error("No session");
+      await expect(reply(id, "And uuids?", "fork")).rejects.toThrow("No session");
+      expect(await texts()).toEqual(["user Why not a hash?"]);
+      expect((await list())[0]).toMatchObject({
+        answeredBy: "agent",
+        delivery: { state: "working" },
+        busy: false,
+      });
+      await answer(id, "It costs a pass.");
+      expect((await list())[0]).toMatchObject({ unread: true, delivery: { state: "idle" } });
+      await reply(id, "And uuids?");
+      expect(runner.sent).toHaveLength(2);
+      const other = await start("agent", "ag-2");
+      await expect(reply(other.id, "And uuids?", "fork")).rejects.toThrow(/cannot answer from/);
+    });
+
+    it("tells a fork that uses the agent's tool to write instead", async () => {
+      const { id } = await start("agent");
+      await reply(id, "And uuids?", "fork");
+      store.setFork(id, "fork-1");
+      await expect(
+        service.replyToThread({ cwd: "", threadId: id, body: "They change." }, "agent", "fork-1"),
+      ).rejects.toThrow(/write the answer as your message/);
+    });
+  });
+
   it("removes the fork when the thread is closed", async () => {
     const { id } = await start("fork");
     await service.resolveThread({ cwd: "", threadId: id, resolved: true });
@@ -1022,7 +1145,8 @@ describe("DocThreadsSession RPCs & Prompt Formatting", () => {
         createdAt: "2026-10-01T00:00:00Z",
         updatedAt: "2026-10-01T00:01:00Z",
         answeredBy: "agent",
-        seenMessages: 3,
+        hasUnreadMessage: false,
+        lateAnswers: [],
       },
     ]);
 

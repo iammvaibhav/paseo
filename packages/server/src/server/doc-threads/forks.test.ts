@@ -105,6 +105,14 @@ test("tells a new fork where it is, and an existing one only the question", asyn
   ]);
 });
 
+test("tells an existing fork what it has not heard of the thread, and a new one all of it", async () => {
+  const { forks, sent, message } = setup({ agentId: null, session: null });
+  const news = "Meanwhile: because.";
+  await forks.send({ ...message("Why?"), news });
+  await forks.send({ ...message("And now?"), news });
+  expect(sent.map(({ prompt }) => prompt)).toEqual(["A copy.\n\nWhy?", `${news}\n\nAnd now?`]);
+});
+
 test("frees a fork from before of its old limit, with its history", async () => {
   const session = { provider: "omp", sessionId: "s", nativeHandle: "/f.jsonl" };
   const { forks, sent, message } = setup({ agentId: null, session: JSON.stringify(session) });

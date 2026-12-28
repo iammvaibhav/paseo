@@ -56,11 +56,14 @@ describe("the native source view", () => {
   it("opens a line's thread, or a new one that goes to the agent", async () => {
     const create = vi.fn(async () => ANSWERED);
     const model: FileThreads = {
+      serverId: "host-1",
       threads: [ANSWERED],
       recipients: [{ agentId: "agent-1", title: "Pricing agent", provider: "omp", running: false }],
       create,
       reply: async () => true,
-      resolve: async () => true,
+      setClosed: async () => true,
+      summarize: async () => null,
+      sendSummary: async () => true,
       sendAgain: async () => true,
       markRead: () => {},
     };
@@ -119,6 +122,7 @@ describe("the native source view", () => {
       agentId: "agent-1",
       range: { startLine: 3, endLine: 3 },
       body: "And three?",
+      toFork: false,
     });
     await expect.element(page.getByTestId("file-comment-sheet")).not.toBeInTheDocument();
   });
@@ -178,11 +182,14 @@ describe("comments in the editor", () => {
     const editor: React.ComponentProps<typeof EditorComments>["editor"] = { current: view };
     const comments: FileComments = {
       model: {
+        serverId: "host-1",
         threads: [ANSWERED],
         recipients: [],
         create: async () => null,
         reply: async () => true,
-        resolve: async () => true,
+        setClosed: async () => true,
+        summarize: async () => null,
+        sendSummary: async () => true,
         sendAgain: async () => true,
         markRead: () => {},
       },

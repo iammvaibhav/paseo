@@ -21,7 +21,7 @@ Clients keep no thread state except unsent text (`drafts.ts`) and which threads 
 
 **The same agent**, by default. The question is steered into the running turn. omp moves a command that is running to the background when a message arrives, so the agent answers within seconds even during a long command, and picks the command up again after. A provider that cannot steer gets the question when the turn ends.
 
-**A fork**, with the toggle of a new thread: a copy of the agent, branched off at this point, that only this thread talks to. It is an ordinary agent with the original's tools, mode, model and MCP servers, and it is told only that it is a copy and where the thread is. The original's session is only read, so the agent is neither interrupted nor told, also not about what the fork changes.
+**A fork**, with the toggle beside the field: a copy of the agent, branched off at this point, that only this thread talks to. A new thread can start with one, and a thread of the agent can go to one later. It is an ordinary agent with the original's tools, mode, model and MCP servers, and it is told only that it is a copy and where the thread is. The original's session is only read, so the agent is neither interrupted nor told, also not about what the fork changes.
 
 The fork is a [background agent](agent-lifecycle.md#background-visibility) with the original as its parent. That keeps it out of tabs, lists, notifications and the original's notify targets, while everything else works as for any agent: its jobs and subagents go on after the answer, a daemon restart does not end it, and what it writes when a job finishes comes into the thread. If it asks for a permission, the request stands in the thread and the thread counts as unread. Closing the thread, or archiving the agent, archives the fork; a later message brings it back.
 
@@ -39,7 +39,13 @@ It starts with the model, effort, mode and options the original has at that mome
 
 **From the message field**, Cmd+Shift+Enter (Ctrl+Shift+Enter elsewhere) sends the text and its attachments to a new fork instead of the agent. Its thread is on the chat as a whole (subject kind `chat`), so it has no highlight and no mark. The box opens where the reader is and leaves the cursor in the field; on a phone, and after a restart, the thread is in the list only. If the fork cannot start, the host keeps no thread and the message comes back into the field. "Toggle maximize pane" has the same key everywhere else.
 
-**In a thread's own field** the same key turns Fork on and sends. In a thread that a fork answers it sends like Enter. Where a message cannot go to a fork, it says why and keeps the text: only a new thread on a message or a page has the toggle, so not a reply to the agent, and not a comment in the file viewer.
+**In a thread's own field** the same key turns Fork on and sends, in the chat and in the file viewer. In a thread that a fork answers it sends like Enter. Where the agent cannot be forked, because of its provider or because it is archived, or the host is too old, it says why and keeps the text.
+
+**A thread that goes to a fork later** (`answeredBy: "fork"` in a reply) stays the same thread, with a line above the first message the fork got. There is no way back; the summary is for that. What makes this work:
+
+- The fork's first message contains the whole thread. The copied session has it too, but a compaction may have dropped it there, and a message still on its way to the agent is not in it.
+- The agent answers what it was asked before, once, and the fork is told to leave that to it. Until then the thread counts as running. The answer goes above the line, whenever it comes (`LATE_ANSWER` in `store.ts`), and the fork hears of it with the user's next message.
+- The daemon answers the request only when the fork has the message. If none can start, the thread is the agent's again and the app puts the text back.
 
 | Provider      | Same agent | Fork                                     |
 | ------------- | ---------- | ---------------------------------------- |

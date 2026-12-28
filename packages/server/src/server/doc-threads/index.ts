@@ -49,9 +49,13 @@ export async function openDocThreads(options: {
         return (await agentStorage.get(agentId))?.title ?? null;
       },
       getMessage: (agentId, subject) => findThreadMessage(agentManager, agentId, subject),
-      async canFork(agentId) {
-        const agent = agentManager.getAgent(agentId) ?? (await agentStorage.get(agentId));
-        return agent !== null && canForkForThread(agent.provider);
+      async forkRefusal(agentId) {
+        const record = await agentStorage.get(agentId);
+        if (record?.archivedAt) return "This agent is archived, so it cannot be forked";
+        const agent = agentManager.getAgent(agentId) ?? record;
+        return agent && canForkForThread(agent.provider)
+          ? null
+          : "This agent cannot answer from a fork";
       },
       async listAgents() {
         const records = await agentStorage.listActive();

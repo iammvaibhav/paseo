@@ -13,6 +13,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { isWeb } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
+import { ForkToggle } from "@/threads/fork-toggle";
+import { useForkRefusal } from "@/threads/use-fork-refusal";
 import { ThreadBox, type ThreadBoxMessage } from "@/threads/thread-box";
 import { lineLabel, type ThreadLines } from "./lines";
 import { FileThreadCard } from "./thread-view";
@@ -44,22 +46,29 @@ export function NewFileThread({
     onClose();
     if (before instanceof HTMLElement && before.isConnected) before.focus({ preventScroll: true });
   }, [before, onClose]);
+  const forkRefusal = useForkRefusal(model.serverId, agentId, "chatThreads");
+  const [wantsFork, setWantsFork] = useState(false);
+  const asksFork = wantsFork && forkRefusal === null;
   const send = useCallback(
-    async (body: string) => {
-      const thread = agentId ? await model.create({ agentId, range, body }) : null;
+    async (body: string, options: { toFork: boolean }) => {
+      const toFork = asksFork || options.toFork;
+      const thread = agentId ? await model.create({ agentId, range, body, toFork }) : null;
       if (!thread) return false;
       onClose();
       onCreated?.(thread);
       return true;
     },
-    [agentId, model, onClose, onCreated, range],
+    [agentId, asksFork, model, onClose, onCreated, range],
   );
   const picker = useMemo(
     () =>
       recipient && (
-        <RecipientPicker recipients={recipients} selected={recipient} onSelect={setPickedId} />
+        <View style={styles.leading}>
+          {forkRefusal === null ? <ForkToggle value={asksFork} onChange={setWantsFork} /> : null}
+          <RecipientPicker recipients={recipients} selected={recipient} onSelect={setPickedId} />
+        </View>
       ),
-    [recipient, recipients],
+    [asksFork, forkRefusal, recipient, recipients],
   );
   if (!recipient) {
     return (
@@ -80,11 +89,11 @@ export function NewFileThread({
         title={lineLabel(range, t)}
         messages={NO_MESSAGES}
         progress={null}
-        answeredByFork={false}
+        answeredByFork={asksFork}
         closed={false}
         autoFocus
         composerLeading={picker}
-        forkRefusal={t("threads.forkOnlyNew")}
+        forkRefusal={forkRefusal}
         onSend={send}
         onSendAgain={noop}
         onSetClosed={null}
@@ -163,6 +172,7 @@ function RecipientOption({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  leading: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2], minWidth: 0 },
   noAgent: { padding: theme.spacing[3], gap: theme.spacing[2], alignItems: "flex-end" },
   context: {
     alignSelf: "stretch",

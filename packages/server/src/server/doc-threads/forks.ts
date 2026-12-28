@@ -37,6 +37,8 @@ export interface ForkMessage {
   thread: DocThreadRecord;
   /** What a new fork is told before the question. */
   introduction: string;
+  /** What an existing fork has not heard of the thread. */
+  news?: string | null;
   question: string;
   attachments?: AgentAttachment[];
   /** What a new fork runs on when it is not what the original does. */
@@ -163,12 +165,13 @@ export class ThreadForks {
   }
 
   private async open(message: ForkMessage) {
-    const { thread, introduction, question, picked, attachments = [] } = message;
+    const { thread, introduction, news, question, picked, attachments = [] } = message;
     const { agentManager, agentStorage, registry } = this.options;
     const saved = registry.get(thread.id);
     if (saved.agentId && (await agentStorage.get(saved.agentId))) {
       this.threads.set(saved.agentId, thread.id);
-      return { agentId: saved.agentId, prompt: await this.prompt(question, attachments) };
+      const text = news ? `${news}\n\n${question}` : question;
+      return { agentId: saved.agentId, prompt: await this.prompt(text, attachments) };
     }
     const session = parseSession(saved.session);
     const { agentId, attachments: history } = await openThreadFork({

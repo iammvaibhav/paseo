@@ -29,7 +29,7 @@ export function FileCommentSheet({ comments }: { comments: FileComments }) {
     >
       <View style={styles.threads}>
         {threads.length > 0 ? (
-          threads.map((thread) => <ThreadView key={thread.id} thread={thread} actions={model} />)
+          threads.map((thread) => <ThreadView key={thread.id} thread={thread} model={model} />)
         ) : (
           <NewFileThread range={composing} model={model} onClose={cancelCompose} />
         )}

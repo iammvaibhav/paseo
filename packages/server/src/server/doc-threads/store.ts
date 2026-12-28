@@ -135,11 +135,46 @@ export type DocThreadRecord = DocThread & {
   workspaceId: string;
   cwd: string;
   answeredBy: DocThreadAnswerer;
-  /** How many of the messages the user has had in front of them. */
-  seenMessages: number;
+  /** An agent wrote something the user has not had in front of them. */
+  hasUnreadMessage: boolean;
+  /**
+   * What the agent has answered in a thread that went to a fork, between the user's last message
+   * and the one before it: the fork has not heard of it.
+   */
+  lateAnswers: string[];
   /** Where in the chat the selection is. Missing for a file, a page, and older threads. */
   messagePlace?: MessagePlace;
 };
+
+/** Turned the thread over to a fork. */
+export const FORK_START = "fork";
+/** Of the agent, in a thread that has gone to a fork. Only the store knows this kind. */
+const LATE_ANSWER = "late";
+
+/**
+ * The agent answers what it was asked, also when the thread has gone to a fork in the meantime.
+ * Such an answer belongs above the place where the fork begins.
+ */
+function inReadingOrder(messages: readonly DocThreadMessage[]): DocThreadMessage[] {
+  const start = messages.findIndex(({ kind }) => kind === FORK_START);
+  if (start < 0) return [...messages];
+  const late = messages.filter(({ kind }) => kind === LATE_ANSWER);
+  return [
+    ...messages.slice(0, start),
+    ...late.map(({ author, body, ts }) => ({ author, body, ts })),
+    ...messages.slice(start).filter(({ kind }) => kind !== LATE_ANSWER),
+  ];
+}
+
+function lateAnswersOf(messages: readonly DocThreadMessage[]): string[] {
+  const isQuestion = ({ author, kind }: DocThreadMessage) =>
+    author === "user" && kind !== "summary";
+  const last = messages.findLastIndex(isQuestion);
+  const previous = messages.slice(0, Math.max(0, last)).findLastIndex(isQuestion);
+  return messages
+    .slice(previous + 1, Math.max(0, last))
+    .flatMap(({ body, kind }) => (kind === LATE_ANSWER ? [body] : []));
+}
 
 export interface OpenDocThreadStoreOptions {
   /** $PASEO_HOME in the daemon; a temp directory in tests. */
@@ -252,8 +287,16 @@ export class DocThreadStore {
     });
   }
 
-  /** A user message reopens a resolved thread, and whoever writes has read what is above. */
-  appendMessage(input: { threadId: string; message: DocThreadMessage; updatedAt: string }): void {
+  /**
+   * A user message reopens a resolved thread, and whoever writes has read what is above. One of
+   * the kind `FORK_START` makes a fork answer the thread. `isLate`: the agent's, in such a thread.
+   */
+  appendMessage(input: {
+    threadId: string;
+    message: DocThreadMessage;
+    updatedAt: string;
+    isLate?: boolean;
+  }): void {
     this.withTransaction((db) => {
       db.prepare(
         `INSERT INTO doc_thread_messages (thread_id, author, body, ts, kind) VALUES (?, ?, ?, ?, ?)`,
@@ -262,8 +305,11 @@ export class DocThreadStore {
         input.message.author,
         input.message.body,
         input.message.ts,
-        input.message.kind ?? null,
+        input.isLate ? LATE_ANSWER : (input.message.kind ?? null),
       );
+      if (input.message.kind === FORK_START) {
+        db.prepare(`UPDATE doc_threads SET answered_by = 'fork' WHERE id = ?`).run(input.threadId);
+      }
       if (input.message.author === "user") {
         db.prepare(`UPDATE doc_threads SET status = 'open' WHERE id = ?`).run(input.threadId);
         markSeen(db, input.threadId);
@@ -272,6 +318,24 @@ export class DocThreadStore {
         input.updatedAt,
         input.threadId,
       );
+    });
+  }
+
+  /** No fork took the thread: it is as it was before the message that asked for one. */
+  undoForkStart(threadId: string, status: DocThread["status"]): void {
+    this.withTransaction((db) => {
+      db.prepare(`DELETE FROM doc_thread_messages WHERE thread_id = ? AND kind = ?`).run(
+        threadId,
+        FORK_START,
+      );
+      db.prepare(`UPDATE doc_thread_messages SET kind = NULL WHERE thread_id = ? AND kind = ?`).run(
+        threadId,
+        LATE_ANSWER,
+      );
+      db.prepare(
+        `UPDATE doc_threads SET answered_by = 'agent', fork_agent_id = NULL, status = ? WHERE id = ?`,
+      ).run(status, threadId);
+      markSeen(db, threadId);
     });
   }
 
@@ -356,19 +420,23 @@ export class DocThreadStore {
     const subject = optionalText(row, "subject");
     const messagePlace = optionalText(row, "message_place");
     const forkAgentId = optionalText(row, "fork_agent_id");
+    const messages = messageRows.map(toDocThreadMessage);
     return {
       id: threadId,
       ...(subject ? { subject: DocThreadSubjectSchema.parse(JSON.parse(subject)) } : {}),
       ...(messagePlace ? { messagePlace: MessagePlaceSchema.parse(JSON.parse(messagePlace)) } : {}),
       answeredBy: DocThreadAnswererSchema.parse(text(row, "answered_by")),
       ...(forkAgentId ? { forkAgentId } : {}),
-      seenMessages: num(row, "seen_messages"),
+      hasUnreadMessage: messages
+        .slice(num(row, "seen_messages"))
+        .some(({ author }) => author === "agent"),
+      lateAnswers: lateAnswersOf(messages),
       agentId: text(row, "agent_id"),
       workspaceId: text(row, "workspace_id"),
       cwd: text(row, "cwd"),
       path: text(row, "path"),
       anchor: toDocThreadAnchor(row),
-      messages: messageRows.map(toDocThreadMessage),
+      messages: inReadingOrder(messages),
       status: DocThreadStatusSchema.parse(text(row, "status")),
       createdAt: text(row, "created_at"),
       updatedAt: text(row, "updated_at"),

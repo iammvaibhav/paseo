@@ -133,8 +133,21 @@ async function expectMargin(ctx, quotes, active) {
     `"${active}" did not become the active thread`,
     5_000,
   );
-  await page.waitForTimeout(400);
-  const boxes = await marginBoxes(page);
+  // An answer that comes in meanwhile makes them slide again.
+  let last = "";
+  const boxes = await poll(
+    async () => {
+      await page.waitForTimeout(400);
+      return marginBoxes(page);
+    },
+    (now) => {
+      const isStill = JSON.stringify(now) === last;
+      last = JSON.stringify(now);
+      return isStill;
+    },
+    "the threads did not stop sliding",
+    10_000,
+  );
   const shown = JSON.stringify(boxes);
   ctx.expect(
     boxes.map((box) => box.quote).join("|") === quotes.join("|"),
@@ -1127,7 +1140,7 @@ export const steps = [
   {
     id: "fork-key",
     label: "Cmd+Shift+Enter in a thread's field sends to a fork",
-    narrate: "In a new thread the key turns Fork on and sends. A reply to the agent stays unsent.",
+    narrate: "In a new thread the key turns Fork on and sends. A thread of the agent goes to one.",
     async run(ctx) {
       const { page } = ctx;
       const { client } = ctx.host();
@@ -1171,18 +1184,11 @@ export const steps = [
       const plain = await answered(ctx, second, 2);
       ctx.expect(plain.answeredBy === "agent", `Enter still asks the agent: ${plain.answeredBy}`);
       await openBox(page).getByTestId("thread-message-agent").waitFor({ timeout: UI_TIMEOUT_MS });
-      const kept = "Not for the agent";
-      await write(kept);
-      await page.getByText("Only a new thread on a message or a page").waitFor({ timeout: 3_000 });
-      await ctx.shot("fork-key-refused");
-      ctx.expect(
-        (await openBox(page).getByTestId("thread-input").inputValue()) === kept,
-        "The refused text stays in the field",
-      );
-      ctx.expect(
-        (await threadOf(ctx, second)()).messages.length === 2,
-        "The agent did not get the refused text",
-      );
+      await write("By key again: and where does it hang? One short sentence.");
+      const turned = await answered(ctx, second, 4);
+      ctx.expect(turned.answeredBy === "fork", `The key turned it over: ${turned.answeredBy}`);
+      await openBox(page).getByTestId("thread-fork-line").waitFor({ timeout: UI_TIMEOUT_MS });
+      await ctx.shot("fork-key-turned");
       await openBox(page).getByTestId("thread-close").click();
       ctx.expect(
         (await field.innerText()).trim() === "Stays here",

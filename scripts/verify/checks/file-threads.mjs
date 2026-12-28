@@ -794,7 +794,10 @@ export const steps = [
       await page.mouse.dblclick(source.x + 15, source.y + source.height / 2);
       await page.keyboard.press("Control+Shift+m");
       // The preview keeps its place behind the source, with the same box.
-      const inSource = page.getByTestId("file-source-editor").getByTestId("thread-input");
+      const inSource = page
+        .getByTestId("file-source-editor")
+        .getByTestId("file-thread-new")
+        .getByTestId("thread-input");
       await inSource.waitFor({ timeout: 2_000 });
       await poll(
         () => inSource.evaluate((element) => element === document.activeElement),

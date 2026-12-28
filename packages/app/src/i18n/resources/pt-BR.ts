@@ -3030,8 +3030,8 @@ export const ptBR: TranslationResources = {
     forkNeedsChat: "Ainda não há conversa para copiar. Envie uma mensagem primeiro.",
     forkUnsupported: "Este agente não pode ser copiado.",
     forkSend: "Enviar a mensagem da conversa paralela para uma cópia",
-    forkOnlyNew:
-      "Só uma nova conversa paralela sobre uma mensagem ou página pode ir para uma cópia.",
+    forkArchived: "Este agente está arquivado, por isso não pode ser copiado.",
+    forkBegins: "Cópia a partir daqui",
     summaryRow: "Resumo da conversa paralela",
     pill_one: "{{count}} conversa paralela",
     pill_other: "{{count}} conversas paralelas",

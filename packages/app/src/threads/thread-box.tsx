@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, type ReactNode, type Ref } from "react";
+import { Fragment, useCallback, useEffect, useRef, type ReactNode, type Ref } from "react";
 import {
   ScrollView,
   Text,
@@ -34,6 +34,8 @@ export interface ThreadBoxMessage {
   author: "user" | "agent";
   body: string;
   ts: string;
+  /** `fork`: from here on a fork answers. */
+  kind?: string;
 }
 
 export interface ThreadBoxProps {
@@ -48,7 +50,7 @@ export interface ThreadBoxProps {
   progress: ThreadProgress | null;
   answeredByFork: boolean;
   closed: boolean;
-  /** Left of the send button: the answerer toggle of a new thread, the summary action of a fork. */
+  /** Left of the send button: the answerer toggle, or the summary action of a fork. */
   composerLeading?: ReactNode;
   /** Why a message from here cannot go to a fork. Null when it can, or goes to one anyway. */
   forkRefusal: string | null;
@@ -220,10 +222,26 @@ function ThreadMessages({
       testID="thread-messages"
     >
       {messages.map((message) => (
-        <ThreadMessage key={`${message.author}:${message.ts}`} message={message} />
+        <Fragment key={`${message.author}:${message.ts}`}>
+          {message.kind === "fork" ? <ForkLine /> : null}
+          <ThreadMessage message={message} />
+        </Fragment>
       ))}
       {progress ? <ThreadProgressRow progress={progress} onSendAgain={onSendAgain} /> : null}
     </ScrollView>
+  );
+}
+
+/** The agent answered above it, a fork answers below. */
+function ForkLine() {
+  const { t } = useTranslation();
+  return (
+    <View style={styles.forkLine} testID="thread-fork-line">
+      <View style={styles.rule} />
+      <ThemedFork size={12} uniProps={mutedIcon} />
+      <Text style={styles.muted}>{t("threads.forkBegins")}</Text>
+      <View style={styles.rule} />
+    </View>
   );
 }
 
@@ -299,6 +317,8 @@ const styles = StyleSheet.create((theme) => ({
     ...(isWeb ? { overflowWrap: "anywhere" as const } : {}),
   },
   forkMark: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1], height: 20 },
+  forkLine: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1.5] },
+  rule: { flex: 1, height: theme.borderWidth[1], backgroundColor: theme.colors.border },
   muted: { flexShrink: 1, color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   scroller: {
     flexGrow: 0,

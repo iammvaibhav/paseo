@@ -50,7 +50,6 @@ export interface BoxFocus {
 export interface ChatThreads extends AgentThreads {
   serverId: string;
   agentId: string;
-  provider: string | null;
   /** The open boxes. A phone and a narrow window show the active one only. */
   boxes: readonly OpenBox[];
   activeKey: string | null;
@@ -401,7 +400,6 @@ export function ChatThreadsProvider({
       closeIfFinished,
       serverId,
       agentId,
-      provider,
       boxes: heldBoxes,
       activeKey,
       focus,
@@ -423,7 +421,6 @@ export function ChatThreadsProvider({
     model,
     openFile,
     openThread,
-    provider,
     serverId,
     setClosed,
     setSent,

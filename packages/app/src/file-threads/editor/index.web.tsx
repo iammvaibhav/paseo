@@ -110,7 +110,7 @@ export function EditorComments({
           folded.has(thread.id) ? (
             <FoldedThread thread={thread} onOpen={unfold} />
           ) : (
-            <ThreadView thread={thread} actions={comments.model} onMinimise={fold} />
+            <ThreadView thread={thread} model={comments.model} onMinimise={fold} />
           ),
           model.nodeFor(thread.id),
           thread.id,

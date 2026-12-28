@@ -202,7 +202,7 @@ function CommentLayer({
               onCreated={show}
             />
           ) : null}
-          {!composing && openThread ? <ThreadView thread={openThread} actions={model} /> : null}
+          {!composing && openThread ? <ThreadView thread={openThread} model={model} /> : null}
         </CommentBox>
       ) : null}
     </div>

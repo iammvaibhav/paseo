@@ -7,7 +7,7 @@ import { envelopeMessage, type AgentPromptSource } from "../agent/agent-messages
 import { fileExcerpt, savedExcerpt, SELECTED_END, SELECTED_START } from "./excerpt.js";
 import type { ForkMessage, ThreadForkEvents, ThreadForks } from "./forks.js";
 import type { AgentSender } from "./send.js";
-import type { DocThreadRecord } from "./store.js";
+import { FORK_START, type DocThreadRecord } from "./store.js";
 
 const NO_REPLY = "The agent finished without answering in this thread.";
 const IDLE: DocThreadDelivery = { state: "idle" };
@@ -37,9 +37,17 @@ export interface DocThreadsReplies {
   answered(threadId: string): boolean;
   /** Posts the agent's chat answer into the thread. */
   postAgentReply(threadId: string, body: string): void;
+  postForkReply(threadId: string, body: string): void;
   changed(threads: readonly DocThreadRecord[]): void;
   /** The next piece of an answer; `offset` is where it goes. */
   answering(thread: DocThreadRecord, offset: number, text: string): void;
+}
+
+interface ThreadState {
+  delivery: DocThreadDelivery;
+  attempt: number;
+  byFork: boolean;
+  isSeen: boolean;
 }
 
 /**
@@ -48,10 +56,9 @@ export interface DocThreadsReplies {
  * send it again.
  */
 export class DocThreadsDelivery {
-  private readonly states = new Map<
-    string,
-    { delivery: DocThreadDelivery; attempt: number; byFork: boolean; isSeen: boolean }
-  >();
+  private readonly states = new Map<string, ThreadState>();
+  /** Threads that went to a fork while the agent had a message of them, with that attempt. */
+  private readonly leftToAgent = new Map<string, number>();
   private readonly answers = new Map<string, string>();
   private attempts = 0;
 
@@ -80,6 +87,38 @@ export class DocThreadsDelivery {
     if (!state || !this.hasUnseenFailure(threadId)) return false;
     state.isSeen = true;
     return true;
+  }
+
+  /** The agent has yet to answer in a thread that has gone to a fork. */
+  isLeftToAgent(threadId: string): boolean {
+    return this.leftToAgent.has(threadId);
+  }
+
+  /** The thread goes to a fork. The agent still answers what it has been asked, and only that. */
+  handOver(threadId: string): { previous: ThreadState | null } {
+    const previous = this.states.get(threadId) ?? null;
+    if (previous && this.stateOf(threadId).state === "working") {
+      this.leftToAgent.set(threadId, previous.attempt);
+    }
+    return { previous };
+  }
+
+  /** No fork took it, so it is the agent's as before. */
+  takeBack(threadId: string, previous: ThreadState | null): void {
+    const isStillAtIt = this.leftToAgent.delete(threadId);
+    this.answers.delete(threadId);
+    if (previous && (isStillAtIt || previous.delivery.state !== "working")) {
+      this.states.set(threadId, previous);
+    } else {
+      this.states.delete(threadId);
+    }
+  }
+
+  /** The agent will not answer them any more. */
+  private release(threads: readonly DocThreadRecord[], attempt: number): void {
+    const left = threads.filter(({ id }) => this.leftToAgent.get(id) === attempt);
+    for (const { id } of left) this.leftToAgent.delete(id);
+    if (left.length > 0) this.replies.changed(left);
   }
 
   /** The answer so far; undefined until its first word. */
@@ -118,8 +157,15 @@ export class DocThreadsDelivery {
   ): Promise<Error | null> {
     this.forkEvents.working(thread.id);
     const question = thread.messages.at(-1)?.body ?? "";
+    const introduction = introduceFork(thread, this.leftToAgent.has(thread.id));
     try {
-      await this.forks.send({ thread, introduction: introduceFork(thread), question, ...extras });
+      await this.forks.send({
+        thread,
+        introduction,
+        news: newsFor(thread),
+        question,
+        ...extras,
+      });
       return null;
     } catch (cause) {
       const error = cause instanceof Error ? cause : new Error(String(cause));
@@ -138,7 +184,7 @@ export class DocThreadsDelivery {
     },
     answered: (threadId, text) => {
       this.answers.delete(threadId);
-      this.replies.postAgentReply(threadId, text);
+      this.replies.postForkReply(threadId, text);
     },
     ended: (threadId, error) => {
       const isUnanswered = !this.replies.answered(threadId);
@@ -176,6 +222,7 @@ export class DocThreadsDelivery {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       set(threads, { state: "failed", error: message });
+      this.release(threads, attempt);
       throw error;
     }
   }
@@ -197,7 +244,10 @@ export class DocThreadsDelivery {
       const { failed } = await this.runner.settled(agentId);
       // A later comment in the same thread has its own follower.
       const mine = threads.filter((thread) => this.states.get(thread.id)?.attempt === attempt);
-      const open = mine.filter((thread) => !this.replies.answered(thread.id));
+      const open = [
+        ...mine.filter((thread) => !this.replies.answered(thread.id)),
+        ...threads.filter((thread) => this.leftToAgent.get(thread.id) === attempt),
+      ];
       if (open.length === 0) {
         set(mine, IDLE);
         return;
@@ -221,12 +271,15 @@ export class DocThreadsDelivery {
       set(threads, { state: "failed", error: NO_REPLY });
     } finally {
       stopObserving();
+      this.release(threads, attempt);
     }
   }
 
   /** The agent replied with the tool: what was streamed of it is a message now. */
   replied(threadId: string): void {
-    this.answers.delete(threadId);
+    // What is streamed of a thread that went to a fork is the fork's.
+    if (!this.states.get(threadId)?.byFork) this.answers.delete(threadId);
+    this.leftToAgent.delete(threadId);
   }
 }
 
@@ -259,7 +312,9 @@ export function createAgentRunner(
  * tells two short questions apart.
  */
 export function questionLabel(thread: DocThreadRecord): string {
-  const asked = thread.messages.findLast(({ author, kind }) => author === "user" && !kind);
+  const asked = thread.messages.findLast(
+    ({ author, kind }) => author === "user" && kind !== "summary",
+  );
   const text = (asked?.body ?? "").replace(/\s+/g, " ").trim();
   const question = text.length > LABEL_CHARS ? `${text.slice(0, LABEL_CHARS - 1)}…` : text;
   return thread.subject ? question : `${thread.path}:${thread.anchor.startLine} ${question}`;
@@ -375,18 +430,52 @@ export function formatDocThreadPrompt(threads: readonly DocThreadRecord[]): stri
   ].join("\n\n");
 }
 
-export function introduceFork(thread: DocThreadRecord): string {
+/** Whether the agent answered in it before a fork did. */
+export function hasGoneToFork({ messages }: Pick<DocThreadRecord, "messages">): boolean {
+  return messages.some(({ kind }) => kind === FORK_START);
+}
+
+/**
+ * A thread that the agent has answered so far is in the copied session too, but a compaction may
+ * have dropped it, and a message on its way to the agent is not there yet. So it is all said here.
+ */
+export function introduceFork(thread: DocThreadRecord, isLeftToAgent = false): string {
   return [
     "This is a copy of the main chat, branched off at this point. The user talks to you here in a side thread.",
     ...(isOnWholeChat(thread) ? [] : [`The user selected this ${describePlace(thread)}`]),
     ...earlierMessages(thread),
+    ...(hasGoneToFork(thread)
+      ? [
+          "Up to here the main chat answered in this thread. From now on you do: write each answer as your message here, " +
+            "and do not call reply_to_thread, which is only for the main chat.",
+        ]
+      : []),
+    ...(isLeftToAgent
+      ? [
+          "The main chat is still about to answer what is unanswered above. Leave that to it, and answer only what follows.",
+        ]
+      : []),
   ].join("\n\n");
 }
 
-export const SUMMARY_REQUEST =
-  "Summarize this side thread for the agent you were copied from. It does not know the thread exists. " +
-  "Write only what it needs to act on: the decisions, and what they change in its work. " +
-  "A few short bullet points, no introduction, no heading, nothing it already knows.";
+function newsFor({ lateAnswers }: DocThreadRecord): string | null {
+  if (lateAnswers.length === 0) return null;
+  return [
+    "Meanwhile the main chat answered in this thread what it had been asked before you took over:",
+    ...lateAnswers.map(quoted),
+  ].join("\n\n");
+}
+
+export function summaryRequest(thread: DocThreadRecord): string {
+  const known = hasGoneToFork(thread)
+    ? "It knows the thread only up to the point where you took over."
+    : "It does not know the thread exists.";
+  return (
+    `Summarize this side thread for the agent you were copied from. ${known} ` +
+    "Write only what it needs to act on: the decisions, and what they change in its work. " +
+    "A few short bullet points, no introduction, no heading, nothing it already knows."
+  );
+}
 
 /** The note is the last paragraph: the row in the chat shows the text before it. */
 export function formatThreadSummary(summary: string, thread: DocThreadRecord): string {

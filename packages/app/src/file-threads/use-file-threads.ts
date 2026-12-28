@@ -5,8 +5,8 @@ import { useToast } from "@/contexts/toast-context";
 import { useFetchQuery } from "@/data/query";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
-import type { ThreadActions } from "./thread-view";
 import { withAnswerPiece } from "@/threads/state";
+import { createThreadActions, pickedProvider, type ThreadActions } from "@/threads/thread-actions";
 import { digestText } from "./digest";
 import type { LineRange, ThreadLines } from "./lines";
 
@@ -18,10 +18,16 @@ const EDIT_SETTLE_MS = 600;
 const MAX_CONTENT_CHARS = 2_000_000;
 
 export interface FileThreads extends ThreadActions {
+  serverId: string;
   threads: DocThread[];
   recipients: DocThreadRecipient[];
   /** Null when the host refused, after saying why. */
-  create(input: { agentId: string; range: ThreadLines; body: string }): Promise<DocThread | null>;
+  create(input: {
+    agentId: string;
+    range: ThreadLines;
+    body: string;
+    toFork: boolean;
+  }): Promise<DocThread | null>;
 }
 
 function fileThreadsQueryRoot(serverId: string) {
@@ -128,9 +134,11 @@ export function useFileThreads(input: {
   return useMemo(() => {
     if (!client || !supported || !cwd || liveContent === null) return null;
     return {
+      ...createThreadActions({ client, serverId, cwd, run }),
+      serverId,
       threads,
       recipients: agents,
-      create: async ({ agentId, range, body }) => {
+      create: async ({ agentId, range, body, toFork }) => {
         const response = await run(() =>
           client.docThreadsRequest("doc_threads.create.request", {
             cwd,
@@ -139,36 +147,15 @@ export function useFileThreads(input: {
             anchor: { ...range, quote: quoteOf(liveContent, range) },
             body,
             send: true,
+            ...(toFork
+              ? { answeredBy: "fork" as const, ...pickedProvider(serverId, agentId) }
+              : {}),
           }),
         );
         return response?.thread ?? null;
       },
-      reply: async (threadId, body) =>
-        (await run(() =>
-          client.docThreadsRequest("doc_threads.reply.request", {
-            cwd,
-            threadId,
-            body,
-            send: true,
-          }),
-        )) !== null,
-      resolve: async (threadId, resolved) =>
-        (await run(() =>
-          client.docThreadsRequest("doc_threads.resolve.request", { cwd, threadId, resolved }),
-        )) !== null,
-      sendAgain: async (thread) =>
-        (await run(() =>
-          client.docThreadsRequest("doc_threads.send_all.request", {
-            cwd,
-            agentId: thread.agentId,
-            threadIds: [thread.id],
-          }),
-        )) !== null,
-      markRead: (threadId) => {
-        void run(() => client.docThreadsRequest("doc_threads.mark_read.request", { threadId }));
-      },
     } satisfies FileThreads;
-  }, [agents, client, cwd, liveContent, path, run, supported, threads]);
+  }, [agents, client, cwd, liveContent, path, run, serverId, supported, threads]);
 }
 
 /** The text once it stopped changing; a file that was just read counts at once. */

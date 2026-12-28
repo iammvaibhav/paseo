@@ -45,7 +45,10 @@ export const DocThreadMessageSchema = z.object({
   author: DocThreadAuthorSchema,
   body: z.string().min(1).max(50000),
   ts: z.string(),
-  /** `summary`: what a fork's thread sent to the agent. Unknown kinds show as a message. */
+  /**
+   * `summary`: what a fork's thread sent to the agent. `fork`: the user's message that turned the
+   * thread over to a fork; the agent answered what is above it. Unknown kinds show as a message.
+   */
   kind: z.string().optional(),
 });
 export type DocThreadMessage = z.infer<typeof DocThreadMessageSchema>;
@@ -126,7 +129,10 @@ export const DocThreadSchema = z.object({
   agentTitle: z.string().optional(),
   placement: DocThreadPlacementSchema.optional(),
   delivery: DocThreadDeliverySchema.optional(),
-  /** Set by a daemon that sends `finished`: its fork, or an agent that one started, has work left. */
+  /**
+   * Set by a daemon that sends `finished`: its fork, or an agent that one started, has work left, or
+   * the agent has yet to answer what it was asked before the thread went to a fork.
+   */
   busy: z.boolean().optional(),
   /**
    * `docThreadState` is `read`: nothing runs or waits for the user in it, and he has seen it all.

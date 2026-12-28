@@ -4,7 +4,6 @@ import GitFork from "lucide-react-native/icons/git-fork";
 import MessageSquare from "lucide-react-native/icons/message-square-text";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
-import { isAnswering } from "@getpaseo/protocol/doc-threads/state";
 import type { DocThread } from "@getpaseo/protocol/doc-threads/types";
 import { ExpandableBadge } from "@/components/message";
 import type { AgentToolCallItem } from "@/types/stream";
@@ -12,6 +11,7 @@ import { useInstalledPlugin } from "@/plugins/registry";
 import { pluginWorkspaceLayoutSource } from "@/plugins/workspace-layout";
 import { artifactOfRow, type ThreadArtifact } from "./artifact-thread";
 import { useChatThreads } from "./context";
+import { agentsPartOf } from "./state";
 
 const ANSWERED = "answered_in_thread";
 const SUMMARY = "summary_from_thread";
@@ -43,7 +43,7 @@ export function ThreadStreamRow({
   const { detail, metadata, name } = item.payload.data;
   const ids: readonly unknown[] = Array.isArray(metadata?.threadIds) ? metadata.threadIds : [];
   const threads = chat?.threads.filter((thread) => ids.includes(thread.id)) ?? [];
-  const thread = threads.find(isAnswering) ?? threads[0];
+  const thread = threads.find(isAgentAnswering) ?? threads[0];
   const openThread = chat?.openThread;
   const threadId = thread?.id;
   const open = useCallback(() => {
@@ -85,7 +85,7 @@ export function ThreadStreamRow({
       />
     );
   }
-  const isRunning = threads.some(isAnswering);
+  const isRunning = threads.some(isAgentAnswering);
   // Follow-ups have no row of their own, so this one shows the newest question.
   const question = threads.length === 1 ? newestQuestion(threads[0]) : undefined;
   return (
@@ -135,10 +135,12 @@ function ArtifactThreadRow(props: {
 }
 
 /** A thread on a file keeps the label with its line. */
-function newestQuestion({ messages, subject }: DocThread): string | undefined {
-  const question = messages.findLast((message) => message.author === "user");
-  return subject && question ? question.body.replace(/\s+/g, " ").trim() : undefined;
+function newestQuestion(thread: DocThread): string | undefined {
+  if (!thread.subject) return undefined;
+  return agentsPartOf(thread).question?.replace(/\s+/g, " ").trim();
 }
+
+const isAgentAnswering = (thread: DocThread) => agentsPartOf(thread).isAnswering;
 
 const styles = StyleSheet.create((theme) => ({
   summary: {

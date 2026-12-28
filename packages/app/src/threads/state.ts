@@ -1,5 +1,19 @@
-import { isAnswering, isUnanswered } from "@getpaseo/protocol/doc-threads/state";
+import { isAnswering, isUnanswered, isWaitingForReply } from "@getpaseo/protocol/doc-threads/state";
 import type { DocThread } from "@getpaseo/protocol/doc-threads/types";
+
+/**
+ * What the agent itself had of the thread, for the agent's own chat: a thread can have gone to a
+ * fork, which is no longer the agent's work.
+ */
+export function agentsPartOf(thread: DocThread): { question?: string; isAnswering: boolean } {
+  const forkStart = thread.messages.findIndex(({ kind }) => kind === "fork");
+  const messages = forkStart < 0 ? thread.messages : thread.messages.slice(0, forkStart);
+  return {
+    question: messages.findLast(({ author }) => author === "user")?.body,
+    isAnswering:
+      forkStart < 0 ? isAnswering(thread) : thread.busy === true && isWaitingForReply({ messages }),
+  };
+}
 
 /** What happens to the user's last message. */
 export type ThreadProgress =

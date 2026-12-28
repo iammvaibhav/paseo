@@ -3,47 +3,22 @@ import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import type { DocThread } from "@getpaseo/protocol/doc-threads/types";
-import { useThreadDraft, useThreadDrafts } from "@/threads/drafts";
-import { progressOf } from "@/threads/state";
-import { ThreadBox } from "@/threads/thread-box";
-import { useMarkRead } from "@/threads/use-mark-read";
-
-/** What a thread box can do. Each resolves false when the host refused, after saying why. */
-export interface ThreadActions {
-  reply(threadId: string, body: string): Promise<boolean>;
-  resolve(threadId: string, resolved: boolean): Promise<boolean>;
-  sendAgain(thread: DocThread): Promise<boolean>;
-  markRead(threadId: string): void;
-}
+import { StartedThread } from "@/threads/started-thread";
+import type { FileThreads } from "./use-file-threads";
 
 /** A thread on lines of a file. It stands at them, so it quotes them only once they changed. */
 export function ThreadView({
   thread,
-  actions,
+  model,
   onMinimise,
 }: {
   thread: DocThread;
-  actions: ThreadActions;
+  model: FileThreads;
   /** Where the thread can be put away at its lines. */
   onMinimise?(threadId: string): void;
 }) {
   const { t } = useTranslation();
-  const draftKey = `file:${thread.id}`;
-  const draft = useThreadDraft(draftKey);
-  const updateDraft = useThreadDrafts((state) => state.update);
-  const changeText = useCallback(
-    (text: string) => updateDraft(draftKey, { text }),
-    [draftKey, updateDraft],
-  );
-  const send = useCallback((body: string) => actions.reply(thread.id, body), [actions, thread.id]);
-  const sendAgain = useCallback(() => void actions.sendAgain(thread), [actions, thread]);
-  const setClosed = useCallback(
-    (closed: boolean) => void actions.resolve(thread.id, closed),
-    [actions, thread.id],
-  );
   const minimise = useCallback(() => onMinimise?.(thread.id), [onMinimise, thread.id]);
-  const { markRead } = actions;
-  const boxRef = useMarkRead(thread, markRead);
   const isOutdated = thread.placement?.outdated === true;
   return (
     <FileThreadCard testID={`file-thread-${thread.id}`}>
@@ -52,21 +27,14 @@ export function ThreadView({
           {t("fileThreads.outdatedHint")}
         </Text>
       ) : null}
-      <ThreadBox
-        ref={boxRef}
+      <StartedThread
+        serverId={model.serverId}
+        thread={thread}
+        actions={model}
+        draftKey={`file:${thread.id}`}
         quote={isOutdated ? thread.anchor.quote : null}
         title={thread.agentTitle ?? undefined}
-        messages={thread.messages}
-        progress={progressOf(thread, t("threads.notAnswered"))}
-        answeredByFork={thread.answeredBy === "fork"}
-        closed={thread.status === "resolved"}
         autoFocus={false}
-        forkRefusal={thread.answeredBy === "fork" ? null : t("threads.forkOnlyNew")}
-        draft={draft.text}
-        onDraftChange={changeText}
-        onSend={send}
-        onSendAgain={sendAgain}
-        onSetClosed={setClosed}
         onMinimise={onMinimise ? minimise : undefined}
       />
     </FileThreadCard>

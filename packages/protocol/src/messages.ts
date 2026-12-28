@@ -5520,6 +5520,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(threadsFromComposer): added 2026-12-27, remove gate after 2027-06-27.
         // A forked thread can start without a selection, with attachments and a picked provider.
         threadsFromComposer: z.boolean().optional(),
+        // COMPAT(threadsToForks): added 2026-12-28, remove gate after 2027-06-28.
+        // A reply can turn a thread of the agent over to a fork.
+        threadsToForks: z.boolean().optional(),
         // COMPAT(fleetBrowser): added 2026-11-15, remove gate after 2027-05-15.
         // Daemon serves fleet_browser.* RPCs and session.events accepts "fleet_browser.changed".
         fleetBrowser: z.boolean().optional(),

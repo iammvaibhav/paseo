@@ -25,6 +25,9 @@ import {
 //
 // COMPAT(threadsFromComposer): the subject kind `chat`, and `attachments` and `providerSwitch` of a
 // create, need features.threadsFromComposer, added 2026-12-27.
+//
+// COMPAT(threadsToForks): `answeredBy` and `providerSwitch` of a reply need features.threadsToForks,
+// added 2026-12-28. An older daemon would hand the message to the agent.
 
 function request<T extends string, S extends z.ZodRawShape>(type: T, shape: S) {
   return z.object({ type: z.literal(type), requestId: z.string(), ...shape });
@@ -78,12 +81,19 @@ export const DocThreadsCreateResponseSchema = response("doc_threads.create.respo
   thread: DocThreadSchema.nullable(),
 });
 
-/** Appends a user message and reopens the thread. `send` also hands it to the agent. */
+/**
+ * Appends a user message and reopens the thread. `send` also hands it to whoever answers the
+ * thread. `answeredBy: "fork"` turns a thread of the agent over to a new fork, which gets this
+ * message and all later ones; when no fork can start, the thread stays as it was and the request
+ * fails. There is no way back, so "agent" changes nothing. `providerSwitch` as in a create.
+ */
 export const DocThreadsReplyRequestSchema = request("doc_threads.reply.request", {
   cwd: z.string(),
   threadId: z.string(),
   body: z.string().trim().min(1).max(50000),
   send: z.boolean().optional(),
+  answeredBy: DocThreadAnswererSchema.optional(),
+  providerSwitch: z.lazy(() => QueuedProviderSwitchSchema).optional(),
 });
 export const DocThreadsReplyResponseSchema = response("doc_threads.reply.response", {
   thread: DocThreadSchema.nullable(),
