@@ -514,6 +514,7 @@ export const en = {
     },
     page: {
       building: "Building page…",
+      loading: "Loading page…",
       fullSize: "Full size",
       close: "Close",
       openInBrowser: "Open in browser",

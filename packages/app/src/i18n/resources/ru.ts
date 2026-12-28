@@ -523,6 +523,7 @@ export const ru: TranslationResources = {
     },
     page: {
       building: "Создание страницы…",
+      loading: "Загрузка страницы…",
       fullSize: "Полный размер",
       close: "Закрыть",
       openInBrowser: "Открыть в браузере",

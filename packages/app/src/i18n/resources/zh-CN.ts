@@ -514,6 +514,7 @@ export const zhCN: TranslationResources = {
     },
     page: {
       building: "正在生成页面…",
+      loading: "正在加载页面…",
       fullSize: "完整尺寸",
       close: "关闭",
       openInBrowser: "在浏览器中打开",

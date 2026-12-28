@@ -521,6 +521,7 @@ export const es: TranslationResources = {
     },
     page: {
       building: "Creando página…",
+      loading: "Cargando página…",
       fullSize: "Tamaño completo",
       close: "Cerrar",
       openInBrowser: "Abrir en el navegador",

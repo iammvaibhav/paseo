@@ -520,6 +520,7 @@ export const ptBR: TranslationResources = {
     },
     page: {
       building: "Criando página…",
+      loading: "Carregando página…",
       fullSize: "Tamanho total",
       close: "Fechar",
       openInBrowser: "Abrir no navegador",
