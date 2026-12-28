@@ -6377,7 +6377,8 @@ function createToolCatalog(
               deliveryMode: deliveredAs,
               runStarted: false,
               turnId: null,
-              waitsForTurnId: before?.active ?? null,
+              // No active turn on a busy agent: the last one is still settling.
+              waitsForTurnId: before?.active ?? before?.last ?? null,
             }),
           };
         }
@@ -6423,7 +6424,7 @@ function createToolCatalog(
             deliveryMode: "steer-queued",
             runStarted: false,
             turnId: null,
-            waitsForTurnId: beforeTurn?.active ?? null,
+            waitsForTurnId: beforeTurn?.active ?? beforeTurn?.last ?? null,
           }),
         };
       }

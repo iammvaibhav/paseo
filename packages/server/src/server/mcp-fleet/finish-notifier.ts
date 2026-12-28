@@ -27,6 +27,14 @@ import {
  * a later turn reports only to the targets its own call named. Two callers
  * steering into one running turn both hear its end.
  *
+ * A target has one open watch per turn, so it hears a turn's end once however
+ * many calls (and persistent entries) asked. A call whose turn is already
+ * watched for its target joins that watch, and a watch that rebinds to such a
+ * turn (a run resumed after a restart, a queued prompt's turn) hands its calls
+ * over and ends. The event carries the latest call's `context` verbatim and
+ * every call's in `contexts`. Once the final event is composed the watch is
+ * closed: a call that arrives after that gets its own.
+ *
  * The agent's own host runs the watch, so it follows its agent from local
  * events and can stream the agent's intermediate messages
  * (paseo.agent.message) to targets that ask for them.
@@ -314,6 +322,12 @@ export interface McpFinishNotifier {
 }
 
 export const MAX_NOTIFY_CONTEXT_LENGTH = 2000;
+/** Contexts one event carries; past it the oldest are left out and counted (contextsOmitted). */
+export const MAX_NOTIFY_CONTEXTS = 20;
+/** One context's line in an agent target's prompt when the event carries several. */
+const CONTEXT_LINE_LENGTH = 300;
+/** Turns remembered as reported, for a request that arrives after the report. */
+const MAX_REPORTED_TURNS = 500;
 /** One probe for the turn a peer agent runs now; a running agent holds it this long. */
 const RESUME_PROBE_MS = 1_000;
 const RESPONSE_SNIPPET_LIMIT = 500;
@@ -353,10 +367,62 @@ interface ArmedEntry {
   nextTurnAfter?: string | null;
   messages?: "final" | "all";
   persistent?: boolean;
+  /** Every context asked for on this watch, in call order; absent = `context` alone. */
+  contexts?: string[];
+  contextsOmitted?: number;
   /** The turn the watch is bound to: the create/send's turn, else the run in progress. */
   turnId: string | null;
   /** Epoch ms after which the watch gives up. */
   deadline: number;
+}
+
+/** What one or more calls asked of a watch, apart from which agent, turn and target it follows. */
+type WatchRequest = Pick<
+  ArmedEntry,
+  | "ts"
+  | "client"
+  | "tool"
+  | "context"
+  | "contexts"
+  | "contextsOmitted"
+  | "messages"
+  | "persistent"
+  | "deadline"
+>;
+
+function contextsOf(request: Pick<WatchRequest, "context" | "contexts">): string[] {
+  return request.contexts ?? (request.context === null ? [] : [request.context]);
+}
+
+/**
+ * Two requests for one report. The latest call speaks for the event (client, trigger, context)
+ * and outranks a persistent entry, whose context counts only when no call brought one. Where
+ * the two differ in what they take, the one that takes more wins.
+ */
+function mergeRequests(a: WatchRequest, b: WatchRequest): WatchRequest {
+  const [earlier, later] = a.ts <= b.ts ? [a, b] : [b, a];
+  const lead = later.persistent && !earlier.persistent ? earlier : later;
+  const equals = [earlier, later].filter(
+    (request) => Boolean(request.persistent) === Boolean(lead.persistent),
+  );
+  const asked = equals.flatMap(contextsOf);
+  const all = [...new Set(asked.length > 0 ? asked : [earlier, later].flatMap(contextsOf))];
+  const contexts = all.slice(-MAX_NOTIFY_CONTEXTS);
+  const contextsOmitted =
+    equals.reduce((sum, request) => sum + (request.contextsOmitted ?? 0), 0) +
+    all.length -
+    contexts.length;
+  return {
+    ts: lead.ts,
+    client: lead.client,
+    tool: lead.tool,
+    context: lead.context ?? contexts.at(-1) ?? null,
+    contexts,
+    ...(contextsOmitted > 0 ? { contextsOmitted } : {}),
+    ...(a.messages === "final" && b.messages === "final" ? { messages: "final" as const } : {}),
+    ...(lead.persistent ? { persistent: true } : {}),
+    deadline: Math.max(a.deadline, b.deadline),
+  };
 }
 
 type JournalEntry =
@@ -401,13 +467,17 @@ type JournalEntry =
   /** A peer closed the agent mid-run; the watch now waits for the run it resumes. */
   | { event: "interrupted"; ts: string; watchId: string; agentId: string; turnId: string | null }
   | { event: "gave_up"; ts: string; watchId: string; agentId: string; why: string }
-  /** The target does not take this event (its `events`, or a side thread's answer); the watch is done. */
+  /**
+   * The watch is done without an event: its target does not take it (its `events`, or a side
+   * thread's answer), or watch `into` reports the turn for it ("merged").
+   */
   | {
       event: "suppressed";
       ts: string;
       watchId: string;
       agentId: string;
-      reason: "filtered";
+      reason: "filtered" | "merged";
+      into?: string;
     }
   | GroupArmedEntry
   | {
@@ -484,6 +554,8 @@ interface ActiveWatch extends RunBinding {
   interruptedResult: FleetAgentWaitResult | null;
   /** Intermediate messages streamed to the target; null when it does not take them. */
   messages: MessageStream | null;
+  /** The final event is composed, or another watch took over: nothing can join this one any more. */
+  closed: boolean;
 }
 
 /** Older journal entries carry no `final`; needs_permission was the only non-final event then. */
@@ -492,6 +564,8 @@ function isFinal(entry: { reason: NotifyReason; final?: boolean }): boolean {
 }
 
 class WatchSuspendedError extends Error {}
+/** Another watch reports this one's turn to its target. */
+class WatchMergedError extends Error {}
 
 /** Resolves like `promise`, or rejects once `signal` aborts (the promise is left to settle unobserved). */
 async function unlessAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -504,6 +578,18 @@ async function unlessAborted<T>(promise: Promise<T>, signal: AbortSignal): Promi
   } finally {
     signal.removeEventListener("abort", onAbort);
   }
+}
+
+/** A watch armed again had a call join it: it keeps following the run it was on. */
+function replayArmed(armed: ArmedEntry, previous: PendingWatch | undefined): PendingWatch {
+  return {
+    armed,
+    unsent: null,
+    run: {
+      turnId: armed.turnId ?? previous?.run.turnId ?? null,
+      interrupted: previous?.run.interrupted ?? false,
+    },
+  };
 }
 
 /** Applies a journaled interruption or resume to a run binding. */
@@ -540,11 +626,7 @@ function pendingFromJournal(entries: readonly JournalEntry[]): {
   const groups = new Map<string, PendingGroup>();
   for (const entry of entries) {
     if (entry.event === "armed") {
-      watches.set(entry.watchId, {
-        armed: entry,
-        unsent: null,
-        run: { turnId: entry.turnId, interrupted: false },
-      });
+      watches.set(entry.watchId, replayArmed(entry, watches.get(entry.watchId)));
       continue;
     }
     if (entry.event === "group_armed") {
@@ -628,6 +710,8 @@ type EventBody = Record<string, unknown> & {
   type?: string;
   reason?: string;
   context?: string | null;
+  contexts?: string[];
+  contextsOmitted?: number;
   agent?: {
     id?: string;
     title?: string | null;
@@ -636,9 +720,21 @@ type EventBody = Record<string, unknown> & {
   };
 };
 
+/** The caller's context as it gave it; several as one line each. */
+function contextSection(body: EventBody): string | null {
+  const contexts = body.contexts ?? [];
+  if (contexts.length < 2) return body.context ? `Your context: ${body.context}` : null;
+  const lines = contexts.map((context) => {
+    const line = context.replace(/\s+/g, " ").trim();
+    return `- ${line.length > CONTEXT_LINE_LENGTH ? `${line.slice(0, CONTEXT_LINE_LENGTH)}…` : line}`;
+  });
+  const omitted = body.contextsOmitted ? ` (${body.contextsOmitted} earlier left out)` : "";
+  return [`Your contexts${omitted}:`, ...lines].join("\n");
+}
+
 /**
  * The prompt an agent target gets for an event body: what happened, the
- * caller's context, and the agent's final message.
+ * caller's contexts, and the agent's final message.
  */
 export function agentDeliveryFor(agentId: string, body: EventBody): McpAgentDelivery {
   const about = body.agent ?? {};
@@ -675,7 +771,8 @@ export function agentDeliveryFor(agentId: string, body: EventBody): McpAgentDeli
       headline = `Paseo event ${String(body.type)}:\n${JSON.stringify(body, null, 2)}`;
   }
   const sections = [headline];
-  if (body.context) sections.push(`Your context: ${body.context}`);
+  const context = contextSection(body);
+  if (context) sections.push(context);
   if (about.lastMessage) sections.push(`Its last message:\n${about.lastMessage}`);
   return { agentId, prompt: sections.join("\n\n"), aboutAgentId, aboutTitle, event };
 }
@@ -692,6 +789,8 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
   const active = new Map<string, ActiveWatch>();
   const activeGroups = new Map<string, AbortController>();
   const activeStatusWatches = new Map<string, () => void>();
+  /** The contexts each turn was reported with, by agent, target and turn. */
+  const reported = new Map<string, ReadonlySet<string>>();
   let suspended = false;
   const journal = options.journalPath
     ? createWatchJournal<JournalEntry>({ path: options.journalPath, logger })
@@ -742,6 +841,12 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
     error: result.error,
   });
 
+  const contextFields = (armed: ArmedEntry) => ({
+    context: armed.context,
+    contexts: contextsOf(armed),
+    ...(armed.contextsOmitted ? { contextsOmitted: armed.contextsOmitted } : {}),
+  });
+
   // `final` is false for events that leave the watch armed: needs_permission,
   // and interrupted while the watch waits for the run a peer resumes.
   const buildBody = (
@@ -763,7 +868,7 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
       final,
       client: armed.client,
       notifyTarget: targetName(armed),
-      context: armed.context,
+      ...contextFields(armed),
       agent,
       // A target that streams messages may already have the final text.
       ...(messages && final
@@ -945,10 +1050,18 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
     final: boolean,
     result: FleetAgentWaitResult,
   ) => {
+    const forThreads = reason === "finished" && (await isForThreads(watch));
+    // From here to the journal entry nothing awaits, so a call either joins before the body
+    // is composed or finds the watch closed and gets its own.
+    if (final) {
+      mergeIfCovered(watch);
+      watch.closed = true;
+    }
     const deliveryId = randomUUID();
     const body = buildBody(watch, reason, final, result, deliveryId);
     const isTaken = targetTakes(watch.binding.target, eventKind(reason, final));
-    if (!isTaken || (reason === "finished" && (await isForThreads(watch)))) {
+    // A call that joined meanwhile hears the end of a side thread's turn too.
+    if (!isTaken || (forThreads && watch.armed.persistent)) {
       // A non-final event the target skips leaves the watch armed; nothing to record.
       if (!final) return;
       deliveryLog?.append({
@@ -984,6 +1097,7 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
       body,
       deliveryId,
     });
+    if (final && watch.turnId) rememberReported(watch.armed, watch.turnId);
     await send(watch, reason, final, body, deliveryId);
   };
 
@@ -996,20 +1110,20 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
     if (target.kind === "agent" || !target.intermediateMessages || !subscribe) return null;
     if (watch.armed.messages === "final") return null;
     const batchMs = target.messageBatchMs ?? DEFAULT_MESSAGE_BATCH_MS;
-    const { armed } = watch;
     let pending: McpAssistantMessage[] = [];
     let timer: NodeJS.Timeout | undefined;
     let queue = Promise.resolve();
     const stream: MessageStream = { sentCount: 0, lastSent: null, stop: async () => {} };
     const post = async (batch: McpAssistantMessage[]) => {
       if (await isForThreads(watch)) return;
+      const { armed } = watch;
       const deliveryId = randomUUID();
       const body = JSON.stringify({
         type: "paseo.agent.message",
         deliveryId,
         client: armed.client,
         notifyTarget: targetName(armed),
-        context: armed.context,
+        ...contextFields(armed),
         agent: { id: armed.agentId, turnId: batch.at(-1)?.turnId ?? watch.turnId },
         messages: batch.map(({ seq, text, at }) => ({ seq, text, at })),
       });
@@ -1046,9 +1160,10 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
       pending = [];
       queue = queue.then(() => post(batch)).catch(() => undefined);
     };
-    const unsubscribe = subscribe(armed.agentId, (message) => {
+    const { agentId, nextTurnAfter } = watch.armed;
+    const unsubscribe = subscribe(agentId, (message) => {
       // Messages of another turn (the one a queued prompt waits behind) are not this watch's.
-      if (message.turnId && armed.nextTurnAfter && message.turnId === armed.nextTurnAfter) return;
+      if (message.turnId && nextTurnAfter && message.turnId === nextTurnAfter) return;
       if (message.turnId && watch.turnId && message.turnId !== watch.turnId) return;
       pending.push(message);
       if (batchMs === 0) flush();
@@ -1119,7 +1234,8 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
     const { armed } = watch;
     let permissionSent = false;
     let contactLost = false;
-    while (Date.now() < armed.deadline) {
+    // Read from the watch: a call that joins it moves the deadline.
+    while (Date.now() < watch.armed.deadline) {
       let result: FleetAgentWaitResult;
       try {
         result = await unlessAborted(
@@ -1127,7 +1243,7 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
             agentId: armed.agentId,
             ...(armed.host ? { host: armed.host } : {}),
             ...(watch.turnId ? { turnId: watch.turnId } : {}),
-            timeoutMs: Math.min(waitChunkMs, armed.deadline - Date.now()),
+            timeoutMs: Math.min(waitChunkMs, watch.armed.deadline - Date.now()),
           }),
           watch.controller.signal,
         );
@@ -1162,6 +1278,7 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
       }
       // Later waits stay on the turn the first one bound to.
       watch.turnId = result.turnId ?? watch.turnId;
+      mergeIfCovered(watch);
       if (result.timedOut) continue;
       if (result.status === "pending") {
         if (contactLost) return result;
@@ -1301,7 +1418,8 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
 
   const watchUntilFinished = async (watch: ActiveWatch) => {
     await bindNextTurn(watch);
-    watch.messages = startMessages(watch);
+    mergeIfCovered(watch);
+    watch.messages ??= startMessages(watch);
     let end: RunEnd | null;
     try {
       end = await waitForRunEnd(
@@ -1353,6 +1471,7 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
     interrupted: run?.interrupted ?? false,
     interruptedResult: null,
     messages: null,
+    closed: false,
   });
 
   /**
@@ -1447,11 +1566,12 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
       ...binds,
       interruptedResult: null,
       messages: null,
+      closed: false,
     };
     active.set(armed.watchId, watch);
     return run(watch)
       .catch((error) => {
-        if (error instanceof WatchSuspendedError) return;
+        if (error instanceof WatchSuspendedError || error instanceof WatchMergedError) return;
         logger.error(
           {
             watchId: armed.watchId,
@@ -1464,6 +1584,8 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
       })
       .finally(() => {
         active.delete(armed.watchId);
+        // A stream a joining call started before the watch reached its turn, or after it ended.
+        void watch.messages?.stop();
       })
       .then(() => journal?.flush());
   };
@@ -1488,59 +1610,74 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
       .then(() => journal?.flush());
   };
 
-  /** A call names a target a persistent entry already watches this turn: the call's context and messages win. */
-  const takeOver = (watch: ActiveWatch, input: ArmMcpFinishNotification, now: Date) => {
-    const { persistent: _persistent, messages: _messages, ...rest } = watch.armed;
-    watch.armed = {
-      ...rest,
-      ts: now.toISOString(),
-      client: input.client,
-      tool: input.tool,
-      context: input.context,
-      ...(input.messages ? { messages: input.messages } : {}),
-      turnId: watch.turnId,
-    };
+  /** Adds a request for the same turn and target to a watch, which then reports for both. */
+  const join = (watch: ActiveWatch, request: WatchRequest) => {
+    const {
+      persistent: _persistent,
+      messages: _messages,
+      contextsOmitted: _contextsOmitted,
+      ...rest
+    } = watch.armed;
+    watch.armed = { ...rest, ...mergeRequests(watch.armed, request), turnId: watch.turnId };
     record(watch.armed);
     watch.messages ??= startMessages(watch);
-    logger.info(
-      {
-        watchId: watch.armed.watchId,
-        agentId: input.agentId,
-        turnId: watch.turnId,
-        tool: input.tool,
-      },
-      "mcp finish watch taken over by a call for this turn",
-    );
   };
 
-  /**
-   * The watch already covering this target on the turn, if any. A steer joins the run in
-   * progress, so a send can bind to the turn a watch already follows; a second watch would
-   * deliver the same event twice. A persistent entry and a call naming the same target share
-   * one watch, which carries the call's context.
-   */
+  /** The open watch that reports this turn to this target, if any. */
   const coveringWatch = (
-    input: ArmMcpFinishNotification,
+    request: Pick<ArmedEntry, "agentId" | "targetRef" | "persistent">,
     turnId: string,
-  ): { watch: ActiveWatch; takeOver: boolean } | null => {
+    except?: ActiveWatch,
+  ): ActiveWatch | null => {
     for (const watch of active.values()) {
+      const { armed } = watch;
       if (
-        watch.armed.agentId !== input.agentId ||
-        !sameTargetRef(watch.armed.targetRef, input.targetRef)
+        watch === except ||
+        watch.closed ||
+        armed.agentId !== request.agentId ||
+        !sameTargetRef(armed.targetRef, request.targetRef)
       ) {
         continue;
       }
-      const covers =
-        watch.turnId === turnId ||
-        // A call's watch still waiting for the turn its queued prompt starts.
-        (input.persistent && watch.turnId === null && Boolean(watch.armed.nextTurnAfter));
-      if (!covers) continue;
-      if (!input.persistent && watch.armed.persistent) return { watch, takeOver: true };
-      if (input.persistent || watch.armed.context === input.context) {
-        return { watch, takeOver: false };
-      }
+      if (watch.turnId === turnId) return watch;
+      // A call's watch still waiting for the turn its queued prompt starts: this one.
+      const awaitsTurn = watch.turnId === null && armed.nextTurnAfter;
+      if (request.persistent && awaitsTurn && armed.nextTurnAfter !== turnId) return watch;
     }
     return null;
+  };
+
+  /**
+   * Ends the watch, by throwing, when another one reports the turn it is bound to now: the
+   * two were armed for different turns and one rebound, or for a turn not known yet.
+   */
+  const mergeIfCovered = (watch: ActiveWatch) => {
+    const { armed, turnId } = watch;
+    // A group member's wait is no watch of its own.
+    if (!turnId || active.get(armed.watchId) !== watch) return;
+    const covering = coveringWatch(armed, turnId, watch);
+    if (!covering) return;
+    // Closed at once: the other watch may be about to look for one to join too.
+    watch.closed = true;
+    // Joined first: a crash in between repeats a report rather than losing one.
+    join(covering, armed);
+    record({
+      event: "suppressed",
+      ts: new Date().toISOString(),
+      watchId: armed.watchId,
+      agentId: armed.agentId,
+      reason: "merged",
+      into: covering.armed.watchId,
+    });
+    throw new WatchMergedError();
+  };
+
+  const reportedKey = (armed: Pick<ArmedEntry, "agentId" | "targetRef">, turnId: string) =>
+    `${armed.agentId}|${describeTargetRef(armed.targetRef)}|${turnId}`;
+
+  const rememberReported = (armed: ArmedEntry, turnId: string) => {
+    reported.set(reportedKey(armed, turnId), new Set(contextsOf(armed)));
+    if (reported.size > MAX_REPORTED_TURNS) reported.delete(reported.keys().next().value!);
   };
 
   const arm = (input: ArmMcpFinishNotification): Promise<void> => {
@@ -1548,33 +1685,38 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
     const turnId = input.nextTurnAfter
       ? null
       : (input.turnId ?? options.localAgents?.activeTurnId(input.agentId) ?? null);
-    const covering = turnId ? coveringWatch(input, turnId) : null;
-    if (covering?.takeOver) {
-      takeOver(covering.watch, input, now);
+    const request: WatchRequest = {
+      ts: now.toISOString(),
+      client: input.client,
+      tool: input.tool,
+      context: input.context,
+      ...(input.messages ? { messages: input.messages } : {}),
+      ...(input.persistent ? { persistent: true } : {}),
+      deadline: now.getTime() + maxWatchMs,
+    };
+    // The target has this turn's report already. Only a context it did not carry is news.
+    const told = turnId ? reported.get(reportedKey(input, turnId)) : undefined;
+    if (told && (input.persistent || contextsOf(request).every((context) => told.has(context)))) {
+      logger.info(
+        { agentId: input.agentId, turnId, tool: input.tool },
+        "mcp finish watch not armed: the turn is already reported to this target",
+      );
       return Promise.resolve();
     }
+    const covering = turnId ? coveringWatch(input, turnId) : null;
     if (covering) {
-      logger.info(
-        { watchId: covering.watch.armed.watchId, agentId: input.agentId, turnId, tool: input.tool },
-        "mcp finish watch already armed for this turn",
-      );
+      join(covering, request);
       return Promise.resolve();
     }
     const armed: ArmedEntry = {
       event: "armed",
-      ts: now.toISOString(),
       watchId: randomUUID(),
-      client: input.client,
       agentId: input.agentId,
       host: input.host ?? null,
-      tool: input.tool,
-      context: input.context,
       targetRef: input.targetRef,
       ...(input.nextTurnAfter ? { nextTurnAfter: input.nextTurnAfter } : {}),
-      ...(input.messages ? { messages: input.messages } : {}),
-      ...(input.persistent ? { persistent: true } : {}),
+      ...request,
       turnId,
-      deadline: now.getTime() + maxWatchMs,
     };
     record(armed);
     // Armed while shutting down: journaled, so the next process restores it.
@@ -1825,6 +1967,7 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
             binding,
             async (watch) => {
               if (unsent) {
+                watch.closed = true;
                 // Entries from before deliveryIds had none in their body either.
                 const deliveryId = unsent.deliveryId ?? randomUUID();
                 await send(watch, unsent.reason, true, unsent.body, deliveryId);

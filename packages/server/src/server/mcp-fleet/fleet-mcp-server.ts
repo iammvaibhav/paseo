@@ -31,6 +31,7 @@ import type {
 import {
   describeTargetRef,
   MAX_NOTIFY_CONTEXT_LENGTH,
+  MAX_NOTIFY_CONTEXTS,
   type McpFinishNotifier,
   type McpFinishWaitForAgent,
   type McpNotifyAgent,
@@ -125,7 +126,18 @@ const NOTIFY_TARGETS_DESCRIPTION =
   '"grok-bot") and/or agents as {agent: "<agent id>"} (an agent gets each event as a prompt that joins ' +
   "its running turn; pass your own id to be woken). Omitted or empty → no callback. Applies to this turn " +
   "only: a later prompt calls back only the targets it names, and two callers steering into one running " +
-  "turn both hear its end. Unknown names are rejected; URLs are not accepted.";
+  "turn both hear its end. A target gets one report per turn, however many calls named it for that turn. " +
+  "Unknown names are rejected; URLs are not accepted.";
+
+const NOTIFY_CONTEXT_SCHEMA = z
+  .string()
+  .max(MAX_NOTIFY_CONTEXT_LENGTH)
+  .optional()
+  .describe(
+    "Free-form tag echoed back verbatim as `context` in every callback. When several calls asked for " +
+      "one turn, `context` is the latest call's and `contexts` lists them all in order, without repeats " +
+      `(at most ${MAX_NOTIFY_CONTEXTS}).`,
+  );
 
 const NOTIFY_INPUT_SHAPE = {
   notifyTargets: NOTIFY_TARGETS_SCHEMA.optional().describe(
@@ -135,11 +147,7 @@ const NOTIFY_INPUT_SHAPE = {
       "intermediateMessages also gets paseo.agent.message for each message the agent writes mid-turn. " +
       "The watch survives a daemon restart. Returns immediately.",
   ),
-  notifyContext: z
-    .string()
-    .max(MAX_NOTIFY_CONTEXT_LENGTH)
-    .optional()
-    .describe("Free-form tag echoed back verbatim as `context` in every callback."),
+  notifyContext: NOTIFY_CONTEXT_SCHEMA,
   display: MessageDisplaySchema.optional().describe(
     'Only for a program that relays messages (one webhook in notifyTargets): what the user sees of a long prompt, e.g. {source: "WhatsApp", text: "Asha: yes, do it"}. The agent does not get it.',
   ),
@@ -326,11 +334,7 @@ const NOTIFY_ON_FINISH_INPUT = z.object({
     .optional()
     .describe("POST one paseo.agents.group_finished once every agent finished (default false)."),
   notifyTargets: NOTIFY_TARGETS_SCHEMA.min(1).describe(NOTIFY_TARGETS_DESCRIPTION),
-  notifyContext: z
-    .string()
-    .max(MAX_NOTIFY_CONTEXT_LENGTH)
-    .optional()
-    .describe("Free-form tag echoed back verbatim as `context` in every callback."),
+  notifyContext: NOTIFY_CONTEXT_SCHEMA,
 });
 
 const WEBHOOK_DELIVERIES_INPUT = z.object({

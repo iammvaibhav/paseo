@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -17,6 +17,7 @@ import {
   type McpAssistantMessage,
   type McpClientBinding,
   type McpFinishLocalAgents,
+  type McpFinishNotifier,
   type McpFinishRunStart as RunStart,
 } from "./finish-notifier.js";
 
@@ -1072,6 +1073,253 @@ describe("createMcpFinishNotifier", () => {
         ["grok-bot", '{"chat":1,"messageId":"m9"}'],
       ]);
     }
+  });
+
+  // One run of agent-1's turn-1, watched for whoever calls; end() ends it.
+  const watchedTurn = (subject = notifier()) => {
+    const runEnds = Promise.withResolvers<FleetAgentWaitResult>();
+    return {
+      ask: (context: string | null, name = "grok-bot", extra: { persistent?: boolean } = {}) =>
+        subject.arm({
+          client: extra.persistent ? "persistent-notify" : "grok-bot",
+          targetRef: { name },
+          target: { url },
+          agentId: "agent-1",
+          turnId: "turn-1",
+          tool: "fleet_send_prompt",
+          context,
+          waitForAgent: () => runEnds.promise,
+          ...extra,
+        }),
+      end: () => runEnds.resolve(result({ turnId: "turn-1" })),
+    };
+  };
+
+  it("five steers for one receiver send one report with every context, in order, once each", async () => {
+    const turn = watchedTurn();
+    const calls = ["plan", "own skill", null, "plan", "shared page"].map((context) =>
+      turn.ask(context),
+    );
+    turn.end();
+    await Promise.all(calls);
+    expect(received.map((r) => [r.body.context, r.body.contexts])).toEqual([
+      ["shared page", ["plan", "own skill", "shared page"]],
+    ]);
+  });
+
+  it("an agent receiver reads one line per context", async () => {
+    const deliveries: McpAgentDelivery[] = [];
+    const runEnds = Promise.withResolvers<FleetAgentWaitResult>();
+    const subject = createMcpFinishNotifier({
+      resolveSecret: async (value) => value,
+      logger: pino({ level: "silent" }),
+      pollMs: 0,
+      deliverToAgent: async (delivery) => {
+        deliveries.push(delivery);
+      },
+    });
+    const calls = ["PR 12", "PR 12,\nthen the docs"].map((context) =>
+      subject.arm({
+        client: "grok-bot",
+        targetRef: { agent: "boss-1" },
+        target: { kind: "agent", agentId: "boss-1" },
+        agentId: "agent-1",
+        turnId: "turn-1",
+        tool: "fleet_send_prompt",
+        context,
+        waitForAgent: () => runEnds.promise,
+      }),
+    );
+    runEnds.resolve(result({ turnId: "turn-1" }));
+    await Promise.all(calls);
+    expect(deliveries.map((delivery) => delivery.prompt)).toEqual([
+      "Agent agent-1 (Essay writer) finished its turn.\n\n" +
+        "Your contexts:\n- PR 12\n- PR 12, then the docs\n\nIts last message:\nDone.",
+    ]);
+  });
+
+  it("past the limit an event keeps the latest contexts and counts the rest", async () => {
+    const turn = watchedTurn();
+    const calls = Array.from({ length: 23 }, (_, index) => turn.ask(`c${index}`));
+    turn.end();
+    await Promise.all(calls);
+    expect(received).toHaveLength(1);
+    const contexts = received[0]!.body.contexts as string[];
+    expect([contexts.length, contexts[0], contexts.at(-1)]).toEqual([20, "c3", "c22"]);
+    expect(received[0]!.body.contextsOmitted).toBe(3);
+  });
+
+  it("two receivers steering into one turn each get one report with their own contexts", async () => {
+    const turn = watchedTurn();
+    const calls = [
+      turn.ask("a1"),
+      turn.ask("b1", "n8n-reviews"),
+      turn.ask("a2"),
+      turn.ask("b2", "n8n-reviews"),
+    ];
+    turn.end();
+    await Promise.all(calls);
+    expect(received.map((r) => [r.body.notifyTarget, r.body.contexts]).sort()).toEqual([
+      ["grok-bot", ["a1", "a2"]],
+      ["n8n-reviews", ["b1", "b2"]],
+    ]);
+  });
+
+  it("a persistent entry's context counts only when no call gave one", async () => {
+    const turn = watchedTurn();
+    const calls = [turn.ask("standing", "grok-bot", { persistent: true }), turn.ask(null)];
+    turn.end();
+    await Promise.all(calls);
+    expect(received.map((r) => [r.body.client, r.body.context])).toEqual([
+      ["grok-bot", "standing"],
+    ]);
+  });
+
+  it("a call that arrives while the turn's report goes out gets its own; one with nothing new does not", async () => {
+    const turn = watchedTurn();
+    // The report fails once, so it is still being delivered when the late calls arrive.
+    statuses = [503];
+    const first = turn.ask("early");
+    turn.end();
+    await firstRequest.promise;
+    const late = [
+      turn.ask("late"),
+      turn.ask("early"),
+      turn.ask("standing", "grok-bot", { persistent: true }),
+    ];
+    await Promise.all([first, ...late]);
+    // The late call is closed by its own delivery, so the same request again adds nothing.
+    await turn.ask("late");
+    const byDelivery = new Map(received.map((r) => [r.body.deliveryId, r.body.contexts]));
+    expect([...byDelivery.values()]).toEqual([["early"], ["late"]]);
+  });
+
+  it("a call for the next turn gets that turn's report", async () => {
+    const subject = notifier();
+    const arm = (turnId: string, context: string) =>
+      subject.arm({
+        client: "grok-bot",
+        targetRef: { name: "grok-bot" },
+        target: { url },
+        agentId: "agent-1",
+        turnId,
+        tool: "fleet_send_prompt",
+        context,
+        waitForAgent: async (input) => result({ turnId: input.turnId ?? null }),
+      });
+    await Promise.all([arm("turn-1", "one"), arm("turn-2", "two")]);
+    const report = (turnId: string, context: string) =>
+      expect.objectContaining({
+        contexts: [context],
+        agent: expect.objectContaining({ turnId }),
+      });
+    expect(received).toHaveLength(2);
+    expect(received.map((r) => r.body)).toEqual(
+      expect.arrayContaining([report("turn-1", "one"), report("turn-2", "two")]),
+    );
+  });
+
+  it("a persistent entry's final-only watch streams once a call that takes messages joins", async () => {
+    let emit: ((message: McpAssistantMessage) => void) | null = null;
+    const runEnds = Promise.withResolvers<FleetAgentWaitResult>();
+    const subject = createMcpFinishNotifier({
+      resolveSecret: async (value) => value,
+      logger: pino({ level: "silent" }),
+      pollMs: 0,
+      localAgents: {
+        ...localAgents(neverStarts),
+        subscribeAssistantMessages: (_agentId, onMessage) => {
+          emit = onMessage;
+          return () => {
+            emit = null;
+          };
+        },
+      },
+    });
+    const arm = (extra: { persistent?: boolean; messages?: "final" }) =>
+      subject.arm({
+        client: "grok-bot",
+        targetRef: { name: "n8n-wren" },
+        target: { url, intermediateMessages: true, messageBatchMs: 0 },
+        agentId: "agent-1",
+        turnId: "turn-1",
+        tool: "fleet_send_prompt",
+        context: null,
+        waitForAgent: () => runEnds.promise,
+        ...extra,
+      });
+    const standing = arm({ persistent: true, messages: "final" });
+    await sleep(0);
+    expect(emit).toBeNull();
+    await arm({});
+    emit!({ turnId: "turn-1", seq: 1, text: "On it.", at: "t1" });
+    runEnds.resolve(result({ turnId: "turn-1" }));
+    await standing;
+    expect(received.map((r) => r.body.type)).toEqual([
+      "paseo.agent.message",
+      "paseo.agent.finished",
+    ]);
+    expect(emit).toBeNull();
+  });
+
+  it("a watch restored into the resumed turn joins the one that turn's start armed", async () => {
+    const before = daemon({ localAgents: localAgents(neverStarts) });
+    const armOn = (
+      subject: McpFinishNotifier,
+      turnId: string,
+      context: string,
+      waitForAgent: McpClientBinding["waitForAgent"],
+      persistent = false,
+    ) =>
+      subject.arm({
+        client: "grok-bot",
+        targetRef: { name: "grok-bot" },
+        target: { url },
+        agentId: "agent-1",
+        turnId,
+        tool: "fleet_send_prompt",
+        context,
+        waitForAgent,
+        ...(persistent ? { persistent: true } : {}),
+      });
+    const never = () => Promise.withResolvers<FleetAgentWaitResult>().promise;
+    const calls = [
+      armOn(before, "turn-1", "standing", never, true),
+      armOn(before, "turn-1", "first", never),
+      armOn(before, "turn-1", "second", never),
+    ];
+    await before.suspend();
+    await Promise.all(calls);
+
+    const suspendedJournal = await readFile(journalPath, "utf8");
+
+    // The resumed turn's start arms the persistent entry while the restored watch hears of it:
+    // whichever is first, one of the two reports.
+    for (let ticks = 0; ticks < 10; ticks += 1) {
+      received = [];
+      await writeFile(journalPath, suspendedJournal);
+      const resumed = Promise.withResolvers<RunStart>();
+      const runEnds = Promise.withResolvers<FleetAgentWaitResult>();
+      const after = daemon({ localAgents: localAgents(() => resumed.promise) });
+      const { restored, settled } = await after.restore(async () => ({
+        target: { url },
+        waitForAgent: () => runEnds.promise,
+      }));
+      expect(restored).toBe(1);
+      resumed.resolve({ local: true, turnId: "turn-2" });
+      for (let tick = 0; tick < ticks; tick += 1) await Promise.resolve();
+      const standing = armOn(after, "turn-2", "standing", () => runEnds.promise, true);
+      await sleep(0);
+      runEnds.resolve(result({ turnId: "turn-2" }));
+      await Promise.all([settled, standing]);
+      expect(received.map((r) => [r.body.context, r.body.contexts])).toEqual([
+        ["second", ["first", "second"]],
+      ]);
+    }
+    const again = await daemon({}).restore(async () => {
+      throw new Error("a merged watch is never restored");
+    });
+    expect(again.restored).toBe(0);
   });
 
   it("a persistent entry streams messages only when both it and its target take them", async () => {
