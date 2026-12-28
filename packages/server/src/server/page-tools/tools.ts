@@ -58,6 +58,9 @@ const PAGE_RULES = [
   "An inline page is shown at its full content height, however long, and the chat is its only vertical scroll. Let content set the height: no 100vh, no height:100% on html or body, and never size an element from window.innerHeight. Sticky headers do not stick, and position:fixed is placed in the whole page, not the visible part, so put dialogs and tooltips next to what opens them.",
   "The chat unmounts and reloads a page when its tab is evicted or its row scrolls away, so a page runs its scripts again. The kit restores scroll positions (page and scrollable elements), form fields, open <details>, and selected tabs ([role=tab][aria-selected=true], [aria-pressed=true], button.active) once the page has built them. Keep any other UI state with paseo.state.get(key) and paseo.state.set(key, jsonValue), and read it at load.",
   "Links open in the reader's browser; window.open and popups are routed there too.",
+  `Buttons, inputs, and quizzes can send the reader's input to you: await paseo.send(textOrJson, { label }) returns { ok: true } or { ok: false, error }, and you get it as his message in this chat, also while you work. Example: <button onclick="paseo.send({ q1: a.value }, { label: 'Question 1: ' + a.value }).then(r => { out.textContent = r.ok ? 'Sent' : r.error; if (r.ok) paseo.state.set('sent', true) })">Send</button>. label is the one line he sees in the chat.`,
+  "Each send needs its own click or key press, so put the answers of one submit into one call; at most 20,000 characters, 20 sends a minute, and not from url pages. You cannot change a page after showing it: grade what you can in the page's own script, and answer the rest in the chat. At load, read paseo.state to show what was already sent.",
+  "Use the ask form instead when you cannot go on without the answer: it waits for him. A page does not wait, so it fits input he gives when he likes, and questions that need their own layout, pictures, or feedback.",
 ];
 
 const PagePathSchema = z
@@ -213,7 +216,7 @@ export function registerPageTools(options: RegisterPageToolsOptions): void {
       title: "Preview page",
       description: [
         "Render an HTML page (a file path, the markup, or an http(s) URL reachable from this machine) in Paseo's headless browser and get back a PNG screenshot, contentHeight (the height the page needs at this width), and its console output, including uncaught errors with stacks. Use it to check and fix a page before show_page; console.log is a fine way to report your own checks. Prefer path: edit the file and preview again without repeating the markup.",
-        "The page gets the same kit and theme variables as show_page. The first preview on a machine may report that Paseo is installing its preview browser; call again a minute later.",
+        "The page gets the same kit and theme variables as show_page; paseo.send logs to the console instead of sending. The first preview on a machine may report that Paseo is installing its preview browser; call again a minute later.",
       ].join("\n"),
       inputSchema: PreviewPageInputSchema,
     },

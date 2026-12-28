@@ -1,4 +1,12 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { Modal, Pressable, Text, View } from "react-native";
 import ExternalLink from "lucide-react-native/icons/external-link";
 import Maximize2 from "lucide-react-native/icons/maximize-2";
@@ -12,8 +20,10 @@ import { buildStandalonePage } from "@getpaseo/protocol/page/standalone";
 import type { PageThemeTokens } from "@getpaseo/protocol/page/theme";
 import type { PluginPage } from "@getpaseo/plugin/client";
 import { PageFrame } from "@/components/page-frame/page-frame";
+import { pageStateStore } from "@/components/page-frame/page-state-store";
 import { buildPageThemeTokens } from "@/components/page-frame/page-theme";
-import type { PageSource } from "@/components/page-frame/types";
+import type { PageFrameProps, PageSource } from "@/components/page-frame/types";
+import { useSendToAgent } from "@/components/page-frame/use-send-to-agent";
 import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
 import { HEADER_INNER_HEIGHT, HEADER_INNER_HEIGHT_MOBILE } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
@@ -266,6 +276,25 @@ function usePageSource(
   return stored === null ? directPage : storedPage;
 }
 
+/**
+ * The full-size view of a page. It starts with what the reader entered inline, and what he enters
+ * there is inline after closing: the inline frame then loads again, under a new `inlineKey`.
+ */
+function useFullSize(stateKey: string) {
+  const [isOpen, setIsOpen] = useState(false);
+  const [inlineKey, setInlineKey] = useState(0);
+  const stateAtOpen = useRef(pageStateStore.get(stateKey));
+  const open = useCallback(() => {
+    stateAtOpen.current = pageStateStore.get(stateKey);
+    setIsOpen(true);
+  }, [stateKey]);
+  const close = useCallback(() => {
+    setIsOpen(false);
+    if (pageStateStore.get(stateKey) !== stateAtOpen.current) setInlineKey((key) => key + 1);
+  }, [stateKey]);
+  return { isOpen, open, close, inlineKey };
+}
+
 function ShowPageCardImpl({
   detail,
   status,
@@ -288,9 +317,16 @@ function ShowPageCardImpl({
   const shown = status === "completed";
   const resolved = usePageSource(serverId, input?.source ?? null, shown);
   const page = usePluginPage(input, resolved, shownAt, stateKey);
-  const [fullSize, setFullSize] = useState(false);
-  const openFullSize = useCallback(() => setFullSize(true), []);
-  const closeFullSize = useCallback(() => setFullSize(false), []);
+  const fullSize = useFullSize(stateKey);
+  const isStateLoaded = useSyncExternalStore(pageStateStore.subscribe, pageStateStore.isLoaded);
+  const title = input?.title ?? "Page";
+  const sendToAgent = useSendToAgent({
+    serverId,
+    agentId,
+    pageTitle: title,
+    pageId: input?.source.kind === "stored" ? input.source.pageId : null,
+    shownAt,
+  });
   const handleOpenUrl = useCallback((url: string) => {
     void openExternalUrl(url);
   }, []);
@@ -301,13 +337,13 @@ function ShowPageCardImpl({
   }, [externalUrl]);
 
   if (!tokens) return null;
-  const title = input?.title ?? "Page";
   const note = pageNote({ complete, shown, resolved, t });
   const body =
-    note === null && resolved.state === "ready" ? (
+    note === null && resolved.state === "ready" && isStateLoaded ? (
       <PageThreads itemId={itemId} title={title}>
         {(threads) => (
           <PageFrame
+            key={fullSize.inlineKey}
             stateKey={stateKey}
             source={resolved.source}
             title={title}
@@ -315,6 +351,7 @@ function ShowPageCardImpl({
             urlHeight={input?.height ?? undefined}
             onOpenUrl={handleOpenUrl}
             threads={threads}
+            onSend={sendToAgent}
             testID="show-page-frame"
           />
         )}
@@ -334,7 +371,7 @@ function ShowPageCardImpl({
                 serverId={serverId}
                 agentId={agentId}
                 page={page}
-                dismiss={closeFullSize}
+                dismiss={fullSize.close}
               />
             ) : null}
             {externalUrl ? (
@@ -352,7 +389,7 @@ function ShowPageCardImpl({
               accessibilityRole="button"
               accessibilityLabel={t("message.page.fullSize")}
               hitSlop={8}
-              onPress={openFullSize}
+              onPress={fullSize.open}
               style={styles.action}
               testID="show-page-full-size"
             >
@@ -362,12 +399,14 @@ function ShowPageCardImpl({
         ) : null}
       </View>
       {note === null ? body : <Text style={styles.note}>{note}</Text>}
-      {fullSize && resolved.state === "ready" ? (
+      {fullSize.isOpen && resolved.state === "ready" ? (
         <PageFullSize
           source={resolved.source}
           title={title}
           tokens={tokens}
-          onClose={closeFullSize}
+          stateKey={stateKey}
+          onSend={sendToAgent}
+          onClose={fullSize.close}
           onOpenUrl={handleOpenUrl}
         >
           {page ? (
@@ -375,7 +414,7 @@ function ShowPageCardImpl({
               serverId={serverId}
               agentId={agentId}
               page={page}
-              dismiss={closeFullSize}
+              dismiss={fullSize.close}
             />
           ) : null}
         </PageFullSize>
@@ -390,6 +429,8 @@ function PageFullSize({
   source,
   title,
   tokens,
+  stateKey,
+  onSend,
   onClose,
   onOpenUrl,
   children,
@@ -397,6 +438,8 @@ function PageFullSize({
   source: PageSource;
   title: string;
   tokens: PageThemeTokens;
+  stateKey: string;
+  onSend: PageFrameProps["onSend"];
   onClose: () => void;
   onOpenUrl: (url: string) => void;
   /** What plugins add to the header. */
@@ -474,6 +517,8 @@ function PageFullSize({
                 title={title}
                 tokens={tokens}
                 fill
+                stateKey={stateKey}
+                onSend={onSend}
                 onOpenUrl={onOpenUrl}
                 onEscape={onClose}
                 testID="show-page-full-size-frame"

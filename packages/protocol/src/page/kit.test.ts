@@ -59,6 +59,14 @@ describe("parsePageFrameMessage", () => {
     expect(parsePageFrameMessage({ source: "other", type: "ready" })).toBeNull();
   });
 
+  it("takes a send message only as text within the limit", () => {
+    const message = { source: "paseo-page", type: "send", key: "k", id: "1", data: '"a"' };
+    expect(parsePageFrameMessage(message)).toEqual({ ...message, label: "" });
+    expect(parsePageFrameMessage({ ...message, data: { a: 1 } })).toBeNull();
+    expect(parsePageFrameMessage({ ...message, data: "a".repeat(20_001) })).toBeNull();
+    expect(parsePageFrameMessage({ ...message, key: undefined })).toBeNull();
+  });
+
   it("drops what is not text or a place from a page's selection", () => {
     const rect = { left: 1, top: 2, right: 3, bottom: 4 };
     const read = (selection: unknown) =>

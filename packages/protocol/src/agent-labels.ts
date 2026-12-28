@@ -6,6 +6,11 @@ export const SELECTION_ASK_SOURCE_LABEL = "paseo.selection-ask.source-agent-id";
 const OPEN_AGENT_TAB_LABEL_PREFIX = "paseo.open-agent-tab.";
 export const ITSAPLAN_ISSUE_LABEL_KEY = "itsaplan.issue";
 /**
+ * When a chat was copied from another one (ISO timestamp). What it shows from before that time
+ * was made by the other agent. Only on forks that carry the rows of the chat they came from.
+ */
+export const FORKED_AT_LABEL = "paseo.forked-at";
+/**
  * When the user pinned the agent to the top of the sidebar's agent view (ISO
  * timestamp). Written only by the daemon's `agent.pin.set.request` handler;
  * absent when the agent is not pinned.

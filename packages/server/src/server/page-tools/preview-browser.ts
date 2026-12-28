@@ -99,6 +99,7 @@ export class PagePreviewBrowser {
           html: request.html ?? "",
           theme: buildPageKitTheme(theme),
           bridge: "iframe",
+          send: "log",
         });
         await page.setContent(document, { waitUntil: "load", timeout: LOAD_TIMEOUT_MS });
         // The reader's frame shows the page over the chat surface; paint that surface here.

@@ -526,6 +526,13 @@ export const ptBR: TranslationResources = {
       needsDirect: "Mostrar uma página localhost requer uma conexão direta com este host.",
       updateHost: "Atualize este host para mostrar as páginas localhost dele.",
       failed: "Não foi possível mostrar a página.",
+      sent: "Da página “{{title}}”: {{line}}",
+      sentData: "Dados da página",
+      sendArchived: "Não enviado: este chat está arquivado. Desarquive-o e envie novamente.",
+      sendForked:
+        "Não enviado: esta página pertence ao chat do qual este foi bifurcado. Envie por lá.",
+      sendTooMany:
+        "Não enviado: mensagens demais das páginas deste chat. Espere um minuto e envie novamente.",
     },
     actions: {
       copyQuote: "Copiar citação",

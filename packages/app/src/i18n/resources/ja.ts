@@ -527,6 +527,14 @@ export const ja: TranslationResources = {
       needsDirect: "localhost のページを表示するには、このホストへの直接接続が必要です。",
       updateHost: "localhost のページを表示するには、このホストを更新してください。",
       failed: "ページを表示できませんでした。",
+      sent: "ページ「{{title}}」から: {{line}}",
+      sentData: "ページの入力",
+      sendArchived:
+        "送信できませんでした。このチャットはアーカイブ済みです。アーカイブを解除してからもう一度送信してください。",
+      sendForked:
+        "送信できませんでした。このページはフォーク元のチャットのものです。そちらで送信してください。",
+      sendTooMany:
+        "送信できませんでした。このチャットのページからのメッセージが多すぎます。1分待ってからもう一度送信してください。",
     },
     actions: {
       copyQuote: "引用をコピー",

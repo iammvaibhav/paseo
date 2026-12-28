@@ -527,6 +527,13 @@ export const fr: TranslationResources = {
       needsDirect: "Afficher une page localhost nécessite une connexion directe à cet hôte.",
       updateHost: "Mettez à jour cet hôte pour afficher ses pages localhost.",
       failed: "Impossible d’afficher la page.",
+      sent: "Depuis la page « {{title}} » : {{line}}",
+      sentData: "Saisie de la page",
+      sendArchived: "Non envoyé : ce chat est archivé. Désarchivez-le, puis renvoyez.",
+      sendForked:
+        "Non envoyé : cette page appartient au chat dont celui-ci est issu. Envoyez-le là-bas.",
+      sendTooMany:
+        "Non envoyé : trop de messages depuis les pages de ce chat. Attendez une minute, puis renvoyez.",
     },
     actions: {
       copyQuote: "Copier la citation",

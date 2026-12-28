@@ -520,6 +520,13 @@ export const en = {
       needsDirect: "Showing a localhost page needs a direct connection to this host.",
       updateHost: "Update this host to show its localhost pages.",
       failed: "The page could not be shown.",
+      sent: "From page “{{title}}”: {{line}}",
+      sentData: "Page input",
+      sendArchived: "Not sent: this chat is archived. Unarchive it, then send again.",
+      sendForked:
+        "Not sent: this page belongs to the chat this one was forked from. Send it there.",
+      sendTooMany:
+        "Not sent: too many messages from pages in this chat. Wait a minute, then send again.",
     },
     actions: {
       copyQuote: "Copy quote",

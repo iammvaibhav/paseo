@@ -1,6 +1,6 @@
 import { stat } from "node:fs/promises";
 
-import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import { FORKED_AT_LABEL, PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { canForkForThread } from "@getpaseo/protocol/doc-threads/forks";
 import type { Logger } from "pino";
 
@@ -230,7 +230,7 @@ async function tryNativeSessionFork(params: {
     undefined,
     {
       workspaceId: source.workspaceId,
-      ...(input.labels ? { labels: input.labels } : {}),
+      labels: { ...input.labels, [FORKED_AT_LABEL]: new Date().toISOString() },
       initialTitle: provisionalTitle,
     },
   );

@@ -53,7 +53,21 @@ export type PageFrameMessage =
   /** A click or tap on the passage of these threads. */
   | { source: typeof PAGE_FRAME_SOURCE; type: "thread-press"; ids: string[]; byTouch: boolean }
   /** Where the passages of a `threads` message are. A passage that is not shown has none. */
-  | { source: typeof PAGE_FRAME_SOURCE; type: "thread-places"; places: Record<string, PageRect> };
+  | { source: typeof PAGE_FRAME_SOURCE; type: "thread-places"; places: Record<string, PageRect> }
+  /** `paseo.send`: the reader's input for the agent. The host answers with `send-result`. */
+  | PageSendMessage;
+
+export interface PageSendMessage {
+  source: typeof PAGE_FRAME_SOURCE;
+  type: "send";
+  /** What the host put into the document it built. Another document in the frame does not have it. */
+  key: string;
+  id: string;
+  /** What the page sent, as JSON. */
+  data: string;
+  /** One line that says it to a person. Empty when the page gave none. */
+  label: string;
+}
 
 /** In pixels from the top left of the page's window. */
 export interface PageRect {
@@ -90,6 +104,15 @@ export interface PageHostThreadsMessage {
   colors: { thread: string; open: string };
 }
 
+/** What became of a `send` message. `error` is a sentence for the reader. */
+export interface PageHostSendResultMessage {
+  source: typeof PAGE_HOST_SOURCE;
+  type: "send-result";
+  id: string;
+  ok: boolean;
+  error?: string;
+}
+
 export interface PageHostThemeMessage {
   source: typeof PAGE_HOST_SOURCE;
   type: "theme";
@@ -114,6 +137,16 @@ export function buildPageKitTheme(tokens: PageThemeTokens): PageKitTheme {
     palette: tokens.palette.length > 0 ? tokens.palette : pagePaletteFor(tokens.colorScheme),
   };
 }
+
+/**
+ * What `paseo.send` does in a document: posts to a host that built it with this key, or prints to
+ * the console (the preview). Without either the page is not in its chat, and sending fails.
+ */
+export type PageSending = { key: string } | "log";
+
+/** The most JSON one `paseo.send` takes, and the longest label. */
+export const PAGE_SEND_MAX_CHARS = 20_000;
+export const PAGE_SEND_MAX_LABEL_CHARS = 200;
 
 const MAX_QUOTE_CHARS = 20_000;
 const MAX_CONTEXT_CHARS = 200;
@@ -166,6 +199,19 @@ function parseThreadPress({ byTouch, ids }: Record<string, unknown>): PageFrameM
   };
 }
 
+function parseSend({ key, id, data, label }: Record<string, unknown>): PageSendMessage | null {
+  if (typeof key !== "string" || typeof id !== "string" || typeof data !== "string") return null;
+  if (data.length > PAGE_SEND_MAX_CHARS) return null;
+  return {
+    source: PAGE_FRAME_SOURCE,
+    type: "send",
+    key,
+    id,
+    data,
+    label: typeof label === "string" ? label : "",
+  };
+}
+
 /** Narrows an untrusted `postMessage` payload from a page. */
 export function parsePageFrameMessage(value: unknown): PageFrameMessage | null {
   if (!value || typeof value !== "object") return null;
@@ -178,6 +224,7 @@ export function parsePageFrameMessage(value: unknown): PageFrameMessage | null {
     return { source: PAGE_FRAME_SOURCE, type: "selection", selection };
   }
   if (record.type === "thread-press") return parseThreadPress(record);
+  if (record.type === "send") return parseSend(record);
   if (record.type === "thread-places") {
     const places = parsePlaces(record.places);
     return { source: PAGE_FRAME_SOURCE, type: "thread-places", places };
@@ -288,7 +335,8 @@ export const PAGE_CONTENT_HEIGHT_JS = `(function(){
 
 /**
  * Runs before the page's own scripts. Reports the content height, routes link clicks to
- * the host (pages cannot open windows), applies theme updates, and exposes `paseo.chart`.
+ * the host (pages cannot open windows), applies theme updates, and exposes `paseo.chart` and
+ * `paseo.send`.
  * Media starts paused: the kit drops `autoplay` and refuses `play()` until the reader has
  * interacted with the page, so opening or re-mounting a chat never starts a video. Native
  * controls do not go through `play()` and keep working.
@@ -299,6 +347,9 @@ const KIT_SCRIPT = `
   var BRIDGE = __BRIDGE__;
   // False in the full-size viewer, where the page scrolls in a window of a fixed size.
   var INLINE = __INLINE__;
+  var SEND = __SEND__;
+  // The page's own scripts could read the key here and send without a click.
+  if (document.currentScript) document.currentScript.textContent = "";
   var theme = __THEME__;
   var charts = [];
   var libs = null;
@@ -525,7 +576,7 @@ const KIT_SCRIPT = `
   // document. The kit reports scroll positions, form values, open <details>, and selected
   // tabs to the host (state messages); the host hands the last report back at load. Pages
   // keep anything else through paseo.state.
-  var state = { scroll: {}, forms: {}, details: {}, selected: [], user: {} };
+  var state = { scroll: {}, forms: {}, details: {}, selected: [], user: {}, sent: {} };
   var initialState = __STATE__;
   var restoring = false;
   if (initialState && typeof initialState === "object") {
@@ -708,9 +759,54 @@ const KIT_SCRIPT = `
   window.addEventListener("wheel", readerInput, true);
   window.addEventListener("keydown", readerInput, true);
   window.addEventListener("touchstart", readerInput, true);
+  // paseo.send: the reader's input goes to the agent that showed the page, as his message. Each
+  // click or key press of his allows one, so a page cannot send while it loads or in a loop.
+  var GESTURE_MS = 5000;
+  var gestureAt = 0, sendCount = 0, pendingSends = {};
+  function markGesture(event){
+    if (!event.isTrusted || event.repeat) return;
+    if (event.type === "keydown" && /^(Shift|Control|Alt|Meta|CapsLock|Escape)$/.test(event.key)) return;
+    gestureAt = Date.now();
+  }
+  // A slider's change event comes after pointerup and before click.
+  window.addEventListener("pointerup", markGesture, true);
+  window.addEventListener("click", markGesture, true);
+  window.addEventListener("keydown", markGesture, true);
+  function send(data, options){
+    var result = function(error){ return Promise.resolve(error ? { ok: false, error: error } : { ok: true }); };
+    var label = options && options.label != null ? String(options.label) : "";
+    var json;
+    try { json = JSON.stringify(data); } catch (error) {}
+    if (json === undefined) return result("paseo.send takes text or JSON data.");
+    if (json.length > ${PAGE_SEND_MAX_CHARS}) return result("Too long to send: " + json.length + " of at most ${PAGE_SEND_MAX_CHARS} characters.");
+    var isPressed = Date.now() - gestureAt < GESTURE_MS;
+    if (SEND === "log") {
+      console.log("paseo.send (preview, not sent)" + (isPressed ? "" : ", without a click or key press, which fails in the chat") + ": " + JSON.stringify({ label: label, data: data }));
+      return result();
+    }
+    if (!SEND) return result("This page is not open in its chat, so nothing was sent.");
+    if (!isPressed) return result("Nothing was sent: each send needs its own click or key press.");
+    gestureAt = 0;
+    var id = String(++sendCount);
+    return new Promise(function(resolve){
+      pendingSends[id] = resolve;
+      post({ type: "send", key: SEND.key, id: id, data: json, label: label.slice(0, 1000) });
+    });
+  }
+  function settleSend(message){
+    var resolve = pendingSends[message.id];
+    if (!resolve) return;
+    delete pendingSends[message.id];
+    if (!message.ok) { resolve({ ok: false, error: String(message.error || "") }); return; }
+    // The host keeps the state of a page that has sent something, also across a restart of the app.
+    state.sent = { count: (state.sent.count || 0) + 1 };
+    saveState();
+    resolve({ ok: true });
+  }
   window.paseo = {
     get theme(){ return theme; },
     chart: chart,
+    send: send,
     open: function(url){ post({ type: "open", url: String(url) }); },
     state: {
       get: function(key){ return state.user[key]; },
@@ -723,6 +819,7 @@ const KIT_SCRIPT = `
     if (message.type === "visibility") setVisible(message.visible === true);
     if (message.type === "threads") setThreads(message);
     if (message.type === "start-thread") startThread();
+    if (message.type === "send-result") settleSend(message);
   }
   window.__paseoPageReceive = receive;
   window.addEventListener("message", function(event){ receive(event.data); });
@@ -1012,8 +1109,9 @@ function buildKitHead(input: {
   bridge: PageBridge;
   inline: boolean;
   state: PageState | null;
+  send: PageSending | null;
 }): string {
-  const { theme, bridge, inline, state } = input;
+  const { theme, bridge, inline, state, send } = input;
   // A `<` in a value could close the style element; no valid color or font stack needs one.
   const rootVars = Object.entries(theme.vars)
     .map(([key, value]) => `${key}:${value.replace(/[<>]/g, "")}`)
@@ -1021,6 +1119,7 @@ function buildKitHead(input: {
   // Replacer functions: a `$` in the JSON must not read as a replacement pattern.
   const script = KIT_SCRIPT.replace("__BRIDGE__", () => scriptJson(bridge))
     .replace("__INLINE__", () => scriptJson(inline))
+    .replace("__SEND__", () => scriptJson(send))
     .replace("__THEME__", () => scriptJson(theme))
     .replace("__STATE__", () => scriptJson(state))
     .replace("__RECOLOR__", () => scriptJson(RECOLOR_INDEX));
@@ -1050,12 +1149,14 @@ export function buildPageDocument(input: {
   scrolls?: boolean;
   /** What the page last reported through a `state` message; the kit restores it on load. */
   state?: PageState | null;
+  send?: PageSending;
 }): string {
   const head = buildKitHead({
     theme: input.theme,
     bridge: input.bridge,
     inline: input.scrolls !== true,
     state: input.state ?? null,
+    send: input.send ?? null,
   });
   const html = DOCTYPE_RE.test(input.html) ? input.html : `<!doctype html>${input.html}`;
   const headMatch = HEAD_OPEN_RE.exec(html);

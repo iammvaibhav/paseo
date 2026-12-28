@@ -455,7 +455,7 @@ test("forks an OMP source with a session file by cloning and resuming natively",
     workspaceId: "wks_1",
     initialTitle: "continue from here",
   });
-  expect(options.labels).toBeUndefined();
+  expect(options.labels).toEqual({ "paseo.forked-at": expect.any(String) });
 
   // The native path never creates a fresh session and the first turn is only
   // the caller's text — no chat-history attachment.
@@ -732,6 +732,7 @@ test("native fork passes custom labels when provided without inheriting source l
   expect(options?.labels).toEqual({
     "paseo.selection-ask": "1",
     "paseo.parent-agent-id": "source-agent",
+    "paseo.forked-at": expect.any(String),
   });
 });
 

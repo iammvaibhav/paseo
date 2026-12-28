@@ -8,13 +8,15 @@ import {
   buildPageKitTheme,
   PAGE_HOST_SOURCE,
   parsePageFrameMessage,
+  type PageHostSendResultMessage,
   type PageHostStartThreadMessage,
   type PageHostThemeMessage,
   type PageHostThreadsMessage,
 } from "@getpaseo/protocol/page/kit";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { framedPageSource, resolvePageFrameHeight, type PageFrameProps } from "./types";
-import { pageStateStore } from "./page-state-store";
+import { pageStateStore, readPageState, writePageState } from "./page-state-store";
+import { usePageSends } from "./use-page-sends";
 
 const ORIGIN_WHITELIST = ["*"];
 
@@ -38,6 +40,7 @@ export function PageFrame({
   testID,
   stateKey,
   threads,
+  onSend,
 }: PageFrameProps) {
   const { t } = useTranslation();
   const source = useMemo(() => framedPageSource(requestedSource), [requestedSource]);
@@ -50,6 +53,21 @@ export function PageFrame({
   const html = source.kind === "html" ? source.html : null;
   const stateKeyRef = useRef(stateKey);
   stateKeyRef.current = stateKey;
+  const send = useCallback(
+    (
+      message:
+        | PageHostThemeMessage
+        | PageHostThreadsMessage
+        | PageHostStartThreadMessage
+        | PageHostSendResultMessage,
+    ) => {
+      webViewRef.current?.injectJavaScript(
+        `window.__paseoPageReceive && window.__paseoPageReceive(${JSON.stringify(message)}); true;`,
+      );
+    },
+    [],
+  );
+  const { sending, receiveSend } = usePageSends(requestedSource, onSend, send);
   const webViewSource = useMemo(
     () =>
       html === null
@@ -60,10 +78,11 @@ export function PageFrame({
               theme: kitThemeRef.current,
               bridge: "webview",
               scrolls: fill,
-              state: stateKeyRef.current ? pageStateStore.get(stateKeyRef.current) : null,
+              state: stateKeyRef.current ? readPageState(stateKeyRef.current, fill) : null,
+              send: sending,
             }),
           },
-    [fill, html, source],
+    [fill, html, sending, source],
   );
   const [contentHeight, setContentHeight] = useState<number | null>(() =>
     stateKey ? pageStateStore.getHeight(stateKey) : null,
@@ -76,14 +95,6 @@ export function PageFrame({
   const shownRef = useRef(panelActive);
   if (panelActive) shownRef.current = true;
 
-  const send = useCallback(
-    (message: PageHostThemeMessage | PageHostThreadsMessage | PageHostStartThreadMessage) => {
-      webViewRef.current?.injectJavaScript(
-        `window.__paseoPageReceive && window.__paseoPageReceive(${JSON.stringify(message)}); true;`,
-      );
-    },
-    [],
-  );
   const injectTheme = useCallback(
     () => send({ source: PAGE_HOST_SOURCE, type: "theme", theme: kitThemeRef.current }),
     [send],
@@ -131,7 +142,9 @@ export function PageFrame({
       } else if (message.type === "open") onOpenUrl(message.url);
       else if (message.type === "escape") onEscape?.();
       else if (message.type === "state") {
-        if (stateKey) pageStateStore.set(stateKey, message.state);
+        if (stateKey) writePageState(stateKey, fill, message.state);
+      } else if (message.type === "send") {
+        receiveSend(message);
       } else if (message.type === "ready") {
         injectTheme();
         injectThreads();
@@ -142,7 +155,7 @@ export function PageFrame({
         threads?.onSelection(message.selection);
       }
     },
-    [injectTheme, injectThreads, onEscape, onOpenUrl, stateKey, threads],
+    [fill, injectTheme, injectThreads, onEscape, onOpenUrl, receiveSend, stateKey, threads],
   );
 
   const pageOrigin = source.kind === "url" ? originOf(source.url) : null;

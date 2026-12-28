@@ -520,6 +520,11 @@ export const zhCN: TranslationResources = {
       needsDirect: "显示 localhost 页面需要直接连接到此主机。",
       updateHost: "请更新此主机以显示其 localhost 页面。",
       failed: "无法显示该页面。",
+      sent: "来自页面“{{title}}”：{{line}}",
+      sentData: "页面输入",
+      sendArchived: "未发送：此聊天已归档。请取消归档后重新发送。",
+      sendForked: "未发送：此页面属于本聊天分叉前的原聊天。请在那里发送。",
+      sendTooMany: "未发送：此聊天中来自页面的消息过多。请等一分钟后重新发送。",
     },
     actions: {
       copyQuote: "复制引用",

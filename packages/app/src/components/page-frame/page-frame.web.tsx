@@ -16,7 +16,8 @@ import {
   type PageFrameProps,
   type PageFrameThreads,
 } from "./types";
-import { pageStateStore } from "./page-state-store";
+import { pageStateStore, readPageState, writePageState } from "./page-state-store";
+import { usePageSends } from "./use-page-sends";
 
 // A page is its own opaque origin: it runs scripts and loads the network, but it cannot
 // reach this document, its storage, or the daemon session. No popups: the kit routes
@@ -93,6 +94,7 @@ export function PageFrame({
   testID,
   stateKey,
   threads,
+  onSend,
 }: PageFrameProps) {
   const source = useMemo(() => framedPageSource(requestedSource), [requestedSource]);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -105,6 +107,9 @@ export function PageFrame({
   const html = source.kind === "html" ? source.html : null;
   const stateKeyRef = useRef(stateKey);
   stateKeyRef.current = stateKey;
+  const { sending, receiveSend } = usePageSends(requestedSource, onSend, (message) =>
+    iframeRef.current?.contentWindow?.postMessage(message, "*"),
+  );
   const srcDoc = useMemo(
     () =>
       html === null
@@ -114,9 +119,10 @@ export function PageFrame({
             theme: kitThemeRef.current,
             bridge: "iframe",
             scrolls: fill,
-            state: stateKeyRef.current ? pageStateStore.get(stateKeyRef.current) : null,
+            state: stateKeyRef.current ? readPageState(stateKeyRef.current, fill) : null,
+            send: sending,
           }),
-    [fill, html],
+    [fill, html, sending],
   );
   const [contentHeight, setContentHeight] = useState<number | null>(() =>
     stateKey ? pageStateStore.getHeight(stateKey) : null,
@@ -166,7 +172,9 @@ export function PageFrame({
         onEscapeRef.current?.();
         threadsRef.current?.onEscape();
       } else if (message.type === "state") {
-        if (stateKeyRef.current) pageStateStore.set(stateKeyRef.current, message.state);
+        if (stateKeyRef.current) writePageState(stateKeyRef.current, fill, message.state);
+      } else if (message.type === "send") {
+        receiveSend(message);
       } else if (message.type === "scroll-up") {
         // The browser scrolls the chat for a wheel over this frame, but the wheel event stays
         // in the page. The chat stops following the newest message when it sees one.
@@ -179,7 +187,7 @@ export function PageFrame({
     }
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
-  }, []);
+  }, [fill, receiveSend]);
 
   useEffect(() => {
     if (source.kind !== "html") return;

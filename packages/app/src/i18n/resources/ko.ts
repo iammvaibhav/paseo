@@ -522,6 +522,13 @@ export const ko: TranslationResources = {
       needsDirect: "localhost 페이지를 표시하려면 이 호스트에 직접 연결해야 합니다.",
       updateHost: "localhost 페이지를 표시하려면 이 호스트를 업데이트하세요.",
       failed: "페이지를 표시할 수 없습니다.",
+      sent: "페이지 “{{title}}”에서: {{line}}",
+      sentData: "페이지 입력",
+      sendArchived: "전송되지 않음: 보관된 채팅입니다. 보관을 해제한 후 다시 보내세요.",
+      sendForked:
+        "전송되지 않음: 이 페이지는 포크하기 전 원본 채팅에 속합니다. 그 채팅에서 보내세요.",
+      sendTooMany:
+        "전송되지 않음: 이 채팅의 페이지에서 보낸 메시지가 너무 많습니다. 1분 후 다시 보내세요.",
     },
     actions: {
       copyQuote: "인용문 복사",

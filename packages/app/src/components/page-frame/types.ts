@@ -35,6 +35,14 @@ export interface PageFrameThreads {
   onEscape(): void;
 }
 
+/** What the reader entered in the page, as JSON, and the page's own line for it (or ""). */
+export interface PageFrameSend {
+  data: string;
+  label: string;
+}
+
+export type PageFrameSendResult = { ok: true } | { ok: false; error: string };
+
 export interface PageFrameProps {
   source: PageSource;
   title: string;
@@ -49,10 +57,13 @@ export interface PageFrameProps {
   /**
    * Names this page for the reader state it reports (scroll, tabs, form values). A frame that
    * mounts again under the same key, after its tab was evicted or its row scrolled out of the
-   * chat's virtual list, loads the page where the reader left it. No key, no restore.
+   * chat's virtual list, loads the page where the reader left it. The full-size view has the same
+   * key, for what the reader entered. No key, no restore.
    */
   stateKey?: string;
   threads?: PageFrameThreads;
+  /** Serves the page's `paseo.send`. Only an HTML page can send; without it, sending fails. */
+  onSend?: (send: PageFrameSend) => Promise<PageFrameSendResult>;
   testID?: string;
 }
 
