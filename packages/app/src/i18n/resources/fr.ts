@@ -3099,7 +3099,7 @@ export const fr: TranslationResources = {
     summaryRow: "Résumé du fil",
     pill_one: "{{count}} fil",
     pill_other: "{{count}} fils",
-    archiveFinishedAction: "Archiver les fils en arrière-plan terminés",
+    archiveFinishedAction: "Archiver les fils terminés",
     archived_one: "{{count}} fil archivé",
     archived_other: "{{count}} fils archivés",
   },

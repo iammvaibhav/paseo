@@ -8,12 +8,6 @@ import { createArchiveFinished } from "@/subagents/archive-finished";
 import { useArchiveFinishedRows } from "@/subagents/use-archive-finished";
 import { WORKSPACE_ARCHIVE_UNDO_WINDOW_MS } from "@/workspace/archive-undo";
 import type { ChatThreads } from "./context";
-import { isOnWholeChat } from "./open-threads";
-
-/** Sent to a fork from the message field, and done. Threads on a selection are not covered. */
-function isFinishedBackgroundThread(thread: DocThread): boolean {
-  return isOnWholeChat(thread) && thread.status === "open" && thread.finished === true;
-}
 
 interface ArchivedThreads {
   archivedIds: string[];
@@ -83,7 +77,7 @@ export function useArchiveFinishedThreads(chat: ChatThreads | null, threads: rea
   const archiveFinished = useMemo(
     () =>
       createArchiveFinished<DocThread, string[]>([], {
-        isFinished: isFinishedBackgroundThread,
+        isFinished: (thread) => thread.status === "open" && thread.finished === true,
         identity: (thread) => thread.id,
         archive,
         reportError,

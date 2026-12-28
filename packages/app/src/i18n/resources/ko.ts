@@ -3037,7 +3037,7 @@ export const ko: TranslationResources = {
     summaryRow: "스레드 요약",
     pill_one: "스레드 {{count}}개",
     pill_other: "스레드 {{count}}개",
-    archiveFinishedAction: "완료된 백그라운드 스레드 보관",
+    archiveFinishedAction: "완료된 스레드 보관",
     archived_one: "스레드 {{count}}개를 보관했습니다",
     archived_other: "스레드 {{count}}개를 보관했습니다",
   },

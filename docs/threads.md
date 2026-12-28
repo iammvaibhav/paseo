@@ -25,7 +25,12 @@ Clients keep no thread state except unsent text (`drafts.ts`) and which threads 
 
 The fork is a [background agent](agent-lifecycle.md#background-visibility) with the original as its parent. That keeps it out of tabs, lists, notifications and the original's notify targets, while everything else works as for any agent: its jobs and subagents go on after the answer, a daemon restart does not end it, and what it writes when a job finishes comes into the thread. If it asks for a permission, the request stands in the thread and the thread counts as unread. Closing the thread, or archiving the agent, archives the fork; a later message brings it back.
 
-**Archive finished background threads** in the threads list closes the ones sent from the message field that are done, the way **Archive finished subagents** does for subagents. Threads on text, pages and files stay: closing one of those also takes away its mark. Done means that nothing of the fork is left: no turn, queued message, permission request or background job, and none in the agents it started. A failed thread is done. The daemon decides when the request arrives, so a thread that has begun again stays open. The only way back in the app is the toast's **Undo**; no list shows closed threads.
+**Archive finished threads** in the threads list closes every thread of the chat that is done, the way **Archive finished subagents** does for subagents. The daemon decides when the request arrives (`isFinished` in `service.ts`), so a thread that has begun again stays open. The two kinds end differently:
+
+- One sent from the message field is done when nothing of the fork is left: no turn, queued message, permission request or background job, and none in the agents it started. Like a subagent, it is also done when it failed or its answer is unread.
+- One on text, a page or a file also has to be answered and read. Closing it takes away its mark.
+
+The only way back in the app is the toast's **Undo**, which also brings back the marks; no list shows closed threads.
 
 It starts with the model, effort, mode and options the original has at that moment, or with the provider the user has picked in the message field and not sent anything to yet. After that the two are independent.
 

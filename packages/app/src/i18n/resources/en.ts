@@ -3522,7 +3522,7 @@ export const en = {
     summaryRow: "Summary from thread",
     pill_one: "{{count}} thread",
     pill_other: "{{count}} threads",
-    archiveFinishedAction: "Archive finished background threads",
+    archiveFinishedAction: "Archive finished threads",
     archived_one: "{{count}} thread archived",
     archived_other: "{{count}} threads archived",
   },

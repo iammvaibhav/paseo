@@ -3079,7 +3079,7 @@ export const ru: TranslationResources = {
     pill_few: "Обсуждений: {{count}}",
     pill_many: "Обсуждений: {{count}}",
     pill_other: "Обсуждений: {{count}}",
-    archiveFinishedAction: "Архивировать завершенные фоновые обсуждения",
+    archiveFinishedAction: "Архивировать завершенные обсуждения",
     archived_one: "Архивировано обсуждений: {{count}}",
     archived_few: "Архивировано обсуждений: {{count}}",
     archived_many: "Архивировано обсуждений: {{count}}",

@@ -3037,7 +3037,7 @@ export const ja: TranslationResources = {
     summaryRow: "スレッドの要約",
     pill_one: "{{count}} 件のスレッド",
     pill_other: "{{count}} 件のスレッド",
-    archiveFinishedAction: "完了したバックグラウンドのスレッドをアーカイブ",
+    archiveFinishedAction: "完了したスレッドをアーカイブ",
     archived_one: "{{count}}件のスレッドをアーカイブしました",
     archived_other: "{{count}}件のスレッドをアーカイブしました",
   },
