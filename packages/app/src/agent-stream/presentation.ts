@@ -141,13 +141,13 @@ interface ThreadFold {
   previous: StreamItem | null;
   /**
    * In a turn that a thread's question started: `answering` until the agent has replied in the
-   * thread, `answered` until its closing line, then `closed`. It is `working`, and what it says
-   * shows, from the first other tool it calls until it replies. Null outside such a turn, and once
-   * the agent does or says anything else after a reply.
+   * thread, `answered` until the word that closes the turn, then `closed`. It is `working`, and
+   * what it says shows, from the first other tool it calls until it replies. Null outside such a
+   * turn, and once the agent does or says anything else after a reply.
    */
   phase: "answering" | "working" | "answered" | "closed" | null;
-  /** The agent has just replied in a thread, in any turn: a word that closes that is not shown. */
-  hasReplied: boolean;
+  /** A thread's question reached the agent in this turn: the word that closes it is not shown. */
+  isAfterQuestion: boolean;
   /**
    * The question is on an artifact. The agent often reads or changes the artifact first: that
    * shows, and what it says stays on the artifact all the same.
@@ -160,24 +160,30 @@ const newThreadFold = (): ThreadFold => ({
   newest: new Map(),
   previous: null,
   phase: null,
-  hasReplied: false,
+  isAfterQuestion: false,
   isOnArtifact: false,
 });
 
-/** The agent may end such a turn with a line like "Nothing is left to do". */
+/** About an artifact, nobody asks the agent for one word. It may end with "I changed the title". */
 const CLOSING_LINE_CHARS = 200;
 
 /**
  * A thread has one row in the chat, at its first question; follow-ups change that row. The thread
  * shows the reply, so what the agent thinks and writes on the way to it stays out of the chat.
+ * `writing` is the message the agent has not finished.
  */
-function foldThreads(rows: StreamItem[], fold: ThreadFold): StreamItem[] {
+function foldThreads(
+  rows: StreamItem[],
+  fold: ThreadFold,
+  writing: StreamItem | null = null,
+): StreamItem[] {
   const kept = rows.filter((row) => {
     const startsTurn = fold.previous === null || isTurnBoundary(fold.previous, row);
     fold.previous = row;
     if (isThreadQuestion(row)) {
       // The next question can reach the agent before that turn ends, even after its closing line.
       if (startsTurn || fold.phase) fold.phase = "answering";
+      fold.isAfterQuestion = true;
       fold.isOnArtifact = artifactOfRow(row) !== null;
       const threadId = threadOfRow(row);
       if (threadId === null) return true;
@@ -189,16 +195,24 @@ function foldThreads(rows: StreamItem[], fold: ThreadFold): StreamItem[] {
       fold.shown.add(threadId);
       return true;
     }
-    if (startsTurn) fold.phase = null;
+    // So does a message the user steers into it, which can be answered with the same word.
+    if (startsTurn) {
+      fold.phase = null;
+      fold.isAfterQuestion = false;
+    }
     if (isAgentToolCallItem(row) && isThreadReply(row)) {
       if (fold.phase) fold.phase = "answered";
-      fold.hasReplied = true;
       return false;
     }
-    const closesReply =
-      fold.hasReplied && row.kind === "assistant_message" && isThreadClosing(row.text);
-    if (row.kind !== "thought" && row.kind !== "notification") fold.hasReplied = false;
-    return !isAnswerTalk(row, fold) && !closesReply;
+    if (
+      fold.isAfterQuestion &&
+      row.kind === "assistant_message" &&
+      isThreadClosing(row.text, { isWriting: row === writing })
+    ) {
+      if (fold.phase === "answered") fold.phase = "closed";
+      return false;
+    }
+    return !isAnswerTalk(row, fold);
   });
   if (kept.length === rows.length) return rows;
   return fold.newest.size === 0 ? kept : kept.map((row) => withNewestQuestion(row, fold.newest));
@@ -222,8 +236,9 @@ function isAnswerTalk(row: StreamItem, fold: ThreadFold): boolean {
   }
   if (row.kind === "assistant_message") {
     if (fold.phase === "answering") return true;
-    // One short line closes the turn. More than that is about something else.
-    const closes = fold.phase === "answered" && row.text.length <= CLOSING_LINE_CHARS;
+    // The user can have asked in the thread for this, so it shows.
+    const closes =
+      fold.isOnArtifact && fold.phase === "answered" && row.text.length <= CLOSING_LINE_CHARS;
     fold.phase = closes ? "closed" : null;
     return closes;
   }
@@ -384,11 +399,11 @@ export function createStreamPresentation() {
     }
     const voiceFold = foldVoiceCalls(
       historyRows,
-      foldThreads(head, {
-        ...historyThreads,
-        shown: new Set(historyThreads.shown),
-        newest: new Map(),
-      }),
+      foldThreads(
+        head,
+        { ...historyThreads, shown: new Set(historyThreads.shown), newest: new Map() },
+        active ? (head.at(-1) ?? null) : null,
+      ),
     );
     const headRows = voiceFold.head;
     const tailRows = voiceFold.tail;

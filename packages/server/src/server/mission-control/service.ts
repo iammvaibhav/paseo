@@ -6,6 +6,7 @@ import type {
   ManagedAgent,
 } from "../agent/agent-manager.js";
 import type { AgentStorage, StoredAgentRecord } from "../agent/agent-storage.js";
+import { lastAssistantMessageText } from "../agent/assistant-message.js";
 import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
 import type { AgentTimelineRow } from "../agent/agent-timeline-store-types.js";
 import { dispatchLocalPromptMode } from "../agent/tools/paseo-tools.js";
@@ -1137,13 +1138,7 @@ export class MissionControlService {
    */
   private async applyDeterministicDescription(agentId: string): Promise<void> {
     const rows = this.timelineRows.get(agentId) ?? [];
-    let lastAssistantText: string | null = null;
-    for (const row of rows) {
-      if (row.item.type === "assistant_message") {
-        lastAssistantText = row.item.text;
-      }
-    }
-    const firstLine = lastAssistantText
+    const firstLine = lastAssistantMessageText(rows)
       ?.split(/\r?\n/)
       .map((line) => line.trim())
       .find((line) => line.length > 0);
