@@ -467,7 +467,7 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
   },
   // Bound on every platform, unlike its pane siblings: Settings only lists a row for a platform that
   // has a binding, so a mac-only default would leave nothing to rebind elsewhere.
-  // Not in the message field, where the key sends to a fork.
+  // Not in the message field of a chat or a thread, where the key sends to a fork.
   {
     id: "workspace-pane-maximize-toggle-cmd-shift-enter",
     actionId: "paseo/workspace.pane.maximize.toggle",
@@ -655,7 +655,10 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
     actionId: "paseo/message-input.model-toggle",
     combo: "Mod+/",
     repeat: false,
-    when: { commandCenter: false, focusScope: ["message-input", "editable", "other"] },
+    when: {
+      commandCenter: false,
+      focusScope: ["message-input", "thread-input", "editable", "other"],
+    },
   },
   {
     id: "message-input-effort-cycle-mod-shift-slash",
@@ -670,6 +673,13 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
     combo: "Mod+Shift+Enter",
     repeat: false,
     when: { commandCenter: false, focusScope: "message-input" },
+  },
+  {
+    id: "thread-message-to-fork",
+    actionId: "paseo/thread.message-to-fork",
+    combo: "Mod+Shift+Enter",
+    repeat: false,
+    when: { commandCenter: false, focusScope: "thread-input" },
   },
   {
     id: "message-input-mode-cycle-shift-tab",

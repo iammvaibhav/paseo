@@ -178,7 +178,9 @@ owns both the press stream and the text-control key commands, including above mo
 The composer and terminal declare focus with `useKeyboardFocusSurface`. Native
 scope derives from those declarations and command-center state. Releasing an old
 surface must not clear a newer owner's declaration during a tab switch. Web keeps
-its DOM-derived scope.
+its DOM-derived scope. The message field of a thread has its own scope there,
+`thread-input`, because Cmd+Shift+Enter means something else in it than in the
+composer and in other text fields.
 
 Interrupt agent ships without keys in this fork. Bound to Escape, it interrupts an
 agent only in the message input or an unclaimed surface.

@@ -735,8 +735,8 @@ describe("Threads in the chat", () => {
     expect(await list()).toHaveLength(2);
   });
 
-  it("archives a finished thread, and leaves one that works again", async () => {
-    const { id } = await start("fork");
+  it("archives a finished background thread, and leaves one that works again", async () => {
+    const { id } = await startFromField("Check the listeners");
     const archive = () =>
       service.resolveThread({ cwd: "", threadId: id, resolved: true, onlyIfFinished: true });
     expect(await archive()).toMatchObject({ status: "open", finished: false });
@@ -748,6 +748,28 @@ describe("Threads in the chat", () => {
     expect((await list())[0]).toMatchObject({ finished: true, delivery: { state: "failed" } });
     expect(await archive()).toMatchObject({ status: "resolved" });
     expect(forks.removed).toEqual([id]);
+  });
+
+  it("archives a thread on a selection once its answer has been read", async () => {
+    const { id } = await start("agent");
+    const archive = () =>
+      service.resolveThread({ cwd: "", threadId: id, resolved: true, onlyIfFinished: true });
+    const say = (body: string, author: "agent" | "user") =>
+      service.replyToThread({ cwd: "", threadId: id, body }, author);
+    expect(await archive()).toMatchObject({ status: "open", finished: false });
+    await say("It costs a pass.", "agent");
+    expect(await archive()).toMatchObject({ status: "open", finished: false });
+    service.markRead(id);
+    expect((await list())[0]).toMatchObject({ finished: true });
+    // The agent begins another answer.
+    runner.writeReply!({ threadId: id, text: "Also" });
+    expect((await list())[0]).toMatchObject({ finished: false });
+    await say("Also a lock.", "agent");
+    await say("And uuids?", "user");
+    expect(await archive()).toMatchObject({ status: "open", finished: false });
+    await say("They change.", "agent");
+    service.markRead(id);
+    expect(await archive()).toMatchObject({ status: "resolved" });
   });
 
   it("removes the fork when the thread is closed", async () => {

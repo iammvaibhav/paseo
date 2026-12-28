@@ -49,6 +49,17 @@ describe("resolveKeyboardFocusScope", () => {
     globalRef.document = originalDocument;
   });
 
+  it("tells the field of a thread from other text fields", () => {
+    const resolve = (selectors: string[], commandCenterOpen = false) =>
+      resolveKeyboardFocusScope({
+        target: new FakeElement({ tagName: "textarea", selectors }) as unknown as EventTarget,
+        commandCenterOpen,
+      });
+    expect(resolve(["[data-testid='thread-input']"])).toBe("thread-input");
+    expect(resolve(["[data-testid='thread-input']"], true)).toBe("command-center");
+    expect(resolve([])).toBe("editable");
+  });
+
   it("resolves terminal scope from the direct keyboard event target", () => {
     const target = new FakeElement({ selectors: [".xterm"] });
     const scope = resolveKeyboardFocusScope({

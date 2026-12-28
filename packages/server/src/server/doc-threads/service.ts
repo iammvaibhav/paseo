@@ -406,9 +406,13 @@ export class DocThreadsService {
     return await this.toWire(updated);
   }
 
-  private isFinished({ answeredBy, id }: DocThreadRecord): boolean {
+  private isFinished(thread: DocThreadRecord): boolean {
+    const { answeredBy, id } = thread;
     if (this.delivery.stateOf(id).state === "working") return false;
-    return answeredBy !== "fork" || !this.forks.isBusy(id);
+    if (this.delivery.answerOf(id) !== undefined) return false;
+    if (answeredBy === "fork" && this.forks.isBusy(id)) return false;
+    // A thread the user started in the background is done like a subagent: also failed or unread.
+    return isOnWholeChat(thread) || !(isWaitingForReply(thread) || hasUnreadMessage(thread));
   }
 
   /** The agent was archived or deleted. Its threads stay; a later question brings the fork back. */
@@ -510,16 +514,14 @@ export class DocThreadsService {
       workspaceId: _workspaceId,
       cwd: _cwd,
       messagePlace: _messagePlace,
-      seenMessages,
+      seenMessages: _seenMessages,
       ...wire
     } = record;
     const agentTitle = await this.agents.getAgentTitle(record.agentId);
     const answering = this.delivery.answerOf(record.id);
     const shared = {
       ...wire,
-      unread:
-        record.messages.slice(seenMessages).some((message) => message.author === "agent") ||
-        this.forks.needsPermission(record.id),
+      unread: hasUnreadMessage(record) || this.forks.needsPermission(record.id),
       ...(answering === undefined ? {} : { answering }),
       delivery: this.delivery.stateOf(record.id),
       finished: this.isFinished(record),
@@ -538,6 +540,10 @@ export class DocThreadsService {
 function isWaitingForReply(thread: DocThreadRecord | null): boolean {
   const last = thread?.messages.at(-1);
   return last?.author === "user" && last.kind !== "summary";
+}
+
+function hasUnreadMessage({ messages, seenMessages }: DocThreadRecord): boolean {
+  return messages.slice(seenMessages).some((message) => message.author === "agent");
 }
 
 /** A thread, and its file as the asking client names it. */

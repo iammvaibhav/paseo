@@ -65,6 +65,72 @@ export function liftOf(
   return Math.max(0, overContent, overView);
 }
 
+/** Whether a box that gave way to the active one starts above the window. */
+export function hidesPushedBox(
+  boxes: readonly MarginBox[],
+  active: { key: string | null; lift: number },
+  windowTop: number,
+): boolean {
+  const tops = stackBoxes(boxes, active);
+  return boxes.some(({ anchor, key }) => {
+    const top = tops.get(key);
+    if (key === active.key || !anchor || top === undefined) return false;
+    return top < anchor.top && top < windowTop;
+  });
+}
+
+/**
+ * How far the boxes can be moved along the chat when it does not scroll any further: down to the
+ * end of the last one, and up to the start of the first one. The chat may be shorter than they are.
+ */
+export function reachOf(
+  boxes: readonly MarginBox[],
+  tops: ReadonlyMap<string, number>,
+  contentHeight: number,
+): { up: number; down: number } {
+  let up = 0;
+  let down = 0;
+  for (const { height, key } of boxes) {
+    const top = tops.get(key);
+    if (top === undefined) continue;
+    up = Math.min(up, top - MARGIN_GAP);
+    down = Math.max(down, top + height + MARGIN_GAP - contentHeight);
+  }
+  return { up, down };
+}
+
+/** How far a box that goes on below the window fades out there, up to `most`. */
+export function fadeBelow(
+  boxes: readonly MarginBox[],
+  tops: ReadonlyMap<string, number>,
+  windowEnd: number,
+  most: number,
+): number {
+  let fade = 0;
+  for (const { height, key } of boxes) {
+    const top = tops.get(key);
+    if (top === undefined || top >= windowEnd) continue;
+    fade = Math.max(fade, Math.min(most, top + height - windowEnd));
+  }
+  return fade;
+}
+
+/** `pan`, brought closer to nothing by `distance`. */
+export function easePan(pan: number, distance: number): number {
+  return Math.sign(pan) * Math.max(0, Math.abs(pan) - Math.abs(distance));
+}
+
+/** The nearest pan to `pan` that shows all of a box, and its top if it does not fit. */
+export function panToShow(
+  box: { top: number; height: number },
+  pan: number,
+  view: { scrollTop: number; viewHeight: number },
+): number {
+  const mostForTop = box.top - view.scrollTop - MARGIN_GAP;
+  const leastForEnd = box.top + box.height + MARGIN_GAP - view.scrollTop - view.viewHeight;
+  return Math.min(mostForTop, Math.max(leastForEnd, pan));
+}
+
 /**
  * Where each box stands: the active one beside its text, the others beside theirs unless that
  * takes room from their neighbour towards the active one, which then pushes them away from it.

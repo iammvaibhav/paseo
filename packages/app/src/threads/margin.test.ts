@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { closestBox, liftOf, MARGIN_GAP, readingLine, stackBoxes, type MarginBox } from "./margin";
+import {
+  closestBox,
+  easePan,
+  fadeBelow,
+  hidesPushedBox,
+  liftOf,
+  MARGIN_GAP,
+  panToShow,
+  reachOf,
+  readingLine,
+  stackBoxes,
+  type MarginBox,
+} from "./margin";
 
 const box = (key: string, top: number | null, height = 200, left = 0): MarginBox => ({
   key,
@@ -46,6 +58,63 @@ describe("stackBoxes", () => {
     expect(stack(boxes, "left")).toEqual({ left: 400, right: 508 });
     expect(stack(boxes, null)).toEqual({ left: 400, right: 508 });
     expect(stack([box("away", null)], "away")).toEqual({});
+  });
+});
+
+describe("reachOf", () => {
+  it("is nothing while the boxes are inside the chat", () => {
+    const boxes = [box("a", 100), box("b", 400)];
+    expect(reachOf(boxes, stackBoxes(boxes, { key: "a", lift: 0 }), 1000)).toEqual({
+      up: 0,
+      down: 0,
+    });
+  });
+  it("reaches the first and the last box past the ends of the chat", () => {
+    const boxes = [box("a", 300), box("b", 300), box("c", 300), box("away", null)];
+    expect(reachOf(boxes, stackBoxes(boxes, { key: "b", lift: 0 }), 600)).toEqual({
+      up: 0,
+      down: 300 + 2 * 208 - 600,
+    });
+    expect(reachOf(boxes, stackBoxes(boxes, { key: "c", lift: 0 }), 600)).toEqual({
+      up: 300 - 2 * 208 - MARGIN_GAP,
+      down: 0,
+    });
+  });
+});
+
+describe("hidesPushedBox", () => {
+  const boxes = [box("far", 50), box("a", 1000), box("b", 1010), box("c", 1020)];
+  it("counts the boxes that gave way, not those beside their own text", () => {
+    expect(hidesPushedBox(boxes, { key: "a", lift: 0 }, 900)).toBe(false);
+    expect(hidesPushedBox(boxes, { key: "c", lift: 0 }, 900)).toBe(true);
+    expect(hidesPushedBox(boxes, { key: "c", lift: 0 }, 500)).toBe(false);
+    expect(hidesPushedBox(boxes, { key: "c", lift: 200 }, 500)).toBe(true);
+  });
+});
+
+describe("fadeBelow", () => {
+  it("fades only a box that the window's end cuts", () => {
+    const boxes = [box("a", 100), box("b", 400), box("c", 700)];
+    const tops = stackBoxes(boxes, { key: "a", lift: 0 });
+    expect(fadeBelow(boxes, tops, 608, 40)).toBe(0);
+    expect(fadeBelow(boxes, tops, 580, 40)).toBe(20);
+    expect(fadeBelow(boxes, tops, 450, 40)).toBe(40);
+  });
+});
+
+describe("panToShow", () => {
+  const view = { scrollTop: 1000, viewHeight: 800 };
+  it("moves a box only as far as it takes to show all of it", () => {
+    expect(panToShow({ top: 1200, height: 200 }, 0, view)).toBe(0);
+    expect(panToShow({ top: 1700, height: 200 }, 0, view)).toBe(108);
+    expect(panToShow({ top: 1700, height: 200 }, 300, view)).toBe(300);
+    expect(panToShow({ top: 900, height: 200 }, 0, view)).toBe(-108);
+    expect(panToShow({ top: 1100, height: 900 }, 0, view)).toBe(92);
+  });
+  it("goes away as the chat scrolls, either way", () => {
+    expect(easePan(100, -30)).toBe(70);
+    expect(easePan(-100, 30)).toBe(-70);
+    expect(easePan(100, 200)).toBeCloseTo(0);
   });
 });
 

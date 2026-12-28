@@ -25,11 +25,18 @@ Clients keep no thread state except unsent text (`drafts.ts`) and which threads 
 
 The fork is a [background agent](agent-lifecycle.md#background-visibility) with the original as its parent. That keeps it out of tabs, lists, notifications and the original's notify targets, while everything else works as for any agent: its jobs and subagents go on after the answer, a daemon restart does not end it, and what it writes when a job finishes comes into the thread. If it asks for a permission, the request stands in the thread and the thread counts as unread. Closing the thread, or archiving the agent, archives the fork; a later message brings it back.
 
-**Archive finished background threads** in the threads list closes the ones sent from the message field that are done, the way **Archive finished subagents** does for subagents. Threads on text, pages and files stay: closing one of those also takes away its mark. Done means that nothing of the fork is left: no turn, queued message, permission request or background job, and none in the agents it started. A failed thread is done. The daemon decides when the request arrives, so a thread that has begun again stays open. The only way back in the app is the toast's **Undo**; no list shows closed threads.
+**Archive finished threads** in the threads list closes every thread of the chat that is done, the way **Archive finished subagents** does for subagents. The daemon decides when the request arrives (`isFinished` in `service.ts`), so a thread that has begun again stays open. The two kinds end differently:
+
+- One sent from the message field is done when nothing of the fork is left: no turn, queued message, permission request or background job, and none in the agents it started. Like a subagent, it is also done when it failed or its answer is unread.
+- One on text, a page or a file also has to be answered and read. Closing it takes away its mark.
+
+The only way back in the app is the toast's **Undo**, which also brings back the marks; no list shows closed threads.
 
 It starts with the model, effort, mode and options the original has at that moment, or with the provider the user has picked in the message field and not sent anything to yet. After that the two are independent.
 
 **From the message field**, Cmd+Shift+Enter (Ctrl+Shift+Enter elsewhere) sends the text and its attachments to a new fork instead of the agent. Its thread is on the chat as a whole (subject kind `chat`), so it has no highlight and no mark. The box opens where the reader is and leaves the cursor in the field; on a phone, and after a restart, the thread is in the list only. If the fork cannot start, the host keeps no thread and the message comes back into the field. "Toggle maximize pane" has the same key everywhere else.
+
+**In a thread's own field** the same key turns Fork on and sends. In a thread that a fork answers it sends like Enter. Where a message cannot go to a fork, it says why and keeps the text: only a new thread on a message or a page has the toggle, so not a reply to the agent, and not a comment in the file viewer.
 
 | Provider      | Same agent | Fork                                     |
 | ------------- | ---------- | ---------------------------------------- |
@@ -73,11 +80,13 @@ Open threads stand in the right margin like the comments of a Google Doc, any nu
 
 - **One is active.** It is exactly beside its text; nothing else marks it. The others keep their text's order and full size, and are pushed up or down only as far as they would cover each other. No position is remembered, so a box is back beside its text as soon as its neighbour is put away.
 - **The reader decides which.** Scrolling activates the thread nearest to the line two fifths of the way down the chat. A thread the user clicked or opened stays active until he has scrolled on a little, and one with text in its field until he sends or empties it.
-- **A box always fits the chat.** A long thread scrolls inside its box. Low in the window the active box stands higher than its text, so that the reply field stays in view.
+- **A box always fits the chat.** A long thread scrolls inside its box. Low in the window the active box stands higher than its text, so that the reply field stays in view. It goes down with its text when it would otherwise keep other boxes above the window while the reader scrolls up to them.
 - **Put away is not done.** Escape and the minus put the active thread away: the mark at its text and the list open it again. The tick closes the thread. Escape works wherever the focus is, also in a page; a menu or dialog on top takes it first.
 - A thread on a file has no text in the chat. It opens where the reader is, and is not open again after a restart. Its file name opens the file at the line with the thread unfolded: in VS Code Web if the host has it, whatever the default file opener, else in Paseo's file view.
+- **Every box can be reached.** Several boxes are often taller than the text beside them. At an end of the chat the wheel goes on to the boxes past that end, over the text too, and the text stays where it is (`pan` in `thread-margin.web.tsx`). Over a box the wheel first scrolls the thread in it. Scrolling the chat back puts the boxes back beside their text. A box the user opens, clicks or tabs into comes into view as a whole, and stays in view while its answer grows.
+- **Threads without a text are one pile.** They stand together where the reader opened them, one under the other in the order of opening. While the agent writes at the end of the chat, the pile stays in its place in the window instead of going up with the text.
 
-The boxes are inside the chat's scrolling content (`margin-host.ts`), so the browser moves them with the text. A box placed from a scroll handler lags behind by a frame. Heights change while an answer streams; only a new active thread, or one that opens or goes, animates.
+The boxes are inside the chat's scrolling content (`margin-host.ts`), so the browser moves them with the text. A box placed from a scroll handler lags behind by a frame. Because of that the boxes also reach down beside the message box: the scroll container itself is that much higher, cut to an L with `clip-path`, and its content has the same height added at the end (`composer-lane.web.ts`). A box that goes on below the window fades out at its edge. Where the message box is too wide for that, the boxes end above it. Heights change while an answer streams; only a new active thread, or one that opens or goes, animates.
 
 An answer is unread until the thread is opened on any client; the daemon keeps that (`seen_messages`).
 

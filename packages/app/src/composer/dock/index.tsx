@@ -19,6 +19,8 @@ import { useFullscreenSlotFrame } from "./internal/fullscreen";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { HEADER_INNER_HEIGHT } from "@/constants/layout";
 
+/** Open threads in the chat's margin reach past it, beside the composer. */
+const CONTENT_DATASET = { composerDock: "content" };
 const ViewportHeightContext = createContext<number | undefined>(undefined);
 
 interface ComposerDockProps {
@@ -81,7 +83,9 @@ export function ComposerDock({
     </View>
   ) : (
     <View ref={surfaceRef} style={styles.surface} onLayout={measureViewport}>
-      <View style={styles.content}>{content}</View>
+      <View style={styles.content} dataSet={CONTENT_DATASET}>
+        {content}
+      </View>
       <View
         style={
           fullscreen ? [styles.fullscreenComposer, fullscreenFrame] : [styles.composer, constraint]

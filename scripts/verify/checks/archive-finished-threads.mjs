@@ -8,9 +8,10 @@ export const meta = {
   hosts: 1,
   video: false,
   description:
-    "Archive finished background threads closes the finished and the failed thread sent from the " +
-    "message field. One that runs, one that waits for a permission, one whose subagent runs, and " +
-    "a thread on selected text stay. Undo opens the closed ones again.",
+    "Archive finished threads closes the finished and the failed thread sent from the message " +
+    "field, and the read ones on selected text and on a file. One that runs, one that waits for a " +
+    "permission, one whose subagent runs, and those on text that are unread, unanswered or " +
+    "running stay. Undo opens the closed ones again, with their marks.",
 };
 
 const TIMEOUT_MS = 180_000;
@@ -22,7 +23,19 @@ const QUESTIONS = {
   running: "Running: run `sleep 175` with your shell tool, then reply with only GREY.",
   waiting: "Waiting for a permission: reply with only PINK. Use no tools.",
 };
-const ON_TEXT = "On selected text";
+/** On words of the agent's answer, or on the file. */
+const SELECTIONS = {
+  textRead: { quote: "door", body: "Text, read: which colour is it? One word." },
+  textUnread: { quote: "window", body: "Text, unread: which colour is it? One word." },
+  fileRead: { quote: "lamp", body: "File, read: what is this line? One word.", path: "notes.txt" },
+  textUnanswered: { quote: "roof", body: "Text, unanswered", send: false },
+  textRunning: {
+    quote: "wall",
+    body: "Text, running: run `sleep 175` with your shell tool, then reply with only GREY.",
+    answeredBy: "fork",
+  },
+};
+const CLOSED = "failed,fileRead,finished,textRead";
 const state = { ids: {} };
 
 async function poll(read, accept, describe, timeoutMs = TIMEOUT_MS) {
@@ -69,6 +82,7 @@ export const steps = [
       const { client, home, httpUrl, serverId } = ctx.host();
       const root = path.join(fs.realpathSync(home), `threads-${ctx.stack.runId}`);
       fs.mkdirSync(root, { recursive: true });
+      fs.writeFileSync(path.join(root, "notes.txt"), "lamp\n");
       const { workspace } = await client.createWorkspace({
         source: { kind: "directory", path: root },
       });
@@ -81,7 +95,9 @@ export const steps = [
         ...settings,
         workspaceId: workspace.id,
         title: "House agent",
-        initialPrompt: "Use no tools. Reply with only: The door is blue.",
+        initialPrompt:
+          "Use no tools. Reply with only these four paragraphs, a blank line between them:\n\n" +
+          "The door is blue.\n\nThe window is green.\n\nThe roof is red.\n\nThe wall is white.",
       });
       state.agentId = agent.id;
       await client.waitForFinish(agent.id, TIMEOUT_MS);
@@ -98,16 +114,29 @@ export const steps = [
       );
       const { entries } = await client.fetchAgentTimeline(agent.id, { limit: 0 });
       const answer = entries.findLast(({ item }) => item.type === "assistant_message").item;
-      await create(ctx, "onText", {
-        subject: { kind: "message", itemId: answer.messageId },
-        anchor: { quote: "door", startLine: 1, endLine: 1 },
-        body: ON_TEXT,
-      });
+      for (const [name, { quote, path: file, ...fields }] of Object.entries(SELECTIONS)) {
+        await create(ctx, name, {
+          ...(file ? { path: file } : { subject: { kind: "message", itemId: answer.messageId } }),
+          anchor: { quote, startLine: 1, endLine: 1 },
+          send: true,
+          ...fields,
+        });
+      }
       const started = await poll(
         () => threads(ctx),
-        (all) => all.finished.finished && all.parent.finished && all.waiting.finished,
+        (all) =>
+          all.finished.finished &&
+          all.parent.finished &&
+          all.waiting.finished &&
+          all.textRead.unread &&
+          all.textUnread.unread &&
+          all.fileRead.unread,
         "the short answers did not finish",
       );
+      for (const name of ["textRead", "fileRead"]) {
+        ctx.expect(!started[name].finished, `${name} is not finished before it is read`);
+        await request(ctx, "doc_threads.mark_read.request", { threadId: state.ids[name] });
+      }
       const child = await client.createAgent({
         ...settings,
         workspaceId: workspace.id,
@@ -132,7 +161,12 @@ export const steps = [
           !now.parent.finished &&
           !now.running.finished &&
           !now.waiting.finished &&
-          now.waiting.unread,
+          now.waiting.unread &&
+          now.textRead.finished &&
+          now.fileRead.finished &&
+          !now.textUnread.finished &&
+          !now.textUnanswered.finished &&
+          !now.textRunning.finished,
         "the threads did not reach their states",
       );
       await ctx.page.setViewportSize({ width: 1400, height: 900 });
@@ -146,10 +180,12 @@ export const steps = [
   },
   {
     id: "archive",
-    label: "The row closes the finished and the failed one, and nothing else",
+    label: "The row closes the finished ones of both kinds, and nothing else",
     async run(ctx) {
       const { page } = ctx;
       const { client } = ctx.host();
+      const mark = page.getByTestId(`thread-mark-${state.ids.textRead}`);
+      await mark.waitFor({ timeout: UI_TIMEOUT_MS });
       await page.getByTestId("thread-list").first().click({ timeout: UI_TIMEOUT_MS });
       const row = page.getByTestId("thread-list-archive-finished");
       await row.waitFor({ timeout: UI_TIMEOUT_MS });
@@ -169,9 +205,11 @@ export const steps = [
       await ctx.shot("archived");
       const after = await statuses(ctx);
       const closed = Object.keys(after).filter((name) => after[name] === "resolved");
+      ctx.expect(closed.toSorted().join() === CLOSED, `Closed: ${closed.join(", ") || "none"}`);
+      await mark.waitFor({ state: "detached", timeout: UI_TIMEOUT_MS });
       ctx.expect(
-        closed.toSorted().join() === "failed,finished",
-        `Closed: ${closed.join(", ") || "none"}`,
+        await page.getByTestId(`thread-mark-${state.ids.textUnread}`).isVisible(),
+        "The unread thread keeps its mark",
       );
       await row.waitFor({ state: "detached", timeout: UI_TIMEOUT_MS });
       const { entries } = await client.fetchAgents();
@@ -182,7 +220,7 @@ export const steps = [
   },
   {
     id: "undo",
-    label: "Undo opens both again",
+    label: "Undo opens both kinds again, with the mark",
     async run(ctx) {
       await ctx.page.getByTestId("threads-archived-undo").click({ timeout: UI_TIMEOUT_MS });
       const after = await poll(
@@ -191,6 +229,9 @@ export const steps = [
         "Undo did not open the threads",
         UI_TIMEOUT_MS,
       );
+      await ctx.page
+        .getByTestId(`thread-mark-${state.ids.textRead}`)
+        .waitFor({ timeout: UI_TIMEOUT_MS });
       return JSON.stringify(after);
     },
   },
@@ -220,7 +261,7 @@ export const steps = [
         UI_TIMEOUT_MS,
       );
       ctx.expect(
-        after.waiting === "open" && after.onText === "open",
+        ["waiting", "textUnread", "textUnanswered"].every((name) => after[name] === "open"),
         `The others stay: ${JSON.stringify(after)}`,
       );
       return JSON.stringify(after);

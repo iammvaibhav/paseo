@@ -49,6 +49,8 @@ export interface ThreadBoxProps {
   closed: boolean;
   /** Left of the send button: the answerer toggle of a new thread, the summary action of a fork. */
   composerLeading?: ReactNode;
+  /** Why a message from here cannot go to a fork. Null when it can, or goes to one anyway. */
+  forkRefusal: string | null;
   /** Between the messages and the composer: what the agent asks before it goes on. */
   permissions?: ReactNode;
   /** Replaces the composer, such as the summary the user checks before it goes. */
@@ -56,7 +58,8 @@ export interface ThreadBoxProps {
   autoFocus: boolean;
   draft?: string;
   onDraftChange?(text: string): void;
-  onSend(text: string): Promise<boolean>;
+  /** `toFork`: sent with the shortcut for a fork. */
+  onSend(text: string, options: { toFork: boolean }): Promise<boolean>;
   onSendAgain(): void;
   /** Null for a thread that has not been started. */
   onSetClosed: ((closed: boolean) => void) | null;
@@ -79,6 +82,7 @@ export function ThreadBox({
   answeredByFork,
   closed,
   composerLeading,
+  forkRefusal,
   permissions,
   footer,
   autoFocus,
@@ -167,6 +171,7 @@ export function ThreadBox({
           autoFocus={autoFocus}
           initialText={draft}
           leading={composerLeading}
+          forkRefusal={forkRefusal}
           onChangeText={onDraftChange}
           onSend={onSend}
           onEscape={onDismiss ?? onMinimise}

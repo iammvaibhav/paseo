@@ -3,11 +3,13 @@ import { View, type NativeSyntheticEvent, type TextInputKeyPressEventData } from
 import ArrowUp from "lucide-react-native/icons/arrow-up";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { useActionHandler } from "@/actions";
 import { TOOLBAR_DISC_SIZE, TOOLBAR_DISC_SIZES } from "@/components/ui/control-geometry";
 import { bySizing } from "@/components/ui/control-sizing";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
 import { isWeb } from "@/constants/platform";
+import { useToast } from "@/contexts/toast-context";
 import type { Theme } from "@/styles/theme";
 
 const ThemedArrowUp = withUnistyles(ArrowUp);
@@ -18,12 +20,13 @@ type ThreadKeyPress = NativeSyntheticEvent<
   TextInputKeyPressEventData & { shiftKey?: boolean; isComposing?: boolean }
 >;
 
-/** The message field of a thread: Enter sends, Shift+Enter breaks the line. */
+/** The message field of a thread: Enter sends, Mod+Shift+Enter to a fork, Shift+Enter breaks the line. */
 export function ThreadComposer({
   placeholder,
   autoFocus,
   initialText = "",
   leading,
+  forkRefusal,
   onChangeText,
   onSend,
   onEscape,
@@ -33,9 +36,11 @@ export function ThreadComposer({
   initialText?: string;
   /** What sits left of the send button: the answerer toggle, or the fork's summary action. */
   leading?: ReactNode;
+  /** Why a message from here cannot go to a fork. Null when it can, or goes to one anyway. */
+  forkRefusal: string | null;
   onChangeText?: (text: string) => void;
   /** Resolves false when the host refused the message; the text then stays in the field. */
-  onSend(text: string): Promise<boolean>;
+  onSend(text: string, options: { toFork: boolean }): Promise<boolean>;
   onEscape?(): void;
 }) {
   const { t } = useTranslation();
@@ -48,16 +53,28 @@ export function ThreadComposer({
     },
     [onChangeText],
   );
-  const send = useCallback(async () => {
-    const text = inputRef.current?.getText() ?? "";
-    if (!text.trim()) return;
-    // The field empties at once; a refused message comes back.
-    inputRef.current?.reset();
-    change("");
-    if (await onSend(text.trim())) return;
-    inputRef.current?.replaceText(text);
-    change(text);
-  }, [change, onSend]);
+  const toast = useToast();
+  const send = useCallback(
+    async (options = { toFork: false }) => {
+      const text = inputRef.current?.getText() ?? "";
+      if (!text.trim()) return;
+      if (options.toFork && forkRefusal !== null) {
+        toast.show(forkRefusal);
+        return;
+      }
+      // The field empties at once; a refused message comes back.
+      inputRef.current?.reset();
+      change("");
+      if (await onSend(text.trim(), options)) return;
+      inputRef.current?.replaceText(text);
+      change(text);
+    },
+    [change, forkRefusal, onSend, toast],
+  );
+  // Several threads can be open, and the chat's own field is beside them.
+  useActionHandler("paseo/thread.message-to-fork", () => void send({ toFork: true }), {
+    enabled: () => inputRef.current?.isFocused() ?? false,
+  });
   const handleKeyPress = useCallback(
     (event: ThreadKeyPress) => {
       const { key, shiftKey, isComposing } = event.nativeEvent;

@@ -84,6 +84,7 @@ export function NewFileThread({
         closed={false}
         autoFocus
         composerLeading={picker}
+        forkRefusal={t("threads.forkOnlyNew")}
         onSend={send}
         onSendAgain={noop}
         onSetClosed={null}
