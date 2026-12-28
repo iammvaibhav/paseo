@@ -5,6 +5,8 @@
 // paths changed since that commit (or it was never deployed, or --force). So a
 // UI-only commit rebuilds the desktop app and Vercel but restarts no daemon.
 import type { Host, Service } from "./inventory.ts";
+import type { OmpChange, WantedOmp } from "./omp.ts";
+import { describeOmpChange, ompChangeFor } from "./omp.ts";
 
 const NOT_TESTS = [
   ":(exclude,glob)**/*.test.*",
@@ -102,7 +104,10 @@ export interface PlanInput {
   states: Record<string, HostState>;
   vercelState: string | undefined;
   vercelEnabled: boolean;
-  ompTarget: string;
+  /** Each host's installed omp; missing = none. */
+  ompVersions: Record<string, string>;
+  /** null: leave omp as it is everywhere. */
+  wantedOmp: WantedOmp | null;
   /** True when a file of `component` changed since `since` (undefined = never deployed). */
   changed: (component: Component, since: string | undefined) => boolean;
 }
@@ -119,8 +124,10 @@ export interface HostPlan {
   build: boolean;
   /** Tracked services whose files changed. */
   services: Service[];
-  /** Idempotent per-run steps (omp update/plugins, stall cron, watch). */
+  /** Idempotent per-run steps (omp plugins, stall cron, watch). */
   routine: boolean;
+  /** The host's omp before and after this run, on hosts whose omp deploy manages. */
+  omp?: OmpChange;
 }
 
 export interface Plan {
@@ -130,6 +137,11 @@ export interface Plan {
   vercel: boolean;
   /** Write peers + web UI to every reachable daemon and reload. */
   config: boolean;
+}
+
+/** The proxy links omp's native modules, so it is rebuilt with every change of its host's omp. */
+function proxyIsStale(omp: OmpChange | undefined, state: HostState): boolean {
+  return omp !== undefined && (omp.from !== omp.to || state["omp-proxy-omp"] !== omp.to);
 }
 
 /** What a selected, reachable host needs on its own (builds are added later). */
@@ -159,9 +171,12 @@ function planHost(input: PlanInput, host: Host): HostPlan {
   plan.daemon = builderReachable && (due("daemon") || moved);
   plan.app = host.daemon === "desktop" && due("app");
   plan.ios = host.daemon === "desktop" && !input.skipIos && due("ios");
+  if (host.services.includes("omp") || host.services.includes("omp-proxy")) {
+    plan.omp = ompChangeFor(input.ompVersions[host.name], input.wantedOmp);
+  }
   for (const service of host.services) {
     const component = TRACKED_SERVICES[service];
-    const ompStale = service === "omp-proxy" && state["omp-proxy-omp"] !== input.ompTarget;
+    const ompStale = service === "omp-proxy" && proxyIsStale(plan.omp, state);
     if (component && (due(component) || ompStale)) plan.services.push(service);
   }
   return plan;
@@ -220,9 +235,9 @@ export function makePlan(input: PlanInput): Plan {
   };
 }
 
-export function describePlan(plan: Plan): string[] {
+export function describePlan(plan: Plan, now: number): string[] {
   const lines: string[] = [];
-  for (const { host, daemon, app, ios, build, services, routine } of plan.hosts) {
+  for (const { host, daemon, app, ios, build, services, routine, omp } of plan.hosts) {
     const work: string[] = [];
     if (build) work.push("build + package");
     if (app) work.push("build + install Paseo.app");
@@ -230,7 +245,8 @@ export function describePlan(plan: Plan): string[] {
     if (daemon)
       work.push(host.daemon === "desktop" ? "restart daemon" : "activate new runtime (restart)");
     if (services.length > 0) work.push(`update ${services.join(", ")}`);
-    if (routine && host.services.includes("omp")) work.push("omp update + plugins");
+    if (omp && omp.from !== omp.to) work.push(describeOmpChange(omp, now));
+    if (routine && host.services.includes("omp")) work.push("omp plugins");
     lines.push(
       `  ${host.name.padEnd(12)} ${work.length > 0 ? work.join("; ") : "nothing changed"}`,
     );

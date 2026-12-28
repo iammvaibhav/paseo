@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { daemonHostnames, parseInventory } from "./inventory.ts";
 import type { Component, HostState, PlanInput } from "./plan.ts";
-import { makePlan } from "./plan.ts";
+import { describePlan, makePlan } from "./plan.ts";
 
 const hosts = parseInventory(
   JSON.stringify({
@@ -64,7 +64,8 @@ function plan(changes: Component[], overrides: Partial<PlanInput> = {}) {
     states: Object.fromEntries(hosts.map((host) => [host.name, deployed])),
     vercelState: "old",
     vercelEnabled: true,
-    ompTarget: "1.0.0",
+    ompVersions: Object.fromEntries(hosts.map((host) => [host.name, "1.0.0"])),
+    wantedOmp: null,
     changed: (component, since) => since === undefined || changes.includes(component),
     ...overrides,
   });
@@ -150,9 +151,19 @@ describe("deploy plan", () => {
     expect(plan([], { states }).work.dell).toBe("");
   });
 
-  test("the prod omp services follow a new omp release", () => {
+  test("the prod omp services follow prod's own omp", () => {
+    const at = (version: string, wantedOmp: PlanInput["wantedOmp"]) =>
+      plan([], { ompVersions: { prod: version }, wantedOmp });
+    const wanted = { version: "1.1.0", exact: false, publishedAt: 0 };
     expect(plan([]).work.prod).toBe("");
-    expect(plan([], { ompTarget: "1.1.0" }).work.prod).toBe("omp-proxy");
+    const update = at("1.0.0", wanted);
+    expect(update.work.prod).toBe("omp-proxy");
+    expect(describePlan(update, 8 * 86_400_000).join("\n")).toContain(
+      "omp 1.0.0 → 1.1.0 (released 8 days ago)",
+    );
+    // Its omp changed since the proxy was built, also when no release is wanted.
+    expect(at("1.2.0", wanted).work.prod).toBe("omp-proxy");
+    expect(at("1.2.0", null).work.prod).toBe("omp-proxy");
   });
 
   test("--force redeploys everything", () => {

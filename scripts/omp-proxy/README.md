@@ -187,8 +187,8 @@ so a proxy built without the embedded copy cannot start.
 `./scripts/deploy.sh` manages prod through the `omp-proxy` service entry in
 `~/.paseo/fleet-hosts.json`. From a `linux-arm64` deploy host, it runs
 `scripts/omp-proxy/deploy-prod.sh` when `scripts/omp-proxy`, `plugins/`, or the
-fleet `omp` target version changes (or on `--force`). It builds the binary,
-then on prod runs `omp update`, installs the changed units from `deploy/`, swaps
+`omp` release chosen for prod changes (or on `--force`). It builds the binary,
+then on prod installs that `omp` release, the changed units from `deploy/`, swaps
 `~/.local/bin/omp-proxy` (the old one stays as `omp-proxy.prev`), installs the
 thinking settings overlay `~/.omp-proxy/settings.yml`, restarts
 `omp-auth-broker`, then `omp-proxy` and `omp-grok-refresher`, checks `/healthz`,
@@ -258,11 +258,11 @@ start.
 ## Version pin
 
 The three `@oh-my-pi/*` deps are pinned to one exact omp version. The binary
-on prod must be built for the `omp` version on prod and on the fleet: the
-broker protocol and the native library both change between releases.
+on prod must be built for the `omp` version on prod: the broker protocol and
+the native library both change between releases.
 
-Deploy updates `omp` everywhere. When the fleet is on a newer release than
-this pin, the `prod` job runs `bump.sh` on a scratch copy and deploys the
+Deploy chooses the `omp` release (see [docs/deploy.md](../../docs/deploy.md#omp-releases)).
+When prod gets another release than this pin, the `prod` job runs `bump.sh` on a scratch copy and deploys the
 result, so a release without an API break needs no manual step; it logs a
 warning that the pin is behind, and you record the new pin with
 `./bump.sh <version>` and a commit. When the scratch build fails (an API

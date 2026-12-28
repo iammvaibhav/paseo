@@ -23,6 +23,15 @@ import { SwitchGate } from "./gate.ts";
 import { daemonHostnames, loadInventory, passwordVar, peersFor, selfHost } from "./inventory.ts";
 import type { Outcome, Pending } from "./pending.ts";
 import { outcomeFor, pendingAfter, readPending, writePending } from "./pending.ts";
+import type { WantedOmp } from "./omp.ts";
+import {
+  OMP_MIN_AGE_DAYS,
+  describeAge,
+  describeOmpChange,
+  fetchReleases,
+  isOmpVersion,
+  newestAgedRelease,
+} from "./omp.ts";
 import type { Component, DeployMode, HostPlan, HostState } from "./plan.ts";
 import { COMPONENT_PATHS, describePlan, makePlan } from "./plan.ts";
 import type { Job } from "./shell.ts";
@@ -39,6 +48,8 @@ Options:
   --force           redeploy unchanged parts too
   --no-ios          leave out the iPhone app; the next run without this builds it
   --now             switch as soon as every host is ready, without the two-minute notice
+  --omp-version x   install exactly this omp release everywhere, also a younger or older one
+                    (default: the newest that is at least ${OMP_MIN_AGE_DAYS} days old, never a downgrade)
   --pending         only bring the MacBook what an earlier run could not, if anything
   --dry-run         print the plan; change nothing (no commit, no push)
   --commit "msg"    commit the dirty tree with this subject first
@@ -65,6 +76,7 @@ interface Options {
   force: boolean;
   skipIos: boolean;
   now: boolean;
+  ompVersion: string;
   pending: boolean;
   dryRun: boolean;
   commit: string;
@@ -80,6 +92,7 @@ function parseArgs(argv: string[]): Options {
     force: false,
     skipIos: false,
     now: false,
+    ompVersion: "",
     pending: false,
     dryRun: false,
     commit: "",
@@ -95,6 +108,7 @@ function parseArgs(argv: string[]): Options {
     else if (arg === "--force") options.force = true;
     else if (arg === "--no-ios") options.skipIos = true;
     else if (arg === "--now") options.now = true;
+    else if (arg === "--omp-version") options.ompVersion = value().replace(/^v/, "");
     else if (arg === "--pending") options.pending = true;
     else if (arg === "--dry-run") options.dryRun = true;
     else if (arg === "--commit") options.commit = value();
@@ -106,7 +120,13 @@ function parseArgs(argv: string[]): Options {
       process.exit(0);
     } else die(`unknown argument "${arg}"\n\n${USAGE}`);
   }
+  if (options.ompVersion) checkOmpVersion(options);
   return options;
+}
+
+function checkOmpVersion({ ompVersion, mode, pending }: Options): void {
+  if (!isOmpVersion(ompVersion)) die("--omp-version needs a release, such as 19.8.14");
+  if (mode !== "all" || pending) die("--omp-version needs a full deploy");
 }
 
 function die(message: string): never {
@@ -257,32 +277,45 @@ function changedSince(component: Component, since: string | undefined, head: str
   }
 }
 
-/**
- * Fleet omp lockstep: every host with omp ends on this host's version. Updates
- * omp here first when the run touches omp (`update`); otherwise only reads it.
- */
-function localOmpVersion(log: Log, update: boolean): string {
-  if (update) {
-    if (!process.env.GITHUB_TOKEN) {
-      try {
-        // Raises omp update's GitHub API rate limit; optional.
-        process.env.GITHUB_TOKEN = execFileSync("gh", ["auth", "token"], {
-          encoding: "utf8",
-        }).trim();
-      } catch {
-        // no gh login: unauthenticated update
-      }
-    }
-    log.line("omp update");
-    execFileSync("omp", ["update"], { stdio: ["ignore", "inherit", "inherit"] });
-  }
+/** Raises GitHub's API rate limit; optional. */
+function githubToken(): string | undefined {
+  if (process.env.GITHUB_TOKEN) return process.env.GITHUB_TOKEN;
   try {
-    return execFileSync("omp", ["--version"], { encoding: "utf8" })
-      .replace(/^omp\//, "")
-      .trim();
+    return execFileSync("gh", ["auth", "token"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
   } catch {
-    log.line("omp is not installed here; hosts' omp versions are not checked");
-    return "";
+    return undefined;
+  }
+}
+
+/** The omp release this run installs; null leaves every host's omp as it is. */
+async function wantedOmp(explicit: string, log: Log): Promise<WantedOmp | null> {
+  try {
+    const now = Date.now();
+    const releases = await fetchReleases(githubToken());
+    if (explicit) {
+      const release = releases.find(({ version }) => version === explicit);
+      if (!release) die(`--omp-version: ${explicit} is not one of the latest stable omp releases`);
+      log.line(`omp: ${explicit} was asked for (${describeAge(release.publishedAt, now)})`);
+      return { ...release, exact: true };
+    }
+    const wanted = newestAgedRelease(releases, now);
+    log.line(
+      wanted
+        ? `omp: the newest release at least ${OMP_MIN_AGE_DAYS} days old is ${wanted.version} (${describeAge(wanted.publishedAt, now)})`
+        : `omp: no release is ${OMP_MIN_AGE_DAYS} days old yet; leaving omp as it is`,
+    );
+    return wanted;
+  } catch (error) {
+    const reason = `the release dates could not be read (${(error as Error).message})`;
+    if (explicit) {
+      log.line(`omp: ${reason}; installing ${explicit} because it was asked for`);
+      return { version: explicit, exact: true };
+    }
+    log.line(`omp: ${reason}; leaving omp as it is on every host`);
+    return null;
   }
 }
 
@@ -302,6 +335,7 @@ function ensurePasswords(hosts: Host[], log: Log): void {
 
 async function readStates(hosts: Host[], self: string, log: Log) {
   const states: Record<string, HostState> = {};
+  const ompVersions: Record<string, string> = {};
   const reachable: string[] = [];
   await Promise.all(
     hosts.map(async (host) => {
@@ -309,26 +343,28 @@ async function readStates(hosts: Host[], self: string, log: Log) {
         const out = await runScript(
           host,
           self,
-          'cat "$HOME/.paseo/deploy-state.json" 2>/dev/null || echo "{}"',
+          `echo "::omp::$(omp --version 2>/dev/null || true)"
+cat "$HOME/.paseo/deploy-state.json" 2>/dev/null || echo "{}"`,
           {
             log: new Log(path.join(log.file, "..", `state-${host.name}.log`), false),
           },
         );
         states[host.name] = JSON.parse(out.trim().split("\n").at(-1) ?? "{}") as HostState;
+        const omp = /::omp::omp\/(\d+\.\d+\.\d+\S*)/.exec(out)?.[1];
+        if (omp) ompVersions[host.name] = omp;
         reachable.push(host.name);
       } catch {
         // unreachable: reported by the plan
       }
     }),
   );
-  return { states, reachable };
+  return { states, ompVersions, reachable };
 }
 
 interface Run {
   self: Host;
   hosts: Host[];
   head: string;
-  ompTarget: string;
   states: Record<string, HostState>;
   tarballs: Map<string, string>;
   runDir: string;
@@ -409,19 +445,23 @@ async function shipKit(run: Run, host: Host, log: Log): Promise<void> {
   );
 }
 
-/** omp update to the fleet version, in-repo plugins, verifier agent role. */
-async function ompStep(run: Run, host: Host, log: Log): Promise<void> {
-  log.line("omp: update, plugins, verifier role");
+/** The planned omp release, in-repo plugins, verifier agent role. */
+async function ompStep(run: Run, host: Host, plan: HostPlan, log: Log): Promise<void> {
+  log.line("omp: release, plugins, verifier role");
   const strict = host.daemon === "systemd";
   await runScript(
     host,
     run.self.name,
-    `command -v omp >/dev/null || { echo "omp not installed"; exit 0; }
-omp update || echo "warning: omp update failed"
-v="$(omp --version | sed 's/^omp\\///' | tr -d '[:space:]')"
-if [[ -n "$OMP_TARGET" && "$v" != "$OMP_TARGET" ]]; then
-  echo "omp is $v, fleet is on $OMP_TARGET" >&2
-  [[ "$STRICT" == 1 ]] && exit 1
+    `${hostScript(run, "install-omp.sh")}
+command -v omp >/dev/null || { echo "omp not installed"; exit 0; }
+omp_version() { omp --version | sed 's/^omp\\///' | tr -d '[:space:]'; }
+if [[ -n "$OMP_TARGET" && "$(omp_version)" != "$OMP_TARGET" ]]; then
+  install_omp "$OMP_TARGET" || echo "warning: installing omp $OMP_TARGET failed"
+  v="$(omp_version)"
+  if [[ "$v" != "$OMP_TARGET" ]]; then
+    echo "omp is $v, not $OMP_TARGET" >&2
+    [[ "$STRICT" == 1 ]] && exit 1
+  fi
 fi
 bash plugins/install.sh "$HOST_NAME" || echo "warning: omp plugin install failed"
 ${HOST_NODE}
@@ -430,10 +470,9 @@ ${HOST_NODE}
       log,
       cwd: KIT_DIR,
       env: {
-        OMP_TARGET: run.ompTarget,
+        OMP_TARGET: plan.omp?.to ?? "",
         STRICT: strict ? "1" : "0",
         HOST_NAME: host.name,
-        GITHUB_TOKEN: process.env.GITHUB_TOKEN ?? "",
       },
     },
   );
@@ -471,7 +510,7 @@ async function prepareHost(run: Run, host: Host, plan: HostPlan, log: Log): Prom
   const usesKit = host.services.some((service) => KIT_SERVICES.has(service));
   if (!usesKit || (!plan.routine && plan.services.length === 0)) return;
   await shipKit(run, host, log);
-  if (plan.routine && host.services.includes("omp")) await ompStep(run, host, log);
+  if (plan.routine && host.services.includes("omp")) await ompStep(run, host, plan, log);
 }
 
 /** After the daemon: changed services, then the idempotent per-run ones. */
@@ -738,12 +777,14 @@ function jobsFor(run: Run, plans: HostPlan[], gate: SwitchGate): Job[] {
           jobLog.line("omp services skipped: omp-proxy builds only on a linux-arm64 deploy host");
         } else if (plan.services.includes("omp-proxy")) {
           jobLog.line("omp services (auth broker, proxy, refresher)");
+          const ompTarget = plan.omp?.to;
+          if (!ompTarget) throw new Error("omp is not installed, so omp-proxy cannot match it");
           await runLocal(`bash ${path.join(ROOT, "scripts/omp-proxy/deploy-prod.sh")}`, jobLog, {
             ...process.env,
-            OMP_TARGET_VERSION: run.ompTarget,
+            OMP_TARGET_VERSION: ompTarget,
             PASEO_PROD_HOST: host.ssh,
           });
-          await stamp(run, host, jobLog, { "omp-proxy": run.head, "omp-proxy-omp": run.ompTarget });
+          await stamp(run, host, jobLog, { "omp-proxy": run.head, "omp-proxy-omp": ompTarget });
         }
       }),
     });
@@ -761,6 +802,11 @@ function switchGate(plans: HostPlan[], options: Options, log: Log): SwitchGate {
   const noticeMs = hasNotice ? SWITCH_NOTICE_MS : 0;
   return new SwitchGate(hosts, async (ready) => {
     log.line(`ready: ${ready.join(", ")}; switching together in ${noticeMs / 1000} seconds`);
+    for (const { host, omp } of plans) {
+      if (omp && omp.from !== omp.to) {
+        log.line(`  ${host.name}: ${describeOmpChange(omp, Date.now())}`);
+      }
+    }
     await new Promise((resolve) => setTimeout(resolve, noticeMs));
     log.line("switching now");
   });
@@ -888,9 +934,9 @@ function alreadyHas(state: HostState | undefined, mode: DeployMode, head: string
   return received !== undefined && contains(received, head);
 }
 
-/** A pending commit does not move the fleet to a new omp. */
-function updatesOmp(options: Options, hosts: Host[]): boolean {
-  if (options.mode !== "all" || options.dryRun || options.pending) return false;
+/** Whether the run manages omp on any host. */
+function managesOmp(options: Options, hosts: Host[]): boolean {
+  if (options.mode !== "all") return false;
   return hosts.some(
     (host) =>
       (options.hosts.length === 0 || options.hosts.includes(host.name)) &&
@@ -943,10 +989,10 @@ async function main(): Promise<void> {
   );
 
   const head = commitToShip(options, macbook.owed, log);
-  const ompTarget = localOmpVersion(log, updatesOmp(options, hosts));
+  const wanted = managesOmp(options, hosts) ? await wantedOmp(options.ompVersion, log) : null;
   if (!options.dryRun) ensurePasswords(hosts, log);
 
-  const { states, reachable } = await readStates(
+  const { states, ompVersions, reachable } = await readStates(
     options.pending ? hosts.filter((host) => host.name === macbook.name) : hosts,
     self.name,
     log,
@@ -965,10 +1011,11 @@ async function main(): Promise<void> {
     states,
     vercelState,
     vercelEnabled: Boolean(process.env.VERCEL_TOKEN),
-    ompTarget,
+    ompVersions,
+    wantedOmp: wanted,
     changed: (component, since) => changedSince(component, since, head),
   });
-  log.line(`plan for ${head.slice(0, 9)}:\n${describePlan(plan).join("\n")}`);
+  log.line(`plan for ${head.slice(0, 9)}:\n${describePlan(plan, Date.now()).join("\n")}`);
   if (options.dryRun) return;
   if (options.pending && alreadyHas(states[macbook.name], options.mode, head)) {
     settle("delivered", macbook, options, head, log);
@@ -980,7 +1027,7 @@ async function main(): Promise<void> {
     die(`${options.mode}: the MacBook is unreachable`);
   }
 
-  const run: Run = { self, hosts, head, ompTarget, states, tarballs: new Map(), runDir };
+  const run: Run = { self, hosts, head, states, tarballs: new Map(), runDir };
   const jobs = jobsFor(run, plan.hosts, switchGate(plan.hosts, options, log));
   if (plan.vercel) jobs.push(vercelJob(run, runDir));
   const { failed, lost } = await runJobs(jobs, log, runDir);

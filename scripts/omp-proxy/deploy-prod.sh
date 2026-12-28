@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Deploy the prod omp services (omp-auth-broker, omp-proxy, omp-grok-refresher,
-# bifrost units + the omp-proxy binary) version-locked with the fleet omp.
+# bifrost units + the omp-proxy binary) version-locked with prod's omp.
 #
-# Invoked by scripts/deploy/main.ts for the prod omp-proxy service after
-# OMP_TARGET_VERSION is resolved. Never run by hand unless OMP_TARGET_VERSION is set.
+# Invoked by scripts/deploy/main.ts for the prod omp-proxy service with the omp
+# release it chose for prod. Never run by hand unless OMP_TARGET_VERSION is set.
 set -euo pipefail
 
 PROD_HOST="${PASEO_PROD_HOST:-prod}"
@@ -31,9 +31,9 @@ fi
 if ! "${SSH[@]}" -o ConnectTimeout=8 "$PROD_HOST" 'true' 2>/dev/null; then
   die "prod: host $PROD_HOST unreachable"
 fi
-log "prod ($PROD_HOST) reachable — fleet omp target $TARGET"
+log "prod ($PROD_HOST) reachable — omp target $TARGET"
 
-# The proxy links exact @oh-my-pi/* natives: it must be built for the fleet omp,
+# The proxy links exact @oh-my-pi/* natives: it must be built for prod's omp,
 # or a fresh omp would delete the natives the proxy was built against.
 if command -v node >/dev/null 2>&1; then
   PINNED="$(node -p 'require(process.argv[1]).dependencies["@oh-my-pi/pi-ai"]' "$PROXY_DIR/package.json")"
@@ -45,14 +45,14 @@ fi
 
 export PATH="$HOME/.bun/bin:$PATH"
 if [[ "$PINNED" == "$TARGET" ]]; then
-  log "prod: building omp-proxy (pinned to $PINNED, matches fleet)"
+  log "prod: building omp-proxy (pinned to $PINNED, matches prod's omp)"
   (cd "$PROXY_DIR" && bun install --frozen-lockfile && bun run build) || die "prod: omp-proxy build failed"
   DIST="$PROXY_DIR/dist/omp-proxy"
 else
-  # A new omp release: rebuild against it in a scratch copy with bump.sh, so a
+  # Another omp release: rebuild against it in a scratch copy with bump.sh, so a
   # release with no API break deploys without anyone touching the repo. The
   # checkout stays clean; commit the bump later to record the new pin.
-  log "prod: omp-proxy is pinned to $PINNED but the fleet is on $TARGET; rebuilding against $TARGET"
+  log "prod: omp-proxy is pinned to $PINNED but prod gets omp $TARGET; rebuilding against $TARGET"
   SCRATCH="$(mktemp -d)"
   trap 'rm -rf "$SCRATCH"' EXIT
   tar -C "$PROXY_DIR" --exclude=./node_modules --exclude=./dist --exclude=./vendor -cf - . | tar -C "$SCRATCH" -xf -
@@ -116,10 +116,8 @@ scp -o BatchMode=yes "$PROXY_DIR"/deploy/*.service "$PROD_HOST:$STAGE/"
 scp -o BatchMode=yes "$SETTINGS" "$PROD_HOST:$STAGE/omp-proxy-settings.yml"
 scp -o BatchMode=yes "$DIST" "$PROD_HOST:.local/bin/omp-proxy.new"
 
-# The token goes over stdin, not the ssh command line, so it never shows in
-# prod's process list.
 {
-  if [[ -n "${GITHUB_TOKEN:-}" ]]; then printf 'GITHUB_TOKEN=%q\n' "$GITHUB_TOKEN"; fi
+  cat "$PROXY_DIR/../deploy/host/install-omp.sh"
   cat <<'REMOTE'
 set -euo pipefail
 # omp installs to ~/.local/bin, which the non-interactive ssh shell lacks.
@@ -134,18 +132,18 @@ unit_fail() {
   exit 1
 }
 
-# omp and the proxy move together: update first, verify, and stop before
+# omp and the proxy move together: install omp first, verify, and stop before
 # touching services on mismatch (a new omp deletes the old natives dir).
 command -v omp >/dev/null 2>&1 || unit_fail omp-auth-broker "omp not installed on prod"
+omp_version() { omp --version 2>/dev/null | sed -e 's/^omp\///' -e 's/[[:space:]]//g'; }
 if [[ "$OMP_SKIP_UPDATE" == "1" ]]; then
-  log "prod: skipping omp update (PASEO_SKIP_OMP_UPDATE=1)"
-else
-  log "prod: updating omp (fleet target $TARGET)"
-  if [[ -n "${GITHUB_TOKEN:-}" ]]; then export GITHUB_TOKEN; fi
-  omp update
+  log "prod: leaving omp as it is (PASEO_SKIP_OMP_UPDATE=1)"
+elif [[ "$(omp_version)" != "$TARGET" ]]; then
+  log "prod: installing omp $TARGET"
+  install_omp "$TARGET" || unit_fail omp-auth-broker "installing omp $TARGET failed"
 fi
-ver="$(omp --version 2>/dev/null | sed -e 's/^omp\///' -e 's/[[:space:]]//g')"
-[[ "$ver" == "$TARGET" ]] || unit_fail omp-auth-broker "omp version mismatch: got $ver, fleet target $TARGET"
+ver="$(omp_version)"
+[[ "$ver" == "$TARGET" ]] || unit_fail omp-auth-broker "omp version mismatch: got $ver, target $TARGET"
 log "prod: omp at $ver"
 
 changed=0

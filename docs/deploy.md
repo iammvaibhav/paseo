@@ -16,6 +16,7 @@ Options:
 - `--force` — redeploy unchanged components too.
 - `--no-ios` — leave out the iPhone app. The next run without this option builds it.
 - `--now` — switch as soon as every host is ready, without the [two-minute notice](#all-hosts-switch-together).
+- `--omp-version x` — install exactly this omp release this once ([omp releases](#omp-releases)). Use it only when Vaibhav asks for it.
 - `--pending` — only bring the MacBook what an earlier run could not ([below](#when-the-macbook-is-offline)).
 - `--dry-run` — print the plan; make no commits, pushes, or host changes.
 - `--commit "msg"` — commit uncommitted changes with this subject before deploying.
@@ -65,7 +66,7 @@ Every daemon host runs the same set, so agents behave the same wherever they lan
 
 | Service         | What it is                                                                                          | Runs on                                                                         |
 | --------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `omp`           | `omp update` to the fleet version, in-repo plugins, verifier role                                   | every host except `prod`, whose omp `omp-proxy` updates in step with the broker |
+| `omp`           | [omp release](#omp-releases), in-repo plugins, verifier role                                        | every host except `prod`, whose omp `omp-proxy` updates in step with the broker |
 | `code-server`   | VS Code Web on `codeServerPort` for **Open → VS Code Web** ([docs](code-server.md))                 | every host                                                                      |
 | `stall-cron`    | per-minute stall check of this host's agents                                                        | every host                                                                      |
 | `voice`         | Commander Voice node; npm-installs from the checkout. Opt-in: list it only on a host you want it on | none by default                                                                 |
@@ -87,7 +88,7 @@ Secrets live in `~/.paseo/deploy.env` (`chmod 600`) on the deploy host:
 - `PASEO_PASSWORD` — daemon auth password for the local host.
 - `PASEO_HOST_PASSWORD_<HOST>` — peer passwords for remote hosts (e.g. `PASEO_HOST_PASSWORD_PROD`).
 - `VERCEL_TOKEN` — token for publishing web exports to Vercel (skips Vercel when unset).
-- `GITHUB_TOKEN` — optional GitHub token to raise rate limits during `omp update`; falls back to `gh auth token`.
+- `GITHUB_TOKEN` — optional GitHub token to raise rate limits when reading omp's release dates; falls back to `gh auth token`.
 
 The Gemini key for [live voice](live-voice.md) is not a deploy secret: it lives in central config (`routingSecrets.geminiApiKey`, a vault reference), which every config sync copies to each host.
 
@@ -102,18 +103,27 @@ Component paths live in [`scripts/deploy/plan.ts`](../scripts/deploy/plan.ts):
 - `vercel`: app UI paths and client dependencies.
 - `ios`: the same paths as `vercel`, plus `patches/`.
 - `code-server`: `scripts/code-server`.
-- `omp-proxy`: `scripts/omp-proxy` and `plugins/` (also redeploys when the fleet omp version changes).
+- `omp-proxy`: `scripts/omp-proxy` and `plugins/` (also redeploys when prod's omp version changes).
 
 ### Routine steps
 
 Every deploy runs idempotent routine steps on selected reachable hosts:
 
-1. **omp:** updates `omp` to match the deploy host's version, installs plugins from `plugins/`, and syncs the verifier agent role ([`scripts/set-omp-verifier-role.mjs`](../scripts/set-omp-verifier-role.mjs)).
+1. **omp:** installs the [omp release](#omp-releases) this run chose, installs plugins from `plugins/`, and syncs the verifier agent role ([`scripts/set-omp-verifier-role.mjs`](../scripts/set-omp-verifier-role.mjs)).
 2. **Services:** refreshes stall-cron and macbook-watch if listed in host services. code-server and voice reinstall only when their files change.
 3. **code-server settings:** pushes the deploy host's live `~/.local/share/code-server/User/settings.json` merged with remote settings; restarts code-server only when settings changed.
 4. **Config sync:** writes peer definitions and DNS hostnames, and enables the web UI on every reachable daemon, then runs `paseo daemon reload`.
 
 Deploy never writes `daemon.appendSystemPrompt`. Flotilla owns it: the text is `bundles/paseo/append-system-prompt.md` in the Flotilla state (`prod:~/.config/flotilla/state`), editable in the Flotilla config UI. To change it, edit that file and run `flotilla apply paseo`; the bundle reloads every daemon. New agents, and agents that start, resume or reload after the apply, get the new text. Never set the text on a host.
+
+### omp releases
+
+A full deploy installs the newest stable omp release that was published at least 7 days ago, the same cooldown pnpm and uv have on every host. `omp update` can only take the newest release, so deploy runs the installer of the chosen release instead. `omp-proxy` is built from the version prod gets.
+
+- A host never goes back: one with a newer omp keeps it until a newer release is old enough. Hosts can therefore differ for a while.
+- When the release dates cannot be read, omp stays as it is on every host. The log says so, and the deploy goes on.
+- `--omp-version x` installs exactly `x` on every host of that run, younger or older. A MacBook that is offline does not get it with its pending delivery, which follows the 7-day rule.
+- The plan and the `ready` line name each change, such as `omp 19.7.1 → 19.8.6 (released 8 days ago)`. Pass it on before the switch.
 
 ## Build-once runtime layout
 
@@ -153,7 +163,7 @@ cat ~/.paseo/macbook-pending-deploy.json   # no such file: nothing is pending
 
 - The next run that includes the MacBook replaces the note. A run without it (`--hosts prod`) adds nothing and leaves an older note alone.
 - Delete the file to call the delivery off. `./scripts/deploy.sh --pending` delivers now instead of waiting for the timer.
-- A delivery touches no other host and does not update their omp. One that fails for another reason than the connection is repeated after 30 minutes. Its log is a normal run directory, and `~/.paseo/macbook-redeploy-watch.log` has a line for each start.
+- A delivery touches no other host. One that fails for another reason than the connection is repeated after 30 minutes. Its log is a normal run directory, and `~/.paseo/macbook-redeploy-watch.log` has a line for each start.
 - When a step fails on a MacBook that is online in a run you started, nothing is noted: read the log, fix it, and deploy again.
 
 ## iOS app (ios.thevm.space)
