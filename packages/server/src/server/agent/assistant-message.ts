@@ -1,4 +1,8 @@
-import { isThreadClosing, isThreadReplyTool } from "@getpaseo/protocol/doc-threads/closing";
+import {
+  isThreadClosing,
+  isThreadQuestion,
+  isThreadReplyTool,
+} from "@getpaseo/protocol/doc-threads/closing";
 import type { AgentTimelineItem } from "./agent-sdk-types.js";
 import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
 import { isVoiceMirrorItem } from "./voice-mirror.js";
@@ -38,21 +42,23 @@ export function lastAssistantMessageText(
  * The row order lets durable backends load text only for chunks in the selected reply. Live voice
  * rows are not the agent's words: they are skipped, and do not interrupt a reply.
  *
- * The word that closes an answer in a side thread is not what the agent has to say either. When a
- * question reached it at the end of its work, the message before that is.
+ * The word that ends a turn after a side thread's question is not what the agent has to say either.
+ * What it said before that in the same turn is; when that is nothing, there is no message.
  */
 export function readLastAssistantMessage<Row extends MessageRow>(
   newestFirst: Iterable<Row>,
   readText: (row: Row, item: AssistantMessage) => string = (_row, item) => item.text,
 ): string | null {
   const rows = new RowReader(newestFirst);
-  let newest: ReadMessage | null = null;
-  for (;;) {
-    const message = readMessage(rows, readText);
-    if (!message || (newest && message.turnId !== newest.turnId)) return newest?.text ?? null;
-    if (!isThreadClosing(message.text) || !isAfterThreadReply(rows, message)) return message.text;
-    newest ??= message;
+  const newest = readMessage(rows, readText);
+  for (let message = newest; message; message = readMessage(rows, readText)) {
+    if (message.turnId !== newest?.turnId) return null;
+    if (!isThreadClosing(message.text)) return message.text;
+    const before = readBackToThread(rows, message.turnId, readText);
+    if (!before) return message.text;
+    if (before.said !== null) return before.said;
   }
+  return null;
 }
 
 interface ReadMessage {
@@ -106,14 +112,36 @@ function readMessage<Row extends MessageRow>(
   return next ? { text: chunks.toReversed().join(""), turnId: next.turnId } : null;
 }
 
-function isAfterThreadReply(rows: RowReader<MessageRow>, { turnId }: ReadMessage): boolean {
-  while (rows.current?.item.type === "reasoning" || rows.current?.item.type === "notification") {
+/**
+ * Reads back to the question of a side thread that the agent has answered in this turn, and says
+ * what the agent wrote since. Null when there is none: the word is the agent's own then.
+ */
+function readBackToThread<Row extends MessageRow>(
+  rows: RowReader<Row>,
+  turnId: string | undefined,
+  readText: (row: Row, item: AssistantMessage) => string,
+): { said: string | null } | null {
+  let said: string | null = null;
+  let hasReplied = false;
+  while (rows.current && rows.current.turnId === turnId) {
+    const { item } = rows.current;
+    if (item.type === "user_message") return null;
+    if (item.type === "tool_call" && item.name === "agent_message") return null;
+    if (item.type === "assistant_message") {
+      const text = readMessage(rows, readText)?.text ?? "";
+      if (!isThreadClosing(text)) said ??= text;
+      continue;
+    }
+    if (item.type === "tool_call") {
+      if (isThreadReplyTool(item.name)) hasReplied = true;
+      // Without a reply the daemon puts the last message in the thread. One on an artifact is
+      // answered there.
+      if (isThreadQuestion(item) && (hasReplied || item.metadata?.artifact)) {
+        rows.advance();
+        return { said };
+      }
+    }
     rows.advance();
   }
-  const { current } = rows;
-  return (
-    current?.turnId === turnId &&
-    current?.item.type === "tool_call" &&
-    isThreadReplyTool(current.item.name)
-  );
+  return null;
 }

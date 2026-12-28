@@ -1,3 +1,4 @@
+import { isThreadQuestion as isThreadQuestionCall } from "@getpaseo/protocol/doc-threads/closing";
 import { continuesTimelineTurn, isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
 import {
   getIncomingAgentMessage,
@@ -77,7 +78,7 @@ export function isVoiceRow(item: StreamItem): boolean {
 
 /** The row of a thread on the chat, standing where its question reached the agent. */
 export function isThreadQuestion(item: StreamItem): item is AgentToolCallItem {
-  return isAgentToolCallItem(item) && item.payload.data.name === "answered_in_thread";
+  return isAgentToolCallItem(item) && isThreadQuestionCall(item.payload.data);
 }
 
 export function turnSource(item: StreamItem): StreamItem {

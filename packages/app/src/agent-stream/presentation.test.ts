@@ -1275,17 +1275,17 @@ describe("thread rows", () => {
           // The follow-up reaches the agent after its closing line, before the turn ends.
           inTurn("1b", row("asked", ["d"])),
           inTurn("1b", reply),
-          inTurn("1b", said("no work left")),
+          inTurn("1b", said("Done")),
           inTurn("1b", row("asked again", ["d"])),
           inTurn("1b", thought),
           inTurn("1b", said("one more look")),
           inTurn("1b", reply),
-          inTurn("1b", said("still none left")),
+          inTurn("1b", said(" done. ")),
           inTurn("2", row("question", ["a"])),
           inTurn("2", said("let me look")),
           inTurn("2", reply),
-          inTurn("2", said("nothing left to do")),
-          inTurn("2", said("something else")),
+          // The user asked in the thread for this in the main chat.
+          inTurn("2", said("42")),
           inTurn("2b", row("background", ["c"])),
           inTurn("2b", reply),
           inTurn("2b", long),
@@ -1303,13 +1303,13 @@ describe("thread rows", () => {
           inTurn("3c", said("Done")),
           inTurn("4", row("follow-up", ["a"])),
         ],
-        [inTurn("4", said("done")), inTurn("5", said("after"))],
+        [inTurn("4", reply), inTurn("4", said("done")), inTurn("5", said("after"))],
       ),
     ).toEqual([
       "before",
       "asked",
       "question",
-      "something else",
+      "42",
       "background",
       "news",
       "task",
@@ -1321,6 +1321,46 @@ describe("thread rows", () => {
       "late",
       "after",
     ]);
+  });
+
+  it("hides the closing word after other work, but not one that answers the user", () => {
+    const call = (id: string, name: string): StreamItem => {
+      const item = row(id, ["a"]);
+      return {
+        ...item,
+        turnId: "1",
+        payload: { source: "agent", data: { ...item.payload.data, name } as never },
+      };
+    };
+    const message = (kind: "user_message" | "assistant_message", id: string, text: string) =>
+      ({ kind, id, text, timestamp: new Date(0), turnId: "1" }) as StreamItem;
+    const answered = [
+      call("question", "answered_in_thread"),
+      call("reply", "reply_to_thread"),
+      call("note", "memory_write"),
+    ];
+    const done = message("assistant_message", "done", "Done");
+    const prompt = message("user_message", "prompt", "Go");
+    expect(ids([...answered, done], [])).toEqual(["question", "note"]);
+    expect(ids([prompt, ...answered, done], [])).toEqual(["prompt", "question", "note"]);
+    expect(ids([...answered, prompt, done], [])).toEqual(["question", "note", "prompt", "done"]);
+    expect(ids([prompt, call("note", "memory_write"), done], [])).toEqual([
+      "prompt",
+      "note",
+      "done",
+    ]);
+    // The start of the word counts only while the agent writes it.
+    const start = message("assistant_message", "start", "D");
+    expect(ids([...answered, start], [])).toEqual(["question", "note", "start"]);
+    const writing = createStreamPresentation()({
+      ...presentationOptions,
+      display: "full",
+      tail: answered,
+      head: [start],
+      isTurnActive: true,
+      transform: undefined,
+    });
+    expect(writing.head).toEqual([]);
   });
 
   describe("on an artifact", () => {

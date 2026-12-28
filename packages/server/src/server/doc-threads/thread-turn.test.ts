@@ -24,9 +24,14 @@ describe("staysInThreads", () => {
     // Without the tool, the daemon puts the last message in the thread.
     expect(staysInThreads([question, says("x".repeat(900))])).toBe(true);
   });
-  it("is false once the agent does or says something else", () => {
-    expect(staysInThreads([question, reply, call("bash"), says("Done.")])).toBe(false);
-    expect(staysInThreads([question, reply, says("x".repeat(201))])).toBe(false);
+  it("is true when it does more, and then only says that it is done", () => {
+    expect(staysInThreads([question, reply, call("bash"), says("Done.")])).toBe(true);
+  });
+  it("is false once the agent says something else", () => {
+    expect(staysInThreads([question, reply, says("It is 42.")])).toBe(false);
+    expect(staysInThreads([question, reply, says("It is 42."), call("bash"), says("Done")])).toBe(
+      false,
+    );
     const message: AgentTimelineItem = { type: "user_message", text: "And the tests?" };
     expect(staysInThreads([question, reply, message, says("Green.")])).toBe(false);
     expect(staysInThreads([message, question, reply, says("Done.")])).toBe(false);

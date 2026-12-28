@@ -424,9 +424,10 @@ export function formatDocThreadPrompt(threads: readonly DocThreadRecord[]): stri
       `Answer now, before anything else: call the reply_to_thread tool (threadId, body) for ${which}. ` +
       "If it is a question, answer it and change nothing. If it asks for a change, make it, then say in the thread what you did. " +
       "Then go on with what you were doing as if nothing had interrupted you, and do not mention the thread in this chat. " +
+      "If the user asks in the thread for something in the main chat, that is this chat: write it here as your last text, after the reply. " +
       // omp takes a turn that ends without text for an accident and asks for more. The app and
       // notifications leave this word out.
-      `With nothing else to do, end your turn with the single word "${THREAD_CLOSING}".`,
+      `Otherwise, with nothing else to do, end your turn with the single word "${THREAD_CLOSING}".`,
   ].join("\n\n");
 }
 

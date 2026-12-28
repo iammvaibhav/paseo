@@ -30,14 +30,23 @@ describe("lastAssistantMessageText", () => {
       last(prompt, says("Built."), question, reply, says("Done"), question, reply, says("Done.")),
     ).toBe("Built.");
   });
-  it("keeps the word where it is the agent's own, or all there is", () => {
-    expect(last(prompt, says("Building."), call("bash"), says("Done"))).toBe("Done");
-    expect(last(prompt, says("Building."), question, reply, call("bash"), says("Done"))).toBe(
-      "Done",
-    );
-    expect(last(question, reply, says("Done"))).toBe("Done");
+  it("also after other work, and says nothing when that is all there is", () => {
+    const note = call("memory_write");
+    expect(last(prompt, says("Built."), question, reply, note, says("Done"))).toBe("Built.");
+    expect(last(question, reply, says("It is 42."), note, says("Done"))).toBe("It is 42.");
+    expect(last(question, reply, note, says("Done"))).toBeNull();
     const earlier = { item: says("Built."), turnId: "t1" };
     const turn = [question, reply, says("Done")].map((item) => ({ item, turnId: "t2" }));
-    expect(lastAssistantMessageText([earlier, ...turn], "t2")).toBe("Done");
+    expect(lastAssistantMessageText([earlier, ...turn], "t2")).toBeNull();
+    expect(lastAssistantMessageText([earlier, ...turn])).toBeNull();
+  });
+  it("keeps the word where it is the agent's own", () => {
+    expect(last(prompt, says("Building."), call("bash"), says("Done"))).toBe("Done");
+    expect(last(question, reply, prompt, says("Done"))).toBe("Done");
+    expect(last(question, reply, call("agent_message"), says("Done"))).toBe("Done");
+    expect(last(prompt, says("Done"), question, reply, says("Done"))).toBe("Done");
+    // The daemon puts this in the thread.
+    expect(last(question, call("bash"), says("Done"))).toBe("Done");
+    expect(last(question, reply, says("D"))).toBe("D");
   });
 });

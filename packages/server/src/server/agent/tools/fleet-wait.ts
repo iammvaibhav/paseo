@@ -4,6 +4,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { ensureValidJson } from "../../json-utils.js";
 import type { AgentManager, WaitForAgentResult } from "../agent-manager.js";
 import { SYSTEM_ERROR_PREFIX } from "../agent-sdk-types.js";
+import { lastAssistantMessageText } from "../assistant-message.js";
 import {
   resolvePeerDaemonClient,
   resolveTargetHost,
@@ -119,9 +120,7 @@ async function findTurnOutcome(
     await agentManager.fetchTimeline(agentId, { direction: "tail", limit: 0 })
   ).rows.filter((row) => row.turnId === turnId);
   if (rows.length === 0) return null;
-  const lastAssistant = rows.findLast((row) => row.item.type === "assistant_message");
-  const lastMessage =
-    lastAssistant?.item.type === "assistant_message" ? lastAssistant.item.text : null;
+  const lastMessage = lastAssistantMessageText(rows);
   const errorItem = rows.findLast((row) => row.item.type === "error");
   let error: string | null = null;
   if (errorItem?.item.type === "error") {
