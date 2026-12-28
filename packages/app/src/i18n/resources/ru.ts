@@ -3089,6 +3089,8 @@ export const ru: TranslationResources = {
     pill_many: "Обсуждений: {{count}}",
     pill_other: "Обсуждений: {{count}}",
     archiveFinishedAction: "Архивировать завершенные обсуждения",
+    dotUnread: "Новый ответ",
+    dotOpen: "Открыто",
     archived_one: "Архивировано обсуждений: {{count}}",
     archived_few: "Архивировано обсуждений: {{count}}",
     archived_many: "Архивировано обсуждений: {{count}}",

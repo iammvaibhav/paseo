@@ -3109,6 +3109,8 @@ export const fr: TranslationResources = {
     pill_one: "{{count}} fil",
     pill_other: "{{count}} fils",
     archiveFinishedAction: "Archiver les fils terminés",
+    dotUnread: "Nouvelle réponse",
+    dotOpen: "Ouvert",
     archived_one: "{{count}} fil archivé",
     archived_other: "{{count}} fils archivés",
   },

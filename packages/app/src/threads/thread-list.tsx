@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { DocThreadState } from "@getpaseo/protocol/doc-threads/state";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   ComposerTrackActions,
   ComposerTrackMark,
@@ -100,9 +101,7 @@ function ThreadRow({
     >
       {({ active }) => (
         <>
-          <View style={styles.mark} testID={`thread-dot-${item.state}`}>
-            <ComposerTrackMark bucket={BUCKETS[item.state]} />
-          </View>
+          <ThreadDot state={item.state} />
           <View style={styles.text}>
             <Text style={styles.title} numberOfLines={1}>
               {item.title}
@@ -123,15 +122,39 @@ function ThreadRow({
   );
 }
 
+/** Green has two meanings, so its tooltip says which one it is. */
+function ThreadDot({ state }: { state: DocThreadState }) {
+  const { t } = useTranslation();
+  const mark = (
+    <View style={styles.mark} testID={`thread-dot-${state}`} collapsable={false}>
+      <ComposerTrackMark bucket={BUCKETS[state]} />
+    </View>
+  );
+  if (state !== "unread" && state !== "open") return mark;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{mark}</TooltipTrigger>
+      <TooltipContent side="left">
+        <Text style={styles.tooltip}>
+          {state === "open" ? t("threads.dotOpen") : t("threads.dotUnread")}
+        </Text>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 const BUCKETS = {
   running: "running",
   unread: "attention",
+  open: "attention",
   failed: "failed",
   read: null,
 } as const;
 
 const styles = StyleSheet.create((theme) => ({
-  mark: { width: 14, alignItems: "center" },
+  // As high as the row, so that the small dot is easy to point at.
+  mark: { width: 14, alignSelf: "stretch", alignItems: "center", justifyContent: "center" },
+  tooltip: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
   text: { flex: 1, minWidth: 0, gap: 1, paddingVertical: theme.spacing[1] },
   title: { color: theme.colors.foreground, fontSize: theme.fontSize.base },
   place: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },

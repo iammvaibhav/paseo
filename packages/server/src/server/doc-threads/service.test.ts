@@ -778,6 +778,8 @@ describe("Threads in the chat", () => {
     /** The dot the list shows, which has to agree with what archiving does. */
     const stays = async (id: string, dot: DocThreadState) => {
       expect(docThreadState((await list())[0]!)).toBe(dot);
+      // An open box does not hide what goes on in it.
+      expect(docThreadState((await list())[0]!, true)).toBe(dot);
       expect(await archive(id)).toMatchObject({ status: "open", finished: false });
     };
 
@@ -788,6 +790,7 @@ describe("Threads in the chat", () => {
       await stays(id, "unread");
       service.markRead(id);
       expect(docThreadState((await list())[0]!)).toBe("read");
+      expect(docThreadState((await list())[0]!, true)).toBe("open");
       // The next question, and an answer nobody has read.
       await service.replyToThread({ cwd: "", threadId: id, body: "Uuids?", send: true }, "user");
       await stays(id, "running");

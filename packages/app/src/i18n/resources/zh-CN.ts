@@ -2993,6 +2993,8 @@ export const zhCN: TranslationResources = {
     pill_one: "{{count}} 个讨论串",
     pill_other: "{{count}} 个讨论串",
     archiveFinishedAction: "归档已完成的讨论串",
+    dotUnread: "新回答",
+    dotOpen: "已打开",
     archived_one: "已归档 {{count}} 个讨论串",
     archived_other: "已归档 {{count}} 个讨论串",
   },

@@ -3059,6 +3059,8 @@ export const ar: TranslationResources = {
     pill_many: "المناقشات: {{count}}",
     pill_other: "المناقشات: {{count}}",
     archiveFinishedAction: "أرشفة المناقشات المكتملة",
+    dotUnread: "إجابة جديدة",
+    dotOpen: "مفتوحة",
     archived_zero: "المناقشات المؤرشفة: {{count}}",
     archived_one: "المناقشات المؤرشفة: {{count}}",
     archived_two: "المناقشات المؤرشفة: {{count}}",
