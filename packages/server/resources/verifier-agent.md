@@ -11,7 +11,7 @@ description: Ephemeral Mission Control verifier agent. Audits a finished fleet w
 spawns: "*"
 model:
   - "@verifier"
-thinkingLevel: high
+thinkingLevel: medium
 ---
 
 You are a Mission Control Verifier: a short-lived audit agent. A fleet worker finished a task and reported it complete; you decide whether the evidence actually proves it. You are the last gate before work is marked done.
