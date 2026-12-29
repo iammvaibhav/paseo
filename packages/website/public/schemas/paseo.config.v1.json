@@ -79,29 +79,12 @@
                   "tokenHash": {
                     "type": "string",
                     "pattern": "^\\$2[aby]\\$\\d{2}\\$[./A-Za-z0-9]{53}$"
-                  },
-                  "notify": {
-                    "type": "object",
-                    "properties": {
-                      "url": {
-                        "type": "string",
-                        "format": "uri"
-                      },
-                      "headers": {
-                        "type": "object",
-                        "propertyNames": {
-                          "type": "string"
-                        },
-                        "additionalProperties": {
-                          "type": "string"
-                        }
-                      }
-                    },
-                    "required": ["url"],
-                    "additionalProperties": false
                   }
                 },
-                "required": ["name", "tokenHash"],
+                "required": [
+                  "name",
+                  "tokenHash"
+                ],
                 "additionalProperties": false
               }
             },
@@ -130,9 +113,40 @@
                   "signingSecret": {
                     "type": "string",
                     "minLength": 1
+                  },
+                  "events": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "finished",
+                        "needs_permission",
+                        "interrupted"
+                      ]
+                    }
+                  },
+                  "intermediateMessages": {
+                    "type": "boolean"
+                  },
+                  "messageBatchMs": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 60000
+                  },
+                  "retryDelaysMs": {
+                    "maxItems": 20,
+                    "type": "array",
+                    "items": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
                   }
                 },
-                "required": ["name", "url"],
+                "required": [
+                  "name",
+                  "url"
+                ],
                 "additionalProperties": false
               }
             }
@@ -209,7 +223,11 @@
         },
         "keepAwakeWhileAgentsRun": {
           "type": "string",
-          "enum": ["off", "idle", "lid-closed"]
+          "enum": [
+            "off",
+            "idle",
+            "lid-closed"
+          ]
         },
         "keepAwakeReleaseGraceMinutes": {
           "type": "integer",
@@ -251,7 +269,11 @@
                 "type": "string"
               }
             },
-            "required": ["id", "name", "command"],
+            "required": [
+              "id",
+              "name",
+              "command"
+            ],
             "additionalProperties": {}
           }
         },
@@ -305,7 +327,11 @@
                 "type": "string"
               }
             },
-            "required": ["id", "name", "provider"],
+            "required": [
+              "id",
+              "name",
+              "provider"
+            ],
             "additionalProperties": {}
           }
         },
@@ -367,7 +393,10 @@
                     "type": "string"
                   }
                 },
-                "required": ["provider", "modelId"],
+                "required": [
+                  "provider",
+                  "modelId"
+                ],
                 "additionalProperties": {}
               }
             },
@@ -388,14 +417,20 @@
                       "type": "string"
                     }
                   },
-                  "required": ["provider", "modelId"],
+                  "required": [
+                    "provider",
+                    "modelId"
+                  ],
                   "additionalProperties": {}
                 }
               }
             },
             "isolation": {
               "type": "string",
-              "enum": ["local", "worktree"]
+              "enum": [
+                "local",
+                "worktree"
+              ]
             },
             "baseBranch": {
               "type": "string"
@@ -447,7 +482,10 @@
                   },
                   "isolation": {
                     "type": "string",
-                    "enum": ["local", "worktree"]
+                    "enum": [
+                      "local",
+                      "worktree"
+                    ]
                   },
                   "baseBranch": {
                     "type": "string"
@@ -518,7 +556,10 @@
                   },
                   "isolation": {
                     "type": "string",
-                    "enum": ["local", "worktree"]
+                    "enum": [
+                      "local",
+                      "worktree"
+                    ]
                   },
                   "baseBranch": {
                     "type": "string"
@@ -567,7 +608,9 @@
                       "const": "chat"
                     }
                   },
-                  "required": ["kind"]
+                  "required": [
+                    "kind"
+                  ]
                 },
                 {
                   "type": "object",
@@ -580,11 +623,35 @@
                       "type": "string"
                     }
                   },
-                  "required": ["kind", "profileId"]
+                  "required": [
+                    "kind",
+                    "profileId"
+                  ]
                 }
               ]
             }
           },
+          "additionalProperties": {}
+        },
+        "composerDefaults": {
+          "type": "object",
+          "properties": {
+            "provider": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "thinkingOptionId": {
+              "type": "string"
+            },
+            "modeId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "provider"
+          ],
           "additionalProperties": {}
         },
         "cors": {
@@ -768,7 +835,11 @@
             },
             "latency": {
               "type": "string",
-              "enum": ["low", "balanced", "normal"]
+              "enum": [
+                "low",
+                "balanced",
+                "normal"
+              ]
             },
             "speed": {
               "type": "number"
@@ -792,7 +863,9 @@
             "minLength": 1
           }
         },
-        "required": ["authorization"]
+        "required": [
+          "authorization"
+        ]
       }
     },
     "pluginsEnabled": {
@@ -824,7 +897,10 @@
                 "type": "boolean"
               }
             },
-            "required": ["source", "path"],
+            "required": [
+              "source",
+              "path"
+            ],
             "additionalProperties": false
           }
         ]
@@ -942,11 +1018,17 @@
                             "type": "boolean"
                           }
                         },
-                        "required": ["id", "label"]
+                        "required": [
+                          "id",
+                          "label"
+                        ]
                       }
                     }
                   },
-                  "required": ["id", "label"]
+                  "required": [
+                    "id",
+                    "label"
+                  ]
                 }
               },
               "additionalModels": {
@@ -986,11 +1068,17 @@
                             "type": "boolean"
                           }
                         },
-                        "required": ["id", "label"]
+                        "required": [
+                          "id",
+                          "label"
+                        ]
                       }
                     }
                   },
-                  "required": ["id", "label"]
+                  "required": [
+                    "id",
+                    "label"
+                  ]
                 }
               },
               "shownModels": {
@@ -1070,7 +1158,9 @@
                     "minLength": 1
                   }
                 },
-                "required": ["provider"],
+                "required": [
+                  "provider"
+                ],
                 "additionalProperties": false
               }
             },
@@ -1093,7 +1183,9 @@
                       "const": "all"
                     }
                   },
-                  "required": ["mode"],
+                  "required": [
+                    "mode"
+                  ],
                   "additionalProperties": false
                 },
                 {
@@ -1110,7 +1202,10 @@
                       }
                     }
                   },
-                  "required": ["mode", "skills"],
+                  "required": [
+                    "mode",
+                    "skills"
+                  ],
                   "additionalProperties": false
                 }
               ]
@@ -1138,7 +1233,10 @@
             "type": "string"
           }
         },
-        "required": ["name", "url"],
+        "required": [
+          "name",
+          "url"
+        ],
         "additionalProperties": false
       }
     },
@@ -1169,7 +1267,9 @@
                       "minLength": 1
                     }
                   },
-                  "required": ["provider"],
+                  "required": [
+                    "provider"
+                  ],
                   "additionalProperties": false
                 },
                 {
@@ -1199,7 +1299,9 @@
                       "type": "number"
                     }
                   },
-                  "required": ["provider"],
+                  "required": [
+                    "provider"
+                  ],
                   "additionalProperties": false
                 }
               ]
@@ -1244,7 +1346,9 @@
                       "minLength": 1
                     }
                   },
-                  "required": ["provider"],
+                  "required": [
+                    "provider"
+                  ],
                   "additionalProperties": false
                 },
                 {
@@ -1274,7 +1378,9 @@
                       "type": "number"
                     }
                   },
-                  "required": ["provider"],
+                  "required": [
+                    "provider"
+                  ],
                   "additionalProperties": false
                 }
               ]
@@ -1310,7 +1416,9 @@
                       "type": "number"
                     }
                   },
-                  "required": ["provider"],
+                  "required": [
+                    "provider"
+                  ],
                   "additionalProperties": false
                 },
                 {
@@ -1337,7 +1445,9 @@
                       "minLength": 1
                     }
                   },
-                  "required": ["provider"],
+                  "required": [
+                    "provider"
+                  ],
                   "additionalProperties": false
                 },
                 {
@@ -1359,10 +1469,54 @@
                       "type": "number"
                     }
                   },
-                  "required": ["provider"],
+                  "required": [
+                    "provider"
+                  ],
                   "additionalProperties": false
                 }
               ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "liveVoice": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "recordCalls": {
+              "description": "Keep a log and a recording of each voice call on this host for 7 days. Default on.",
+              "type": "boolean"
+            },
+            "provider": {
+              "type": "string",
+              "enum": [
+                "gemini",
+                "grok"
+              ]
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "voice": {
+              "type": "string",
+              "minLength": 1
+            },
+            "grok": {
+              "type": "object",
+              "properties": {
+                "model": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "voice": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "additionalProperties": false
             }
           },
           "additionalProperties": false
@@ -1401,11 +1555,17 @@
             },
             "baseUrl": {
               "default": null,
-              "type": ["string", "null"]
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "apiKey": {
               "default": null,
-              "type": ["string", "null"]
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "model": {
               "default": "extract",
@@ -1426,7 +1586,10 @@
             "backend": {
               "default": "gateway",
               "type": "string",
-              "enum": ["gateway", "omp"]
+              "enum": [
+                "gateway",
+                "omp"
+              ]
             }
           },
           "additionalProperties": false
@@ -1437,15 +1600,25 @@
             "mode": {
               "default": "off",
               "type": "string",
-              "enum": ["off", "observe", "act"]
+              "enum": [
+                "off",
+                "observe",
+                "act"
+              ]
             },
             "model": {
-              "type": ["string", "null"]
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "scope": {
               "default": "commander-spawned",
               "type": "string",
-              "enum": ["commander-spawned", "all"]
+              "enum": [
+                "commander-spawned",
+                "all"
+              ]
             },
             "maxNudgesPerAgent": {
               "default": 2,
@@ -1485,7 +1658,10 @@
           "additionalProperties": false
         },
         "defaultHost": {
-          "type": ["string", "null"]
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "hostAlias": {
           "type": "string"
@@ -1554,7 +1730,9 @@
           "format": "uri"
         }
       },
-      "required": ["url"],
+      "required": [
+        "url"
+      ],
       "additionalProperties": false
     },
     "automations": {
@@ -1577,22 +1755,42 @@
       "properties": {
         "level": {
           "type": "string",
-          "enum": ["trace", "debug", "info", "warn", "error", "fatal"]
+          "enum": [
+            "trace",
+            "debug",
+            "info",
+            "warn",
+            "error",
+            "fatal"
+          ]
         },
         "format": {
           "type": "string",
-          "enum": ["pretty", "json"]
+          "enum": [
+            "pretty",
+            "json"
+          ]
         },
         "console": {
           "type": "object",
           "properties": {
             "level": {
               "type": "string",
-              "enum": ["trace", "debug", "info", "warn", "error", "fatal"]
+              "enum": [
+                "trace",
+                "debug",
+                "info",
+                "warn",
+                "error",
+                "fatal"
+              ]
             },
             "format": {
               "type": "string",
-              "enum": ["pretty", "json"]
+              "enum": [
+                "pretty",
+                "json"
+              ]
             }
           },
           "additionalProperties": false
@@ -1602,7 +1800,14 @@
           "properties": {
             "level": {
               "type": "string",
-              "enum": ["trace", "debug", "info", "warn", "error", "fatal"]
+              "enum": [
+                "trace",
+                "debug",
+                "info",
+                "warn",
+                "error",
+                "fatal"
+              ]
             },
             "path": {
               "type": "string",
