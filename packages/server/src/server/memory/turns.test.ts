@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { buildTurnItems } from "./turns.js";
+import type { ExtractedChunk } from "../search/extract.js";
+import { buildTurnItems as buildItems, type TurnSource } from "./turns.js";
 
 const source = {
   agentId: "a1",
@@ -8,6 +9,13 @@ const source = {
   host: "dev",
   project: "paseo",
 };
+
+function buildTurnItems(from: TurnSource, chunks: ExtractedChunk[]) {
+  return buildItems(
+    from,
+    chunks.map((chunk, ord) => ({ ...chunk, ord })),
+  );
+}
 
 describe("buildTurnItems", () => {
   it("makes one item per prompt with the agent's replies and no tool output", () => {

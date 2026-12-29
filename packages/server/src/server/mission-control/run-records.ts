@@ -3,6 +3,7 @@ import type {
   MissionControlProof,
 } from "@getpaseo/protocol/mission-control/types";
 import type { MissionControlVerdict } from "./store.js";
+import type { AgentManager } from "../agent/agent-manager.js";
 import type { AgentTimelineRow } from "../agent/agent-timeline-store-types.js";
 
 /**
@@ -103,8 +104,8 @@ export interface RunRecordAssemblyInput {
   runEpoch: number;
   /** All retained events (includeSuperseded), append order = chronological. */
   events: MissionControlEvent[];
-  /** Timeline rows; empty when the agent is closed and rows are unavailable. */
-  timelineRows: AgentTimelineRow[];
+  /** The launch brief; null when the agent is closed and its timeline is unavailable. */
+  brief: string | null;
   /** Current review-state verdict (included only when it belongs to this run). */
   reviewVerdict: MissionControlVerdict | null;
   placement: MissionControlRunPlacement | null;
@@ -132,7 +133,7 @@ const RUN_TERMINAL_KINDS: Record<MissionControlEvent["kind"], boolean> = {
 };
 
 /** The launch brief: first non-empty user_message timeline row (same reader as the verifier). */
-export function readLaunchBrief(timelineRows: AgentTimelineRow[]): string | null {
+export function readLaunchBrief(timelineRows: readonly AgentTimelineRow[]): string | null {
   const row = timelineRows.find(
     (candidate): candidate is AgentTimelineRow & { item: { type: "user_message" } } =>
       candidate.item.type === "user_message" && candidate.item.text.trim().length > 0,
@@ -144,6 +145,29 @@ export function readLaunchBrief(timelineRows: AgentTimelineRow[]): string | null
   return brief.length > RUN_RECORD_BRIEF_MAX_CHARS
     ? `${brief.slice(0, RUN_RECORD_BRIEF_MAX_CHARS)}…`
     : brief;
+}
+
+/** Rows read at a time to find the launch brief; it is nearly always the first one. */
+const LAUNCH_BRIEF_PAGE_ROWS = 20;
+
+/** The launch brief, reading the timeline from its start only as far as the brief. */
+export async function fetchLaunchBrief(
+  timeline: Pick<AgentManager, "fetchTimeline">,
+  agentId: string,
+): Promise<string | null> {
+  let page = await timeline.fetchTimeline(agentId, {
+    direction: "after",
+    limit: LAUNCH_BRIEF_PAGE_ROWS,
+  });
+  for (;;) {
+    const brief = readLaunchBrief(page.rows);
+    if (brief !== null || !page.hasNewer || page.endSeq === null) return brief;
+    page = await timeline.fetchTimeline(agentId, {
+      direction: "after",
+      cursor: { epoch: page.epoch, seq: page.endSeq },
+      limit: LAUNCH_BRIEF_PAGE_ROWS,
+    });
+  }
 }
 
 function toRunProof(proof: MissionControlProof): MissionControlRunProof {
@@ -317,7 +341,7 @@ export function assembleRunRecord(input: RunRecordAssemblyInput): MissionControl
     startedAt,
     endedAt,
     outcome,
-    brief: readLaunchBrief(input.timelineRows),
+    brief: input.brief,
     reports: collectRunReports(runEvents),
     verdict,
     proofs: collectRunProofs(runEvents),

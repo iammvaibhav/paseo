@@ -26,7 +26,7 @@ export function extractChunks(entries: readonly ExtractableTimelineEntry[]): Ext
     for (const text of extractItemTexts(entry.item)) {
       const trimmed = text.trim();
       if (!trimmed) continue;
-      chunks.push({ role: entry.item.type, ts, text: trimmed });
+      chunks.push({ role: entry.item.type, ts, text: storable(trimmed) });
     }
   }
   return chunks;
@@ -114,6 +114,14 @@ function worktreeSetupTexts(detail: Extract<ToolCallDetail, { type: "worktree_se
 function truncate(text: string, max = TOOL_OUTPUT_MAX_CHARS): string {
   if (text.length <= max) return text;
   return `${text.slice(0, max)}\n…`;
+}
+
+/**
+ * SQLite does not give back a NUL or half a surrogate pair (which a cut can leave) as written, so
+ * the index writer would take such a text for changed every time.
+ */
+function storable(text: string): string {
+  return text.replaceAll("\0", "\uFFFD").toWellFormed();
 }
 
 function stringifyUnknown(value: unknown): string {

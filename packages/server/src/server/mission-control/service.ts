@@ -50,6 +50,7 @@ import {
 import { TurnLifecycleLog } from "./turn-lifecycle-log.js";
 import {
   assembleRunRecord,
+  fetchLaunchBrief,
   isFinalizableRunRecord,
   type MissionControlRunPlacement,
   type MissionControlRunRecord,
@@ -1794,7 +1795,8 @@ export class MissionControlService {
           this.logger.warn({ err: error, agentId }, "mission_control.run_record.placement_failed");
         }
       }
-      const timelineRows = await this.readAgentTimelineRows(agentId);
+      // A closed agent's timeline may be unavailable; its record then has no brief.
+      const brief = await fetchLaunchBrief(this.agentManager, agentId).catch(() => null);
       const record = assembleRunRecord({
         agentId,
         agentName: identity.name,
@@ -1803,7 +1805,7 @@ export class MissionControlService {
         serverId: this.serverId,
         runEpoch,
         events: this.store.fetchEvents({ includeSuperseded: true }),
-        timelineRows,
+        brief,
         reviewVerdict: this.store.getReviewState(agentId).verdict,
         placement,
       });
@@ -1845,15 +1847,6 @@ export class MissionControlService {
   private resolveHostAlias(): string {
     const alias = this.daemonConfigStore.get().missionControl?.hostAlias?.trim();
     return alias || this.hostName;
-  }
-
-  /** Launch-brief reader: timeline rows, empty when the agent is closed. */
-  private async readAgentTimelineRows(agentId: string): Promise<AgentTimelineRow[]> {
-    try {
-      return await this.agentManager.getTimelineRows(agentId);
-    } catch {
-      return [];
-    }
   }
 
   private handleAgentStream(

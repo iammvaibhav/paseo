@@ -4,8 +4,15 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { MissionControlStore } from "./store.js";
-import { assembleRunRecord, readLaunchBrief, runRecordTags } from "./run-records.js";
-import type { AgentTimelineRow } from "../agent/agent-timeline-store-types.js";
+import {
+  assembleRunRecord,
+  fetchLaunchBrief,
+  readLaunchBrief,
+  runRecordTags,
+} from "./run-records.js";
+import type { AgentTimelineItem } from "../agent/agent-sdk-types.js";
+import type { AgentTimelineFetchOptions } from "../agent/agent-timeline-store-types.js";
+import { AgentTimeline } from "../agent/timeline/index.js";
 import type { MissionControlVerdict } from "./store.js";
 
 /** Drain the store's fire-and-forget write tails so temp dirs can be removed. */
@@ -15,10 +22,6 @@ async function awaitStoreWrites(store: MissionControlStore): Promise<void> {
     persistTail: Promise<void>;
   };
   await Promise.all([internals.appendTail, internals.persistTail]);
-}
-
-function timelineRow(seq: number, text: string, timestamp: string): AgentTimelineRow {
-  return { seq, timestamp, item: { type: "user_message", text } };
 }
 
 describe("M6 run-record assembly (docs/commander.md Context architecture)", () => {
@@ -101,7 +104,7 @@ describe("M6 run-record assembly (docs/commander.md Context architecture)", () =
       serverId: "server-1",
       runEpoch: store.getObservation("agent-1").runEpoch,
       events: store.fetchEvents({ includeSuperseded: true }),
-      timelineRows: [timelineRow(1, "Ship run records for M6", "2026-08-09T09:00:00.000Z")],
+      brief: "Ship run records for M6",
       reviewVerdict: store.getReviewState("agent-1").verdict,
       placement: {
         workspaceId: "ws-1",
@@ -162,7 +165,7 @@ describe("M6 run-record assembly (docs/commander.md Context architecture)", () =
       serverId: "server-1",
       runEpoch: runOneEpoch,
       events: store.fetchEvents({ includeSuperseded: true }),
-      timelineRows: [],
+      brief: null,
       reviewVerdict: null,
       placement: null,
     });
@@ -181,7 +184,7 @@ describe("M6 run-record assembly (docs/commander.md Context architecture)", () =
       serverId: "server-1",
       runEpoch: store.getObservation("agent-1").runEpoch,
       events: store.fetchEvents({ includeSuperseded: true }),
-      timelineRows: [],
+      brief: null,
       reviewVerdict: null,
       placement: null,
     });
@@ -218,7 +221,7 @@ describe("M6 run-record assembly (docs/commander.md Context architecture)", () =
       serverId: "server-1",
       runEpoch: store.getObservation("agent-1").runEpoch,
       events: store.fetchEvents({ includeSuperseded: true }),
-      timelineRows: [],
+      brief: null,
       reviewVerdict: store.getReviewState("agent-1").verdict,
       placement: null,
     });
@@ -236,7 +239,7 @@ describe("M6 run-record assembly (docs/commander.md Context architecture)", () =
       serverId: "server-1",
       runEpoch: store.getObservation("agent-1").runEpoch,
       events: store.fetchEvents({ includeSuperseded: true }),
-      timelineRows: [timelineRow(1, "Ship run records", "2026-08-09T09:00:00.000Z")],
+      brief: "Ship run records",
       reviewVerdict: null,
       placement: null,
     });
@@ -254,6 +257,36 @@ describe("M6 run-record assembly (docs/commander.md Context architecture)", () =
       verdict: { by: "verifier", summary: "Done", at: "t1" },
     });
     expect(reloaded.getRunRecords()).toHaveLength(1);
+  });
+
+  test("fetchLaunchBrief finds a brief beyond the first page and stops there", async () => {
+    const timeline = new AgentTimeline();
+    const scope = { agentId: "agent-1" };
+    const timestamp = "2026-08-09T09:00:00.000Z";
+    const tool = (index: number): AgentTimelineItem => ({
+      type: "tool_call",
+      callId: `call-${index}`,
+      name: "shell",
+      status: "completed",
+      error: null,
+      detail: { type: "plain_text", label: `call ${index}` },
+    });
+    await timeline.create(scope, {});
+    await timeline.append(scope, [
+      ...Array.from({ length: 30 }, (_, index) => ({ item: tool(index), timestamp })),
+      { item: { type: "user_message", text: "  Ship it " }, timestamp },
+      ...Array.from({ length: 500 }, (_, index) => ({ item: tool(100 + index), timestamp })),
+    ]);
+    let rowsRead = 0;
+    const reader = {
+      fetchTimeline: async (_id: string, options?: AgentTimelineFetchOptions) => {
+        const page = await timeline.fetch(scope, options);
+        rowsRead += page.rows.length;
+        return page;
+      },
+    };
+    expect(await fetchLaunchBrief(reader, "agent-1")).toBe("Ship it");
+    expect(rowsRead).toBeLessThan(100);
   });
 
   test("readLaunchBrief takes the first non-empty user message and readLaunchBrief caps it", () => {
@@ -275,7 +308,7 @@ describe("M6 run-record assembly (docs/commander.md Context architecture)", () =
       serverId: "server-1",
       runEpoch: 1,
       events: [],
-      timelineRows: [],
+      brief: null,
       reviewVerdict: null,
       placement: {
         workspaceId: "ws-1",
