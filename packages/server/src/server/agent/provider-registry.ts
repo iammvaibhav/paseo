@@ -521,6 +521,9 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     get persistenceUpdatedOnResume() {
       return inner.persistenceUpdatedOnResume;
     },
+    get endsAssistantMessages() {
+      return inner.endsAssistantMessages;
+    },
     get controls() {
       return inner.controls;
     },

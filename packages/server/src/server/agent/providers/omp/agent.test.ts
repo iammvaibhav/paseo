@@ -3416,6 +3416,41 @@ describe("OMP agent client and session", () => {
     ]);
   });
 
+  test("says when a message ended, and whether a cut left half a text", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    await omp.requireStartTurn("hello");
+    const runtime = omp.runtime();
+    const write = (responseId: string, content: "text" | "text and tool call", isCut: boolean) => {
+      const message: OmpAgentMessage = {
+        role: "assistant",
+        responseId,
+        content: [
+          { type: "text", text: "Checking the logs." },
+          ...(content === "text"
+            ? []
+            : [{ type: "toolCall" as const, id: "t1", name: "bash", arguments: {} }]),
+        ],
+        ...(isCut ? { stopReason: "aborted", errorMessage: "TTSR matched rule: x" } : {}),
+      };
+      runtime.emit({ type: "message_start", message });
+      runtime.emit({
+        type: "message_update",
+        message,
+        assistantMessageEvent: { type: "text_delta", delta: "Checking the logs." },
+      });
+      runtime.emit({ type: "message_end", message });
+    };
+    write("m1", "text", false);
+    write("m2", "text", true);
+    write("m3", "text and tool call", true);
+    expect(omp.endedMessages()).toEqual([
+      { messageId: "m1", isComplete: true },
+      { messageId: "m2", isComplete: false },
+      { messageId: "m3", isComplete: true },
+    ]);
+  });
+
   test("a resumed session does not re-emit replayed events as live timeline items", async () => {
     const omp = new OmpHarness();
     await omp.resume({

@@ -3163,21 +3163,7 @@ export class Session {
         }
 
         if (event.type === "agent_removed") {
-          if (event.internal) return;
-          this.workspaceObservation.onAgentRemoved(event.agentId);
-          void this.agentUpdates
-            .removeAgent(event.agentId)
-            .then(() => {
-              if (event.workspaceId)
-                return this.emitWorkspaceUpdateForWorkspaceId(event.workspaceId);
-              return undefined;
-            })
-            .catch((error) => {
-              this.sessionLogger.error(
-                { err: error, agentId: event.agentId },
-                "Failed to emit agent removal",
-              );
-            });
+          this.forwardAgentRemoval(event);
           return;
         }
 
@@ -3241,6 +3227,8 @@ export class Session {
           );
           return;
         }
+
+        if (event.type === "assistant_message_ended") return;
 
         const serializedEvent = serializeAgentStreamEvent(event.event);
         if (!serializedEvent) {
@@ -3310,6 +3298,23 @@ export class Session {
       attentionReason: attention.attentionReason,
     });
     void this.agentUpdates.forwardStoredAgent(record);
+  }
+
+  private forwardAgentRemoval(event: Extract<AgentManagerEvent, { type: "agent_removed" }>): void {
+    if (event.internal) return;
+    this.workspaceObservation.onAgentRemoved(event.agentId);
+    void this.agentUpdates
+      .removeAgent(event.agentId)
+      .then(() => {
+        if (event.workspaceId) return this.emitWorkspaceUpdateForWorkspaceId(event.workspaceId);
+        return undefined;
+      })
+      .catch((error) => {
+        this.sessionLogger.error(
+          { err: error, agentId: event.agentId },
+          "Failed to emit agent removal",
+        );
+      });
   }
 
   private forwardProviderSubagent(event: ProviderSubagentManagerEvent): void {

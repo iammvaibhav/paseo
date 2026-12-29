@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import pino from "pino";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { AgentManagerEvent } from "../agent/agent-manager.js";
+import type { AgentManager, AgentManagerEvent } from "../agent/agent-manager.js";
 import type { AgentTimelineItem } from "../agent/agent-sdk-types.js";
 import type { FleetAgentWaitResult } from "../agent/tools/fleet-wait.js";
 import {
@@ -1549,6 +1549,164 @@ describe("createMcpFinishNotifier", () => {
     expect(received[2]!.body).toMatchObject({ messagesSent: 2, lastMessageSent: true });
   });
 
+  // An agent whose finished texts the test hands to the watch.
+  function streamedAgent(
+    options: Pick<McpFinishLocalAgents, "waitForRunStart"> & Partial<McpFinishLocalAgents>,
+  ) {
+    let emit: ((message: McpAssistantMessage) => void) | null = null;
+    return {
+      says: (seq: number, text: string) => emit!({ turnId: "turn-1", seq, text, at: `t${seq}` }),
+      local: {
+        ...localAgents(options.waitForRunStart),
+        ...options,
+        subscribeAssistantMessages: (_agentId, onMessage) => {
+          emit = onMessage;
+          return () => undefined;
+        },
+      } satisfies McpFinishLocalAgents,
+    };
+  }
+  const streaming = (messageBatchMs: number) => ({
+    client: "grok-bot",
+    targetRef: { name: "n8n-wren" },
+    target: { url, intermediateMessages: true, messageBatchMs },
+    agentId: "agent-1",
+    turnId: "turn-1",
+    tool: "fleet_send_prompt",
+    context: null,
+  });
+  const sentTexts = () =>
+    received.flatMap(({ body }) =>
+      body.type === "paseo.agent.message"
+        ? (body.messages as McpAssistantMessage[]).map(({ text }) => text)
+        : [],
+    );
+
+  it("leaves a last text that still waits for its batch to the finish", async () => {
+    const agent = streamedAgent({ waitForRunStart: neverStarts });
+    const runEnds = Promise.withResolvers<FleetAgentWaitResult>();
+    const armed = daemon({ localAgents: agent.local }).arm({
+      ...streaming(60_000),
+      waitForAgent: () => runEnds.promise,
+    });
+    await sleep(0);
+    agent.says(3, "On it.");
+    agent.says(7, "Fixed.");
+    runEnds.resolve(result({ turnId: "turn-1", lastMessage: "Fixed." }));
+    await armed;
+    expect(sentTexts()).toEqual(["On it."]);
+    expect(received.at(-1)!.body).toMatchObject({
+      type: "paseo.agent.finished",
+      messagesSent: 1,
+      lastMessageSent: false,
+      agent: { lastMessage: "Fixed." },
+    });
+  });
+
+  it("sends the last text of a failed turn before the error", async () => {
+    const agent = streamedAgent({ waitForRunStart: neverStarts });
+    const runEnds = Promise.withResolvers<FleetAgentWaitResult>();
+    const armed = daemon({ localAgents: agent.local }).arm({
+      ...streaming(60_000),
+      waitForAgent: () => runEnds.promise,
+    });
+    await sleep(0);
+    agent.says(3, "Trying again.");
+    runEnds.resolve(
+      result({
+        turnId: "turn-1",
+        status: "error",
+        error: "overloaded",
+        lastMessage: "Trying again.",
+      }),
+    );
+    await armed;
+    expect(sentTexts()).toEqual(["Trying again."]);
+    expect(received.at(-1)!.body).toMatchObject({ reason: "errored", lastMessageSent: true });
+  });
+
+  it("does not send the word that closes a side thread", async () => {
+    const agent = streamedAgent({
+      waitForRunStart: neverStarts,
+      closesThread: async (_agentId, _turnId, { text }) => text === "Done",
+    });
+    const runEnds = Promise.withResolvers<FleetAgentWaitResult>();
+    const armed = daemon({ localAgents: agent.local }).arm({
+      ...streaming(0),
+      waitForAgent: () => runEnds.promise,
+    });
+    await sleep(0);
+    agent.says(3, "Done");
+    agent.says(5, "The tests are green.");
+    await sleep(20);
+    runEnds.resolve(result({ turnId: "turn-1", lastMessage: "The tests are green." }));
+    await armed;
+    expect(sentTexts()).toEqual(["The tests are green."]);
+  });
+
+  it.each([
+    { name: "held for its batch", messageBatchMs: 60_000, statuses: [] },
+    { name: "cut off mid-retry", messageBatchMs: 0, statuses: [503] },
+  ])("sends a text $name at the restart once, before the agent resumes", async (when) => {
+    statuses = [...when.statuses];
+    const agent = streamedAgent({ waitForRunStart: neverStarts });
+    const before = createMcpFinishNotifier({
+      resolveSecret: async (value) => value,
+      logger: pino({ level: "silent" }),
+      journalPath,
+      pollMs: 0,
+      messageRetryDelaysMs: [60_000],
+      localAgents: agent.local,
+    });
+    const armed = before.arm({
+      ...streaming(when.messageBatchMs),
+      waitForAgent: () => Promise.withResolvers<FleetAgentWaitResult>().promise,
+    });
+    await sleep(0);
+    agent.says(3, "Waiting for the subagent.");
+    if (when.statuses.length > 0) await firstRequest.promise;
+    // Completed in the last moment before the shutdown.
+    else agent.says(4, "It is slow.");
+    await sleep(20);
+    await before.suspend();
+    await armed;
+    const attempts = received.splice(0);
+    expect(attempts).toHaveLength(when.statuses.length);
+
+    const lastText = when.statuses.length > 0 ? "Waiting for the subagent." : "It is slow.";
+    const restarted = Promise.withResolvers<RunStart>();
+    const resumed = streamedAgent({ waitForRunStart: () => restarted.promise });
+    const binding: McpClientBinding = {
+      target: { url, intermediateMessages: true, messageBatchMs: 0 },
+      waitForAgent: async () => result({ turnId: "turn-1", lastMessage: lastText }),
+    };
+    const after = daemon({ localAgents: resumed.local });
+    const { settled } = await after.restore(async () => binding);
+    await expect.poll(() => received.length, { timeout: 10_000 }).toBe(1);
+    expect(received[0]!.body).toMatchObject({
+      type: "paseo.agent.message",
+      agent: { id: "agent-1", turnId: "turn-1" },
+    });
+    expect((received[0]!.body.messages as McpAssistantMessage[])[0]).toEqual({
+      seq: 3,
+      text: "Waiting for the subagent.",
+      at: "t3",
+    });
+    if (attempts[0]) expect(received[0]!.body).toEqual(attempts[0].body);
+    // The end that follows knows the text is out.
+    restarted.resolve({ local: true, turnId: "turn-1" });
+    await settled;
+    expect(received).toHaveLength(2);
+    expect(received[1]!.body).toMatchObject({
+      type: "paseo.agent.finished",
+      lastMessageSent: true,
+    });
+
+    // A second restart has nothing left to send.
+    const { restored } = await daemon({}).restore(async () => binding);
+    expect(restored).toBe(0);
+  });
+
   it("delivers to an agent target as a prompt, retrying until it lands", async () => {
     const deliveries: McpAgentDelivery[] = [];
     let attempts = 0;
@@ -1768,11 +1926,15 @@ describe("createMcpFinishNotifier", () => {
 });
 
 describe("createMcpFinishLocalAgents.subscribeAssistantMessages", () => {
-  it("emits each finished block of assistant text, never the block the turn ends on", () => {
+  // An agent whose rows the test writes; `endsMessages` is what its provider can tell.
+  function relay({ endsMessages }: { endsMessages: boolean }) {
     let listener: ((event: AgentManagerEvent) => void) | null = null;
     const local = createMcpFinishLocalAgents({
       agentManager: {
-        getAgent: () => undefined,
+        getAgent: () =>
+          ({ session: { endsAssistantMessages: endsMessages } }) as ReturnType<
+            AgentManager["getAgent"]
+          >,
         subscribe: (callback) => {
           listener = callback;
           return () => {
@@ -1788,29 +1950,171 @@ describe("createMcpFinishLocalAgents.subscribeAssistantMessages", () => {
     const messages: McpAssistantMessage[] = [];
     const stop = local.subscribeAssistantMessages!("agent-1", (message) => messages.push(message));
     let seq = 0;
-    const timeline = (item: AgentTimelineItem) => {
-      seq += 1;
-      listener!({
-        type: "agent_stream",
-        agentId: "agent-1",
-        event: { type: "timeline", provider: "omp", item, turnId: "turn-1" },
-        seq,
-        timestamp: `t${seq}`,
-      });
+    return {
+      messages,
+      stop,
+      isListening: () => listener !== null,
+      timeline(item: AgentTimelineItem) {
+        seq += 1;
+        listener!({
+          type: "agent_stream",
+          agentId: "agent-1",
+          event: { type: "timeline", provider: "omp", item, turnId: "turn-1" },
+          seq,
+          timestamp: `t${seq}`,
+        });
+      },
+      messageEnds: (messageId: string, isComplete = true) =>
+        listener!({ type: "assistant_message_ended", agentId: "agent-1", messageId, isComplete }),
+      turnEnds: () =>
+        listener!({
+          type: "agent_stream",
+          agentId: "agent-1",
+          event: { type: "turn_completed", provider: "omp", turnId: "turn-1" },
+        }),
     };
-    timeline({ type: "assistant_message", text: "On it, " });
-    timeline({ type: "assistant_message", text: "checking the logs." });
-    timeline({ type: "reasoning", text: "thinking" });
-    timeline({ type: "assistant_message", text: "Found it." });
-    listener!({
-      type: "agent_stream",
-      agentId: "agent-1",
-      event: { type: "turn_completed", provider: "omp", turnId: "turn-1" },
-    });
-    expect(messages).toEqual([
+  }
+  const chunk = (text: string, messageId?: string): AgentTimelineItem => ({
+    type: "assistant_message",
+    text,
+    ...(messageId ? { messageId } : {}),
+  });
+
+  it("emits each finished block of assistant text, never the block the turn ends on", () => {
+    const agent = relay({ endsMessages: false });
+    agent.timeline(chunk("On it, "));
+    agent.timeline(chunk("checking the logs."));
+    agent.timeline({ type: "reasoning", text: "thinking" });
+    agent.timeline(chunk("Found it."));
+    agent.turnEnds();
+    expect(agent.messages).toEqual([
       { turnId: "turn-1", seq: 1, text: "On it, checking the logs.", at: "t1" },
     ]);
-    stop();
-    expect(listener).toBeNull();
+    agent.stop();
+    expect(agent.isListening()).toBe(false);
+  });
+
+  it("emits a message once, when its provider says it ended, with no step after it", () => {
+    const agent = relay({ endsMessages: true });
+    agent.timeline(chunk("Waiting for ", "m1"));
+    // Neither ends the text it interrupts.
+    agent.timeline({ type: "notification", level: "info", message: "Effort: high" });
+    agent.timeline({ type: "user_message", text: "And the tests?" });
+    expect(agent.messages).toEqual([]);
+    agent.timeline(chunk("the subagent.", "m1"));
+    agent.messageEnds("m1");
+    const waiting = { turnId: "turn-1", seq: 1, text: "Waiting for the subagent.", at: "t1" };
+    expect(agent.messages).toEqual([waiting]);
+    agent.timeline({ type: "reasoning", text: "thinking" });
+    agent.timeline(chunk("All green.", "m2"));
+    agent.messageEnds("m2");
+    agent.turnEnds();
+    expect(agent.messages).toEqual([
+      waiting,
+      { turnId: "turn-1", seq: 6, text: "All green.", at: "t6" },
+    ]);
+  });
+
+  it("never emits a text that was cut off", () => {
+    const agent = relay({ endsMessages: true });
+    agent.timeline(chunk("The cause is th", "m1"));
+    agent.messageEnds("m1", false);
+    agent.timeline(chunk("The cause is the cache.", "m2"));
+    agent.messageEnds("m2");
+    expect(agent.messages.map(({ text }) => text)).toEqual(["The cause is the cache."]);
+  });
+});
+
+describe("createMcpFinishLocalAgents, texts beside a side thread", () => {
+  const call = (name: string): AgentTimelineItem => ({
+    type: "tool_call",
+    callId: name,
+    name,
+    status: "completed",
+    error: null,
+    detail: { type: "plain_text", text: "" },
+  });
+  const says = (text: string, messageId: string): AgentTimelineItem => ({
+    type: "assistant_message",
+    text,
+    messageId,
+  });
+  // Pages of two rows: a long turn must be read to its start.
+  function agentWith(items: AgentTimelineItem[]) {
+    const rows = items.map((item, index) => ({
+      item,
+      turnId: "turn-1",
+      provider: "omp",
+      timestamp: "t",
+      seq: index + 1,
+      seqStart: index + 1,
+      seqEnd: index + 1,
+      sourceSeqRanges: [],
+      collapsed: [],
+    }));
+    const local = createMcpFinishLocalAgents({
+      agentManager: {
+        getAgent: () => null,
+        subscribe: () => () => undefined,
+        fetchTimeline: async (_agentId, options) => {
+          const before = options?.cursor?.seq ?? rows.length + 1;
+          const page = rows.filter((row) => row.seqStart < before).slice(-2);
+          return {
+            epoch: "e",
+            direction: options?.direction ?? "tail",
+            reset: false,
+            staleCursor: false,
+            gap: false,
+            window: { minSeq: 1, maxSeq: rows.length, nextSeq: rows.length + 1 },
+            hasOlder: (page[0]?.seqStart ?? 1) > 1,
+            hasNewer: false,
+            startSeq: page[0]?.seqStart ?? null,
+            endSeq: page.at(-1)?.seqEnd ?? null,
+            rows: page,
+            retirements: [],
+            retirementCount: 0,
+            activeSegmentStartSeq: 0,
+          };
+        },
+      },
+      agentStorage: { get: async () => null },
+    });
+    const at = (seq: number): McpAssistantMessage => {
+      const item = items[seq - 1]!;
+      return {
+        turnId: "turn-1",
+        seq,
+        text: item.type === "assistant_message" ? item.text : "",
+        at: "t",
+      };
+    };
+    return {
+      closes: (seq: number) => local.closesThread!("agent-1", "turn-1", at(seq)),
+      stays: (seq: number) => local.staysInThreads!("agent-1", "turn-1", at(seq)),
+    };
+  }
+
+  it("knows the closing word also after the user wrote in the chat", async () => {
+    const agent = agentWith([
+      call("answered_in_thread"),
+      says("Let me look.", "m1"),
+      call("reply_to_thread"),
+      says("Done", "m2"),
+      { type: "user_message", text: "And the tests?" },
+      says("Green.", "m3"),
+      says("Done", "m4"),
+    ]);
+    expect(await agent.closes(4)).toBe(true);
+    // What it writes on the way to the reply belongs to the thread; what it tells the user does not.
+    expect(await agent.stays(2)).toBe(true);
+    expect(await agent.stays(6)).toBe(false);
+    // Here the word answers the user.
+    expect(await agent.closes(7)).toBe(false);
+  });
+
+  it("lets the word through when no thread was answered", async () => {
+    const agent = agentWith([{ type: "user_message", text: "Restart it" }, says("Done", "m1")]);
+    expect(await agent.closes(2)).toBe(false);
+    expect(await agent.stays(2)).toBe(false);
   });
 });

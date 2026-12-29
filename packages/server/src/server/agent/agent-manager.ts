@@ -1009,6 +1009,8 @@ export type AgentManagerEvent =
   | { type: "background_work"; agentId: string; items: AgentBackgroundWorkItem[] }
   /** The agents `agentId` awaits a finish notification from changed in number. */
   | { type: "waiting_on"; agentId: string }
+  /** The provider finished an assistant message; all its timeline rows were published before. */
+  | { type: "assistant_message_ended"; agentId: string; messageId: string; isComplete: boolean }
   | {
       type: "agent_stream";
       agentId: string;
@@ -11090,6 +11092,16 @@ export class AgentManager implements DaemonPermissionHost {
       case "options_changed":
         this.onStreamOptionsChanged({ agent, patch: event.patch, flags });
         return undefined;
+      case "assistant_message_ended":
+        flags.shouldDispatchEvent = false;
+        flags.shouldNotifyWaiters = false;
+        this.dispatch({
+          type: "assistant_message_ended",
+          agentId: agent.id,
+          messageId: event.messageId,
+          isComplete: event.isComplete,
+        });
+        return undefined;
       case "timeline":
         return this.onStreamTimelineEvent({ agent, event, options, flags });
       case "turn_completed":
@@ -12397,6 +12409,7 @@ export class AgentManager implements DaemonPermissionHost {
       case "agent_removed":
       case "background_work":
       case "waiting_on":
+      case "assistant_message_ended":
       case "timeline_retirement":
         return event.agentId;
       case "agent_state":
@@ -12433,7 +12446,11 @@ export class AgentManager implements DaemonPermissionHost {
     if (event.type === "stored_agent_updated") return event.record.internal === true;
     if (event.type === "agent_removed") return event.internal;
     if (event.type === "agent_stream") return this.agents.get(event.agentId)?.internal === true;
-    if (event.type === "background_work" || event.type === "waiting_on")
+    if (
+      event.type === "background_work" ||
+      event.type === "waiting_on" ||
+      event.type === "assistant_message_ended"
+    )
       return this.agents.get(event.agentId)?.internal === true;
     if (event.type !== "provider_subagent") return false;
     const parentAgentId =
