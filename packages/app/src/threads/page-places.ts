@@ -1,7 +1,8 @@
-import type { PageRect, PageSelection } from "@getpaseo/protocol/page/kit";
+import type { PageQuote, PageRect, PageSelection } from "@getpaseo/protocol/page/kit";
 import type { PageFrameThreads } from "@/components/page-frame/types";
 import type { Theme } from "@/styles/theme";
 import type { MessageThread } from "./context";
+import type { QuoteAnchor } from "./quote-range";
 
 /** The threads of a page as its frame takes them. */
 export function pagePassages(threads: readonly MessageThread[]): PageFrameThreads["passages"] {
@@ -25,8 +26,17 @@ export interface OpenPage {
   /** The page's window in this one. Null while it is not mounted or hidden. */
   frameRect(): DOMRect | null;
   selection: PageSelection | null;
-  places: Record<string, PageRect>;
+  /** By thread. Null until the page has reported them. */
+  places: Record<string, PageRect> | null;
+  /**
+   * Where each text was last. The page takes a moment to report a thread that was just started, and
+   * once more when the thread is sent and gets another id.
+   */
+  textPlaces: Map<string, PageRect>;
 }
+
+const textKey = ({ after = "", before = "", quote }: QuoteAnchor) =>
+  JSON.stringify([before, quote, after]);
 
 /** What the pages of one chat report of their text, which this document cannot see into. */
 export class PagePlaces {
@@ -58,7 +68,12 @@ export class PagePlaces {
   }
 
   open(page: Pick<OpenPage, "itemId" | "title" | "frameRect">): () => void {
-    const opened: OpenPage = { ...page, selection: null, places: {} };
+    const opened: OpenPage = {
+      ...page,
+      selection: null,
+      places: null,
+      textPlaces: new Map(),
+    };
     this.pages.set(page.itemId, opened);
     return () => {
       if (this.pages.get(page.itemId) !== opened) return;
@@ -76,16 +91,27 @@ export class PagePlaces {
   setSelection(itemId: string, selection: PageSelection | null): void {
     // One selection in the chat: a new one takes the place of another page's.
     for (const page of this.pages.values()) {
-      if (page.itemId === itemId) page.selection = selection;
-      else if (selection) page.selection = null;
+      if (page.itemId === itemId) {
+        page.selection = selection;
+        const place = selection && boundsOf(selection.rects);
+        if (place) page.textPlaces.set(textKey(selection), place);
+      } else if (selection) page.selection = null;
     }
     this.changed();
   }
 
-  setPlaces(itemId: string, places: Record<string, PageRect>): void {
+  setPlaces(
+    itemId: string,
+    places: Record<string, PageRect>,
+    passages: readonly (PageQuote & { id: string })[],
+  ): void {
     const page = this.pages.get(itemId);
     if (!page) return;
     page.places = places;
+    for (const passage of passages) {
+      const place = places[passage.id];
+      if (place) page.textPlaces.set(textKey(passage), place);
+    }
     this.changed();
   }
 
@@ -110,13 +136,28 @@ export class PagePlaces {
     return null;
   }
 
+  /** The page is not in the document or still loads, so nothing is known of its texts. */
+  isPending(itemId: string): boolean {
+    return !this.pages.get(itemId)?.places;
+  }
+
   /** Where a thread's passage is in this window. */
-  find(itemId: string, placeId: string): PageRect | null {
+  find(itemId: string, placeId: string, anchor: QuoteAnchor): PageRect | null {
     const page = this.pages.get(itemId);
-    const place = page?.places[placeId];
+    const place = page?.places?.[placeId] ?? page?.textPlaces.get(textKey(anchor));
     const frame = place && page?.frameRect();
     return place && frame ? inWindow(place, frame) : null;
   }
+}
+
+function boundsOf(rects: readonly PageRect[]): PageRect | null {
+  if (rects.length === 0) return null;
+  return {
+    left: Math.min(...rects.map(({ left }) => left)),
+    top: Math.min(...rects.map(({ top }) => top)),
+    right: Math.max(...rects.map(({ right }) => right)),
+    bottom: Math.max(...rects.map(({ bottom }) => bottom)),
+  };
 }
 
 /** A page cannot point outside its own frame, whatever it reports. */

@@ -107,6 +107,10 @@ iOS draws code blocks and tables, so nothing in them can be selected: a long pre
 
 The app cannot look into a page's frame. The kit reports the selection, the shortcut, and where each thread's passage is; the app draws the button, the marks and the box over the frame. Both sides find a passage the same way (`quote-range.ts` and `findPassage` in the kit): without whitespace, choosing between equal passages by the text around them. What a page reports is untrusted, so positions are clamped to its frame. A page from a URL has no kit and takes no threads.
 
+A page reports where a thread is some time after it was asked: when a thread starts, and again when it is sent, because its id changes. Until then the app uses where the selection was, or where the same text was last (`PagePlaces`). Do not place a box at the start of the page meanwhile: a page can be many windows long, and what would bring the box into view from there keeps it away from its text later. A thread opened before its page has loaded waits for the report (`isPending`).
+
+A passage in a closed part of the page is reported at the part's summary, or at the end of what is drawn before it, so the box stands where the part can be opened. `getBoundingClientRect` alone does not tell: text in a closed `<details>` has a size.
+
 On iPhone the entry is in the WebView's own selection menu. A patch to `react-native-webview` adds it there: the library's `menuItems` replaces the menu, Copy included. That is still so on Android, so a page there offers no entry. The page reports its selection only when the app asks after a press of the entry, and lights its threads; there is no room for marks beside it.
 
 ## Threads on files
@@ -153,4 +157,4 @@ The extension runs on the daemon's host and uses its owner socket, which only th
 
 ## Checks
 
-`chat-threads` in [verification](verification.md) runs a busy agent, several open threads, a fork, the summary, a page, a file and the window sizes. `file-threads` runs Paseo and VS Code against one daemon. Both use real agents. The extension's own tests: `node --test scripts/code-server/paseo-bridge/*.test.js`.
+`chat-threads` in [verification](verification.md) runs a busy agent, several open threads, a fork, the summary, a page, a file and the window sizes. `file-threads` runs Paseo and VS Code against one daemon. Both use real agents. `page-thread-place` checks the boxes on a long page that changes its height and needs no model; with `ELECTRON_CDP` it runs in Electron. The extension's own tests: `node --test scripts/code-server/paseo-bridge/*.test.js`.

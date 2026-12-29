@@ -34,7 +34,7 @@ export class ThreadPlaces {
     const about = aboutOf(box, threads);
     if (!about) return null;
     const { anchor, subject } = about;
-    const inPage = this.pages?.find(subject.itemId, placeIdOf(box));
+    const inPage = this.pages?.find(subject.itemId, placeIdOf(box), anchor);
     if (inPage) return { rect: inPage, isExact: true };
     const held = this.ranges.get(box.key);
     if (held && !held.collapsed && held.startContainer.isConnected) {

@@ -26,6 +26,7 @@ export async function revealQuote({
   agentId,
   getStream,
   findInPage,
+  isPagePending,
   signal,
 }: {
   root: HTMLElement | null;
@@ -36,6 +37,8 @@ export async function revealQuote({
   getStream(): Stream;
   /** The passage of a page, which reports it once it has loaded. */
   findInPage(): Box | null;
+  /** Until then the start of the page is all there is to go by. */
+  isPagePending(): boolean;
   signal: AbortSignal;
 }): Promise<boolean> {
   const findRow = () =>
@@ -47,17 +50,12 @@ export async function revealQuote({
   };
   const row = findRow();
   const shown = find();
-  if (row && shown && isOnScreen(row, shown)) return true;
+  if (row && shown && !isPagePending() && isOnScreen(row, shown)) return true;
   if (!isLoaded(getStream(), subject.itemId)) {
-    const cursor = await locate({ subject, anchor, serverId, agentId, getStream });
-    if (!cursor || signal.aborted) return false;
-    await getHostRuntimeStore().fetchAgentTimeline(
-      serverId,
-      agentId,
-      planTimelinePromptJump(cursor),
-    );
+    if (!(await load({ subject, anchor, serverId, agentId, getStream, signal }))) return false;
   }
   const deadline = performance.now() + DEADLINE_MS;
+  let isWaiting = false;
   while (!signal.aborted && performance.now() < deadline) {
     const stream = getStream();
     if (!stream.visibleMessageIds.has(subject.itemId)) {
@@ -65,6 +63,13 @@ export async function revealQuote({
     } else {
       const place = find();
       const viewport = stream.viewportRef.current;
+      if (place && isPagePending()) {
+        // The browser may not load a page that is out of view.
+        if (!isWaiting) viewport?.scrollToMessage?.(subject.itemId);
+        isWaiting = true;
+        await nextFrame();
+        continue;
+      }
       if (place) {
         viewport?.scrollToMessage?.(subject.itemId, {
           signal,
@@ -87,6 +92,19 @@ export async function revealQuote({
 
 function isLoaded(stream: Stream, itemId: string): boolean {
   return stream.items.some((item) => item.id === itemId);
+}
+
+/** Loads the message's part of the history. False when the message is gone. */
+async function load({
+  signal,
+  ...message
+}: Parameters<typeof locate>[0] & { signal: AbortSignal }): Promise<boolean> {
+  const cursor = await locate(message);
+  if (!cursor || signal.aborted) return false;
+  const { agentId, serverId } = message;
+  const plan = planTimelinePromptJump(cursor);
+  await getHostRuntimeStore().fetchAgentTimeline(serverId, agentId, plan);
+  return true;
 }
 
 async function locate({

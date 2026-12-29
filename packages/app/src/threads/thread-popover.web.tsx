@@ -100,9 +100,11 @@ export function ThreadPopover({
       frame.style.maxHeight = `${Math.min(MAX_HEIGHT, edges.bottom - edges.top - GAP * 2)}px`;
       const height = frame.offsetHeight;
       const selection = at ?? new DOMRect(edges.right, edges.bottom, 0, 0);
-      // Chosen once: an answer that grows the box must not flip it.
-      side ??= chooseTextSide(selection, edges);
-      const position = textBoxPosition({ side, selection, size: { width, height }, chat: edges });
+      // Chosen once the text is known: an answer that grows the box must not flip it.
+      const chosen = side ?? chooseTextSide(selection, edges);
+      if (last?.isExact) side = chosen;
+      const size = { width, height };
+      const position = textBoxPosition({ side: chosen, selection, size, chat: edges });
       frame.style.left = `${position.left}px`;
       frame.style.top = `${position.top}px`;
     };

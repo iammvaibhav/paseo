@@ -24,6 +24,7 @@ function PageThreadsImpl({
   const layerRef = useRef<HTMLDivElement>(null);
   const layerStyle = useMarkLayer(layerRef);
   const [places, setPlaces] = useState(NO_PLACES);
+  const passages = useMemo(() => pagePassages(marks), [marks]);
   useEffect(
     () =>
       pages?.open({
@@ -43,25 +44,25 @@ function PageThreadsImpl({
   const handlePlaces = useCallback<PageFrameThreads["onPlaces"]>(
     (next) => {
       setPlaces(next);
-      pages?.setPlaces(itemId, next);
+      pages?.setPlaces(itemId, next, passages);
     },
-    [itemId, pages],
+    [itemId, pages, passages],
   );
   const handleEscape = useCallback(() => pages?.escape(), [pages]);
   const threads = useMemo(
     (): PageFrameThreads => ({
-      passages: pagePassages(marks),
+      passages,
       colors: { thread, open },
       onSelection: handleSelection,
       onPlaces: handlePlaces,
       onPress: openThreadsAt,
       onEscape: handleEscape,
     }),
-    [handleEscape, handlePlaces, handleSelection, marks, open, openThreadsAt, thread],
+    [handleEscape, handlePlaces, handleSelection, open, openThreadsAt, passages, thread],
   );
   const tops = useMemo(() => {
     const marked = marks.flatMap(({ hasMark, id }) => (hasMark ? [id] : []));
-    // A passage the page no longer shows keeps its mark, at the top of the page.
+    // A passage the page no longer has keeps its mark, at the top of the page.
     return spreadMarks(
       new Map(
         marked.map((id) => {

@@ -206,7 +206,7 @@ class MarginModel {
   private readonly frames = new Map<string, HTMLElement>();
   private anchors = new Map<string, { top: number; left: number }>();
   private readonly heights = new Map<string, number>();
-  /** For threads whose text the chat does not have: the row the reader was at when they opened. */
+  /** For threads whose text was not found: the row the reader was at when they opened. */
   private readonly fallbacks = new Map<string, { messageId: string; offset: number }>();
   /** Those that stand at such a row now. They are one pile: none has a place of its own. */
   private readonly piled = new Set<string>();
@@ -482,8 +482,23 @@ class MarginModel {
   update(): void {
     this.readView();
     if (this.view.viewHeight === 0) return;
+    const { activeKey } = this.getChat();
+    const before = activeKey === null ? undefined : this.anchors.get(activeKey)?.top;
     this.measure();
+    if (activeKey !== null && before !== undefined) this.leaveOldPlace(activeKey, before);
     this.place();
+  }
+
+  /**
+   * The text of the active box is somewhere else in the chat, as when a part of a page above it was
+   * closed. What brought the box into view at the old place would keep it away from the new one.
+   */
+  private leaveOldPlace(activeKey: string, before: number): void {
+    const now = this.anchors.get(activeKey)?.top;
+    if (this.panForChosen === 0 || now === undefined || Math.abs(now - before) < 1) return;
+    this.pan -= this.panForChosen;
+    this.panForChosen = 0;
+    if (this.held?.key === activeKey && this.isAnchorInView(activeKey)) this.chosen = activeKey;
   }
 
   private readView(): void {
@@ -510,16 +525,19 @@ class MarginModel {
     this.piled.clear();
     for (const box of boxes) {
       const place = this.places.find(box, threads);
-      const fallback = place ? null : this.fallbackTop(box.key);
-      if (place) {
+      if (place?.isExact) this.fallbacks.delete(box.key);
+      // A message or a page can be many windows long, so its start is no place for the box when the
+      // reader is somewhere else in it.
+      const fallback = this.fallbackTop(box.key);
+      if (fallback !== null) {
+        this.piled.add(box.key);
+        this.anchors.set(box.key, { top: fallback - origin.top, left: 0 });
+      } else if (place) {
         const { left, top } = place.rect;
         this.anchors.set(box.key, {
           top: top - origin.top - HEADER_INSET,
           left: left - origin.left,
         });
-      } else if (fallback !== null) {
-        this.piled.add(box.key);
-        this.anchors.set(box.key, { top: fallback - origin.top, left: 0 });
       }
       const frame = this.frames.get(box.key);
       if (frame) this.heights.set(box.key, frame.offsetHeight);

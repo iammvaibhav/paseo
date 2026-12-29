@@ -215,7 +215,9 @@ function useReveal(
       serverId,
       agentId,
       getStream,
-      findInPage: () => pages?.find(about.subject.itemId, placeIdOf(box)) ?? null,
+      findInPage: () => pages?.find(about.subject.itemId, placeIdOf(box), about.anchor) ?? null,
+      isPagePending: () =>
+        about.subject.kind === "page" && pages?.isPending(about.subject.itemId) === true,
       signal: abort.signal,
     }).finally(() => {
       if (!abort.signal.aborted) setRevealed(revision);

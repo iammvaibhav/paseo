@@ -921,6 +921,25 @@ const KIT_SCRIPT = `
     return range;
   }
   function edges(rect){ return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }; }
+  function isDrawn(element){
+    var rect = element.getBoundingClientRect();
+    // The text of closed details has a size, and only this tells that it is not drawn.
+    return rect.width > 0 && rect.height > 0 && (!element.checkVisibility || element.checkVisibility());
+  }
+  // A passage in a closed part is where the reader can open that part: at its summary, or else at
+  // the end of what is drawn before it.
+  function placeOf(range){
+    var hidden = null, element = range.startContainer.parentElement, rect = range.getBoundingClientRect();
+    if (isDrawn(element) && rect.width > 0 && rect.height > 0) return edges(rect);
+    while (element && !isDrawn(element)) { hidden = element; element = element.parentElement; }
+    if (!element) return null;
+    var before = hidden && hidden.previousElementSibling;
+    if (element.nodeName === "DETAILS") before = element.querySelector("summary");
+    while (before && !isDrawn(before)) before = before.previousElementSibling;
+    rect = (before || element).getBoundingClientRect();
+    var top = before ? Math.max(rect.top, rect.bottom - 24) : rect.top;
+    return { left: rect.left, top: top, right: rect.right, bottom: Math.min(rect.bottom, top + 24) };
+  }
   function placeThreads(){
     threadsTimer = 0;
     if (!shown()) return;
@@ -931,8 +950,8 @@ const KIT_SCRIPT = `
       if (!range) continue;
       (threads[i].isOpen ? open : lit).push(range);
       litPassages.push({ id: threads[i].id, isOpen: threads[i].isOpen, range: range });
-      var rect = range.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) places[threads[i].id] = edges(rect);
+      var place = placeOf(range);
+      if (place) places[threads[i].id] = place;
     }
     if (window.Highlight && CSS.highlights) {
       CSS.highlights.set("paseo-thread", new (Function.prototype.bind.apply(Highlight, [null].concat(lit)))());
