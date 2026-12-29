@@ -601,6 +601,18 @@ export type AgentStreamEvent =
       timestamp?: string;
       turnMetrics?: AgentMetric[];
     }
+  /**
+   * The provider has written the last of the assistant message `messageId`; its timeline chunks
+   * came before. Only from a session with `endsAssistantMessages`, and it stays in the daemon.
+   */
+  | {
+      type: "assistant_message_ended";
+      provider: AgentProvider;
+      turnId?: string;
+      messageId: string;
+      /** False when the text was cut off in the middle, by a Stop or a failure. */
+      isComplete: boolean;
+    }
   | {
       type: "permission_requested";
       provider: AgentProvider;
@@ -1051,6 +1063,8 @@ export type ToolInputListener = (call: { toolName: string; json: string }) => vo
 export interface AgentSession {
   /** Persist the session's current handle immediately after an interactive resume. */
   readonly persistenceUpdatedOnResume?: boolean;
+  /** The session emits `assistant_message_ended` for every assistant message with a messageId. */
+  readonly endsAssistantMessages?: boolean;
   usageSession?(): AgentUsageSession | null;
   readonly provider: AgentProvider;
   readonly id: string | null;

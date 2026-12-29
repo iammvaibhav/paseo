@@ -7,6 +7,9 @@ import type { AgentManager } from "../agent/agent-manager.js";
 import type { AgentStorage } from "../agent/agent-storage.js";
 import type { FleetAgentWaitResult } from "../agent/tools/fleet-wait.js";
 import type { NotifyTargetConfig, NotifyTargetEvent } from "../persisted-config.js";
+import { isThreadClosing } from "@getpaseo/protocol/doc-threads/closing";
+import { lastAssistantMessageText } from "../agent/assistant-message.js";
+import type { AgentTimelineRow } from "../agent/agent-timeline-store-types.js";
 import { staysInThreads } from "../doc-threads/thread-turn.js";
 import type { ResolveSecret } from "../secrets/vault-secret.js";
 import { createWatchJournal } from "../watch-journal.js";
@@ -50,8 +53,8 @@ import {
  * rebinds to that run's turn, and reports its end, or reason "interrupted"
  * when no run resumes within resumeGraceMs. Delivery of final events is
  * at-least-once: one fired but not confirmed before the restart is sent again.
- * Intermediate messages are not journaled: a restart mid-turn drops the ones
- * not yet sent.
+ * Intermediate messages are journaled as the agent completes them, and the
+ * next process first sends the ones that were not confirmed.
  *
  * Each event carries a deliveryId (in the body and the X-Paseo-Delivery-Id
  * header) that every retry and every resend after a restart repeats, so the
@@ -186,7 +189,7 @@ export interface McpFinishRunStart {
   turnId: string | null;
 }
 
-/** A block of assistant text the agent finished writing: the next item was not more text. */
+/** A text the agent has finished writing in its chat. */
 export interface McpAssistantMessage {
   turnId: string | null;
   /** Timeline seq of the block's first row: increasing per agent, for ordering and dedupe. */
@@ -213,15 +216,21 @@ export interface McpFinishLocalAgents {
   /** Whether this daemon hosts the agent (live or stored). */
   hosts(agentId: string): Promise<boolean>;
   /**
-   * Calls onMessage with each assistant message block the agent completes
-   * while subscribed. Returns the unsubscribe function.
+   * Calls onMessage with each text the agent completes while subscribed: at
+   * once when its provider says where a message ends, else when the next step
+   * shows it. Returns the unsubscribe function.
    */
   subscribeAssistantMessages?(
     agentId: string,
     onMessage: (message: McpAssistantMessage) => void,
   ): () => void;
-  /** Whether all the agent has written in the turn so far is for the side threads it answers. */
-  staysInThreads?(agentId: string, turnId: string): Promise<boolean>;
+  /**
+   * Whether all the agent has written in the turn, up to and including `message` when given, is
+   * for the side threads it answers.
+   */
+  staysInThreads?(agentId: string, turnId: string, message?: McpAssistantMessage): Promise<boolean>;
+  /** Whether the message is the lone word that closes the answer to a side thread. */
+  closesThread?(agentId: string, turnId: string, message: McpAssistantMessage): Promise<boolean>;
 }
 
 /** An event delivered to an agent target, as a prompt. */
@@ -461,6 +470,24 @@ type JournalEntry =
       attempts: number;
       error: string | null;
     }
+  /** The agent completed a text that goes to the target with the next messages_fired. */
+  | ({ event: "message"; ts: string; watchId: string; agentId: string } & McpAssistantMessage)
+  /** Every message entry of the watch until here goes out as one event. */
+  | {
+      event: "messages_fired";
+      ts: string;
+      watchId: string;
+      agentId: string;
+      deliveryId: string;
+      body: string;
+    }
+  | {
+      event: "messages_delivered" | "messages_failed";
+      ts: string;
+      watchId: string;
+      agentId: string;
+      deliveryId: string;
+    }
   | { event: "suspended"; ts: string; watchId: string; agentId: string }
   | { event: "restored"; ts: string; watchId: string; agentId: string }
   | { event: "resumed"; ts: string; watchId: string; agentId: string; turnId: string | null }
@@ -534,6 +561,40 @@ interface PendingWatch {
   /** A final event fired but never confirmed delivered or failed. */
   unsent: { reason: NotifyReason; body: string; deliveryId?: string } | null;
   run: RunBinding;
+  messages: MessageProgress;
+  /** Another watch reports the turn; only unsent messages keep this one pending. */
+  isOver: boolean;
+}
+
+/** An event with intermediate messages, composed for its target. */
+interface MessageBatch {
+  deliveryId: string;
+  body: string;
+}
+
+/** How far a watch's intermediate messages got. */
+interface MessageProgress {
+  /** Complete, and in no batch yet. */
+  waiting: McpAssistantMessage[];
+  /** Composed, and neither delivered nor given up on. */
+  unsent: MessageBatch[];
+  sentCount: number;
+  /** The text of the last message delivered, trimmed. */
+  lastSent: string | null;
+}
+
+function noMessages(): MessageProgress {
+  return { waiting: [], unsent: [], sentCount: 0, lastSent: null };
+}
+
+function hasUnsentMessages({ waiting, unsent }: MessageProgress): boolean {
+  return waiting.length + unsent.length > 0;
+}
+
+function countDelivered(progress: MessageProgress, batch: MessageBatch): void {
+  const { messages } = JSON.parse(batch.body) as { messages: McpAssistantMessage[] };
+  progress.sentCount += messages.length;
+  progress.lastSent = messages.at(-1)?.text.trim() ?? progress.lastSent;
 }
 
 interface PendingGroup {
@@ -589,7 +650,33 @@ function replayArmed(armed: ArmedEntry, previous: PendingWatch | undefined): Pen
       turnId: armed.turnId ?? previous?.run.turnId ?? null,
       interrupted: previous?.run.interrupted ?? false,
     },
+    messages: previous?.messages ?? noMessages(),
+    isOver: false,
   };
+}
+
+/** Applies an entry about intermediate messages; false when it is about something else. */
+function replayMessagesEntry(progress: MessageProgress, entry: JournalEntry): boolean {
+  switch (entry.event) {
+    case "message": {
+      const { turnId, seq, text, at } = entry;
+      progress.waiting.push({ turnId, seq, text, at });
+      return true;
+    }
+    case "messages_fired":
+      progress.waiting = [];
+      progress.unsent.push({ deliveryId: entry.deliveryId, body: entry.body });
+      return true;
+    case "messages_delivered":
+    case "messages_failed": {
+      const batch = progress.unsent.find(({ deliveryId }) => deliveryId === entry.deliveryId);
+      if (batch && entry.event === "messages_delivered") countDelivered(progress, batch);
+      progress.unsent = progress.unsent.filter((other) => other !== batch);
+      return true;
+    }
+    default:
+      return false;
+  }
 }
 
 /** Applies a journaled interruption or resume to a run binding. */
@@ -615,6 +702,26 @@ function replayMemberEntry(groups: Map<string, PendingGroup>, entry: JournalEntr
   replayRunEntry(run, entry);
   group.runs.set(entry.agentId, run);
   return true;
+}
+
+/** Applies an entry about one of the watches, other than its arming. */
+function replayWatchEntry(watches: Map<string, PendingWatch>, entry: JournalEntry): void {
+  const watch = watches.get(entry.watchId);
+  if (!watch || replayMessagesEntry(watch.messages, entry)) return;
+  if (entry.event === "gave_up") {
+    watches.delete(entry.watchId);
+  } else if (entry.event === "suppressed") {
+    if (entry.reason === "merged") watch.isOver = true;
+    else watches.delete(entry.watchId);
+  } else if (entry.event === "fired") {
+    watch.unsent = isFinal(entry) ? entry : null;
+    // The final event carries the message that was still waiting.
+    if (watch.unsent) watch.messages.waiting = [];
+  } else if (entry.event === "delivered" || entry.event === "failed") {
+    if (isFinal(entry)) watches.delete(entry.watchId);
+  } else {
+    replayRunEntry(watch.run, entry);
+  }
 }
 
 /** The watches and groups the journal shows armed and not yet settled, in arm order. */
@@ -649,27 +756,23 @@ function pendingFromJournal(entries: readonly JournalEntry[]): {
       }
       continue;
     }
-    const watch = watches.get(entry.watchId);
-    if (!watch) continue;
-    if (entry.event === "gave_up" || entry.event === "suppressed") {
-      watches.delete(entry.watchId);
-    } else if (entry.event === "fired") {
-      watch.unsent = isFinal(entry) ? entry : null;
-    } else if (entry.event === "delivered" || entry.event === "failed") {
-      if (isFinal(entry)) watches.delete(entry.watchId);
-    } else {
-      replayRunEntry(watch.run, entry);
-    }
+    replayWatchEntry(watches, entry);
   }
-  return { watches: [...watches.values()], groups: [...groups.values()] };
+  const pending = [...watches.values()].filter(
+    (watch) => !watch.isOver || hasUnsentMessages(watch.messages),
+  );
+  return { watches: pending, groups: [...groups.values()] };
 }
 
 interface MessageStream {
-  sentCount: number;
-  /** The text of the last message delivered, trimmed. */
-  lastSent: string | null;
-  /** Stop listening, send what is pending, and settle once every send has. */
-  stop(): Promise<void>;
+  progress: MessageProgress;
+  /** The turn's last message was left to its final event. */
+  leftLastToFinal: boolean;
+  /**
+   * Stop listening, send what is waiting, and settle once every send has. `finalText` is what the
+   * final event carries: when that message still waits, it is left to the event.
+   */
+  stop(finalText?: string | null): Promise<void>;
 }
 
 interface Delivery {
@@ -791,6 +894,8 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
   const activeStatusWatches = new Map<string, () => void>();
   /** The contexts each turn was reported with, by agent, target and turn. */
   const reported = new Map<string, ReadonlySet<string>>();
+  /** The last send of intermediate messages per agent and target: watches of two turns keep order. */
+  const messageQueues = new Map<string, Promise<void>>();
   let suspended = false;
   const journal = options.journalPath
     ? createWatchJournal<JournalEntry>({ path: options.journalPath, logger })
@@ -801,7 +906,11 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
 
   // Logs the transition and appends it to the journal, in call order.
   const record = (entry: JournalEntry) => {
-    const { body: _body, ...fields } = entry as JournalEntry & { body?: string };
+    const {
+      body: _body,
+      text: _text,
+      ...fields
+    } = entry as JournalEntry & { body?: string; text?: string };
     const level = entry.event === "failed" || entry.event === "gave_up" ? "warn" : "info";
     logger[level](fields, `mcp finish watch ${entry.event}`);
     journal?.append(entry);
@@ -873,8 +982,11 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
       // A target that streams messages may already have the final text.
       ...(messages && final
         ? {
-            messagesSent: messages.sentCount,
-            lastMessageSent: agent.lastMessage !== null && messages.lastSent === agent.lastMessage,
+            messagesSent: messages.progress.sentCount,
+            lastMessageSent:
+              !messages.leftLastToFinal &&
+              agent.lastMessage !== null &&
+              messages.progress.lastSent === agent.lastMessage,
           }
         : {}),
       trigger: { tool: armed.tool, requestedAt: armed.ts },
@@ -1101,21 +1213,92 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
     await send(watch, reason, final, body, deliveryId);
   };
 
+  /**
+   * Which of the agent's texts a target hears: what it tells the user in its chat. Judged by what
+   * came before the text, so nothing that happens while it waits to be sent changes the answer.
+   */
+  const createThreadFilter = (watch: ActiveWatch) => {
+    const { agentId } = watch.armed;
+    /** The turn known to have more to say than the answer to a thread. */
+    let chatTurn: string | null = null;
+    return async (message: McpAssistantMessage, isPersistent: boolean): Promise<boolean> => {
+      const turnId = message.turnId ?? watch.turnId;
+      const { localAgents } = options;
+      if (!turnId || !localAgents) return false;
+      if (await localAgents.closesThread?.(agentId, turnId, message)) return true;
+      if (!isPersistent || chatTurn === turnId) return false;
+      if (await localAgents.staysInThreads?.(agentId, turnId, message)) return true;
+      chatTurn = turnId;
+      return false;
+    };
+  };
+
   // Streams the agent's intermediate messages to a webhook that asked for
   // them (intermediateMessages), in order, batched by messageBatchMs. Only an
-  // agent this daemon hosts can be streamed. Not journaled.
-  const startMessages = (watch: ActiveWatch): MessageStream | null => {
+  // agent this daemon hosts can be streamed. `progress` is what a previous
+  // process left; its messages go out first.
+  const startMessages = (
+    watch: ActiveWatch,
+    progress: MessageProgress = noMessages(),
+  ): MessageStream | null => {
     const { target } = watch.binding;
     const subscribe = options.localAgents?.subscribeAssistantMessages;
     if (target.kind === "agent" || !target.intermediateMessages || !subscribe) return null;
     if (watch.armed.messages === "final") return null;
     const batchMs = target.messageBatchMs ?? DEFAULT_MESSAGE_BATCH_MS;
-    let pending: McpAssistantMessage[] = [];
+    const { agentId, nextTurnAfter, watchId } = watch.armed;
+    // Once the daemon shuts down nothing more goes out: the next process sends it.
+    const { signal } = watch.controller;
+    const isForThread = createThreadFilter(watch);
+    const queueKey = `${agentId}|${describeTargetRef(watch.armed.targetRef)}`;
     let timer: NodeJS.Timeout | undefined;
+    let arrivals = Promise.resolve();
     let queue = Promise.resolve();
-    const stream: MessageStream = { sentCount: 0, lastSent: null, stop: async () => {} };
-    const post = async (batch: McpAssistantMessage[]) => {
-      if (await isForThreads(watch)) return;
+    const settle = (batch: MessageBatch, event: "messages_delivered" | "messages_failed") => {
+      const { deliveryId } = batch;
+      progress.unsent = progress.unsent.filter((other) => other !== batch);
+      record({ event, ts: new Date().toISOString(), watchId, agentId, deliveryId });
+    };
+    const post = async (batch: MessageBatch) => {
+      const delivery = await prepareDelivery({
+        ...batch,
+        client: watch.armed.client,
+        watchId,
+        target,
+        delays: messageRetryDelaysMs,
+      });
+      for (let attempt = 0; !signal.aborted; attempt += 1) {
+        const { ok, error, retryInMs } = await attemptDelivery(delivery, attempt);
+        if (ok) {
+          countDelivered(progress, batch);
+          settle(batch, "messages_delivered");
+          return;
+        }
+        if (retryInMs === null) {
+          logger.warn({ watchId, agentId, err: error }, "mcp intermediate messages dropped");
+          settle(batch, "messages_failed");
+          return;
+        }
+        await sleep(retryInMs, undefined, { signal });
+      }
+    };
+    const enqueue = (batch: MessageBatch) => {
+      const before = messageQueues.get(queueKey) ?? Promise.resolve();
+      const sent = before
+        .then(() => post(batch))
+        .catch(() => undefined)
+        .finally(() => {
+          if (messageQueues.get(queueKey) === sent) messageQueues.delete(queueKey);
+        });
+      messageQueues.set(queueKey, sent);
+      queue = sent;
+    };
+    const flush = () => {
+      clearTimeout(timer);
+      timer = undefined;
+      if (progress.waiting.length === 0 || signal.aborted) return;
+      const messages = progress.waiting;
+      progress.waiting = [];
       const { armed } = watch;
       const deliveryId = randomUUID();
       const body = JSON.stringify({
@@ -1124,55 +1307,49 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
         client: armed.client,
         notifyTarget: targetName(armed),
         ...contextFields(armed),
-        agent: { id: armed.agentId, turnId: batch.at(-1)?.turnId ?? watch.turnId },
-        messages: batch.map(({ seq, text, at }) => ({ seq, text, at })),
+        agent: { id: agentId, turnId: messages.at(-1)?.turnId ?? watch.turnId },
+        messages: messages.map(({ seq, text, at }) => ({ seq, text, at })),
       });
-      const delivery = await prepareDelivery({
-        client: armed.client,
-        watchId: armed.watchId,
-        deliveryId,
-        target,
-        body,
-        delays: messageRetryDelaysMs,
-      });
-      for (let attempt = 0; ; attempt += 1) {
-        const { ok, error, retryInMs } = await attemptDelivery(delivery, attempt);
-        if (ok) {
-          stream.sentCount += batch.length;
-          stream.lastSent = batch.at(-1)?.text.trim() ?? stream.lastSent;
-          return;
-        }
-        if (retryInMs === null) {
-          logger.warn(
-            { watchId: armed.watchId, agentId: armed.agentId, messages: batch.length, err: error },
-            "mcp intermediate messages dropped",
-          );
-          return;
-        }
-        await sleep(retryInMs);
-      }
+      const batch = { deliveryId, body };
+      progress.unsent.push(batch);
+      const ts = new Date().toISOString();
+      record({ event: "messages_fired", ts, watchId, agentId, deliveryId, body });
+      enqueue(batch);
     };
-    const flush = () => {
-      clearTimeout(timer);
-      timer = undefined;
-      if (pending.length === 0) return;
-      const batch = pending;
-      pending = [];
-      queue = queue.then(() => post(batch)).catch(() => undefined);
+    const accept = async (message: McpAssistantMessage, isPersistent: boolean) => {
+      if (await isForThread(message, isPersistent).catch(() => false)) return;
+      progress.waiting.push(message);
+      record({ event: "message", ts: new Date().toISOString(), watchId, agentId, ...message });
+      if (batchMs === 0) flush();
+      else timer ??= setTimeout(flush, batchMs);
     };
-    const { agentId, nextTurnAfter } = watch.armed;
     const unsubscribe = subscribe(agentId, (message) => {
       // Messages of another turn (the one a queued prompt waits behind) are not this watch's.
       if (message.turnId && nextTurnAfter && message.turnId === nextTurnAfter) return;
       if (message.turnId && watch.turnId && message.turnId !== watch.turnId) return;
-      pending.push(message);
-      if (batchMs === 0) flush();
-      else timer ??= setTimeout(flush, batchMs);
+      const isPersistent = Boolean(watch.armed.persistent);
+      arrivals = arrivals.then(() => accept(message, isPersistent));
     });
-    stream.stop = async () => {
-      unsubscribe();
-      flush();
-      await queue;
+    progress.unsent.forEach(enqueue);
+    flush();
+    const stream: MessageStream = {
+      progress,
+      leftLastToFinal: false,
+      async stop(finalText) {
+        if (signal.aborted) {
+          // Still subscribed: what the agent completes until the process ends is journaled.
+          await arrivals;
+          return;
+        }
+        unsubscribe();
+        await arrivals;
+        if (finalText && progress.waiting.at(-1)?.text === finalText.trim()) {
+          progress.waiting.pop();
+          stream.leftLastToFinal = true;
+        }
+        flush();
+        await queue;
+      },
     };
     return stream;
   };
@@ -1420,7 +1597,7 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
     await bindNextTurn(watch);
     mergeIfCovered(watch);
     watch.messages ??= startMessages(watch);
-    let end: RunEnd | null;
+    let end: RunEnd | null = null;
     try {
       end = await waitForRunEnd(
         watch,
@@ -1428,8 +1605,9 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
         (closed) => fire(watch, "interrupted", false, closed),
       );
     } finally {
-      // Every message the turn wrote goes out before its finish event.
-      await watch.messages?.stop();
+      // Every message the turn wrote goes out before its finish event, or with it.
+      const isCarried = end?.reason === "finished" && targetTakes(watch.binding.target, "finished");
+      await watch.messages?.stop(isCarried ? end?.result.lastMessage : null);
     }
     if (end) {
       await fire(watch, end.reason, true, end.result);
@@ -1958,7 +2136,7 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
         return binding;
       };
       const runs: Promise<void>[] = [];
-      for (const { armed, unsent, run } of watches) {
+      for (const { armed, unsent, run, messages, isOver } of watches) {
         const binding = await admit(armed);
         if (!binding) continue;
         runs.push(
@@ -1973,10 +2151,20 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
                 await send(watch, unsent.reason, true, unsent.body, deliveryId);
                 return;
               }
+              watch.closed = isOver;
+              watch.messages = startMessages(watch, messages);
+              if (isOver) {
+                await watch.messages?.stop();
+                return;
+              }
               // A watch waiting on a peer's resume picks that wait back up.
               const interrupted = watch.interrupted ? null : await awaitResume(watch);
-              if (interrupted) await fire(watch, "interrupted", true, interrupted);
-              else await watchUntilFinished(watch);
+              if (interrupted) {
+                await watch.messages?.stop();
+                await fire(watch, "interrupted", true, interrupted);
+              } else {
+                await watchUntilFinished(watch);
+              }
             },
             run,
           ),
@@ -2015,7 +2203,8 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
         controller.abort();
         record({ event: "suspended", ts, watchId: groupId, agentId: groupId });
       }
-      for (const watch of active.values()) {
+      const watches = [...active.values()];
+      for (const watch of watches) {
         watch.controller.abort();
         record({
           event: "suspended",
@@ -2024,10 +2213,14 @@ export function createMcpFinishNotifier(options: McpFinishNotifierOptions): McpF
           agentId: watch.armed.agentId,
         });
       }
+      await Promise.all(watches.map((watch) => watch.messages?.stop()));
       await Promise.all([journal?.flush(), deliveryLog?.flush()]);
     },
   };
 }
+
+type TurnRow = Pick<AgentTimelineRow, "item" | "turnId">;
+const TURN_PAGE_ROWS = 200;
 
 /** The agents an AgentManager hosts, as a restored watch needs them. */
 export function createMcpFinishLocalAgents(deps: {
@@ -2038,12 +2231,34 @@ export function createMcpFinishLocalAgents(deps: {
   const hosts = async (agentId: string) =>
     Boolean(agentManager.getAgent(agentId)) ||
     Boolean(await agentStorage.get(agentId).catch(() => null));
+  /** The turn's rows, up to and including `until` when given. */
+  const readTurn = async (agentId: string, turnId: string, until?: McpAssistantMessage) => {
+    const rows: TurnRow[] = [];
+    let page = await agentManager.fetchTimeline(agentId, { limit: TURN_PAGE_ROWS });
+    for (;;) {
+      const ofTurn = page.rows.filter((row) => row.turnId === turnId);
+      rows.unshift(...(until ? ofTurn.filter((row) => row.seqStart < until.seq) : ofTurn));
+      if (ofTurn.length === 0 || !page.hasOlder || page.startSeq === null) break;
+      page = await agentManager.fetchTimeline(agentId, {
+        direction: "before",
+        cursor: { epoch: page.epoch, seq: page.startSeq },
+        limit: TURN_PAGE_ROWS,
+      });
+    }
+    // Under an id of its own, so it does not read as more of the message before it.
+    const messageId = `until-${until?.seq}`;
+    if (until)
+      rows.push({ turnId, item: { type: "assistant_message", text: until.text, messageId } });
+    return rows;
+  };
   return {
     hosts,
-    staysInThreads: async (agentId, turnId) => {
-      const { rows } = await agentManager.fetchTimeline(agentId, { limit: 200 });
-      return staysInThreads(rows.flatMap((row) => (row.turnId === turnId ? [row.item] : [])));
-    },
+    staysInThreads: async (agentId, turnId, message) =>
+      staysInThreads((await readTurn(agentId, turnId, message)).map((row) => row.item)),
+    closesThread: async (agentId, turnId, message) =>
+      isThreadClosing(message.text) &&
+      // Such a word is skipped when the turn's last message is read.
+      lastAssistantMessageText(await readTurn(agentId, turnId, message)) !== message.text,
     activeTurnId: (agentId) => agentManager.getAgent(agentId)?.activeForegroundTurnId ?? null,
     waitForRunStart: (agentId, signal, notTurnId) => {
       const { promise, resolve, reject } = Promise.withResolvers<McpFinishRunStart>();
@@ -2081,12 +2296,31 @@ export function createMcpFinishLocalAgents(deps: {
       return promise;
     },
     subscribeAssistantMessages: (agentId, onMessage) => {
-      // Assistant text streams in as many small rows; a block ends when the
-      // next timeline item is something else. The block a turn ends on is not
-      // emitted: it is the finish event's lastMessage.
-      let block: McpAssistantMessage | null = null;
+      // Assistant text streams in as many small rows. A provider that says
+      // where a message ends decides when it goes out. For the others a block
+      // ends when the next timeline item is something else, and the block a
+      // turn ends on is not emitted: it is the finish event's lastMessage.
+      let block: (McpAssistantMessage & { messageId?: string }) | null = null;
+      const endsMessages = () =>
+        agentManager.getAgent(agentId)?.session?.endsAssistantMessages === true;
+      const release = () => {
+        const done = block;
+        block = null;
+        if (!done?.text.trim()) return;
+        const { turnId, seq, at } = done;
+        onMessage({ turnId, seq, text: done.text.trim(), at });
+      };
+      const endMessage = (messageId: string, isComplete: boolean) => {
+        if (block?.messageId !== messageId) return;
+        if (isComplete) release();
+        else block = null;
+      };
       return agentManager.subscribe(
         (event) => {
+          if (event.type === "assistant_message_ended") {
+            endMessage(event.messageId, event.isComplete);
+            return;
+          }
           if (event.type !== "agent_stream") return;
           const stream = event.event;
           if (stream.type !== "timeline") {
@@ -2094,18 +2328,23 @@ export function createMcpFinishLocalAgents(deps: {
             return;
           }
           if (stream.item.type === "assistant_message") {
+            const { messageId, text } = stream.item;
+            // Never one text out of two: an end that never came must not glue them together.
+            if (messageId && messageId !== block?.messageId && endsMessages()) release();
             block ??= {
               turnId: stream.turnId ?? null,
               seq: event.seq ?? 0,
               text: "",
               at: event.timestamp ?? new Date().toISOString(),
+              messageId,
             };
-            block.text += stream.item.text;
+            block.text += text;
             return;
           }
-          const done = block;
-          block = null;
-          if (done?.text.trim()) onMessage({ ...done, text: done.text.trim() });
+          // Any row but the message's own next part can come in the middle of its text: a notice,
+          // the user's message, an update of a background step. Its end will be told.
+          if (stream.item.type !== "reasoning" && block?.messageId && endsMessages()) return;
+          release();
         },
         { agentId },
       );

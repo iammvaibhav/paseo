@@ -637,12 +637,8 @@ describe("Fleet MCP Endpoint E2E (/mcp/fleet)", () => {
       runtime.beginTurn();
       runtime.acceptPrompt("what is on my calendar?", "user-1");
       runtime.streamAssistantText("Checking your calendar.", "omp-assistant-1");
-      runtime.emit({
-        type: "tool_execution_start",
-        toolCallId: "tool-1",
-        toolName: "bash",
-        args: { command: "gcal today" },
-      });
+      // The agent waits for a subagent: no step follows and the turn stays open.
+      runtime.finishTurn(undefined, { isTerminal: false, awaitingAsyncWork: true });
       await vi.waitFor(() =>
         expect(webhook.bodies).toContainEqual(
           expect.objectContaining({ type: "paseo.agent.message" }),
@@ -667,10 +663,14 @@ describe("Fleet MCP Endpoint E2E (/mcp/fleet)", () => {
           messages: [expect.objectContaining({ text: "Checking your calendar." })],
         }),
         expect.objectContaining({
+          type: "paseo.agent.message",
+          messages: [expect.objectContaining({ text: "Two meetings: 10:00 and 15:00." })],
+        }),
+        expect.objectContaining({
           type: "paseo.agent.finished",
           context: "chat-91",
-          messagesSent: 1,
-          lastMessageSent: false,
+          messagesSent: 2,
+          lastMessageSent: true,
           agent: expect.objectContaining({
             id: agentId,
             lastMessage: "Two meetings: 10:00 and 15:00.",

@@ -656,6 +656,13 @@ function isTerminalOmpAssistantFailure(
   return stopReason === "error" || stopReason === "aborted";
 }
 
+/** Whether a Stop, a rule or a failure cut the message off inside its text. */
+function isOmpTextCutOff(message: Extract<OmpAgentMessage, { role: "assistant" }>): boolean {
+  // Text that something else follows, such as a tool call, was complete before the cut.
+  const last = message.content.at(-1);
+  return isTerminalOmpAssistantFailure(message) && (!last || last.type === "text");
+}
+
 function latestOmpErrorMessage(messages: OmpAgentMessage[]): string | null {
   const latestAssistant = messages.findLast((message) => message.role === "assistant");
   if (!latestAssistant || !isTerminalOmpAssistantFailure(latestAssistant)) {
@@ -857,6 +864,7 @@ class OmpHistorySession implements AgentSession {
 
 export class OmpAgentSession implements AgentSession {
   readonly provider: AgentProvider = OMP_PROVIDER;
+  readonly endsAssistantMessages = true;
   readonly capabilities: AgentCapabilityFlags = withOmpCapabilities();
 
   private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
@@ -2816,6 +2824,15 @@ export class OmpAgentSession implements AgentSession {
   ): void {
     if (event.message.role === "assistant") {
       this.flushActiveAssistantContent(turnId, event.message.responseId);
+      if (this.activeAssistantMessageId) {
+        this.emit({
+          type: "assistant_message_ended",
+          provider: this.provider,
+          turnId,
+          messageId: this.activeAssistantMessageId,
+          isComplete: !isOmpTextCutOff(event.message),
+        });
+      }
       this.activeAssistantMessageId = null;
       this.questionUi.observeMessage(event.message);
       this.observeReply(event.message);

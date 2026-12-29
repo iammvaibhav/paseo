@@ -694,6 +694,15 @@ export class OmpHarness {
     await waitForImmediate();
   }
 
+  /** The assistant messages the session said had ended, and whether each was whole. */
+  endedMessages(): Array<{ messageId: string; isComplete: boolean }> {
+    return this.events.flatMap((event) =>
+      event.type === "assistant_message_ended"
+        ? [{ messageId: event.messageId, isComplete: event.isComplete }]
+        : [],
+    );
+  }
+
   timeline(): AgentTimelineItem[] {
     return this.events.flatMap((event) => (event.type === "timeline" ? [event.item] : []));
   }
