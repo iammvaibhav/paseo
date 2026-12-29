@@ -11,6 +11,7 @@ import { parsePcmRateFromFormat } from "../../../speech/audio.js";
 import {
   AgentRelayBatch,
   type AgentRelayDeps,
+  LateTexts,
   type RelayDelivery,
   type RelayOutcome,
   type VoiceTask,
@@ -95,7 +96,7 @@ const OUTPUT_BYTES_PER_MS = 48;
 const SILENCE_CHUNK_BASE64 = Buffer.alloc(480).toString("base64");
 const FATAL_CLOSE_CODES = new Set([1007, 1008]);
 const SUMMARIZE_REPLY =
-  "Tell the user this now, once, in a few spoken sentences, leading with the answer. Leave out what you already told them.";
+  "Tell the user this now, once, in a few spoken sentences, starting with what matters most. Leave out what you already told them. If it asks the user something, end with that question and stop: they answer it, not you, and you give no hint of the answer.";
 /** Comes with every transcript read: next to the text it is about, the model keeps to it. */
 const TRANSCRIPT_NOTE =
   "This is what was written, not how things are now. If the user asks how something is going now, or for a fact or reason that is not in here, call send_task instead of answering from this.";
@@ -104,7 +105,7 @@ const NOTHING_SENT =
 const WORDS_LOST =
   "[Paseo] The user's last words were lost: all that arrived was your own previous sentence. Say in one short sentence that you missed what they said, and ask them to say it again.";
 const PASS_ON_UPDATE =
-  "The agent is still working. If this answers a task, tell the user the answer now, once; otherwise say what is new in one short sentence. Do not repeat the request.";
+  "The agent wrote this just now. Tell the user what it says, once, in a few spoken sentences, starting with what matters most. Do not repeat the request, and do not say that the agent is still working: they can go on talking to it. If it asks the user something, end with that question and stop: they answer it, not you, and you give no hint of the answer.";
 const STILL_WORKING =
   "No answer yet. Say only that the agent is still working on it, in at most six words. Do not repeat the request or guess the answer.";
 
@@ -271,6 +272,8 @@ export class LiveVoiceSession {
   /** Every batch still owed a reply, a previous agent's included. */
   private readonly batches = new Set<AgentRelayBatch>();
   private readonly headers = new Map<string, AgentHeaderInfo>();
+  /** Follows the current agent after its reply. */
+  private lateTexts: LateTexts | null = null;
   private lastTask: { key: string; opening: string; at: number } | null = null;
   private taskCount = 0;
   private pendingInjections: string[] = [];
@@ -451,6 +454,7 @@ export class LiveVoiceSession {
     this.agentIdValue = agentId;
     const header = this.rememberAgent(agentId, agent);
     this.view = null;
+    this.lateTexts?.stop();
     this.batch = [...this.batches].find((batch) => batch.agentId === agentId) ?? null;
     this.lastTask = null;
     this.deps.logger.info(
@@ -984,7 +988,9 @@ export class LiveVoiceSession {
   }
 
   private emitReadyOrAsking(): void {
-    const owed = [...this.batches].some((batch) => batch.agentId === this.agentIdValue);
+    const owed = [...this.batches].some(
+      (batch) => batch.isOwed && batch.agentId === this.agentIdValue,
+    );
     this.emitStatus(owed ? "asking_agent" : "ready");
   }
 
@@ -1117,7 +1123,7 @@ export class LiveVoiceSession {
       });
       const screen = await this.screenPages(agentId);
       const openTasks = [...this.batches]
-        .filter((batch) => batch.agentId === agentId)
+        .filter((batch) => batch.isOwed && batch.agentId === agentId)
         .flatMap((batch) => batch.tasks);
       this.respond(epoch, call, {
         ...read,
@@ -1380,32 +1386,29 @@ export class LiveVoiceSession {
   }
 
   private startBatch(agentId: string): AgentRelayBatch {
-    const batch = new AgentRelayBatch(
-      {
-        agentManager: this.deps.agentManager,
-        dispatchPrompt: this.deps.dispatchPrompt,
-        logger: this.deps.logger,
+    this.lateTexts?.stop();
+    const batch = new AgentRelayBatch(this.relayDeps(), {
+      agentId,
+      onNeedsPermission: (what) =>
+        this.inject(
+          this.isAway(agentId)
+            ? `[Paseo] Say only: "${this.nameOf(agentId)} needs your approval."`
+            : `[Agent needs approval] The agent is waiting for the user to approve ${what} in Paseo.\n\nTell the user in one short sentence.`,
+        ),
+      onUpdate: (text, tasks) => {
+        if (this.isAway(agentId)) {
+          if (text !== null) this.noteAnswerAway(agentId, "has answered");
+          return;
+        }
+        const about = `[Agent update] About ${namesOf(tasks)}.`;
+        this.inject(
+          text === null ? `${about} ${STILL_WORKING}` : `${about}\n${text}\n\n${PASS_ON_UPDATE}`,
+        );
       },
-      {
-        agentId,
-        onNeedsPermission: (what) =>
-          this.inject(
-            this.isAway(agentId)
-              ? `[Paseo] Say only: "${this.nameOf(agentId)} needs your approval."`
-              : `[Agent needs approval] The agent is waiting for the user to approve ${what} in Paseo.\n\nTell the user in one short sentence.`,
-          ),
-        onUpdate: (text, tasks) => {
-          if (this.isAway(agentId)) {
-            if (text !== null) this.answeredAway.add(agentId);
-            return;
-          }
-          const about = `[Agent update] About ${namesOf(tasks)}.`;
-          this.inject(
-            text === null ? `${about} ${STILL_WORKING}` : `${about}\n${text}\n\n${PASS_ON_UPDATE}`,
-          );
-        },
+      onOwedChange: () => {
+        if (this.state === "ready") this.emitReadyOrAsking();
       },
-    );
+    });
     this.batches.add(batch);
     void batch.result.then((outcome) => this.onBatchSettled(batch, outcome));
     return batch;
@@ -1416,12 +1419,25 @@ export class LiveVoiceSession {
     return agentId !== this.agentIdValue;
   }
 
+  /** A subagent or a background job can wake the agent again after its reply. */
+  private listenForLateTexts(batch: AgentRelayBatch): void {
+    this.lateTexts?.stop();
+    this.lateTexts = new LateTexts(this.relayDeps(), {
+      agentId: batch.agentId,
+      afterSeq: batch.lastSeq,
+      onText: (text) => this.inject(`[Agent update]\n${text}\n\n${PASS_ON_UPDATE}`),
+    });
+  }
+
+  private relayDeps(): AgentRelayDeps {
+    const { agentManager, dispatchPrompt, logger } = this.deps;
+    return { agentManager, dispatchPrompt, logger };
+  }
+
   /** The user hears that an agent they left has answered, and the answer when they come back. */
-  private noteAnswerAway(agentId: string, outcome: RelayOutcome["kind"]): void {
-    if (outcome === "cancelled") return;
-    if (outcome === "told" && !this.answeredAway.has(agentId)) return;
+  private noteAnswerAway(agentId: string, what: "has answered" | "ran into an error"): void {
+    if (this.answeredAway.has(agentId)) return;
     this.answeredAway.add(agentId);
-    const what = outcome === "error" ? "ran into an error" : "has answered";
     this.inject(`[Paseo] Say only: "${this.nameOf(agentId)} ${what}."`);
   }
 
@@ -1448,8 +1464,11 @@ export class LiveVoiceSession {
     this.batches.delete(batch);
     if (this.batch === batch) this.batch = null;
     if (this.isStopped()) return;
-    if (this.isAway(batch.agentId)) this.noteAnswerAway(batch.agentId, outcome.kind);
-    else if (outcome.kind === "reply") {
+    if (outcome.kind !== "cancelled" && !this.isAway(batch.agentId)) this.listenForLateTexts(batch);
+    if (this.isAway(batch.agentId)) {
+      if (outcome.kind === "error") this.noteAnswerAway(batch.agentId, "ran into an error");
+      if (outcome.kind === "reply") this.noteAnswerAway(batch.agentId, "has answered");
+    } else if (outcome.kind === "reply") {
       this.inject(
         `[Agent reply] To ${namesOf(outcome.tasks)}.\n${outcome.text}\n\n${SUMMARIZE_REPLY}`,
       );
@@ -1529,6 +1548,7 @@ export class LiveVoiceSession {
     for (const pending of this.batches) pending.cancel();
     this.batches.clear();
     this.batch = null;
+    this.lateTexts?.stop();
     this.clearReleaseTimer();
     clearTimeout(this.injectionTimer);
     clearTimeout(this.hangUpTimer);

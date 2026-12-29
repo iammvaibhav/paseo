@@ -46,7 +46,7 @@ A call moves when the user says so ("switch me to Guitar", "switch me back"), ta
 - **Back** is the agent the user talked to by voice before this one, so saying it again returns. The app keeps the list, through host changes and into the next call. When that agent is archived or its host is offline, the voice says so and the call stays.
 - **A name** is matched loosely, by spelling and by sound. Among agents that fit about as well, the ones the user talked to in the last 14 days go first, then the ones the current chat mentions by id or link, then the rest. Two of the same kind are asked about, at most three by name. "That agent" is the one the chat mentioned last.
 - **The command reaches no agent.** Its words are dropped from the voice rows. What the user wants from the new agent, said in the same sentence, comes as `task` and is sent once the call is there; a `send_task` made while the switch runs waits for it.
-- **An agent the user left** goes on working. When it answers, the voice says "Wren has answered", no more, and tells the answer when the user is back. Across hosts the app watches for that and reports it (`voice.live.report_answer.request`).
+- **An agent the user left** goes on working. When it answers, the voice says "Wren has answered", no more, and tells the answer when the user is back. Across hosts the app watches for the end of its turn and reports it (`voice.live.report_answer.request`).
 
 **Only the user switches.** The session refuses a switch when the user has not spoken since the last message from an agent or Paseo, and one that follows a read of a chat unless their words ask for it. It also refuses when their words do not ask to be switched (`asksToSwitch` in `switch-command.ts`): the model takes "is the Guitar agent still running?" for a switch now and then, whatever the instruction says, and then has to send it as a message.
 
@@ -102,8 +102,10 @@ A task goes out the moment it is made, even while the agent works: a busy agent 
 The tool call is answered at once with the task's number and how it was delivered (`delivered` or `queued`), or with an error that starts with "Not sent". Everything sent before the agent replies shares one batch (`agent-relay.ts`):
 
 - When every task has reached the agent and it has no run in flight, the batch reads everything the agent wrote after the first task, not only its last message: with two open tasks the first answer is an earlier message. A failed turn reports its error instead of an older message.
-- A task that joined a running turn is answered in the middle of it. That message is passed on as an `[Agent update]` when the agent goes on to its next step, so the answer does not wait for the whole turn.
-- While the agent works on, the user hears an update after 30 seconds, 2 minutes, and then every 5 minutes: what the agent wrote, or that there is no answer yet. The second kind comes twice at most.
+- Every text the agent finishes is passed on 0.7 seconds later as an `[Agent update]`, also when the turn goes on; one that ends the turn goes out as the reply. omp says where a message ends (`assistant_message_ended`). For other providers a text is finished when the agent takes its next step. The turn's end is no substitute: omp keeps a turn open while a subagent runs, so an agent that had answered counted as still working for as long as that took.
+- After such a text nothing is owed: the bar stops waiting, "still working" is not said, and the user's next words join the open turn. A line under 200 characters followed by more steps of the agent, other than waiting, was no answer, and the wait goes on.
+- Until then the user hears after 30 seconds, 2 minutes, and then every 5 minutes that there is no answer yet, twice at most.
+- After the reply, `LateTexts` passes on what the agent writes when a subagent or a background job wakes it again, until somebody else sends it something.
 
 Replies arrive as `[Agent reply] To task 2 ("…")`, approval requests as `[Agent needs approval] …`, all through `realtimeInput.text`. They wait for a pause: text sent while the model or the user talks cuts the sentence off.
 
@@ -120,8 +122,6 @@ An idle agent can be unloaded during a call. The session loads it again before i
 The user hears nothing about a send: not before, not with it, not after. The voice bar shows that the agent works, and the next words are its answer. The voice speaks about sending when it failed, when the agent needs the user, or when asked.
 
 The instruction, the tool results and `SILENT` scheduling (on Grok: no `response.create`) ask for this, and the model still says "I'm keeping an eye on it" now and then. So after a delivered `send_task`, until the user or the agent says something, the session holds each sentence back until it is whole and drops the rest of the turn from the first talk about sending or waiting on (`after-send.ts`). It is not written to the chat either. Anything else plays: "the codename is Blue Heron, and I want the notes in French" is an answer and a task in one.
-
-A short line the agent writes in the middle of its turn ("on it") waits up to 12 seconds, so it is told together with the answer that follows instead of being read out as news of its own (`SHORT_NEWS_HOLD_MS`).
 
 ## Tabs on screen
 

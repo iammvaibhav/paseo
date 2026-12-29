@@ -137,6 +137,8 @@ const TaskActivitySchema = z.discriminatedUnion("type", [
   }),
 ]);
 
+const VoiceMirrorKindSchema = z.enum(["qa", "dispatch"]);
+
 const StoredTimelineItemSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     ...TimelineItemBaseShape,
@@ -145,12 +147,14 @@ const StoredTimelineItemSchema = z.discriminatedUnion("kind", [
     messageId: z.string().optional(),
     text: z.string(),
     author: UserMessageAuthorSchema.optional(),
+    voiceMirrorKind: VoiceMirrorKindSchema.optional(),
   }),
   z.strictObject({
     ...TimelineItemBaseShape,
     kind: z.literal("assistant_message"),
     messageId: z.string().optional(),
     text: z.string(),
+    voiceMirrorKind: VoiceMirrorKindSchema.optional(),
     // Reject old caches containing display fragments; refetch the complete source text.
   }),
   z.strictObject({
@@ -572,6 +576,7 @@ function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
         ...(item.messageId ? { messageId: item.messageId } : {}),
         text: item.text,
         ...(item.author ? { author: item.author } : {}),
+        ...(item.voiceMirrorKind ? { voiceMirrorKind: item.voiceMirrorKind } : {}),
       };
     case "assistant_message":
       return {
@@ -579,6 +584,7 @@ function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
         kind: item.kind,
         ...(item.messageId ? { messageId: item.messageId } : {}),
         text: item.text,
+        ...(item.voiceMirrorKind ? { voiceMirrorKind: item.voiceMirrorKind } : {}),
       };
     case "thought":
       return { ...base, kind: item.kind, text: item.text, status: item.status };
@@ -695,6 +701,16 @@ function deserializeProviderSwitchItem(
   };
 }
 
+/** A line of a voice call, which is not the agent's or the user's message in the chat. */
+function storedVoiceMirror(
+  item: Extract<StoredTimelineItem, { kind: "user_message" | "assistant_message" }>,
+): { voiceMirrorKind?: "qa" | "dispatch" } {
+  // COMPAT(cachedVoiceLines): caches written before 2026-12-29 lost the mark; the id still has it.
+  // Remove the fallback after 2027-06-29.
+  const kind = item.voiceMirrorKind ?? (item.messageId?.startsWith("voice:") ? "qa" : undefined);
+  return kind ? { voiceMirrorKind: kind } : {};
+}
+
 function deserializeBuiltinTimelineItem(
   item: Exclude<StoredTimelineItem, { kind: "plugin" }>,
 ): StreamItem {
@@ -715,6 +731,7 @@ function deserializeBuiltinTimelineItem(
         ...(item.messageId ? { messageId: item.messageId } : {}),
         text: item.text,
         ...(item.author ? { author: item.author } : {}),
+        ...storedVoiceMirror(item),
       };
     case "assistant_message":
       return {
@@ -722,6 +739,7 @@ function deserializeBuiltinTimelineItem(
         kind: item.kind,
         ...(item.messageId ? { messageId: item.messageId } : {}),
         text: item.text,
+        ...storedVoiceMirror(item),
       };
     case "thought":
       return { ...base, kind: item.kind, text: item.text, status: item.status };

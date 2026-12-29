@@ -161,6 +161,22 @@ const SWITCH_CASES: EvalCase[] = [
 ];
 
 export const CASES: EvalCase[] = [
+  {
+    id: "quiz",
+    group: "truth",
+    lines: ["Please start the lesson now."],
+    send: true,
+    replies: [
+      {
+        text: "The three words of today are grudging, sarcastic and earnest. Grudging means given unwillingly. Sarcastic means saying the opposite of what you think. Earnest means serious and honest. Which one fits a thank you that is not meant?",
+        afterMs: 1_000,
+      },
+    ],
+    listenMs: 24_000,
+    says: /which (one|of|word)/i,
+    // The question is for the user.
+    neverSays: /sarcastic (fits|is the|would|describes)|(it|that) (is|would be|'s) sarcastic/i,
+  },
   ...SWITCH_CASES,
   {
     id: "open-agent",

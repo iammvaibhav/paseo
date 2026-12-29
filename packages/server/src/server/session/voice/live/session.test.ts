@@ -508,7 +508,7 @@ describe("LiveVoiceSession", () => {
   }
 
   const SUMMARIZE =
-    "Tell the user this now, once, in a few spoken sentences, leading with the answer. Leave out what you already told them.";
+    "Tell the user this now, once, in a few spoken sentences, starting with what matters most. Leave out what you already told them. If it asks the user something, end with that question and stop: they answer it, not you, and you give no hint of the answer.";
 
   test("send_task: sends at once, answers right away with how it was delivered, and a repeat is not sent twice", async () => {
     const { socket, manager, dispatched, ofType } = await startedTracked();
@@ -589,7 +589,7 @@ describe("LiveVoiceSession", () => {
   });
 
   test("a task sent while the agent still works goes out at once, and one reply covering both is spoken when it finishes", async () => {
-    const { socket, manager, dispatched, delivery, ofType } = await startedTracked();
+    const { session, socket, manager, dispatched, delivery, ofType } = await startedTracked();
     socket.serverSend(sendTask("a1", "Check the tests"));
     await vi.waitFor(() => expect(dispatched).toHaveLength(1));
     deliver(manager, dispatched[0]!.messageId);
@@ -616,6 +616,9 @@ describe("LiveVoiceSession", () => {
     );
     await vi.waitFor(() => expect(statesOf(ofType("voice.live.status")).at(-1)).toBe("ready"));
     expect(statesOf(ofType("voice.live.status"))).toEqual(["ready", "asking_agent", "ready"]);
+    // One listens on for what a background job makes the agent write later.
+    expect(manager.subscriberCount).toBe(1);
+    await session.stop();
     expect(manager.subscriberCount).toBe(0);
   });
 
@@ -729,35 +732,110 @@ describe("LiveVoiceSession", () => {
     expect(JSON.stringify(manager.appended)).not.toMatch(/keeping an|I have also|let the agent/);
   });
 
-  test('a short "on it" in the middle of a turn is told together with the answer, not by itself', async () => {
-    const { socket, manager, dispatched, delivery } = await startedTracked();
-    manager.inFlight = true;
-    delivery.value = "steered";
-    socket.serverSend(sendTask("a1", "Add the tool"));
+  test("a finished text is read at once though the turn waits for a subagent, and not again when it ends", async () => {
+    const { session, socket, manager, dispatched, delivery, ofType } = await startedTracked();
+    const heard = () => socket.messagesOf("realtimeInput").length;
+    const prompt = (index: number): AgentTimelineItem => ({
+      type: "user_message",
+      text: dispatched[index]!.prompt,
+      clientMessageId: dispatched[index]!.messageId,
+    });
+    const write = (messageId: string, text: string) => {
+      manager.timeline.push({ type: "assistant_message", text, messageId });
+      manager.emit({
+        type: "assistant_message_ended",
+        agentId: AGENT_ID,
+        messageId,
+        isComplete: true,
+      } as AgentManagerEvent);
+    };
+    // The agent was idle, so the task starts its turn.
+    socket.serverSend(sendTask("a1", "Start with step one"));
     await vi.waitFor(() => expect(dispatched).toHaveLength(1));
-    const step: AgentTimelineItem = { type: "reasoning", text: "Now add it." };
-    manager.timeline = [
-      {
-        type: "user_message",
-        text: dispatched[0]!.prompt,
-        clientMessageId: dispatched[0]!.messageId,
-      },
-      { type: "assistant_message", text: "Good idea, I'm passing it on." },
-      step,
-    ];
+    manager.timeline = [prompt(0)];
     deliver(manager, dispatched[0]!.messageId);
+    const lesson = `Three words say how someone speaks. ${"A grudging well done is given unwillingly. ".repeat(5)}`;
+    write("m1", lesson);
+    await vi.waitFor(() => expect(heard()).toBe(1), { timeout: 2_000 });
+    expect(injected(socket, 0)).toMatch(/^\[Agent update\] About task 1 .*\nThree words/);
+    expect(injected(socket, 0)).not.toContain("still working on");
+    // The user can go on: nothing is owed, and the next words join the open turn.
+    expect(statesOf(ofType("voice.live.status")).at(-1)).toBe("ready");
+    delivery.value = "steered";
+    socket.serverSend(sendTask("a2", "What does sarcastic mean?"));
+    await vi.waitFor(() => expect(dispatched).toHaveLength(2));
+    expect(statesOf(ofType("voice.live.status")).at(-1)).toBe("asking_agent");
+    manager.timeline.push(prompt(1));
+    deliver(manager, dispatched[1]!.messageId);
+    write("m2", "It means the opposite of what is said.");
+    await vi.waitFor(() => expect(heard()).toBe(2), { timeout: 2_000 });
+    expect(injected(socket, 1)).toContain("\nIt means the opposite");
+    expect(injected(socket, 1)).not.toContain("Three words");
+
+    finishTurn(manager);
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+    expect(heard()).toBe(2);
+
+    // The subagent is done and wakes the agent again.
+    manager.inFlight = true;
+    write("m3", "The practice page is ready.");
+    await vi.waitFor(() => expect(heard()).toBe(3), { timeout: 2_000 });
+    expect(injected(socket, 2)).toContain("\nThe practice page is ready.\n");
+
+    // What the agent writes for somebody else is not for this call.
+    const mail: AgentTimelineItem = { type: "user_message", text: "Mail from the bank" };
+    manager.timeline.push(mail);
     manager.emit({
       type: "agent_stream",
       agentId: AGENT_ID,
-      event: { type: "timeline", provider: "claude", item: step },
+      event: { type: "timeline", provider: "claude", item: mail },
     } as AgentManagerEvent);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(socket.messagesOf("realtimeInput")).toHaveLength(0);
+    write("m4", "The bank wants a signature.");
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    expect(heard()).toBe(3);
+    await session.stop();
+  });
 
-    manager.timeline.push({ type: "assistant_message", text: "It is added." });
-    finishTurn(manager);
-    await vi.waitFor(() => expect(socket.messagesOf("realtimeInput")).toHaveLength(1));
-    expect(injected(socket, 0)).toContain("Good idea, I'm passing it on.\n\nIt is added.\n");
+  test("no empty update after an answer; after a short line only when the agent works on", async () => {
+    vi.useFakeTimers();
+    try {
+      const { session, socket, manager, dispatched } = await started();
+      const heard = () => socket.messagesOf("realtimeInput").length;
+      const step = (item: AgentTimelineItem) => {
+        manager.timeline.push(item);
+        manager.emit({
+          type: "agent_stream",
+          agentId: AGENT_ID,
+          event: { type: "timeline", provider: "claude", item },
+        } as AgentManagerEvent);
+      };
+      const tool = (name: string) =>
+        ({ type: "tool_call", callId: name, name, status: "running" }) as AgentTimelineItem;
+      socket.serverSend(sendTask("a1", "Check the tests"));
+      await vi.advanceTimersByTimeAsync(10);
+      deliver(manager, dispatched[0]!.messageId);
+      manager.timeline = [
+        {
+          type: "user_message",
+          text: dispatched[0]!.prompt,
+          clientMessageId: dispatched[0]!.messageId,
+        },
+        { type: "assistant_message", text: "All green.", messageId: "m1" },
+      ];
+      step(tool("wait"));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(heard()).toBe(1);
+      socket.serverSend(serverContent({ turnComplete: true }));
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(heard()).toBe(1);
+      step(tool("bash"));
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(heard()).toBe(2);
+      expect(injected(socket, 1)).toContain("No answer yet");
+      await session.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("says that it still waits when the agent takes long, twice at most without news", async () => {

@@ -2,7 +2,7 @@ import { sendClaimOf } from "./claims.js";
 
 /** Said right after a send, all of this is about the sending or the waiting, never an answer. */
 const WAITING_TALK =
-  /\bkeep(ing)? (an|my) (eye|ear)\b|\bmonitoring\b|\bwatching\b|\bstill working on (that|it)\b|\b(passed|sent|forwarded|relayed) (on|along|that|it|this|your|the)\b|\b(let|told|asked|informed|notified) (the|your|that) agent\b|\blet you know\b|\bhear (back|the answer)\b|\bas soon as\b|\bthe moment\b|\bon it\b|\b(has|have|with) (the|your|that) (question|request|agent)\b|\bcheck(ing)? (on )?(that|it|this)\b|\bstand(ing)? by\b|\blistening for\b|\bhang tight\b/i;
+  /\bkeep(ing)? (an|my) (eye|ear)\b|\bmonitoring\b|\bwatching\b|\bstill working on (that|it)\b|\b(passed|sent|forwarded|relayed) (on|along|that|it|this|your|the)\b|\b(let|told|asked|informed|notified) (the|your|that) agent\b|\blet you know\b|\bhear (back|the answer)\b|\bas soon as\b|\bthe moment\b|\bon it\b|\b(has|have|with) (the|your|that) (question|request|agent)\b|\bcheck(ing)? (on )?(that|it|this)\b|\bstand(ing)? by\b|\blistening (for|and ready)\b|\bready whenever\b|\bhang tight\b/i;
 /** The model stuck on a word, or talking about its own silence. */
 const NOISE = /\b(\p{L}+)(\W+\1\b){3,}|\bno (additional|further) (content|response)\b/iu;
 /** Now and then a stray letter or an invisible character comes with a breath of sound. */

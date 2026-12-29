@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type pino from "pino";
 import type { AgentManager, AgentManagerEvent } from "../../../agent/agent-manager.js";
-import { projectedMessageIds } from "../../../agent/agent-messages/envelope.js";
+import {
+  isNotificationOnlyPrompt,
+  projectedMessageIds,
+} from "../../../agent/agent-messages/envelope.js";
 import type { AgentTimelineItem } from "../../../agent/agent-sdk-types.js";
 import { isVoiceMirrorItem } from "../../../agent/voice-mirror.js";
 
@@ -16,9 +19,10 @@ const REPLY_LOOKBACK_ROWS = 400;
 
 /** While the agent works on, the user hears about it after this long, and then this often. */
 export const UPDATE_DELAYS_MS = [30_000, 120_000, 300_000] as const;
-/** A line this short is mostly "I'm on it", which waits this long to be told with what follows. */
-const SHORT_NEWS_CHARS = 200;
-export const SHORT_NEWS_HOLD_MS = 12_000;
+/** A finished text is told after this pause; one that ends the turn goes out as its reply then. */
+export const TEXT_SETTLE_MS = 700;
+/** A text this short, with the agent working on, is mostly "I'm on it" and no answer yet. */
+const SHORT_TEXT_CHARS = 200;
 /** Updates that only say "still working" are given this many times; later ones need news. */
 const MAX_EMPTY_UPDATES = 2;
 
@@ -41,6 +45,18 @@ export function formatVoiceTaskPrompt(task: VoiceTask): string {
 /** The agent moved on to a step of its own: a thought or a tool call. */
 function isStep(item: AgentTimelineItem): boolean {
   return item.type === "tool_call" || item.type === "reasoning";
+}
+
+/** A step that is only waiting, for a subagent or a job in the background. */
+function isWaiting(item: AgentTimelineItem): boolean {
+  return item.type === "tool_call" && /(^|_)wait(_|$)/.test(item.name);
+}
+
+/** A prompt somebody sent, not a background agent of this one reporting that it is done. */
+function isPromptFromOutside(item: AgentTimelineItem): boolean {
+  return (
+    item.type === "user_message" && !isVoiceMirrorItem(item) && !isNotificationOnlyPrompt(item.text)
+  );
 }
 
 /** Several messages as one text; when it is too long, the oldest go first. */
@@ -109,11 +125,13 @@ export class AgentRelayBatch {
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private deadline: ReturnType<typeof setTimeout> | null = null;
   private updateTimer: ReturnType<typeof setTimeout> | undefined;
-  private shortNewsTimer: ReturnType<typeof setTimeout> | undefined;
+  private newsTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Messages the provider said are complete. */
+  private readonly endedMessages = new Set<string>();
   private updatesDue = 0;
   private emptyUpdates = 0;
-  /** A task joined a running turn: the agent answers it there and may work on for long. */
-  private expectsAnswerMidTurn = false;
+  /** What the user heard since the last task: nothing, a short line, or an answer. */
+  private told: "nothing" | "line" | "answer" = "nothing";
   /** The user was told what the agent wrote up to this row. */
   private toldThroughSeq = 0;
   private lastTold: string | null = null;
@@ -129,6 +147,8 @@ export class AgentRelayBatch {
       onNeedsPermission: (what: string) => void;
       /** The agent works on: what it wrote since the last update, or null when there is nothing. */
       onUpdate: (text: string | null, tasks: VoiceTask[]) => void;
+      /** `isOwed` may have changed. */
+      onOwedChange: () => void;
     },
   ) {
     const { promise, resolve } = Promise.withResolvers<RelayOutcome>();
@@ -151,7 +171,20 @@ export class AgentRelayBatch {
     return !this.finishing && !this.settled;
   }
 
-  /** The tasks sent and not answered yet, oldest first. */
+  /**
+   * The user still waits for an answer. The turn can go on long after it, for a subagent or a
+   * background job, and then nothing is owed.
+   */
+  get isOwed(): boolean {
+    return !this.settled && this.told === "nothing";
+  }
+
+  /** The last row the user has heard of. */
+  get lastSeq(): number {
+    return this.toldThroughSeq;
+  }
+
+  /** The tasks sent, oldest first. */
   get tasks(): VoiceTask[] {
     return this.open.map(({ id, request }) => ({ id, request }));
   }
@@ -163,6 +196,7 @@ export class AgentRelayBatch {
     const sent: OpenTask = { ...task, messageId: randomUUID(), delivered: false };
     this.open.push(sent);
     this.dispatching += 1;
+    this.setTold("nothing");
     this.armDeadline();
     try {
       const delivery = await this.deps.dispatchPrompt({
@@ -170,7 +204,6 @@ export class AgentRelayBatch {
         prompt: formatVoiceTaskPrompt(task),
         messageId: sent.messageId,
       });
-      if (delivery === "steered") this.expectsAnswerMidTurn = true;
       if (!sent.delivered && (await this.timelineHas(sent.messageId))) sent.delivered = true;
       this.updatesDue = 0;
       this.emptyUpdates = 0;
@@ -222,6 +255,20 @@ export class AgentRelayBatch {
     }, delay);
   }
 
+  private setTold(told: "nothing" | "line" | "answer"): void {
+    const wasOwed = this.isOwed;
+    this.told = told;
+    if (this.isOwed !== wasOwed) this.input.onOwedChange();
+  }
+
+  /** A text is complete. The agent need not take another step: it can wait for a subagent. */
+  private armNews(): void {
+    this.newsTimer ??= setTimeout(() => {
+      this.newsTimer = undefined;
+      void this.update(false);
+    }, TEXT_SETTLE_MS);
+  }
+
   /** Tells the user what the agent wrote since the last time; `due` also when that is nothing. */
   private async update(due: boolean): Promise<void> {
     if (!this.accepting || this.open.length === 0) return;
@@ -230,21 +277,14 @@ export class AgentRelayBatch {
     const news = messages.written.filter((message) => message.finished);
     if (news.length > 0) {
       const last = news.at(-1)!;
-      if (!due && joinMessages(news).length < SHORT_NEWS_CHARS) {
-        this.shortNewsTimer ??= setTimeout(() => {
-          this.shortNewsTimer = undefined;
-          void this.update(true);
-        }, SHORT_NEWS_HOLD_MS);
-        return;
-      }
-      clearTimeout(this.shortNewsTimer);
-      this.shortNewsTimer = undefined;
+      const text = joinMessages(news);
       this.toldThroughSeq = last.seq;
       this.lastTold = last.text;
-      this.expectsAnswerMidTurn = false;
-      this.input.onUpdate(joinMessages(news), this.tasks);
+      this.setTold(text.length < SHORT_TEXT_CHARS ? "line" : "answer");
+      this.input.onUpdate(text, this.tasks);
       return;
     }
+    if (!this.isOwed) return;
     // While the agent waits for an approval the user already knows why nothing comes.
     if (!due || this.permissionNotified || this.emptyUpdates >= MAX_EMPTY_UPDATES) return;
     this.emptyUpdates += 1;
@@ -273,9 +313,16 @@ export class AgentRelayBatch {
           if (ids.includes(task.messageId)) task.delivered = true;
         }
         // The agent went on to its next step, so the message before it is complete.
-        if (this.expectsAnswerMidTurn && isStep(stream.item)) void this.update(false);
+        if (isStep(stream.item)) {
+          this.armNews();
+          if (this.told === "line" && !isWaiting(stream.item)) this.setTold("nothing");
+        }
       }
       if (stream.type === "permission_requested") this.notifyPermission(stream.request);
+    }
+    if (event.type === "assistant_message_ended" && event.isComplete) {
+      this.endedMessages.add(event.messageId);
+      this.armNews();
     }
     if (event.type === "agent_state" || event.type === "agent_stream") this.checkIdle();
   }
@@ -337,7 +384,10 @@ export class AgentRelayBatch {
       const last = await this.deps.agentManager.getLastAssistantMessage(this.input.agentId);
       const text = last?.trim();
       const seq = tail.rows.at(-1)?.seq ?? 0;
-      const written = text && text !== this.lastTold ? [{ seq, text, finished: false }] : [];
+      const written =
+        text && text !== this.lastTold
+          ? [{ seq, text, finished: this.endedMessages.size > 0 }]
+          : [];
       return { written, error: null };
     }
     const after = tail.rows.slice(promptIndex + 1).filter((row) => !isVoiceMirrorItem(row.item));
@@ -349,7 +399,10 @@ export class AgentRelayBatch {
       error = null;
       const text = item.text.trim();
       const told = seq <= this.toldThroughSeq;
-      if (text && !told) written.push({ seq, text, finished: index < after.length - 1 });
+      const hasEnded = item.messageId !== undefined && this.endedMessages.has(item.messageId);
+      if (text && !told) {
+        written.push({ seq, text, finished: hasEnded || index < after.length - 1 });
+      }
     }
     return { written, error };
   }
@@ -357,6 +410,7 @@ export class AgentRelayBatch {
   /** Never an older message as the reply: a turn that failed or wrote nothing says so. */
   private async readOutcome(): Promise<RelayOutcome> {
     const { written, error } = await this.readMessages();
+    this.toldThroughSeq = Math.max(this.toldThroughSeq, written.at(-1)?.seq ?? 0);
     const { tasks } = this;
     const failure = error === null ? "" : `The agent's turn ended with an error: ${error}`;
     if (written.length > 0) {
@@ -364,7 +418,7 @@ export class AgentRelayBatch {
       return { kind: "reply", text: failure ? `${text}\n\n${failure}` : text, tasks };
     }
     if (failure) return { kind: "reply", text: failure, tasks };
-    if (this.toldThroughSeq > 0) return { kind: "told" };
+    if (this.lastTold !== null) return { kind: "told" };
     return { kind: "reply", text: "The agent finished without a text reply.", tasks };
   }
 
@@ -376,9 +430,82 @@ export class AgentRelayBatch {
     clearTimeout(this.idleTimer ?? undefined);
     clearTimeout(this.deadline ?? undefined);
     clearTimeout(this.updateTimer);
-    clearTimeout(this.shortNewsTimer);
+    clearTimeout(this.newsTimer);
     this.idleTimer = null;
     this.deadline = null;
     this.resolveResult(outcome);
+  }
+}
+
+/**
+ * What an agent writes after its reply, when a subagent or a background job wakes it again. It ends
+ * when somebody sends the agent something: what it writes then is for them.
+ */
+export class LateTexts {
+  private readonly unsubscribe: () => void;
+  private readonly endedMessages = new Set<string>();
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private stopped = false;
+
+  constructor(
+    private readonly deps: AgentRelayDeps,
+    private readonly input: {
+      agentId: string;
+      /** The user knows what the agent wrote up to this row. */
+      afterSeq: number;
+      onText: (text: string) => void;
+    },
+  ) {
+    this.unsubscribe = deps.agentManager.subscribe((event) => this.onEvent(event), {
+      agentId: input.agentId,
+      replayState: false,
+    });
+  }
+
+  stop(): void {
+    this.stopped = true;
+    clearTimeout(this.timer);
+    this.unsubscribe();
+  }
+
+  private onEvent(event: AgentManagerEvent): void {
+    if (event.type === "agent_stream" && event.event.type === "timeline") {
+      if (isPromptFromOutside(event.event.item)) this.stop();
+      return;
+    }
+    if (event.type === "assistant_message_ended" && event.isComplete) {
+      this.endedMessages.add(event.messageId);
+    } else if (event.type !== "agent_state" || this.isRunning()) return;
+    this.timer ??= setTimeout(() => {
+      this.timer = undefined;
+      void this.tell();
+    }, TEXT_SETTLE_MS);
+  }
+
+  private isRunning(): boolean {
+    return this.deps.agentManager.hasInFlightRun(this.input.agentId);
+  }
+
+  private async tell(): Promise<void> {
+    const { agentId } = this.input;
+    try {
+      const tail = await this.deps.agentManager.fetchTimeline(agentId, {
+        direction: "tail",
+        limit: DELIVERY_LOOKBACK_ROWS,
+      });
+      if (this.stopped) return;
+      const isOver = !this.isRunning();
+      const written = tail.rows.flatMap(({ item, seq }) => {
+        if (item.type !== "assistant_message" || isVoiceMirrorItem(item)) return [];
+        const text = item.text.trim();
+        const isDone = isOver || this.endedMessages.has(item.messageId ?? "");
+        return text && isDone && seq > this.input.afterSeq ? [{ seq, text, finished: true }] : [];
+      });
+      if (written.length === 0) return;
+      this.input.afterSeq = written.at(-1)!.seq;
+      this.input.onText(joinMessages(written));
+    } catch (error) {
+      this.deps.logger.warn({ err: error, agentId }, "live_voice.late_text_failed");
+    }
   }
 }

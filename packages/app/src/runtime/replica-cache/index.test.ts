@@ -584,6 +584,37 @@ describe("ReplicaCache", () => {
     expect(restoredTimeline).toEqual(timeline());
   });
 
+  it("keeps the lines of a voice call apart from messages, also from a cache without their mark", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const spoken: StreamItem = {
+      kind: "assistant_message",
+      id: "voice:call:2",
+      messageId: "voice:call:2",
+      text: "You're with Wren.",
+      voiceMirrorKind: "qa",
+      timestamp: new Date("2026-07-18T08:03:00.000Z"),
+      timelineCursor: { epoch: "epoch-1", seq: 12, anchorSeq: 12 },
+    };
+    const heard: StreamItem = {
+      ...spoken,
+      kind: "user_message",
+      id: "voice:call:1",
+      messageId: "voice:call:1",
+      timelineCursor: { epoch: "epoch-1", seq: 11, anchorSeq: 11 },
+    };
+    const call = { ...timeline(), items: [heard, spoken] };
+    writer.commitTimeline(SERVER_ID, "agent-1", call);
+    await writer.flush();
+    expect(await createCache(storage).readTimeline(SERVER_ID, "agent-1")).toEqual(call);
+
+    for (const [key, row] of storage.rows) {
+      const payload = row.payload.replaceAll(',"voiceMirrorKind":"qa"', "");
+      storage.rows.set(key, { ...row, payload });
+    }
+    expect(await createCache(storage).readTimeline(SERVER_ID, "agent-1")).toEqual(call);
+  });
+
   it("preserves pending timeline updates across directory baseline replacement", async () => {
     const storage = new MemoryStorage();
     const writer = createCache(storage);
