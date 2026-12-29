@@ -416,6 +416,16 @@ fact. Two lines per turn; trace is not required.
 | `agent.manager.turn.completed_held_for_replacement` | warn        | Terminal event arrived but `pendingReplacement` held the agent busy. If the replacement never starts, this is the stuck point |
 | `omp.turn.idle_wait_abandoned_terminalizing`        | warn        | OMP's post-`agent_end` idle wait gave up; the terminal event was synthesized rather than lost                                 |
 
+When everything stalls at once (every client, voice audio), look for `event_loop.freeze`. The daemon
+writes one for each time its event loop stood still for more than 500 ms, with `startedAt`,
+`durationMs` and `running`: stacks taken during the freeze, innermost function first. `atMs` is when
+a stack was taken; after one long native call it shows what ran next. `wholeProcess: true` means no
+thread ran, so the computer slept or the process got no CPU.
+
+```bash
+grep event_loop.freeze "$PASEO_HOME/daemon.log" | jq -c '{startedAt, durationMs, running}'
+```
+
 The periodic `ws_runtime_metrics` line carries `agents.running[]`: one row per
 running agent with `agentId`, `hasForegroundTurn`, `hasTrackedRun`, and
 `staleMs`. A live turn has a small `staleMs`; a zombie's is frozen at its last

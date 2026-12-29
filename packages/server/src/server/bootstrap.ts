@@ -41,7 +41,8 @@ import {
   unarchiveAgentOnThisHost,
   type UnarchiveAgent,
 } from "./agent/tools/fleet-unarchive-tools.js";
-import { readLaunchBrief } from "./mission-control/run-records.js";
+import { EventLoopFreezeLog } from "./event-loop-freeze-log.js";
+import { fetchLaunchBrief } from "./mission-control/run-records.js";
 import {
   getCachedHostMachineKind,
   primeHostMachineKind,
@@ -145,7 +146,6 @@ import { createSpeechService, type SpeechService } from "./speech/speech-runtime
 import { createSpeechSettingsOwner } from "./speech/speech-settings.js";
 import { AgentManager } from "./agent/agent-manager.js";
 import { createTranscriptSearchService } from "./search/service.js";
-import type { ExtractedChunk } from "./search/extract.js";
 import { MemoryService } from "./memory/service.js";
 import { AgentProjector } from "./agent/agent-projections.js";
 import {
@@ -1711,37 +1711,36 @@ async function assemblePaseoDaemon({
     hostLabel: () => daemonConfigStore.get().missionControl?.hostAlias?.trim() || getHostName(),
   });
   await memoryService.start();
-  const pushAgentTurns = async (agentId: string, chunks: readonly ExtractedChunk[]) => {
-    const record = await agentStorage.get(agentId);
-    if (
-      !record ||
-      record.internal ||
-      Object.keys(record.labels).some(
-        (key) => key.startsWith("paseo.mission-control") || key.startsWith("paseo.history-ask"),
-      )
-    ) {
-      return;
-    }
-    const workspace = record.workspaceId ? await workspaceRegistry.get(record.workspaceId) : null;
-    const project = workspace?.projectId ? await projectRegistry.get(workspace.projectId) : null;
-    memoryService.pushTurns(
-      {
-        agentId,
-        agentTitle: record.title || record.name || agentId,
-        agentName: record.name ?? null,
-        project: project ? (project.customName ?? project.displayName) : null,
-      },
-      chunks,
-    );
-  };
+  const freezeLog = new EventLoopFreezeLog(logger);
   const transcriptSearch = await createTranscriptSearchService({
     paseoHome: config.paseoHome,
     agentStorage,
     logger,
-    onIndexed: (agentId, chunks) => {
-      void pushAgentTurns(agentId, chunks).catch((error) => {
-        logger.warn({ err: error, agentId }, "memory.push_turns_failed");
-      });
+    listener: {
+      describe: async (record) => {
+        if (
+          !memoryService.isCollecting() ||
+          record.internal ||
+          Object.keys(record.labels).some(
+            (key) => key.startsWith("paseo.mission-control") || key.startsWith("paseo.history-ask"),
+          )
+        ) {
+          return null;
+        }
+        const workspace = record.workspaceId
+          ? await workspaceRegistry.get(record.workspaceId)
+          : null;
+        const project = workspace?.projectId
+          ? await projectRegistry.get(workspace.projectId)
+          : null;
+        return {
+          agentId: record.id,
+          agentTitle: record.title || record.name || record.id,
+          agentName: record.name ?? null,
+          project: project ? (project.customName ?? project.displayName) : null,
+        };
+      },
+      receive: (source, chunks) => memoryService.pushTurns(source, chunks),
     },
   });
   transcriptSearch?.start();
@@ -2541,20 +2540,24 @@ async function assemblePaseoDaemon({
   // fleet-memory, so a host that was asleep, new, or only just pointed at memory
   // catches up by itself. Checked every 5 minutes; unchanged items the memory
   // already has are dropped by the outbox.
-  const offerHistoryToMemory = () => {
-    if (!memoryService.needsInitialBackfill()) return;
+  let offeringHistory = false;
+  const offerHistoryToMemory = async () => {
+    if (offeringHistory || !memoryService.needsInitialBackfill()) return;
+    offeringHistory = true;
     try {
-      const agents = transcriptSearch?.replayIndexed() ?? 0;
+      const agents = (await transcriptSearch?.handOverAll()) ?? 0;
       const runs = missionControlService.getRunRecords();
       for (const record of runs) memoryService.pushRunRecord(record);
       memoryService.markInitialBackfill();
       logger.info({ agents, runs: runs.length }, "memory.initial_backfill_queued");
     } catch (error) {
       logger.warn({ err: error }, "memory.initial_backfill_failed");
+    } finally {
+      offeringHistory = false;
     }
   };
-  setTimeout(offerHistoryToMemory, 60_000).unref();
-  setInterval(offerHistoryToMemory, 5 * 60_000).unref();
+  setTimeout(() => void offerHistoryToMemory(), 60_000).unref();
+  setInterval(() => void offerHistoryToMemory(), 5 * 60_000).unref();
   // Every host gets its scratch ("experiments") project and base workspace
   // without waiting for the first scratch placement: History Ask agents and
   // one-off work land there.
@@ -2570,9 +2573,7 @@ async function assemblePaseoDaemon({
     listAgents: () => agentStorage.listAll(),
     getRunRecords: () => missionControlService.getRunRecords(),
     readLiveBrief: async (agentId) =>
-      agentManager.getAgent(agentId)
-        ? readLaunchBrief(await agentManager.getTimelineRows(agentId))
-        : null,
+      agentManager.getAgent(agentId) ? fetchLaunchBrief(agentManager, agentId) : null,
     searchTranscripts: (query) => transcriptSearch?.search(query) ?? [],
     getArchivedWorkspaces: async () =>
       new Map(
@@ -3895,7 +3896,8 @@ async function assemblePaseoDaemon({
       await disposeWorkspaceReconciliation();
       await Promise.allSettled(bootRegistryTasks);
       agentMcpTokens.clear();
-      transcriptSearch?.stop();
+      await transcriptSearch?.stop();
+      await freezeLog.stop();
       memoryService.stop();
       await ownerListener?.close().catch(() => undefined);
       ownerListener = null;
@@ -4049,7 +4051,8 @@ async function assemblePaseoDaemon({
       if (wsServer) {
         await wsServer.close();
       }
-      transcriptSearch?.stop();
+      await transcriptSearch?.stop();
+      await freezeLog.stop();
       memoryService.stop();
       forgeResolver.dispose();
       await loopbackAgentEndpoint?.stop();

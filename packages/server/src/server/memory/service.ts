@@ -1,6 +1,6 @@
 import type { Logger } from "pino";
 import type { MissionControlRunRecord } from "../mission-control/run-records.js";
-import type { ExtractedChunk } from "../search/extract.js";
+import type { IndexedChunk } from "../search/index-writer.js";
 import { MemoryOutbox, type OutboxTransport } from "./outbox.js";
 import { buildTurnItems, type TurnSource } from "./turns.js";
 import type { MemoryItem, MemoryNoteInput, MemorySearchInput } from "./types.js";
@@ -115,10 +115,15 @@ export class MemoryService {
     return client;
   }
 
-  /** Queue an agent's turns (unchanged ones are dropped by the outbox). */
-  pushTurns(source: Omit<TurnSource, "host">, chunks: readonly ExtractedChunk[]): void {
-    if (!this.outbox || !this.deps.getMemoryUrl()) return;
-    this.outbox.enqueueItems(buildTurnItems({ ...source, host: this.deps.hostLabel() }, chunks));
+  /** Whether this host has a memory to write to. */
+  isCollecting(): boolean {
+    return Boolean(this.outbox && this.deps.getMemoryUrl());
+  }
+
+  /** Queue whole turns of an agent (unchanged ones are dropped by the outbox). */
+  pushTurns(source: Omit<TurnSource, "host">, chunks: readonly IndexedChunk[]): void {
+    if (!this.isCollecting()) return;
+    this.outbox?.enqueueItems(buildTurnItems({ ...source, host: this.deps.hostLabel() }, chunks));
   }
 
   pushRunRecord(record: MissionControlRunRecord): void {

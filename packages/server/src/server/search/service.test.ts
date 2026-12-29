@@ -10,6 +10,7 @@ import { resolveMockSessionFile } from "../agent/providers/mock-load-test-agent.
 import { createTranscriptSearchService, type TranscriptSearchService } from "./service.js";
 import { tryLoadNodeSqlite } from "./sqlite.js";
 
+let writes = 0;
 const SWEEP_INTERVAL_MS = 5 * 60 * 1000;
 const sqliteAvailable = (await tryLoadNodeSqlite()) !== null;
 
@@ -17,6 +18,8 @@ describe.skipIf(!sqliteAvailable)("TranscriptSearchService sweep", () => {
   let root: string;
   let storage: AgentStorage;
   let indexed: string[];
+  let received: [agentId: string, texts: string[]][];
+  let title: string;
   let service: TranscriptSearchService | null;
 
   function record(input: {
@@ -58,7 +61,13 @@ describe.skipIf(!sqliteAvailable)("TranscriptSearchService sweep", () => {
       paseoHome: root,
       agentStorage,
       logger: createTestLogger(),
-      onIndexed: (agentId) => indexed.push(agentId),
+      listener: {
+        describe: async ({ id }) => {
+          indexed.push(id);
+          return { id, title };
+        },
+        receive: (source, chunks) => received.push([source.id, chunks.map((chunk) => chunk.text)]),
+      },
     });
     if (!service) throw new Error("node:sqlite is available but the index did not open");
     return service;
@@ -70,11 +79,13 @@ describe.skipIf(!sqliteAvailable)("TranscriptSearchService sweep", () => {
     vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(root, "claude-config"));
     storage = new TestAgentStorage(path.join(root, "agents"), createTestLogger());
     indexed = [];
+    received = [];
+    title = "first title";
     service = null;
   });
 
   afterEach(async () => {
-    service?.stop();
+    await service?.stop();
     vi.useRealTimers();
     vi.unstubAllEnvs();
     await storage.flush();
@@ -104,6 +115,60 @@ describe.skipIf(!sqliteAvailable)("TranscriptSearchService sweep", () => {
     await search.reconcile();
     expect(indexed).toEqual(["live"]);
     expect(search.search("invoices").map((hit) => hit.agentId)).toEqual(["live"]);
+  });
+
+  async function writeConversation(sessionId: string, texts: string[]): Promise<string> {
+    const file = resolveMockSessionFile(sessionId);
+    await mkdir(path.dirname(file), { recursive: true });
+    const lines = texts.map((text, index) => {
+      const type = index % 2 === 0 ? "user_message" : "assistant_message";
+      return JSON.stringify({ type: "timeline", item: { type, text } });
+    });
+    await writeFile(file, `${lines.join("\n")}\n`);
+    // Every rewrite needs a stamp of its own.
+    writes += 1;
+    const stamp = new Date(Date.parse("2026-12-10T05:00:00.000Z") + writes * 1000);
+    await utimes(file, stamp, stamp);
+    return file;
+  }
+
+  test("the listener gets only the turns that changed, and all of them again under a new title", async () => {
+    const file = await writeConversation("chat", ["ask one", "reply one", "ask two"]);
+    await storage.upsert(
+      record({ id: "chat", provider: "mock", sessionId: "chat", nativeHandle: file }),
+    );
+    const search = await createService(storage);
+    await search.reconcile();
+    expect(received).toEqual([["chat", ["ask one", "reply one", "ask two"]]]);
+
+    received = [];
+    await writeConversation("chat", ["ask one", "reply one", "ask two", "reply two"]);
+    await search.reconcile();
+    expect(received).toEqual([["chat", ["ask two", "reply two"]]]);
+
+    received = [];
+    title = "second title";
+    await writeConversation("chat", ["ask one", "reply one", "ask two", "reply two", "ask three"]);
+    await search.reconcile();
+    const everything = ["ask one", "reply one", "ask two", "reply two", "ask three"];
+    expect(received).toEqual([["chat", everything]]);
+
+    received = [];
+    expect(await search.handOverAll()).toBe(1);
+    expect(received).toEqual([["chat", everything]]);
+  });
+
+  test("an agent that is gone leaves the index", async () => {
+    const file = await writeConversation("chat", ["about giraffes"]);
+    const stored = record({ id: "chat", provider: "mock", sessionId: "chat", nativeHandle: file });
+    await storage.upsert(stored);
+    const search = await createService(storage);
+    await search.reconcile();
+    expect(search.search("giraffes")).toHaveLength(1);
+
+    await storage.remove("chat");
+    await search.reconcile();
+    expect(search.search("giraffes")).toEqual([]);
   });
 
   test("the next timed sweep starts an interval after the previous one ends, never alongside it", async () => {

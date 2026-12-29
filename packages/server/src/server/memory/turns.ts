@@ -1,5 +1,5 @@
 import { stripLegacyAgentModeBlock } from "@getpaseo/protocol/legacy-agent-mode-block";
-import type { ExtractedChunk } from "../search/extract.js";
+import type { IndexedChunk } from "../search/index-writer.js";
 import type { MemoryItem } from "./types.js";
 
 /** One chunk stays under ~1.5k tokens; longer turns are split, each piece keeping the prompt. */
@@ -15,16 +15,13 @@ export interface TurnSource {
 }
 
 /**
- * Memory items for an agent's conversation: one per turn, a turn being the user's
+ * Memory items for whole turns of an agent's conversation: one per turn, a turn being the user's
  * prompt plus the agent's text replies to it. Tool calls and reasoning are left out
  * (they stay in the per-host transcript index, where exact-identifier search over
  * tool output works best). Ids are `turn:<agentId>:<ord of the prompt>:<piece>`,
  * stable across re-indexing, so re-sending a turn that did not change is a no-op.
  */
-export function buildTurnItems(
-  source: TurnSource,
-  chunks: readonly ExtractedChunk[],
-): MemoryItem[] {
+export function buildTurnItems(source: TurnSource, chunks: readonly IndexedChunk[]): MemoryItem[] {
   const items: MemoryItem[] = [];
   let prompt = "";
   let replies: string[] = [];
@@ -61,7 +58,7 @@ export function buildTurnItems(
     });
   };
 
-  chunks.forEach((chunk, ord) => {
+  for (const chunk of chunks) {
     if (chunk.role === "user_message") {
       if (lastRole === "user_message") {
         prompt += chunk.text;
@@ -69,7 +66,7 @@ export function buildTurnItems(
         flush();
         prompt = chunk.text;
         replies = [];
-        firstOrd = ord;
+        firstOrd = chunk.ord;
         ts = chunk.ts;
       }
       lastRole = chunk.role;
@@ -78,14 +75,14 @@ export function buildTurnItems(
         replies[replies.length - 1] += chunk.text;
       } else {
         if (lastRole === null) {
-          firstOrd = ord;
+          firstOrd = chunk.ord;
           ts = chunk.ts;
         }
         replies.push(chunk.text);
       }
       lastRole = chunk.role;
     }
-  });
+  }
   flush();
   return items;
 }

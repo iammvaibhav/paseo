@@ -3,11 +3,12 @@ import { unlinkSync } from "node:fs";
 import path from "node:path";
 import type { Logger } from "pino";
 import type { AgentStorage, StoredAgentRecord } from "../agent/agent-storage.js";
-import { extractChunks, type ExtractedChunk } from "./extract.js";
 import { toFtsQueries } from "./fts-query.js";
+import type { IndexedChunk } from "./index-writer.js";
+import { TranscriptIndexer } from "./indexer.js";
 import { TRANSCRIPT_INDEX_DDL, TRANSCRIPT_INDEX_SCHEMA_VERSION } from "./schema.js";
 import { tryLoadNodeSqlite, type SqliteDatabase } from "./sqlite.js";
-import { readTranscriptEntries, stampTranscriptSource } from "./sources.js";
+import { stampTranscriptSource } from "./sources.js";
 
 const SWEEP_INTERVAL_MS = 5 * 60 * 1000;
 const FTS_CANDIDATE_LIMIT = 3000;
@@ -18,19 +19,28 @@ export interface TranscriptHit {
   snippet: string;
 }
 
-/** An agent whose transcript was (re)indexed, with every chunk in order. */
-export type IndexedAgentListener = (agentId: string, chunks: readonly ExtractedChunk[]) => void;
+/** Takes the conversations of indexed agents: their prompts and replies, no tool output. */
+export interface ConversationListener<Source = unknown> {
+  /** What the listener keeps about the agent beside its conversation. Null: it wants none of it. */
+  describe(record: StoredAgentRecord): Promise<Source | null>;
+  /**
+   * Whole turns in order, in one or more batches per indexing run: the turns that changed, or
+   * every turn when `source` is not what this daemon run last handed over for the agent.
+   */
+  receive(source: Source, chunks: readonly IndexedChunk[]): void;
+}
 
-export interface TranscriptSearchServiceOptions {
+export interface TranscriptSearchServiceOptions<Source = unknown> {
   paseoHome: string;
   agentStorage: AgentStorage;
   logger: Logger;
-  /** Called after an agent is (re)indexed, off the request path (memory push). */
-  onIndexed?: IndexedAgentListener;
+  /** Told after an agent is (re)indexed, off the request path (memory push). */
+  listener?: ConversationListener<Source>;
 }
 
 /**
- * Daemon-owned FTS5 index of agent transcripts. Missing sqlite, a corrupt
+ * Daemon-owned FTS5 index of agent transcripts. This class decides what to index and searches;
+ * TranscriptIndexer reads the transcripts and is the only writer. Missing sqlite, a corrupt
  * file, or an FTS5-less build all degrade to "no transcript hits" — History
  * still ranks titles the way it does today.
  */
@@ -38,7 +48,10 @@ export class TranscriptSearchService {
   private db: SqliteDatabase;
   private readonly agentStorage: AgentStorage;
   private readonly logger: Logger;
-  private readonly onIndexed: IndexedAgentListener | undefined;
+  private readonly listener: ConversationListener | undefined;
+  private readonly indexer: TranscriptIndexer;
+  /** The source, encoded, that the listener last got an agent's whole conversation with. */
+  private readonly handedOverAs = new Map<string, string>();
   private readonly pending = new Set<string>();
   private draining = false;
   private sweeping: Promise<void> | null = null;
@@ -47,16 +60,18 @@ export class TranscriptSearchService {
 
   private constructor(
     db: SqliteDatabase,
+    dbPath: string,
     options: Omit<TranscriptSearchServiceOptions, "paseoHome">,
   ) {
     this.db = db;
+    this.indexer = new TranscriptIndexer(dbPath, options.logger);
     this.agentStorage = options.agentStorage;
     this.logger = options.logger;
-    this.onIndexed = options.onIndexed;
+    this.listener = options.listener;
   }
 
-  static async tryCreate(
-    options: TranscriptSearchServiceOptions,
+  static async tryCreate<Source>(
+    options: TranscriptSearchServiceOptions<Source>,
   ): Promise<TranscriptSearchService | null> {
     const sqlite = await tryLoadNodeSqlite();
     if (!sqlite) {
@@ -97,7 +112,7 @@ export class TranscriptSearchService {
     }
 
     if (!db) return null;
-    return new TranscriptSearchService(db, options);
+    return new TranscriptSearchService(db, dbPath, options as TranscriptSearchServiceOptions);
   }
 
   /**
@@ -125,17 +140,15 @@ export class TranscriptSearchService {
       });
   }
 
-  stop(): void {
+  async stop(): Promise<void> {
+    if (this.stopped) return;
     this.stopped = true;
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
     }
-    try {
-      this.db.close();
-    } catch {
-      // already closed
-    }
+    await this.indexer.stop();
+    this.db.close();
   }
 
   scheduleReindex(agentId: string): void {
@@ -193,15 +206,21 @@ export class TranscriptSearchService {
       while (this.pending.size > 0 && !this.stopped) {
         const agentId = this.pending.values().next().value as string;
         this.pending.delete(agentId);
-        const record = await this.agentStorage.get(agentId);
-        if (!record) {
-          this.deleteAgent(agentId);
-          continue;
-        }
-        await this.indexAgent(record, { force: true });
+        await this.reindex(agentId);
       }
     } finally {
       this.draining = false;
+    }
+  }
+
+  private async reindex(agentId: string): Promise<void> {
+    try {
+      const record = await this.agentStorage.get(agentId);
+      if (record) await this.indexAgent(record, { force: true });
+      else await this.removeAgents([agentId]);
+    } catch (error) {
+      if (this.stopped) return;
+      this.logger.warn({ err: error, agentId }, "Transcript reindex failed");
     }
   }
 
@@ -223,7 +242,8 @@ export class TranscriptSearchService {
       if (this.stopped) return;
       await this.indexAgent(record, { force: false });
     }
-    this.pruneMissing(live);
+    if (this.stopped) return;
+    await this.removeAgents(this.indexedAgentIds().filter((agentId) => !live.has(agentId)));
   }
 
   /**
@@ -247,97 +267,54 @@ export class TranscriptSearchService {
       }
     }
 
-    const entries = await readTranscriptEntries(record, this.logger);
-    // stop() closes the database while the transcript is being read.
+    const source = await this.describe(record);
     if (this.stopped) return;
-    const chunks = entries ? extractChunks(entries) : [];
-    this.replaceAgentChunks(record.id, chunks, entries ? stamp.path : null, stamp.mtimeMs);
-    this.notifyIndexed(record.id, chunks);
+    const encoded = JSON.stringify(source);
+    const handedOver = this.handedOverAs.get(record.id) === encoded ? "changed" : "all";
+    // Forgotten until the job is through: a listener that missed a part gets everything next time.
+    this.handedOverAs.delete(record.id);
+    await this.indexer.run(
+      { kind: "index", record, stamp, handOver: source === null ? "none" : handedOver },
+      (chunks) => this.listener?.receive(source, chunks),
+    );
+    if (source !== null) this.handedOverAs.set(record.id, encoded);
   }
 
-  private notifyIndexed(agentId: string, chunks: readonly ExtractedChunk[]): void {
+  private async describe(record: StoredAgentRecord): Promise<unknown> {
     try {
-      this.onIndexed?.(agentId, chunks);
+      return (await this.listener?.describe(record)) ?? null;
     } catch (error) {
-      this.logger.warn({ err: error, agentId }, "Transcript index listener failed");
+      this.logger.warn({ err: error, agentId: record.id }, "Transcript index listener failed");
+      return null;
     }
   }
 
   /**
-   * Hand every already-indexed agent's chunks to the listener, without re-reading
+   * Hand every already-indexed agent's conversation to the listener, without re-reading
    * transcripts. Used once per host to offer its whole history to fleet-memory.
    */
-  replayIndexed(): number {
-    const agents = this.db.prepare("SELECT agent_id FROM agent_index").all();
-    const chunkStmt = this.db.prepare(
-      "SELECT role, ts, text FROM chunk WHERE agent_id = ? ORDER BY ord",
-    );
-    for (const row of agents) {
-      const agentId = String(row.agent_id);
-      const chunks = chunkStmt.all(agentId).map((c) => ({
-        role: String(c.role),
-        ts: c.ts === null || c.ts === undefined ? null : Number(c.ts),
-        text: String(c.text),
-      }));
-      this.notifyIndexed(agentId, chunks);
-    }
-    return agents.length;
-  }
-
-  private replaceAgentChunks(
-    agentId: string,
-    chunks: ReturnType<typeof extractChunks>,
-    sourcePath: string | null,
-    mtimeMs: number,
-  ): void {
-    this.db.exec("BEGIN");
-    try {
-      this.db.prepare("DELETE FROM chunk WHERE agent_id = ?").run(agentId);
-      const insert = this.db.prepare(
-        "INSERT INTO chunk (agent_id, ord, role, ts, text) VALUES (?, ?, ?, ?, ?)",
+  async handOverAll(): Promise<number> {
+    const agentIds = this.indexedAgentIds();
+    for (const agentId of agentIds) {
+      const record = await this.agentStorage.get(agentId);
+      const source = record && (await this.describe(record));
+      if (source === null) continue;
+      await this.indexer.run({ kind: "hand-over", agentId }, (chunks) =>
+        this.listener?.receive(source, chunks),
       );
-      for (let ord = 0; ord < chunks.length; ord += 1) {
-        const chunk = chunks[ord]!;
-        insert.run(agentId, ord, chunk.role, chunk.ts, chunk.text);
-      }
-      this.db
-        .prepare(
-          `INSERT INTO agent_index (agent_id, source_path, source_mtime_ms, chunk_count, indexed_at)
-           VALUES (?, ?, ?, ?, ?)
-           ON CONFLICT(agent_id) DO UPDATE SET
-             source_path = excluded.source_path,
-             source_mtime_ms = excluded.source_mtime_ms,
-             chunk_count = excluded.chunk_count,
-             indexed_at = excluded.indexed_at`,
-        )
-        .run(agentId, sourcePath, mtimeMs, chunks.length, Date.now());
-      this.db.exec("COMMIT");
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
     }
+    return agentIds.length;
   }
 
-  private deleteAgent(agentId: string): void {
-    this.db.exec("BEGIN");
-    try {
-      this.db.prepare("DELETE FROM chunk WHERE agent_id = ?").run(agentId);
-      this.db.prepare("DELETE FROM agent_index WHERE agent_id = ?").run(agentId);
-      this.db.exec("COMMIT");
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      this.logger.debug({ err: error, agentId }, "Failed to drop agent from transcript index");
-    }
+  private indexedAgentIds(): string[] {
+    const rows = this.db.prepare("SELECT agent_id FROM agent_index").all();
+    return rows.map((row) => String(row.agent_id));
   }
 
-  private pruneMissing(live: ReadonlySet<string>): void {
-    const indexed = this.db.prepare("SELECT agent_id FROM agent_index").all();
-    for (const row of indexed) {
-      const agentId = typeof row.agent_id === "string" ? row.agent_id : "";
-      if (agentId && !live.has(agentId)) {
-        this.deleteAgent(agentId);
-      }
-    }
+  private async removeAgents(agentIds: string[]): Promise<void> {
+    if (agentIds.length === 0) return;
+    for (const agentId of agentIds) this.handedOverAs.delete(agentId);
+    await this.indexer.run({ kind: "remove", agentIds });
   }
 }
 
@@ -354,8 +331,8 @@ function ensureSchema(db: SqliteDatabase): void {
   );
 }
 
-export async function createTranscriptSearchService(
-  options: TranscriptSearchServiceOptions,
+export async function createTranscriptSearchService<Source>(
+  options: TranscriptSearchServiceOptions<Source>,
 ): Promise<TranscriptSearchService | null> {
   return TranscriptSearchService.tryCreate(options);
 }
