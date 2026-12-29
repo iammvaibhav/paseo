@@ -10,6 +10,7 @@ describe("resolveLiveVoiceConfig", () => {
       model: "gemini-4-live",
       voice: "Puck",
       grok: { model: "grok-voice-latest", voice: "ara" },
+      recordCalls: true,
     });
     expect(
       resolveLiveVoiceConfig({ env: {}, persisted: {}, centralApiKey: "aside://acct/Item1" }),

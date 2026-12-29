@@ -266,6 +266,12 @@ const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
     load: async () => (await import("./commands/secret/index.js")).createSecretCommand(),
   },
   {
+    name: "voice",
+    args: [],
+    description: "Look into voice calls: what happened, and why the sound stopped",
+    load: async () => (await import("./commands/voice/index.js")).createVoiceCommand(),
+  },
+  {
     name: "provider",
     args: [],
     description: "Manage agent providers",

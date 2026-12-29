@@ -6,7 +6,12 @@ import AudioLines from "lucide-react-native/icons/audio-lines";
 import Mic from "lucide-react-native/icons/mic";
 import MicOff from "lucide-react-native/icons/mic-off";
 import Square from "lucide-react-native/icons/square";
-import { liveStateKey, SwitchBackButton, useAgentName } from "@/components/realtime-voice-overlay";
+import {
+  liveStateKey,
+  RecordingSign,
+  SwitchBackButton,
+  useAgentName,
+} from "@/components/realtime-voice-overlay";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { useVoiceOptional } from "@/contexts/voice-context";
@@ -55,6 +60,7 @@ export function VoiceCallStrip({ serverId, agentId }: { serverId: string; agentI
           {stateKey ? t(stateKey) : ""}
         </Text>
       </PressHighlight>
+      <RecordingSign />
       <SwitchBackButton isDisabled={isSwitching} />
       <ToolbarButton
         size="large"

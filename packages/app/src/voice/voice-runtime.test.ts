@@ -5,6 +5,7 @@ import {
   createVoiceRuntime,
   type VoiceSessionAdapter,
   CHAT_VIEW_REPORT_INTERVAL_MS,
+  LOST_HOST_MS,
   RELAY_HOLD_TAP_MS,
 } from "@/voice/voice-runtime";
 import { loadThinkingCue } from "@/voice/thinking-cue";
@@ -45,7 +46,9 @@ function createSessionAdapter(serverId = "server-1"): VoiceSessionAdapter {
     setAssistantAudioPlaying: vi.fn(),
     reportLiveView: vi.fn(),
     setLiveRelayHold: vi.fn(),
-    reportLiveAnswer: vi.fn(),
+    setLiveRecording: vi.fn(),
+    reportLiveClient: vi.fn(),
+    measureRoundTrip: vi.fn().mockResolvedValue(20),
   };
 }
 
@@ -74,7 +77,7 @@ function createLiveServerInfo(): DaemonServerInfo {
       liveVoice: true,
       liveVoiceView: true,
       liveVoiceRelayHold: true,
-      liveVoiceHandoff: true,
+      liveVoiceFleet: true,
     },
   };
 }
@@ -114,7 +117,7 @@ function createRuntime(options?: {
   const deactivateKeepAwake = vi.fn().mockResolvedValue(undefined);
   const reportLiveVoiceError = vi.fn();
   const onLiveModeSelected = vi.fn();
-  const answers = new Map<string, (name: string) => void>();
+  const reportLiveCallLost = vi.fn();
   const runtime = createVoiceRuntime({
     engine,
     getServerInfo: options?.getServerInfo ?? (() => createServerInfo()),
@@ -122,10 +125,7 @@ function createRuntime(options?: {
     deactivateKeepAwake,
     reportLiveVoiceError,
     onLiveModeSelected,
-    watchAnswer: (agent, onAnswered) => {
-      answers.set(agent.agentId, onAnswered);
-      return () => answers.delete(agent.agentId);
-    },
+    reportLiveCallLost,
     loadThinkingCue: loadPreloadedCue,
   });
 
@@ -135,7 +135,7 @@ function createRuntime(options?: {
     deactivateKeepAwake,
     reportLiveVoiceError,
     onLiveModeSelected,
-    answers,
+    reportLiveCallLost,
   };
 }
 
@@ -896,70 +896,76 @@ describe("live voice runtime", () => {
     return { ...live, first, second };
   }
 
-  it("moves the call to an agent on another host without a gap, and what is said meanwhile goes there", async () => {
+  it("switches to an agent on another host in the same call, which stays on the host it started on", async () => {
     const { runtime, engine, first, second } = await startLiveOnTwoHosts();
     const startedAt = runtime.getSnapshot().liveStartedAt;
-    let open: () => void = () => undefined;
-    vi.mocked(second.setVoiceMode).mockReturnValueOnce(
-      new Promise<void>((resolve) => {
-        open = resolve;
-      }),
-    );
-    const moving = runtime.startVoice("server-2", "guitar", { task: "Tune it" });
-    await vi.waitFor(() => expect(second.setVoiceMode).toHaveBeenCalled());
-    expect(second.setVoiceMode).toHaveBeenCalledWith(true, "guitar", {
+    await runtime.startVoice("server-2", "guitar");
+    expect(first.setVoiceMode).toHaveBeenCalledTimes(1);
+    expect(first.setVoiceMode).toHaveBeenCalledWith(true, "guitar", {
       sendBehavior: "interrupt",
       liveMode: "assistant",
-      liveHandoff: { task: "Tune it" },
+      agentServerId: "server-2",
     });
-    // Until the other host has the call it stays here, but the words are for the new agent.
-    expect(runtime.getSnapshot().activeAgentId).toBe("wren");
-    runtime.handleCapturePcm(new Uint8Array([1, 2]));
-    runtime.handleLiveStatus("server-2", { agentId: "guitar", state: "ready", provider: "grok" });
-    open();
-    await moving;
-
-    expect(first.sendVoiceAudioChunk).not.toHaveBeenCalled();
-    expect(second.sendVoiceAudioChunk).toHaveBeenCalledTimes(1);
-    expect(first.setVoiceMode).toHaveBeenCalledWith(false);
+    expect(second.setVoiceMode).not.toHaveBeenCalled();
     expect(engine.startCapture).not.toHaveBeenCalled();
-    expect(engine.stopCapture).not.toHaveBeenCalled();
     expect(runtime.getSnapshot()).toMatchObject({
+      callServerId: "server-1",
       activeServerId: "server-2",
       activeAgentId: "guitar",
       previousAgent: { serverId: "server-1", agentId: "wren" },
-      liveProvider: "grok",
       liveStartedAt: startedAt,
-      isVoiceSwitching: false,
     });
+    expect(runtime.isVoiceModeForAgent("server-2", "guitar")).toBe(true);
+
+    // Words, statuses and the chat on screen still go through the host of the call.
+    runtime.handleCapturePcm(new Uint8Array([1, 2]));
+    expect(first.sendVoiceAudioChunk).toHaveBeenCalledTimes(1);
+    runtime.handleLiveStatus("server-1", { agentId: "guitar", state: "asking_agent" });
+    expect(runtime.getSnapshot().liveStatus).toBe("asking_agent");
+    runtime.reportChatView("server-2", "guitar", { seq: 7, atLatest: false });
+    await vi.advanceTimersByTimeAsync(CHAT_VIEW_REPORT_INTERVAL_MS);
+    expect(first.reportLiveView).toHaveBeenLastCalledWith("guitar", { seq: 7, atLatest: false });
   });
 
-  it("stays in the call when the other host cannot take it, and loses no word", async () => {
-    const { runtime, first, second } = await startLiveOnTwoHosts();
-    vi.mocked(second.setVoiceMode).mockImplementationOnce(async () => {
-      runtime.handleCapturePcm(new Uint8Array([1, 2]));
-      throw new Error("no key");
-    });
-    await expect(runtime.startVoice("server-2", "guitar")).rejects.toThrow("no key");
-    expect(first.sendVoiceAudioChunk).toHaveBeenCalledTimes(1);
-    expect(first.setVoiceMode).not.toHaveBeenCalled();
+  it("stays with the agent it had when the other host cannot be reached", async () => {
+    const { runtime, first } = await startLiveOnTwoHosts();
+    vi.mocked(first.setVoiceMode).mockRejectedValueOnce(new Error("cannot be reached"));
+    await expect(runtime.startVoice("server-2", "guitar")).rejects.toThrow("cannot be reached");
     expect(runtime.getSnapshot()).toMatchObject({
       isVoiceMode: true,
+      activeServerId: "server-1",
       activeAgentId: "wren",
       previousAgent: null,
       isVoiceSwitching: false,
     });
   });
 
-  it("ends the call for good when it is stopped while it moves to another host", async () => {
-    const { runtime, first, second } = await startLiveOnTwoHosts();
-    vi.mocked(second.setVoiceMode).mockImplementationOnce(async () => {
-      await runtime.stopVoice();
-    });
+  it("ends the call when its host stays away, but waits while it is the device that is offline", async () => {
+    const { runtime, reportLiveCallLost, first } = await startLiveOnTwoHosts();
     await runtime.startVoice("server-2", "guitar");
-    expect(first.setVoiceMode).toHaveBeenCalledWith(false);
-    expect(second.setVoiceMode).toHaveBeenLastCalledWith(false);
+    // Losing the agent's host does not touch the call.
+    runtime.updateSessionConnection("server-2", false);
+    await vi.advanceTimersByTimeAsync(LOST_HOST_MS * 2);
+    expect(runtime.getSnapshot().isVoiceMode).toBe(true);
+
+    runtime.updateSessionConnection("server-1", false);
+    await vi.advanceTimersByTimeAsync(LOST_HOST_MS * 2);
+    expect(runtime.getSnapshot().isVoiceMode).toBe(true);
+    vi.mocked(first.setVoiceMode).mockClear();
+    runtime.updateSessionConnection("server-1", true);
+    await vi.advanceTimersByTimeAsync(LOST_HOST_MS * 2);
+    expect(first.setVoiceMode).toHaveBeenCalledWith(
+      true,
+      "guitar",
+      expect.objectContaining({ agentServerId: "server-2" }),
+    );
+    expect(runtime.getSnapshot().isVoiceMode).toBe(true);
+
+    runtime.updateSessionConnection("server-2", true);
+    runtime.updateSessionConnection("server-1", false);
+    await vi.advanceTimersByTimeAsync(LOST_HOST_MS);
     expect(runtime.getSnapshot().isVoiceMode).toBe(false);
+    expect(reportLiveCallLost.mock.calls).toEqual([[{ serverId: "server-2", agentId: "guitar" }]]);
   });
 
   it("goes back to the agent before this one, after any number of switches and in the next call", async () => {
@@ -974,24 +980,6 @@ describe("live voice runtime", () => {
     await runtime.stopVoice();
     await runtime.startVoice("server-1", "wren");
     expect(previous()).toBe("docs");
-  });
-
-  it("says that an agent on the host it left has answered, and tells the answer to a user who is back", async () => {
-    const { runtime, first, second, answers } = await startLiveOnTwoHosts();
-    const asked = { agentId: "wren", state: "asking_agent" } as const;
-    runtime.handleLiveStatus("server-1", asked);
-    await runtime.startVoice("server-2", "guitar");
-    answers.get("wren")!("Wren");
-    expect(second.reportLiveAnswer).toHaveBeenCalledWith("guitar", {
-      agentId: "wren",
-      name: "Wren",
-    });
-    await runtime.startVoice("server-1", "wren");
-    expect(first.setVoiceMode).toHaveBeenLastCalledWith(
-      true,
-      "wren",
-      expect.objectContaining({ liveHandoff: { answered: true } }),
-    );
   });
 
   it("sends the chat view of the agent voice is on, at most once an interval, and again after a move", async () => {

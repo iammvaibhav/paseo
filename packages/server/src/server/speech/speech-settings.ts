@@ -151,6 +151,7 @@ export function readSpeechSettings(persisted: PersistedConfig, env: NodeJS.Proce
         provider: liveVoice.provider,
         voice: liveVoice.voice,
         grok: { voice: liveVoice.grok.voice },
+        recordCalls: liveVoice.recordCalls,
       },
     },
     envOverrides,

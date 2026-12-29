@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type pino from "pino";
-import type { AgentManager, AgentManagerEvent } from "../../../agent/agent-manager.js";
 import {
   isNotificationOnlyPrompt,
   projectedMessageIds,
 } from "../../../agent/agent-messages/envelope.js";
 import type { AgentTimelineItem } from "../../../agent/agent-sdk-types.js";
 import { isVoiceMirrorItem } from "../../../agent/voice-mirror.js";
+import type { RelayDelivery, VoiceAgentEvent, VoiceAgents } from "./agents.js";
 
 /** The agent is judged finished only after it stays without a run this long. */
 export const IDLE_CONFIRM_MS = 400;
@@ -69,22 +69,8 @@ function joinMessages(messages: readonly AgentMessage[]): string {
   return text.length <= REPLY_MAX_CHARS ? text : `${text.slice(0, REPLY_MAX_CHARS)}…`;
 }
 
-/** How a relay reached the agent: into its running turn, as a new turn, or queued behind it. */
-export type RelayDelivery = "steered" | "started" | "queued";
-
-export type RelayAgentManager = Pick<
-  AgentManager,
-  "subscribe" | "hasInFlightRun" | "getLastAssistantMessage" | "fetchTimeline"
->;
-
 export interface AgentRelayDeps {
-  agentManager: RelayAgentManager;
-  /** Sends the prompt the way a steer does: it joins a running turn or waits for it, never cancels it. */
-  dispatchPrompt(input: {
-    agentId: string;
-    prompt: string;
-    messageId: string;
-  }): Promise<RelayDelivery>;
+  agents: Pick<VoiceAgents, "subscribe" | "isRunning" | "readLastMessage" | "readTail" | "send">;
   logger: pino.Logger;
 }
 
@@ -155,10 +141,7 @@ export class AgentRelayBatch {
     this.result = promise;
     this.resolveResult = resolve;
     // Subscribed before the first dispatch, so no delivery event can slip past.
-    this.unsubscribe = deps.agentManager.subscribe((event) => this.onEvent(event), {
-      agentId: input.agentId,
-      replayState: false,
-    });
+    this.unsubscribe = deps.agents.subscribe(input.agentId, (event) => this.onEvent(event));
   }
 
   /** The agent this batch talks to. */
@@ -199,7 +182,7 @@ export class AgentRelayBatch {
     this.setTold("nothing");
     this.armDeadline();
     try {
-      const delivery = await this.deps.dispatchPrompt({
+      const delivery = await this.deps.agents.send({
         agentId,
         prompt: formatVoiceTaskPrompt(task),
         messageId: sent.messageId,
@@ -293,44 +276,39 @@ export class AgentRelayBatch {
 
   private async timelineHas(messageId: string): Promise<boolean> {
     try {
-      const tail = await this.deps.agentManager.fetchTimeline(this.input.agentId, {
-        direction: "tail",
-        limit: DELIVERY_LOOKBACK_ROWS,
-      });
-      return tail.rows.some((row) => projectedMessageIds(row.item).includes(messageId));
+      const tail = await this.deps.agents.readTail(this.input.agentId, DELIVERY_LOOKBACK_ROWS);
+      return tail.some((row) => projectedMessageIds(row.item).includes(messageId));
     } catch {
       return false;
     }
   }
 
-  private onEvent(event: AgentManagerEvent): void {
+  private onEvent(event: VoiceAgentEvent): void {
     if (this.settled) return;
-    if (event.type === "agent_stream") {
-      const stream = event.event;
-      if (stream.type === "timeline") {
-        const ids = projectedMessageIds(stream.item);
-        for (const task of this.open) {
-          if (ids.includes(task.messageId)) task.delivered = true;
-        }
-        // The agent went on to its next step, so the message before it is complete.
-        if (isStep(stream.item)) {
-          this.armNews();
-          if (this.told === "line" && !isWaiting(stream.item)) this.setTold("nothing");
-        }
+    if (event.type === "row") {
+      const ids = projectedMessageIds(event.item);
+      for (const task of this.open) {
+        if (ids.includes(task.messageId)) task.delivered = true;
       }
-      if (stream.type === "permission_requested") this.notifyPermission(stream.request);
+      // The agent went on to its next step, so the message before it is complete.
+      if (isStep(event.item)) {
+        this.armNews();
+        if (this.told === "line" && !isWaiting(event.item)) this.setTold("nothing");
+      }
     }
-    if (event.type === "assistant_message_ended" && event.isComplete) {
+    if (event.type === "needs_permission") this.notifyPermission(event.what);
+    if (event.type === "message_ended") {
       this.endedMessages.add(event.messageId);
       this.armNews();
+      return;
     }
-    if (event.type === "agent_state" || event.type === "agent_stream") this.checkIdle();
+    this.checkIdle();
   }
 
-  private notifyPermission(request: { name: string; title?: string }): void {
+  private notifyPermission(what: string): void {
     if (this.permissionNotified || !this.open.some((task) => task.delivered)) return;
     this.permissionNotified = true;
-    this.input.onNeedsPermission(request.title?.trim() || request.name);
+    this.input.onNeedsPermission(what);
   }
 
   private isWaitingForAgent(): boolean {
@@ -338,7 +316,7 @@ export class AgentRelayBatch {
       this.dispatching > 0 ||
       this.open.length === 0 ||
       this.open.some((task) => !task.delivered) ||
-      this.deps.agentManager.hasInFlightRun(this.input.agentId)
+      this.deps.agents.isRunning(this.input.agentId)
     );
   }
 
@@ -375,22 +353,19 @@ export class AgentRelayBatch {
    * prompts in the window (a very long turn), its last message.
    */
   private async readMessages(): Promise<{ written: AgentMessage[]; error: string | null }> {
-    const tail = await this.deps.agentManager.fetchTimeline(this.input.agentId, {
-      direction: "tail",
-      limit: REPLY_LOOKBACK_ROWS,
-    });
-    const promptIndex = tail.rows.findIndex((row) => this.isTaskPrompt(row.item));
+    const tail = await this.deps.agents.readTail(this.input.agentId, REPLY_LOOKBACK_ROWS);
+    const promptIndex = tail.findIndex((row) => this.isTaskPrompt(row.item));
     if (promptIndex === -1) {
-      const last = await this.deps.agentManager.getLastAssistantMessage(this.input.agentId);
+      const last = await this.deps.agents.readLastMessage(this.input.agentId);
       const text = last?.trim();
-      const seq = tail.rows.at(-1)?.seq ?? 0;
+      const seq = tail.at(-1)?.seq ?? 0;
       const written =
         text && text !== this.lastTold
           ? [{ seq, text, finished: this.endedMessages.size > 0 }]
           : [];
       return { written, error: null };
     }
-    const after = tail.rows.slice(promptIndex + 1).filter((row) => !isVoiceMirrorItem(row.item));
+    const after = tail.slice(promptIndex + 1).filter((row) => !isVoiceMirrorItem(row.item));
     const written: AgentMessage[] = [];
     let error: string | null = null;
     for (const [index, { item, seq }] of after.entries()) {
@@ -456,10 +431,7 @@ export class LateTexts {
       onText: (text: string) => void;
     },
   ) {
-    this.unsubscribe = deps.agentManager.subscribe((event) => this.onEvent(event), {
-      agentId: input.agentId,
-      replayState: false,
-    });
+    this.unsubscribe = deps.agents.subscribe(input.agentId, (event) => this.onEvent(event));
   }
 
   stop(): void {
@@ -468,14 +440,13 @@ export class LateTexts {
     this.unsubscribe();
   }
 
-  private onEvent(event: AgentManagerEvent): void {
-    if (event.type === "agent_stream" && event.event.type === "timeline") {
-      if (isPromptFromOutside(event.event.item)) this.stop();
+  private onEvent(event: VoiceAgentEvent): void {
+    if (event.type === "row") {
+      if (isPromptFromOutside(event.item)) this.stop();
       return;
     }
-    if (event.type === "assistant_message_ended" && event.isComplete) {
-      this.endedMessages.add(event.messageId);
-    } else if (event.type !== "agent_state" || this.isRunning()) return;
+    if (event.type === "message_ended") this.endedMessages.add(event.messageId);
+    else if (event.type !== "state" || this.isRunning()) return;
     this.timer ??= setTimeout(() => {
       this.timer = undefined;
       void this.tell();
@@ -483,19 +454,16 @@ export class LateTexts {
   }
 
   private isRunning(): boolean {
-    return this.deps.agentManager.hasInFlightRun(this.input.agentId);
+    return this.deps.agents.isRunning(this.input.agentId);
   }
 
   private async tell(): Promise<void> {
     const { agentId } = this.input;
     try {
-      const tail = await this.deps.agentManager.fetchTimeline(agentId, {
-        direction: "tail",
-        limit: DELIVERY_LOOKBACK_ROWS,
-      });
+      const tail = await this.deps.agents.readTail(agentId, DELIVERY_LOOKBACK_ROWS);
       if (this.stopped) return;
       const isOver = !this.isRunning();
-      const written = tail.rows.flatMap(({ item, seq }) => {
+      const written = tail.flatMap(({ item, seq }) => {
         if (item.type !== "assistant_message" || isVoiceMirrorItem(item)) return [];
         const text = item.text.trim();
         const isDone = isOver || this.endedMessages.has(item.messageId ?? "");

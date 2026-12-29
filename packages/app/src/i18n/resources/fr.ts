@@ -2948,6 +2948,15 @@ export const fr: TranslationResources = {
         assistant: "Assistant",
       },
     },
+    recording: {
+      label: "Enregistrement de cet appel",
+      stopped: "Cet appel n’est plus enregistré",
+      started: "Cet appel est de nouveau enregistré",
+    },
+    lost: {
+      message: "L’appel est terminé : son hôte est hors ligne.",
+      restart: "Appeler {{name}}",
+    },
     switchBack: {
       show: "Afficher {{name}}",
       action: "Revenir à {{name}}",
@@ -3699,6 +3708,9 @@ export const fr: TranslationResources = {
         enabledHint: "Parlez à vos agents sans les mains",
       },
       liveVoice: {
+        recordCalls: "Enregistrer les appels vocaux",
+        recordCallsHint:
+          "Garde le son et un journal de chaque appel sur cet hôte pendant 7 jours, pour savoir pourquoi le son a coupé. Jamais envoyé ailleurs.",
         title: "Voix en direct",
         info: "Un modèle vocal parle avec vous de l'agent et lui confie le travail.",
         provider: "Modèle vocal",

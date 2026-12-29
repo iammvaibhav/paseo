@@ -2886,6 +2886,15 @@ export const ko: TranslationResources = {
         assistant: "어시스턴트",
       },
     },
+    recording: {
+      label: "이 통화 녹음",
+      stopped: "이 통화를 더 이상 녹음하지 않습니다",
+      started: "이 통화를 다시 녹음합니다",
+    },
+    lost: {
+      message: "호스트가 오프라인이 되어 통화가 종료되었습니다.",
+      restart: "{{name}}에게 다시 전화",
+    },
     switchBack: {
       show: "{{name}} 보기",
       action: "{{name}}(으)로 돌아가기",
@@ -3632,6 +3641,9 @@ export const ko: TranslationResources = {
         enabledHint: "손을 쓰지 않고 에이전트와 대화하세요",
       },
       liveVoice: {
+        recordCalls: "음성 통화 녹음",
+        recordCallsHint:
+          "소리가 끊긴 이유를 찾기 위해 통화 소리와 로그를 이 호스트에 7일간 보관합니다. 업로드하지 않습니다.",
         title: "라이브 음성",
         info: "음성 모델이 에이전트에 대해 대화하고 작업을 에이전트에게 넘깁니다.",
         provider: "음성 모델",

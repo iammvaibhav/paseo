@@ -7,6 +7,8 @@ import type { WorkspaceRef } from "@/workspace/ref";
 import type { TabCandidate } from "./match";
 
 interface OpenTabs {
+  /** The host the workspace is on. */
+  serverId: string;
   /** The pane in use, left to right as on screen. */
   pane: TabCandidate[];
   /** Tabs in the other panes of the workspace. */
@@ -57,10 +59,11 @@ function candidateOf(tab: WorkspaceTabDescriptor): TabCandidate {
 
 export function readOpenTabs(): OpenTabs | null {
   if (!screen) return null;
-  const { focusedPane, tabs, reveal } = screen;
+  const { workspace, focusedPane, tabs, reveal } = screen;
   const inPane = focusedPane.tabs.map((tab) => tab.descriptor);
   const paneIds = new Set(inPane.map((tab) => tab.tabId));
   return {
+    serverId: workspace.serverId,
     pane: inPane.map(candidateOf),
     others: tabs.filter((tab) => !paneIds.has(tab.tabId)).map(candidateOf),
     activeTabId: focusedPane.activeTabId,

@@ -309,7 +309,12 @@ import {
 import { wrapSpokenInput } from "./voice-config.js";
 import { ProjectIconReader, ProjectIconStore } from "../utils/project-custom-icon.js";
 import { VoiceSessions } from "./session/voice/index.js";
-import { createLiveVoiceHostDeps, type LiveVoiceConfig } from "./session/voice/live/index.js";
+import {
+  createHostAgents,
+  createLiveVoiceHostDeps,
+  type LiveVoiceConfig,
+  VoiceAgentLinks,
+} from "./session/voice/live/index.js";
 import { CheckoutSession } from "./session/checkout/checkout-session.js";
 import { createWorkspaceGitObserverService } from "./session/workspace-git-observer/workspace-git-observer-service.js";
 import {
@@ -1386,6 +1391,7 @@ export class Session {
   private readonly workspaceObservation: WorkspaceObservationCoordinator;
   private readonly workspaceDirectory: WorkspaceDirectory;
   private readonly voiceSessions: VoiceSessions;
+  private readonly voiceAgentLinks: VoiceAgentLinks;
   private readonly checkoutSession: CheckoutSession;
   private readonly diffSession: DiffSession;
   private readonly docThreadsSession: DocThreadsSession;
@@ -2119,6 +2125,20 @@ export class Session {
       buildWorkspaceDescriptor: (input) => this.buildWorkspaceDescriptor(input),
     });
 
+    const voiceAgents = createHostAgents({
+      agentManager: this.agentManager,
+      agentStorage: this.agentStorage,
+      agentMessages: this.agentMessages,
+      pages: this.pageStore,
+      readProjectTitle: async (workspaceId) => {
+        const workspace = await this.workspaceRegistry.get(workspaceId);
+        if (!workspace?.projectId) return null;
+        const project = await this.projectRegistry.get(workspace.projectId);
+        return project ? (project.customName ?? project.displayName) : null;
+      },
+      logger: this.sessionLogger,
+    });
+    this.voiceAgentLinks = new VoiceAgentLinks(voiceAgents, this.delivery, (msg) => this.emit(msg));
     this.voiceSessions = new VoiceSessions(
       {
         host: {
@@ -2173,10 +2193,11 @@ export class Session {
       () => this.refreshObservationProducers(),
       getLiveVoiceConfig
         ? createLiveVoiceHostDeps({
-            agentManager: this.agentManager,
-            agentStorage: this.agentStorage,
-            agentMessages: this.agentMessages,
-            pages: this.pageStore,
+            fleet: {
+              local: voiceAgents,
+              findHost: (host) => this.peerManager?.getPeerClient(host) ?? null,
+              ownServerId: serverId,
+            },
             logger: this.sessionLogger,
             paseoHome: this.paseoHome,
             getConfig: getLiveVoiceConfig,
@@ -4182,6 +4203,7 @@ export class Session {
     (msg, source) => this.dispatchPageProxyMessage(msg, source),
     (msg, source) => this.dispatchCreationMessage(msg, source),
     (msg) => this.dispatchVoiceAndControlMessage(msg),
+    (msg) => this.dispatchLiveVoiceMessage(msg),
     (msg, source) => this.dispatchAgentObservationMessage(msg, source),
     (msg) => this.dispatchHubExecutionMessage(msg),
     (msg) => this.dispatchAgentDiscoveryMessage(msg),
@@ -5142,6 +5164,33 @@ export class Session {
     };
   }
 
+  private dispatchLiveVoiceMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+    switch (msg.type) {
+      case "voice.live.report_view.request":
+        this.voiceSessions.handleLiveView(msg);
+        return undefined;
+      case "voice.live.set_relay_hold.request":
+        this.voiceSessions.handleRelayHold(msg);
+        return undefined;
+      case "voice.live.screen.response":
+        this.voiceSessions.handleScreenAnswer(msg);
+        return undefined;
+      case "voice.live.report_answer.request":
+        // COMPAT(liveVoiceHandoff): an app from 2026-12-29 says it; the call has it from the agent.
+        return undefined;
+      case "voice.live.set_recording.request":
+      case "voice.live.report_client.request":
+        this.voiceSessions.handleRecording(msg);
+        return undefined;
+      case "voice.agent_link.open.request":
+      case "voice.agent_link.call.request":
+      case "voice.agent_link.close.request":
+        return this.voiceAgentLinks.handle(msg);
+      default:
+        return undefined;
+    }
+  }
+
   private dispatchVoiceAndControlMessage(msg: SessionInboundMessage): Promise<void> | undefined {
     switch (msg.type) {
       case "voice_audio_chunk":
@@ -5154,18 +5203,6 @@ export class Session {
       case "dictation_stream_finish":
       case "dictation_stream_cancel":
         return this.voiceSessions.handleMessage(msg);
-      case "voice.live.report_view.request":
-        this.voiceSessions.handleLiveView(msg);
-        return undefined;
-      case "voice.live.set_relay_hold.request":
-        this.voiceSessions.handleRelayHold(msg);
-        return undefined;
-      case "voice.live.screen.response":
-        this.voiceSessions.handleScreenAnswer(msg);
-        return undefined;
-      case "voice.live.report_answer.request":
-        this.voiceSessions.handleReportedAnswer(msg);
-        return undefined;
       case "restart_server_request":
         return this.handleRestartServerRequest(msg.requestId, msg.reason, {
           keepTerminals: msg.killTerminals !== true,

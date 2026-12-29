@@ -86,11 +86,16 @@ export class VoiceSessions {
     this.screenRequests.answer(message.requestId, message.result);
   }
 
-  /** An agent on another host answered what the user asked it earlier in this socket's call. */
-  handleReportedAnswer(
-    message: Extract<SessionInboundMessage, { type: "voice.live.report_answer.request" }>,
+  /** The recording of this socket's live call: whether it goes on, and what the client saw. */
+  handleRecording(
+    message: Extract<
+      SessionInboundMessage,
+      { type: "voice.live.set_recording.request" | "voice.live.report_client.request" }
+    >,
   ): void {
-    this.currentLive()?.reportAnswer(message);
+    const live = this.currentLive();
+    if (message.type === "voice.live.report_client.request") live?.noteClient(message.events);
+    else live?.setRecording(message.on);
   }
 
   private currentLive(): LiveVoiceSession | null {
@@ -215,7 +220,7 @@ export class VoiceSessions {
       const live = active.live;
       const mode = message.liveMode ?? live.mode;
       try {
-        await live.switchAgent(agentId);
+        await live.switchAgent(agentId, message.agentServerId);
         await live.setMode(mode);
       } catch (error) {
         respond(null, error instanceof Error ? error.message : "Failed to switch live voice");
@@ -227,8 +232,10 @@ export class VoiceSessions {
     const previous = active.live;
     active.live = null;
     await previous?.stop();
+    const { createCallAgents, ...host } = liveHost;
     const session = new LiveVoiceSession({
-      ...liveHost,
+      ...host,
+      agents: createCallAgents(),
       emit: (outbound) => active.owner.emit(outbound),
       ...(message.liveScreen
         ? {
@@ -243,7 +250,7 @@ export class VoiceSessions {
     });
     active.live = session;
     try {
-      await session.start(agentId, message.liveMode ?? "assistant", message.liveHandoff);
+      await session.start(agentId, message.liveMode ?? "assistant", message.agentServerId);
     } catch (error) {
       if (active.live === session) active.live = null;
       respond(null, error instanceof Error ? error.message : "Failed to start live voice");

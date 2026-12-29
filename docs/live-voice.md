@@ -39,18 +39,39 @@ The model pulls the view; nothing pushes it. A `clientContent` turn sent mid-ses
 
 A call moves when the user says so ("switch me to Guitar", "switch me back"), taps the back button in the voice bar, or taps the voice button in another agent's chat. Opening another chat to look at it does not move the call: a bar above that chat's composer names the agent on the call, and a tap on the name goes there. Whatever moves the call, the voice says "You're with …", in Relay too.
 
-**The app moves the call.** It knows the agents of every host, and it is the only part that is there on both sides of a move between hosts. The voice model recognises the wish and passes the name as heard; no agent is asked. The daemon sends `voice.live.screen.request`, the app finds the agent (`packages/app/src/voice/screen/`), moves the call with `startVoice`, shows the chat, and answers.
+**The call stays on the host it started on.** One session, with its voice model and everything said so far, talks to agents on any host of the fleet; a switch only changes which agent it is about. The voice model recognises the wish and passes the name as heard; no agent is asked. The daemon sends `voice.live.screen.request`, the app finds the agent among those of every host it is connected to (`packages/app/src/voice/screen/`), sends `set_voice_mode` for it on the call's host, shows the chat, and answers. The tool's answer carries the new agent's header and latest transcript as a `[Switched agent]` note, and the voice rows said so far go to the previous agent's chat.
 
-- **Same host:** `set_voice_mode` for the other agent on the running session calls `switchAgent`. The connection and the conversation stay, the voice rows said so far go to the previous agent's chat, and the tool's answer carries the new agent's header and latest transcript as a `[Switched agent]` note.
-- **Another host:** the session there starts before the one here ends, and the microphone's audio is held in between and then sent to the new one (`runHostMove` in `voice-runtime.ts`). A host that cannot take the call leaves it where it is. The new session gets `liveHandoff` and knows nothing of the first conversation: a call about work must not reach a personal host by accident.
-- **Back** is the agent the user talked to by voice before this one, so saying it again returns. The app keeps the list, through host changes and into the next call. When that agent is archived or its host is offline, the voice says so and the call stays.
+- **An agent on another host** comes with its host as `agentServerId`. The session works on `VoiceAgents` (`live/agents.ts`) and does not know where an agent runs: `FleetAgents` serves the ones here directly and the others over the connection the daemons keep between each other. The agent's host needs neither live voice nor a key.
+- **The link** (`voice.agent_link.*`, `live/fleet-agents.ts` here and `live/agent-links.ts` there) opens when the user goes to the agent and ends with the call. The agent's host pushes what it does: state, prompts and steps without their details, a complete text, a wish for approval. Its chat is read there and only the text for the voice model comes back, so a long chat costs no more than on one host. The peer connection carries `daemon.manage`, as every fleet tool does; the link gives no other right.
+- **The provider is the one of the call's host.** What an agent on another host wrote and what the user says to it go to that service. A call started on a host set to Grok sends all of it to that Grok account, whatever host the agents are on.
+- **The agent's host drops out:** after 4 s the voice says so and the call goes on; "switch me back" works. What was said waits for its chat. When the host is back, the link opens again and the voice says that too.
+- **The call's host drops out:** the call ends with it after 15 s, and the app offers a new one with the same agent when that agent's own host can take it. While the app reaches no host at all it is the device that is offline, and the call waits. Handing the conversation to another host was built first and dropped: it cost a second longer per switch, and every pending answer had to be handed over too.
+- **Back** is the agent the user talked to by voice before this one, so saying it again returns. The app keeps the list, across hosts and into the next call. When that agent is archived or its host is offline, the voice says so and the call stays.
 - **A name** is matched loosely, by spelling and by sound. Among agents that fit about as well, the ones the user talked to in the last 14 days go first, then the ones the current chat mentions by id or link, then the rest. Two of the same kind are asked about, at most three by name. "That agent" is the one the chat mentioned last.
 - **The command reaches no agent.** Its words are dropped from the voice rows. What the user wants from the new agent, said in the same sentence, comes as `task` and is sent once the call is there; a `send_task` made while the switch runs waits for it.
-- **An agent the user left** goes on working. When it answers, the voice says "Wren has answered", no more, and tells the answer when the user is back. Across hosts the app watches for the end of its turn and reports it (`voice.live.report_answer.request`).
+- **An agent the user left** goes on working. When it answers, the voice says "Wren has answered", no more, and tells the answer when the user is back.
 
 **Only the user switches.** The session refuses a switch when the user has not spoken since the last message from an agent or Paseo, and one that follows a read of a chat unless their words ask for it. It also refuses when their words do not ask to be switched (`asksToSwitch` in `switch-command.ts`): the model takes "is the Guitar agent still running?" for a switch now and then, whatever the instruction says, and then has to send it as a message.
 
+**A switch never depends on the model.** When the whole sentence was the command and the model starts to answer without having called the tool, the session drops that answer and makes the switch (`takeMissedSwitch`). After several switches the model otherwise says "there are no previous agents" now and then.
+
 **Relay** has no tools, so there `switch-command.ts` reads the switch out of the user's words. The whole utterance has to be the command; anything else goes to the agent untouched.
+
+## Recordings: why the sound stopped
+
+Every call is logged and recorded on the host where it runs, in `<PASEO_HOME>/voice-calls/` (folders 0700, files 0600), and deleted after 7 days; the oldest go earlier beyond 1 GB. It is never uploaded, and `CACHEDIR.TAG` keeps backup tools away. The switch is Settings → host → Voice → **Record voice calls** (`features.liveVoice.recordCalls`, on by default), and a tap on the dot in the voice bar stops the recording of the call that runs.
+
+```bash
+paseo voice calls                                     # calls on this host, how often the sound stopped
+paseo voice calls show 3b32702d                       # each time it stopped, and why
+paseo voice calls show 3b32702d --at 18:42            # everything around then, on the user's clock
+paseo voice calls export 3b32702d --at 18:42 --file m.wav # microphone, voice model, what the app played
+```
+
+- `mic.pva` is what the microphone sent, `model.pva` what the voice model sent, each chunk with the time it came (`live/recording/track.ts`). What was held back and never heard is in there as turn 0. The third channel of an export is laid out from what the app reports about its playback, not recorded at the speaker.
+- `log.jsonl` has the model's connections with close codes, each interruption with its cause and how much was heard, tool calls, what the voice was told, freezes of the daemon with their start, and the `app.*` events (`packages/app/src/voice/call-trace.ts`): playback, an empty queue, a device that stands still, microphone, level, round trip.
+- `soundStop` in `live/recording/read.ts` puts a stop into words. A cut "by the microphone" without words of the user after it was noise or the voice's own echo.
+- The recorder writes in the background and gives up on an error, a slow disk or less than 2 GB free; the call goes on without it.
 
 ## Gemini Live rules that cost time to learn
 
@@ -66,7 +87,7 @@ A call moves when the user says so ("switch me to Guitar", "switch me back"), ta
 Grok runs on xAI's documented realtime endpoint (`wss://api.x.ai/v1/realtime`) with the user's own Grok Build login, not an API key. xAI has not approved Paseo for that login, so a 401 or 403 ends it for the call: Gemini takes over, and nothing knocks again.
 
 - **The login.** The omp auth broker on the controller host holds it, and `omp-grok-refresher` renews it there. `grok-login.ts` reads the access token once per connection and never refreshes: refresh tokens work once, so a refresh from here signs the whole fleet out. The token is not logged, stored or sent to a client.
-- **Which hosts.** Only a host whose own `features.liveVoice.provider` is `"grok"`. The setting is per host and not in the central config on purpose: work conversations must not reach a personal Grok account because another host was switched.
+- **Which hosts.** Only a host whose own `features.liveVoice.provider` is `"grok"`. The setting is per host and not in the central config, so switching one host does not switch the others. A call uses the provider of the host it started on, also for agents on [other hosts](#moving-to-another-agent).
 - **Fallback.** When the login cannot be read, xAI refuses, or a lost connection does not come back, Gemini takes over with the transcript and the last lines of the call. It says so out loud, and a line in the chat gives the reason.
 - **Playback clock.** Grok writes a whole answer in a second or two and leaves the playing to the client. `GrokLiveConnection` counts what the user has heard, reports a turn complete when its audio has played, and on an interruption sends `conversation.item.truncate` with the heard milliseconds. The transcript keeps only the words that were said. Gemini paces its own turns.
 - **Tool results.** Only one response may run at a time, and `response.create` before every result of a response is in makes Grok miss the others. Grok says "I'm asking" together with the call, so a delivered `send_task` asks for no second sentence; a failed one does.
@@ -121,7 +142,7 @@ An idle agent can be unloaded during a call. The session loads it again before i
 
 The user hears nothing about a send: not before, not with it, not after. The voice bar shows that the agent works, and the next words are its answer. The voice speaks about sending when it failed, when the agent needs the user, or when asked.
 
-The instruction, the tool results and `SILENT` scheduling (on Grok: no `response.create`) ask for this, and the model still says "I'm keeping an eye on it" now and then. So after a delivered `send_task`, until the user or the agent says something, the session holds each sentence back until it is whole and drops the rest of the turn from the first talk about sending or waiting on (`after-send.ts`). It is not written to the chat either. Anything else plays: "the codename is Blue Heron, and I want the notes in French" is an answer and a task in one.
+The instruction, the tool results and `SILENT` scheduling (on Grok: no `response.create`) ask for this, and the model still says "I'm keeping an eye on it" now and then. So after a delivered `send_task`, until the user or the agent says something, none of its speech is played unless the user also asked the voice something ("?" or "tell me"); otherwise it fills the silence with small talk and noise. An answer of the agent does not wait for speech nobody hears. When the user did ask, the session holds each sentence back until it is whole and drops the rest of the turn from the first talk about sending or waiting on (`after-send.ts`). It is not written to the chat either. Anything else plays: "the codename is Blue Heron, and I want the notes in French" is an answer and a task in one.
 
 ## Tabs on screen
 

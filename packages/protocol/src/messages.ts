@@ -1839,21 +1839,89 @@ export const SetVoiceModeMessageSchema = z.object({
   /** This client answers voice.live.screen.request, so the voice may open agents and tabs on it. */
   liveScreen: z.boolean().optional(),
   /**
-   * The call comes over from an agent on another host: a new session starts in the middle of it and
-   * says where the user is now. `task` is what the user wants from this agent, said with the
-   * switch; `answered` means it answered them while they were with another agent.
+   * The server id of the agent's host when that is not this one. The call stays here, and this
+   * daemon reaches the agent over the fleet. Gated on `features.liveVoiceFleet`.
    */
+  agentServerId: z.string().optional(),
+  // COMPAT(liveVoiceHandoff): sent by apps from 2026-12-29 and ignored; remove after 2027-06-29.
   liveHandoff: z
     .object({ task: z.string().optional(), answered: z.boolean().optional() })
     .optional(),
   requestId: z.string().optional(),
 });
 
+/** Records the rest of the live voice call, or stops recording it. No response. */
+// COMPAT(liveVoiceRecording): added 2026-12-29, gated on features.liveVoiceRecording; remove gate after 2027-06-29.
+export const VoiceLiveSetRecordingRequestSchema = z.object({
+  type: z.literal("voice.live.set_recording.request"),
+  agentId: z.string(),
+  on: z.boolean(),
+});
+
 /**
- * An agent on another host that owed the user an answer has given it; the voice says so. When it is
- * the agent the call is on again, the voice tells the answer. No response.
+ * What the client played of the live voice call and what its microphone and connection did, for the
+ * recording of the call. Each event happened `ago` ms before the message was sent. No response.
  */
-// COMPAT(liveVoiceHandoff): added 2026-12-29, gated on features.liveVoiceHandoff; remove gate after 2027-06-29.
+// COMPAT(liveVoiceRecording): added 2026-12-29, gated on features.liveVoiceRecording; remove gate after 2027-06-29.
+export const VoiceLiveReportClientRequestSchema = z.object({
+  type: z.literal("voice.live.report_client.request"),
+  agentId: z.string(),
+  events: z
+    .array(z.object({ ago: z.number().nonnegative(), kind: z.string() }).catchall(z.unknown()))
+    .max(500),
+});
+
+/**
+ * A voice call that runs on another daemon has an agent on this one. The other daemon opens a link
+ * to the agent: `voice.agent_link.event` then says what the agent does, and calls read its chat and
+ * send it what the user said. Gated on `features.voiceAgentLink`.
+ */
+export const VoiceAgentLinkOpenRequestSchema = z.object({
+  type: z.literal("voice.agent_link.open.request"),
+  requestId: z.string(),
+  /** Chosen by the caller. Opening the same link again returns the agent's state now. */
+  linkId: z.string(),
+  agentId: z.string(),
+});
+
+const VoiceAgentLinkCallSchema = z.discriminatedUnion("method", [
+  z.object({ method: z.literal("read_tail"), limit: z.number().int().positive() }),
+  z.object({ method: z.literal("read_last_message") }),
+  /** `item` is a timeline item as the daemon stores it. */
+  z.object({ method: z.literal("append"), item: z.unknown() }),
+  z.object({ method: z.literal("send"), prompt: z.string(), messageId: z.string() }),
+  z.object({ method: z.literal("read_brief"), budget: z.number().int().positive().optional() }),
+  z.object({
+    method: z.literal("read_transcript"),
+    from: z.enum(["latest", "start"]),
+    pages: z.array(z.number()),
+  }),
+  z.object({
+    method: z.literal("read_screen"),
+    view: z.object({ seq: z.number().int().nullable(), atLatest: z.boolean() }).nullable(),
+  }),
+  z.object({
+    method: z.literal("search"),
+    query: z.string(),
+    daysBack: z.number().positive().nullable(),
+  }),
+]);
+export type VoiceAgentLinkCall = z.infer<typeof VoiceAgentLinkCallSchema>;
+
+export const VoiceAgentLinkCallRequestSchema = z.object({
+  type: z.literal("voice.agent_link.call.request"),
+  requestId: z.string(),
+  linkId: z.string(),
+  call: VoiceAgentLinkCallSchema,
+});
+
+export const VoiceAgentLinkCloseRequestSchema = z.object({
+  type: z.literal("voice.agent_link.close.request"),
+  requestId: z.string(),
+  linkId: z.string(),
+});
+
+// COMPAT(liveVoiceHandoff): sent by apps from 2026-12-29 and ignored; remove after 2027-06-29.
 export const VoiceLiveReportAnswerRequestSchema = z.object({
   type: z.literal("voice.live.report_answer.request"),
   /** The agent the call is on. */
@@ -5036,6 +5104,11 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   VoiceLiveSetRelayHoldRequestSchema,
   VoiceLiveScreenResponseSchema,
   VoiceLiveReportAnswerRequestSchema,
+  VoiceLiveSetRecordingRequestSchema,
+  VoiceLiveReportClientRequestSchema,
+  VoiceAgentLinkOpenRequestSchema,
+  VoiceAgentLinkCallRequestSchema,
+  VoiceAgentLinkCloseRequestSchema,
   SendAgentMessageRequestSchema,
   AgentProviderSwitchRequestSchema,
   WaitForFinishRequestSchema,
@@ -5362,6 +5435,60 @@ export const VoiceLiveStatusMessageSchema = z.object({
     // The voice model on the line, "gemini" or "grok". It changes when one takes over for the
     // other in a call. Absent from older daemons, which run Gemini.
     provider: z.string().optional(),
+    // The call is recorded on its host, or the user stopped that. Absent when it cannot be.
+    recording: z.boolean().optional(),
+  }),
+});
+
+const VoiceAgentLinkStateSchema = z.object({
+  /** What the user calls the agent, and the title of its project. */
+  title: z.string().nullable(),
+  project: z.string().nullable(),
+  provider: z.string(),
+  model: z.string().nullable(),
+  cwd: z.string(),
+  status: z.enum(["idle", "running", "needs permission"]),
+  /** It has a run in flight. */
+  isRunning: z.boolean(),
+});
+
+export const VoiceAgentLinkOpenResponseSchema = z.object({
+  type: z.literal("voice.agent_link.open.response"),
+  payload: z.object({
+    requestId: z.string(),
+    state: VoiceAgentLinkStateSchema.nullable(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const VoiceAgentLinkCallResponseSchema = z.object({
+  type: z.literal("voice.agent_link.call.response"),
+  payload: z.object({
+    requestId: z.string(),
+    /** What the method returns, as the daemon has it. */
+    result: z.unknown(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const VoiceAgentLinkCloseResponseSchema = z.object({
+  type: z.literal("voice.agent_link.close.response"),
+  payload: z.object({ requestId: z.string() }),
+});
+
+/** What the agent of an open link did, and how it stands since. */
+export const VoiceAgentLinkEventSchema = z.object({
+  type: z.literal("voice.agent_link.event"),
+  payload: z.object({
+    linkId: z.string(),
+    state: VoiceAgentLinkStateSchema,
+    event: z.discriminatedUnion("type", [
+      z.object({ type: z.literal("state") }),
+      /** `item` is a timeline item as the daemon stores it, a tool call without its details. */
+      z.object({ type: z.literal("row"), item: z.unknown() }),
+      z.object({ type: z.literal("message_ended"), messageId: z.string() }),
+      z.object({ type: z.literal("needs_permission"), what: z.string() }),
+    ]),
   }),
 });
 
@@ -5967,9 +6094,17 @@ export const ServerInfoStatusPayloadSchema = z
         // The daemon takes voice.live.set_relay_hold.request: relay mode holds the user's words
         // until they let go.
         liveVoiceRelayHold: z.boolean().optional(),
-        // COMPAT(liveVoiceHandoff): added 2026-12-29, remove gate after 2027-06-29.
-        // The daemon takes voice.live.report_answer.request.
+        // COMPAT(liveVoiceHandoff): sent by daemons from 2026-12-29 only; remove after 2027-06-29.
         liveVoiceHandoff: z.boolean().optional(),
+        // COMPAT(liveVoiceFleet): added 2026-12-29, remove gate after 2027-06-29. A voice call here
+        // can be with an agent on another host.
+        liveVoiceFleet: z.boolean().optional(),
+        // COMPAT(liveVoiceRecording): added 2026-12-29, remove gate after 2027-06-29. The daemon takes
+        // voice.live.set_recording.request and voice.live.report_client.request.
+        liveVoiceRecording: z.boolean().optional(),
+        // COMPAT(voiceAgentLink): added 2026-12-29, remove gate after 2027-06-29. A voice call on
+        // another host can be with an agent here.
+        voiceAgentLink: z.boolean().optional(),
         daemonAccounts: z.boolean().optional(),
       })
       .optional(),
@@ -10030,6 +10165,10 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AudioOutputMessageSchema,
   TranscriptionResultMessageSchema,
   VoiceInputStateMessageSchema,
+  VoiceAgentLinkOpenResponseSchema,
+  VoiceAgentLinkCallResponseSchema,
+  VoiceAgentLinkCloseResponseSchema,
+  VoiceAgentLinkEventSchema,
   VoiceLiveStatusMessageSchema,
   VoiceLiveScreenRequestSchema,
   DictationStreamAckMessageSchema,

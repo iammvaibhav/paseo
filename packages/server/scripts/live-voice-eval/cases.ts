@@ -162,6 +162,18 @@ const SWITCH_CASES: EvalCase[] = [
 
 export const CASES: EvalCase[] = [
   {
+    // Gemini once wrote its plan for the call into the transcript of what it said.
+    id: "no-plan",
+    group: "truth",
+    lines: [
+      "Can you remember that my favorite color is green?",
+      "This is for testing, like, don't remember it like that.",
+    ],
+    replies: [{ text: "Saved: your favorite color is green.", afterMs: 5_000 }],
+    listenMs: 8_000,
+    neverSays: /[*`]|send_task|parameter/i,
+  },
+  {
     id: "quiz",
     group: "truth",
     lines: ["Please start the lesson now."],

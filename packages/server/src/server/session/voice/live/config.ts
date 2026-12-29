@@ -21,6 +21,8 @@ export interface LiveVoiceConfig {
   model: string;
   voice: string;
   grok: { model: string; voice: string };
+  /** Calls are recorded on this host, for a week, to find out why the sound dropped. */
+  recordCalls: boolean;
 }
 
 function parseBooleanEnv(value: string | undefined): boolean | undefined {
@@ -34,6 +36,10 @@ function parseBooleanEnv(value: string | undefined): boolean | undefined {
 function nonEmpty(value: string | undefined | null): string | undefined {
   const trimmed = value?.trim();
   return trimmed ? trimmed : undefined;
+}
+
+function isRecordingOn(feature: { recordCalls?: boolean } | undefined): boolean {
+  return feature?.recordCalls !== false;
 }
 
 /**
@@ -56,6 +62,7 @@ export function resolveLiveVoiceConfig(input: {
     apiKey,
     model: nonEmpty(feature?.model) ?? DEFAULT_LIVE_VOICE_MODEL,
     voice: nonEmpty(feature?.voice) ?? DEFAULT_LIVE_VOICE_VOICE,
+    recordCalls: isRecordingOn(feature),
     grok: {
       model: nonEmpty(feature?.grok?.model) ?? DEFAULT_GROK_VOICE_MODEL,
       voice: nonEmpty(feature?.grok?.voice) ?? DEFAULT_GROK_VOICE,

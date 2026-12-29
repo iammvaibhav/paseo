@@ -257,12 +257,23 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
           console.warn("[Session] Failed to set the relay hold:", error);
         }
       },
-      reportLiveAnswer: (agentId, from) => {
+      setLiveRecording: (agentId, isOn) => {
         try {
-          client?.reportLiveVoiceAnswer(agentId, from);
+          client?.setLiveVoiceRecording(agentId, isOn);
         } catch (error) {
-          console.warn("[Session] Failed to report an agent's answer to live voice:", error);
+          console.warn("[Session] Failed to switch the recording of the call:", error);
         }
+      },
+      reportLiveClient: (agentId, events) => {
+        try {
+          client?.reportLiveVoiceClient(agentId, events);
+        } catch (error) {
+          console.warn("[Session] Failed to report on the call for its recording:", error);
+        }
+      },
+      measureRoundTrip: async () => {
+        if (!client) throw new Error("No connection");
+        return client.measureLatency();
       },
     });
     return () => unregister?.();
@@ -577,9 +588,9 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
 
     const unsubVoiceScreen = client.on("voice.live.screen.request", (message) => {
       if (message.type !== "voice.live.screen.request") return;
-      const { requestId, agentId, action } = message.payload;
+      const { requestId, action } = message.payload;
       if (!voiceRuntime) return;
-      void performVoiceScreenAction(action, { serverId, agentId }, voiceRuntime)
+      void performVoiceScreenAction(action, voiceRuntime)
         .catch((error: unknown) => {
           console.warn("[Session] Live voice could not change the screen:", error);
           return { status: "failed" };

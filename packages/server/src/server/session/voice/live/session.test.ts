@@ -5,10 +5,22 @@ import type { AgentManagerEvent, ManagedAgent } from "../../../agent/agent-manag
 import type { AgentTimelineItem } from "../../../agent/agent-sdk-types.js";
 import type { SessionOutboundMessage } from "../../../messages.js";
 import { sendClaimOf } from "./claims.js";
+import { arrivalLine } from "./context.js";
 import { isLeakedLine } from "./leaked-line.js";
+import { isPlanning } from "./planning.js";
 import { MISSING_LIVE_VOICE_KEY_MESSAGE, type LiveVoiceConfig } from "./config.js";
-import type { RelayDelivery } from "./agent-relay.js";
-import { LiveVoiceSession, type LiveAgentManager, type LiveVoiceDeps } from "./session.js";
+import {
+  type AgentNames,
+  createLocalAgents,
+  type LiveAgentManager,
+  type RelayDelivery,
+} from "./agents.js";
+import {
+  INJECT_MAX_WAIT_MS,
+  LiveVoiceSession,
+  type LiveVoiceDeps,
+  LOST_HOST_GRACE_MS,
+} from "./session.js";
 import type { LiveSocket } from "./voice-socket.js";
 
 const API_KEY = "AIzaSyFakeFakeFakeFakeFakeFakeFake12345";
@@ -117,6 +129,7 @@ function enabledConfig(overrides: Partial<LiveVoiceConfig> = {}): LiveVoiceConfi
     model: "gemini-4-live",
     voice: "Puck",
     grok: { model: "grok-voice-latest", voice: "liora" },
+    recordCalls: false,
     ...overrides,
   };
 }
@@ -128,6 +141,8 @@ function createHarness(
     mode?: "assistant" | "relay";
     grokToken?: string | Error;
     askScreen?: LiveVoiceDeps["askScreen"];
+    /** What the agents' records say, by agent id. */
+    names?: Record<string, AgentNames>;
   } = {},
 ) {
   const manager = new FakeAgentManager();
@@ -140,23 +155,29 @@ function createHarness(
   const ended = vi.fn();
   const deps: LiveVoiceDeps = {
     ...(options.askScreen ? { askScreen: options.askScreen } : {}),
-    agentManager: manager.api,
-    loadAgent: async (agentId) => {
-      loaded.push(agentId);
-      return {
-        id: agentId,
-        provider: "claude",
-        cwd: "/work/project",
-        lifecycle: "idle",
-        pendingPermissions: new Map(),
-        config: { title: agentId === AGENT_B ? "Write the docs" : "Fix the build", model: "opus" },
-      } as unknown as ManagedAgent;
-    },
-    dispatchPrompt: async (input) => {
-      if (delivery.fails) throw new Error("host unreachable");
-      dispatched.push(input);
-      return delivery.value;
-    },
+    agents: createLocalAgents({
+      agentManager: manager.api,
+      readNames: async (agentId) => options.names?.[agentId] ?? { title: null, project: null },
+      loadAgent: async (agentId) => {
+        loaded.push(agentId);
+        return {
+          id: agentId,
+          provider: "claude",
+          cwd: "/work/project",
+          lifecycle: "idle",
+          pendingPermissions: new Map(),
+          config: {
+            title: agentId === AGENT_B ? "Write the docs" : "Fix the build",
+            model: "opus",
+          },
+        } as unknown as ManagedAgent;
+      },
+      dispatchPrompt: async (input) => {
+        if (delivery.fails) throw new Error("host unreachable");
+        dispatched.push(input);
+        return delivery.value;
+      },
+    }),
     logger: pino({ level: "silent" }),
     getConfig: () => options.config ?? enabledConfig(),
     resolveSecret: async (value) => value,
@@ -709,8 +730,23 @@ describe("LiveVoiceSession", () => {
       );
     const heard = () =>
       ofType("audio_output").filter((message) => !message.payload.isLastChunk).length;
-    socket.serverSend(sendTask("a1", "Check the tests"));
+    // Nothing was asked of the voice, so whatever it says is not heard.
+    socket.serverSend(serverContent({ inputTranscription: { text: "Check the builds." } }));
+    socket.serverSend(sendTask("a0", "Check the builds"));
     await vi.waitFor(() => expect(socket.messagesOf("toolResponse")).toHaveLength(1));
+    say("Paseo is an AI assistant. ");
+    say("Canyons canyons.");
+    socket.serverSend(serverContent({ turnComplete: true }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(heard()).toBe(0);
+
+    socket.serverSend({ voiceActivity: { type: "ACTIVITY_START" } });
+    socket.serverSend(
+      serverContent({ inputTranscription: { text: "What is the codename? And check the tests." } }),
+    );
+    socket.serverSend({ voiceActivity: { type: "ACTIVITY_END" } });
+    socket.serverSend(sendTask("a1", "Check the tests"));
+    await vi.waitFor(() => expect(socket.messagesOf("toolResponse")).toHaveLength(2));
     say("I'm keeping an ");
     say("eye on it. More soon.");
     socket.serverSend(serverContent({ turnComplete: true }));
@@ -722,14 +758,16 @@ describe("LiveVoiceSession", () => {
     say("let the agent know about the notes.");
     socket.serverSend(serverContent({ turnComplete: true }));
     await vi.waitFor(() => expect(heard()).toBe(3));
-    deliver(manager, dispatched[0]!.messageId);
+    for (const { messageId } of dispatched) deliver(manager, messageId);
     finishTurn(manager);
     await vi.waitFor(() =>
       expect(JSON.stringify(manager.appended)).toContain(
         "The project codename is Blue Heron. It has not changed.",
       ),
     );
-    expect(JSON.stringify(manager.appended)).not.toMatch(/keeping an|I have also|let the agent/);
+    expect(JSON.stringify(manager.appended)).not.toMatch(
+      /keeping an|I have also|let the agent|Paseo is|anyons/,
+    );
   });
 
   test("a finished text is read at once though the turn waits for a subagent, and not again when it ends", async () => {
@@ -934,12 +972,9 @@ describe("LiveVoiceSession", () => {
     await vi.waitFor(() => expect(dispatched).toHaveLength(1));
     socket.serverSend(serverContent({ outputTranscription: { text: "The demo is noted." } }));
     socket.serverSend(serverContent({ turnComplete: true }));
-    await vi.waitFor(() => expect(manager.appended).toHaveLength(2));
+    await vi.waitFor(() => expect(manager.appended).toHaveLength(1));
     await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(manager.appended.map((item) => ("text" in item ? item.text : ""))).toEqual([
-      "I am now",
-      "The demo is noted.",
-    ]);
+    expect(manager.appended.map((item) => ("text" in item ? item.text : ""))).toEqual(["I am now"]);
     expect(socket.messagesOf("realtimeInput")).toHaveLength(0);
   });
 
@@ -984,6 +1019,9 @@ describe("LiveVoiceSession", () => {
 
   test("an answer waits until the voice model has finished its sentence", async () => {
     const { socket, manager, dispatched } = await startedTracked();
+    socket.serverSend(
+      serverContent({ inputTranscription: { text: "Is it late? Check the tests." } }),
+    );
     socket.serverSend(sendTask("a1", "Check the tests"));
     await vi.waitFor(() => expect(dispatched).toHaveLength(1));
     socket.serverSend(serverContent({ outputTranscription: { text: "By the way, " } }));
@@ -1331,6 +1369,38 @@ describe("LiveVoiceSession", () => {
     expect(session.agentId).toBe(AGENT_ID);
   });
 
+  test("a switch the model talks about instead of making is made all the same, once", async () => {
+    const { socket, manager, asked, hear, call } = await startedWithApp({
+      answers: [{ status: "nothing_to_go_back_to" }],
+    });
+    hear("Switch me back.");
+    socket.serverSend(
+      serverContent({ outputTranscription: { text: "There are no previous agents." } }),
+    );
+    await vi.waitFor(() => expect(socket.messagesOf("realtimeInput")).toHaveLength(1));
+    expect(asked).toEqual([{ kind: "open_agent", back: true }]);
+    expect(injected(socket, 0)).toContain('"status":"nothing_to_go_back_to"');
+    // Its own call comes late, and changes nothing.
+    call("late", "switch_back", {});
+    socket.serverSend(serverContent({ interrupted: true }));
+    socket.serverSend(serverContent({ outputTranscription: { text: "No earlier agent." } }));
+    socket.serverSend(serverContent({ turnComplete: true }));
+    await vi.waitFor(() => expect(manager.appended).toHaveLength(1));
+    expect(manager.appended[0]).toMatchObject({ text: "No earlier agent." });
+    expect(asked).toHaveLength(1);
+
+    hear("Switch me back.");
+    socket.serverSend(serverContent({ outputTranscription: { text: "I cannot do that." } }));
+    await vi.waitFor(() => expect(socket.messagesOf("realtimeInput")).toHaveLength(2));
+    expect(injected(socket, 1)).toMatch(/^\[Switched agent\]/);
+
+    hear("Is the Guitar agent still running?");
+    socket.serverSend(serverContent({ outputTranscription: { text: "Let me see." } }));
+    socket.serverSend(serverContent({ turnComplete: true }));
+    await vi.waitFor(() => expect(manager.appended.length).toBeGreaterThan(2));
+    expect(asked).toHaveLength(2);
+  });
+
   test("relay mode: the user's own words switch, an unclear name is asked about, and only the rest goes to an agent", async () => {
     const { session, socket, dispatched, asked, hear, ofType } = await startedWithApp({
       mode: "relay",
@@ -1380,17 +1450,134 @@ describe("LiveVoiceSession", () => {
     ]);
   });
 
-  test("a call that comes over from another host says where the user is and sends what came with it", async () => {
-    const { session, sockets, dispatched } = createHarness();
-    sessions.push(session);
-    await session.start(AGENT_ID, "assistant", { task: "Check the tests" });
-    expect(injected(sockets[0]!, 0)).toBe('[Paseo] Say only: "You\'re with Fix the build."');
-    await vi.waitFor(() => expect(dispatched).toHaveLength(1));
-    expect(dispatched[0]!.prompt).toMatch(/^Said by voice: Check the tests/);
+  test("an agent is called by its title in Paseo, else its project, and never by a folder or an id", async () => {
+    const says = async (names: AgentNames) => {
+      const { session, socket } = await startedTracked({
+        mode: "relay",
+        names: { [AGENT_B]: names },
+      });
+      await session.switchAgent(AGENT_B);
+      return injected(socket, 0);
+    };
+    // The title the running agent started with is not the one it has now.
+    expect(await says({ title: "Wren", project: "Home" })).toBe(
+      '[Paseo] Say only: "You\'re with Wren."',
+    );
+    const { deps } = createHarness({ names: {} });
+    const header = {
+      ...(await deps.agents.load(AGENT_ID)),
+      cwd: "/w/wa-default-4917855019072-lid",
+    };
+    expect(arrivalLine({ ...header, title: null, project: "Home" }, false)).toBe(
+      'Say only: "You\'re with an agent in the project Home."',
+    );
+    expect(arrivalLine({ ...header, title: null }, false)).toBe(
+      'Say only: "You\'re with another agent."',
+    );
+  });
 
-    session.reportAnswer({ agentId: AGENT_ID, fromAgentId: "elsewhere", name: "Wren" });
-    await vi.waitFor(() => expect(sockets[0]!.messagesOf("realtimeInput")).toHaveLength(2));
-    expect(injected(sockets[0]!, 1)).toBe('[Paseo] Say only: "Wren has answered."');
+  test("the voice's written plan is neither heard nor kept, after a send and at any other time", async () => {
+    const { socket, manager, ofType } = await startedTracked();
+    const audio = Buffer.alloc(960, 3).toString("base64");
+    const says = (text: string) =>
+      serverContent({
+        modelTurn: { parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data: audio } }] },
+        outputTranscription: { text },
+      });
+    socket.serverSend(serverContent({ inputTranscription: { text: "Do not remember it." } }));
+    socket.serverSend(says("Sure. "));
+    await vi.waitFor(() => expect(ofType("audio_output")).toHaveLength(1));
+    socket.serverSend(says("\n*   **Action:** Delegate directly to the agent."));
+    socket.serverSend(says(" Silent execution."));
+    socket.serverSend(serverContent({ turnComplete: true }));
+    socket.serverSend(says("It is done."));
+    socket.serverSend(serverContent({ turnComplete: true }));
+    await vi.waitFor(() => expect(manager.appended).toHaveLength(2));
+    expect(manager.appended.map((item) => "text" in item && item.text)).toEqual([
+      "Do not remember it.",
+      "It is done.",
+    ]);
+    // What had begun to play is cut, and nothing of the plan follows.
+    expect(ofType("audio_output").filter(({ payload }) => payload.audio === audio)).toHaveLength(2);
+    expect(ofType("voice_input_state").map(({ payload }) => payload.isSpeaking)).toEqual([
+      true,
+      false,
+    ]);
+    for (const line of [
+      "    *   **Tool:** `send_task`.",
+      "* **Pacing Requirement:** Silent execution.",
+      "I call send_task now.",
+    ]) {
+      expect(isPlanning(line)).toBe(true);
+    }
+    for (const line of ["It took 5 * 3 minutes.", "The agent ran a tool call.", "Yes - it is."]) {
+      expect(isPlanning(line)).toBe(false);
+    }
+  });
+
+  test("an agent's answer never cuts the voice off, however long it speaks, and does not wait for a pause that never comes", async () => {
+    vi.useFakeTimers();
+    try {
+      const { deps, socket } = await startedTracked();
+      const lose = (isReachable: boolean) => deps.agents.onReachChange!(AGENT_ID, isReachable);
+      const texts = () => socket.messagesOf("realtimeInput").length;
+      const second = Buffer.alloc(48_000, 3).toString("base64");
+      const speakOneSecond = () =>
+        socket.serverSend(
+          serverContent({
+            modelTurn: {
+              parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data: second } }],
+            },
+          }),
+        );
+      speakOneSecond();
+      lose(false);
+      for (let at = 0; at < 30; at++) {
+        speakOneSecond();
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      expect(texts()).toBe(0);
+      socket.serverSend(serverContent({ turnComplete: true }));
+      await vi.advanceTimersByTimeAsync(10);
+      expect(texts()).toBe(1);
+
+      // The user said something the voice never answers.
+      socket.serverSend(serverContent({ inputTranscription: { text: "Hm." } }));
+      await vi.advanceTimersByTimeAsync(10);
+      lose(true);
+      await vi.advanceTimersByTimeAsync(INJECT_MAX_WAIT_MS - 1_000);
+      expect(texts()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(texts()).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("when the agent's host is lost the user hears it, the call goes on, and a short drop is not mentioned", async () => {
+    vi.useFakeTimers();
+    try {
+      const { deps, socket, session } = await startedTracked();
+      const texts = () =>
+        socket.messagesOf("realtimeInput").map((_, index) => injected(socket, index));
+      deps.agents.onReachChange!(AGENT_ID, false);
+      deps.agents.onReachChange!(AGENT_ID, true);
+      await vi.advanceTimersByTimeAsync(LOST_HOST_GRACE_MS * 2);
+      expect(texts()).toEqual([]);
+
+      deps.agents.onReachChange!("somebody-else", false);
+      deps.agents.onReachChange!(AGENT_ID, false);
+      await vi.advanceTimersByTimeAsync(LOST_HOST_GRACE_MS);
+      expect(texts()).toHaveLength(1);
+      expect(texts()[0]).toContain("Fix the build runs on cannot be reached right now");
+      expect(session.isActive).toBe(true);
+      socket.serverSend(serverContent({ turnComplete: true }));
+      await vi.advanceTimersByTimeAsync(10);
+      deps.agents.onReachChange!(AGENT_ID, true);
+      expect(texts()[1]).toBe('[Paseo] Say only: "Fix the build can be reached again."');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("reconnects with the stored resumption handle on goAway", async () => {

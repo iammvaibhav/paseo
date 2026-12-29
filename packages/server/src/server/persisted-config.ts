@@ -251,6 +251,12 @@ const FeatureVoiceModeSchema = z
 const FeatureLiveVoiceSchema = z
   .object({
     enabled: z.boolean().optional(),
+    recordCalls: z
+      .boolean()
+      .optional()
+      .describe(
+        "Keep a log and a recording of each voice call on this host for 7 days. Default on.",
+      ),
     provider: z.enum(["gemini", "grok"]).optional(),
     model: z.string().trim().min(1).optional(),
     voice: z.string().trim().min(1).optional(),

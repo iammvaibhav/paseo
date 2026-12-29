@@ -1,3 +1,4 @@
+import { keepCallsShort } from "./session/voice/live/recording/store.js";
 import type { ZodError } from "zod";
 import { LRUCache } from "lru-cache";
 import {
@@ -1099,6 +1100,7 @@ export class VoiceAssistantWebSocketServer {
   private serverCapabilities: ServerCapabilities | undefined;
   /** Live voice (Gemini Live) settings, re-read as the config file and central key change. */
   private readonly liveVoiceConfig: () => LiveVoiceConfig;
+  private readonly stopCallRetention: () => void;
   private readonly runtimeMetrics = new WebSocketRuntimeMetricsWindow();
   private readonly monotonicNow: () => number;
   private readonly suspendGapDetector: SuspendGapDetector;
@@ -1439,6 +1441,7 @@ export class VoiceAssistantWebSocketServer {
       getCentralApiKey: () =>
         this.missionControlService?.getCentralConfig().routingSecrets.geminiApiKey,
     });
+    this.stopCallRetention = keepCallsShort(paseoHome, this.logger);
     this.hostLabel = getHostName();
     this.connectedHosts = new ConnectedHosts({
       home: paseoHome,
@@ -2000,6 +2003,7 @@ export class VoiceAssistantWebSocketServer {
   }
 
   public async close(): Promise<void> {
+    this.stopCallRetention();
     this.prepareForShutdown();
     this.networkTunnel.close();
     this.agentQueue.close();
@@ -3895,8 +3899,12 @@ export class VoiceAssistantWebSocketServer {
         ...(liveVoiceEnabled ? { liveVoiceView: true } : {}),
         // COMPAT(liveVoiceRelayHold): added 2026-12-04, remove gate after 2027-06-04.
         ...(liveVoiceEnabled ? { liveVoiceRelayHold: true } : {}),
-        // COMPAT(liveVoiceHandoff): added 2026-12-29, remove gate after 2027-06-29.
-        ...(liveVoiceEnabled ? { liveVoiceHandoff: true } : {}),
+        // COMPAT(liveVoiceFleet): added 2026-12-29, remove gate after 2027-06-29.
+        ...(liveVoiceEnabled ? { liveVoiceFleet: true } : {}),
+        // COMPAT(liveVoiceRecording): added 2026-12-29, remove gate after 2027-06-29.
+        ...(liveVoiceEnabled ? { liveVoiceRecording: true } : {}),
+        // COMPAT(voiceAgentLink): added 2026-12-29, remove gate after 2027-06-29.
+        voiceAgentLink: true,
         connectedHosts: true,
         hostMultiplexing: true,
         // COMPAT(relayProtectedSecurity): added in v0.13.0, remove gate after 2027-04-21.

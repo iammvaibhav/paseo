@@ -33,6 +33,11 @@ export interface AudioEngine {
   streamPcm(pcm: Uint8Array, mimeType: string): number;
   /** Silence and discard everything streamed with `streamPcm`. */
   stopStream(): void;
+  /**
+   * What it plays on and hears with, for the recording of a call. `outputClockMs` runs with the
+   * sound and stands still when the device does not play.
+   */
+  describe?(): { outputClockMs?: number } & Record<string, string | number | boolean | undefined>;
 }
 
 export interface AudioEngineOptions {

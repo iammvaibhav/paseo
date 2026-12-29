@@ -1,5 +1,6 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -7,21 +8,26 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { AppState, Platform } from "react-native";
 import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
 import { useSessionStore } from "@/stores/session-store";
+import { ActionUndoToast } from "@/components/ui/action-undo-toast";
+import { useTranslation } from "react-i18next";
 import { useToast } from "@/contexts/toast-context";
 import { createAudioEngine } from "@/audio";
+import { getIsElectron, isWeb } from "@/constants/platform";
 import type { AudioEngine } from "@/audio";
 import { pluginAudioOutput } from "@/plugins/audio-output";
 import { useAppSettings } from "@/hooks/use-settings";
 import {
   createVoiceRuntime,
+  type VoiceAgentRef,
   type VoiceRuntime,
   type VoiceRuntimeSnapshot,
   type VoiceRuntimeTelemetrySnapshot,
 } from "@/voice/voice-runtime";
 import { loadThinkingCue } from "@/voice/thinking-cue";
-import { watchAnswer } from "@/voice/watch-answer";
+import { readAgent, spokenAgentName } from "@/voice/call-agent";
 
 interface VoiceContextValue extends VoiceRuntimeSnapshot {
   startVoice: VoiceRuntime["startVoice"];
@@ -30,9 +36,13 @@ interface VoiceContextValue extends VoiceRuntimeSnapshot {
   toggleMute: () => void;
   setSendBehavior: (sendBehavior: VoiceRuntimeSnapshot["sendBehavior"]) => Promise<void>;
   setLiveMode: VoiceRuntime["setLiveMode"];
+  setRecording: VoiceRuntime["setRecording"];
   pressRelayHoldKey: VoiceRuntime["pressRelayHoldKey"];
   releaseRelayHoldKey: VoiceRuntime["releaseRelayHoldKey"];
 }
+
+/** How long the offer to start again stays when the host of a call went away. */
+const CALL_RESTART_OFFER_MS = 20_000;
 
 const EMPTY_SNAPSHOT: VoiceRuntimeSnapshot = {
   phase: "disabled",
@@ -42,12 +52,14 @@ const EMPTY_SNAPSHOT: VoiceRuntimeSnapshot = {
   sendBehavior: "interrupt",
   liveMode: "assistant",
   relayHold: "off",
+  callServerId: null,
   activeServerId: null,
   activeAgentId: null,
   previousAgent: null,
   liveStatus: null,
   liveProvider: null,
   liveStartedAt: null,
+  isRecording: null,
 };
 
 const EMPTY_TELEMETRY: VoiceRuntimeTelemetrySnapshot = {
@@ -95,6 +107,7 @@ export function useVoiceOptional(): VoiceContextValue | null {
       toggleMute: runtime.toggleMute,
       setSendBehavior: runtime.setSendBehavior,
       setLiveMode: runtime.setLiveMode,
+      setRecording: runtime.setRecording,
       pressRelayHoldKey: runtime.pressRelayHoldKey,
       releaseRelayHoldKey: runtime.releaseRelayHoldKey,
     };
@@ -128,6 +141,34 @@ export function useVoiceAudioEngineOptional(): AudioEngine | null {
   return useContext(VoiceAudioEngineContext);
 }
 
+/** The host of the call went away, but not the agent's own: a new call can start there. */
+function CallLostToast({
+  message,
+  agent,
+  runtime,
+}: {
+  message: string;
+  agent: VoiceAgentRef;
+  /** Toasts are drawn outside the voice provider. */
+  runtime: VoiceRuntime;
+}) {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const restart = useCallback(() => {
+    void runtime.startVoice(agent.serverId, agent.agentId).catch((error: unknown) => {
+      toast.error(error instanceof Error ? error.message : String(error));
+    });
+  }, [agent, runtime, toast]);
+  return (
+    <ActionUndoToast
+      message={message}
+      undoLabel={t("realtimeVoice.lost.restart", { name: spokenAgentName(readAgent(agent)) })}
+      undoTestID="voice-call-restart"
+      onUndo={restart}
+    />
+  );
+}
+
 interface VoiceProviderProps {
   children: ReactNode;
 }
@@ -138,6 +179,9 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
   const toast = useToast();
   const toastRef = useRef(toast);
   toastRef.current = toast;
+  const { t } = useTranslation();
+  const tRef = useRef(t);
+  tRef.current = t;
   const { settings, isLoading: isSettingsLoading, updateSettings } = useAppSettings();
   const updateSettingsRef = useRef(updateSettings);
   updateSettingsRef.current = updateSettings;
@@ -152,6 +196,7 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
         runtime?.handleCaptureVolume(level);
       },
       onInterruption: () => {
+        runtime?.noteForRecording("taken_by_system");
         void runtime?.stopVoice().catch((error) => {
           console.error("[VoiceEngine] Failed to stop after audio interruption:", error);
         });
@@ -176,8 +221,23 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
           console.error("[VoiceProvider] Failed to save the live voice mode", error);
         });
       },
-      watchAnswer,
+      reportLiveCallLost: (agent) => {
+        const message = tRef.current("realtimeVoice.lost.message");
+        const { serverInfo } = useSessionStore.getState().getSession(agent.serverId) ?? {};
+        if (!runtime?.isHostConnected(agent.serverId) || !serverInfo?.features?.liveVoice) {
+          toastRef.current.error(message);
+          return;
+        }
+        toastRef.current.show(<CallLostToast message={message} agent={agent} runtime={runtime} />, {
+          layout: "action",
+          durationMs: CALL_RESTART_OFFER_MS,
+        });
+      },
       loadThinkingCue,
+      describeDevice: () => ({
+        platform: getIsElectron() ? "electron" : Platform.OS,
+        system: isWeb ? navigator.userAgent : String(Platform.Version),
+      }),
     });
 
     engineRef.current = engine;
@@ -195,6 +255,13 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
         console.error("[VoiceProvider] Failed to destroy voice runtime", error);
       });
     };
+  }, [runtime]);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (appState) => {
+      runtime.noteForRecording("app_state", { state: appState });
+    });
+    return () => subscription.remove();
   }, [runtime]);
 
   // The voice button starts in the mode used last, on this device.

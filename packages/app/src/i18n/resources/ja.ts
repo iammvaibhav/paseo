@@ -2887,6 +2887,15 @@ export const ja: TranslationResources = {
         assistant: "アシスタント",
       },
     },
+    recording: {
+      label: "この通話の録音",
+      stopped: "この通話の録音を停止しました",
+      started: "この通話の録音を再開しました",
+    },
+    lost: {
+      message: "ホストがオフラインになったため、通話が終了しました。",
+      restart: "{{name}} に発信",
+    },
     switchBack: {
       show: "{{name}} を表示",
       action: "{{name}} に戻る",
@@ -3591,6 +3600,9 @@ export const ja: TranslationResources = {
         enabledHint: "ハンズフリーでエージェントと会話します",
       },
       liveVoice: {
+        recordCalls: "音声通話を録音",
+        recordCallsHint:
+          "音が途切れた原因を調べるため、通話の音声とログをこのホストに7日間保存します。アップロードはしません。",
         title: "ライブ音声",
         info: "音声モデルがエージェントについて会話し、作業をエージェントに渡します。",
         provider: "音声モデル",

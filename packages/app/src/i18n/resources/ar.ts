@@ -2895,6 +2895,15 @@ export const ar: TranslationResources = {
         assistant: "المساعد",
       },
     },
+    recording: {
+      label: "تسجيل هذه المكالمة",
+      stopped: "لم تعد هذه المكالمة تُسجَّل",
+      started: "عاد تسجيل هذه المكالمة",
+    },
+    lost: {
+      message: "انتهت المكالمة: أصبح مضيفها غير متصل.",
+      restart: "اتصل بـ {{name}}",
+    },
     switchBack: {
       show: "عرض {{name}}",
       action: "العودة إلى {{name}}",
@@ -3642,6 +3651,9 @@ export const ar: TranslationResources = {
         enabledHint: "تحدّث مع وكلائك دون استخدام يديك",
       },
       liveVoice: {
+        recordCalls: "تسجيل المكالمات الصوتية",
+        recordCallsHint:
+          "يحفظ صوت كل مكالمة وسجلها على هذا المضيف لمدة 7 أيام لمعرفة سبب انقطاع الصوت. لا يُرفع أبدًا.",
         title: "الصوت المباشر",
         info: "يتحدث معك نموذج صوتي عن الوكيل ويسلّمه العمل.",
         provider: "نموذج الصوت",

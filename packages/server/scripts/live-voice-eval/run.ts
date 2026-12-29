@@ -27,9 +27,13 @@ import type { AgentManagerEvent, ManagedAgent } from "../../src/server/agent/age
 import type { AgentTimelineItem } from "../../src/server/agent/agent-sdk-types.js";
 import type { SessionOutboundMessage } from "../../src/server/messages.js";
 import { resolveVaultSecret } from "../../src/server/secrets/vault-secret.js";
+import {
+  createLocalAgents,
+  type LiveAgentManager,
+} from "../../src/server/session/voice/live/agents.js";
 import { sendClaimOf } from "../../src/server/session/voice/live/claims.js";
 import { readGrokAccessToken } from "../../src/server/session/voice/live/grok-login.js";
-import type { LiveVoiceDeps, LiveVoiceSession } from "../../src/server/session/voice/live/index.js";
+import type { LiveVoiceSession } from "../../src/server/session/voice/live/index.js";
 import type { ScreenAnswer } from "../../src/server/session/voice/live/screen-requests.js";
 import {
   AGENTS,
@@ -193,7 +197,7 @@ class ScriptedAgent {
       )?.item;
       return last?.type === "assistant_message" ? last.text : null;
     },
-  } as unknown as LiveVoiceDeps["agentManager"];
+  } as unknown as LiveAgentManager;
 
   async dispatch(input: { prompt: string; messageId: string }) {
     if (this.test.sendFails) throw new Error("The host is not reachable");
@@ -402,9 +406,12 @@ async function runCase(
   const call = { ended: false };
   let socket: WebSocket | null = null;
   const session = new Session({
-    agentManager: agent.manager,
-    loadAgent: async (id) => agent.recordOf(id),
-    dispatchPrompt: (input) => agent.dispatch(input),
+    agents: createLocalAgents({
+      agentManager: agent.manager,
+      loadAgent: async (id) => agent.recordOf(id),
+      readNames: async (id) => ({ title: agent.recordOf(id).config.title ?? null, project: null }),
+      dispatchPrompt: (input) => agent.dispatch(input),
+    }),
     logger: pino({ level: "silent" }),
     getConfig: () => ({
       enabled: true,
@@ -414,6 +421,7 @@ async function runCase(
       model: "gemini-4-live",
       voice: "Puck",
       grok: { model: "grok-voice-latest", voice: args.voice },
+      recordCalls: false,
     }),
     readGrokToken: () => readGrokAccessToken(),
     recordGrokCall: async (seconds) => {

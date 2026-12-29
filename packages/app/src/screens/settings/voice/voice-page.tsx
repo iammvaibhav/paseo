@@ -195,6 +195,10 @@ function LiveVoiceSection({
     (next: string) => onChange(buildLiveVoicePatch(provider, next)),
     [onChange, provider],
   );
+  const setRecordCalls = useCallback(
+    (recordCalls: boolean) => onChange({ liveVoice: { recordCalls } }),
+    [onChange],
+  );
   return (
     <SettingsSection
       title={t("settings.voice.liveVoice.title")}
@@ -226,6 +230,19 @@ function LiveVoiceSection({
           onValueChange={setVoice}
           testID="voice-live-voice-select"
         />
+        {settings.recordCalls === undefined ? null : (
+          <SettingsRow
+            label={t("settings.voice.liveVoice.recordCalls")}
+            hint={t("settings.voice.liveVoice.recordCallsHint")}
+          >
+            <Switch
+              value={settings.recordCalls}
+              onValueChange={setRecordCalls}
+              accessibilityLabel={t("settings.voice.liveVoice.recordCalls")}
+              testID="voice-live-record-calls"
+            />
+          </SettingsRow>
+        )}
       </SettingsCard>
     </SettingsSection>
   );

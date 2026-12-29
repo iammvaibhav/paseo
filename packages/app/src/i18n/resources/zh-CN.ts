@@ -2833,6 +2833,15 @@ export const zhCN: TranslationResources = {
         assistant: "助手",
       },
     },
+    recording: {
+      label: "此通话的录音",
+      stopped: "此通话不再录音",
+      started: "此通话已重新开始录音",
+    },
+    lost: {
+      message: "通话已结束：其主机已离线。",
+      restart: "呼叫 {{name}}",
+    },
     switchBack: {
       show: "显示 {{name}}",
       action: "切换回 {{name}}",
@@ -3561,6 +3570,9 @@ export const zhCN: TranslationResources = {
         enabledHint: "免手动与智能体对话",
       },
       liveVoice: {
+        recordCalls: "录制语音通话",
+        recordCallsHint:
+          "在此主机上保存每次通话的声音和日志 7 天，以便查明声音中断的原因。绝不上传。",
         title: "实时语音",
         info: "语音模型与你谈论智能体，并把工作交给它。",
         provider: "语音模型",

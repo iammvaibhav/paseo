@@ -348,5 +348,17 @@ export function createAudioEngine(
     isPlaying: playback.isPlaying,
     streamPcm,
     stopStream,
+
+    describe() {
+      const track = refs.stream?.getAudioTracks()[0];
+      const settings = track?.getSettings();
+      return {
+        output: refs.playbackContext?.state,
+        outputClockMs: refs.playbackContext ? refs.playbackContext.currentTime * 1000 : undefined,
+        microphone: track?.label,
+        microphoneState: track?.muted ? "muted by the system" : track?.readyState,
+        echoCancellation: settings && Boolean(settings.echoCancellation),
+      };
+    },
   };
 }

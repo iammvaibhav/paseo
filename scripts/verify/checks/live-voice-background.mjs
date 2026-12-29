@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { installSyntheticMic, pollUntil, say, sleep, voiceRows } from "../lib/voice-call.mjs";
@@ -151,6 +152,95 @@ export const steps = [
       ctx.expect(times(/sarcastic (fits|is the)/i) === 0, `the question stays his (${said(all)})`);
       ctx.expect(times(/practice page/i) === 1, `the later text was read once (${said(all)})`);
       return said(all);
+    },
+  },
+  {
+    id: "recorded",
+    label: "The calls are recorded: why the sound stopped, and how it sounded, can be looked up",
+    async run(ctx) {
+      const { page } = ctx;
+      // The synthetic microphone works for one call.
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await page.getByRole("button", { name: "Enable Voice mode" }).first().click();
+      const sign = page.locator('[data-testid="realtime-voice-recording"]').first();
+      await sign.waitFor({ timeout: 20_000 });
+      await sleep(1_500);
+      await ctx.shot("recording-sign");
+      const heard = () => page.evaluate(() => window.__liveVoiceTest.dump().outputs.length);
+      const before = await heard();
+      await say(ctx, "s6.wav");
+      await pollUntil(async () => (await heard()) > before + 3, {
+        timeoutMs: 40_000,
+        intervalMs: 100,
+        description: "the voice, answering",
+      });
+      // The user talks over it.
+      await say(ctx, "s6.wav");
+      await sleep(12_000);
+      await sign.click();
+      await page
+        .locator('[data-testid="realtime-voice-recording"][aria-checked="false"]')
+        .waitFor();
+      await ctx.shot("recording-off");
+      await page.getByRole("button", { name: "End voice conversation" }).click();
+      await sleep(3_000);
+
+      const { home } = ctx.host("commander");
+      const voice = (...args) =>
+        execFileSync(process.execPath, ["packages/cli/bin/paseo", "voice", "calls", ...args], {
+          env: { ...process.env, PASEO_HOME: home },
+          encoding: "utf8",
+        });
+      const [call, lesson] = JSON.parse(voice("--json"));
+      ctx.log(voice());
+      ctx.log(voice("show", call.id));
+      const events = JSON.parse(
+        voice("show", call.id, "--at", "+0:00", "--window", "600", "--json"),
+      );
+      const kinds = new Set(events.map(({ ev }) => ev));
+      ctx.expect(!/Paseo is|cannot initiate/i.test(said(await spoken(ctx))), "no small talk");
+      const wanted = [
+        "model_connected",
+        "mic_activity",
+        "app.play",
+        "app.device",
+        "app.round_trip",
+      ];
+      const missing = wanted.filter((kind) => !kinds.has(kind));
+      ctx.expect(missing.length === 0, `the log has everything (missing: ${missing})`);
+      const cut = events.find(({ ev, why }) => ev === "model_cut" && why);
+      ctx.expect(/the user spoke/.test(cut?.why ?? ""), `why it was cut off (${cut?.why})`);
+      ctx.expect(
+        events.at(-1).ev === "recording_off",
+        `nothing after it was off (${events.at(-1).ev})`,
+      );
+
+      const file = path.join(home, "moment.wav");
+      voice("export", call.id, "--file", file);
+      const wav = await fsp.readFile(file);
+      const loudness = (channel, fromMs, toMs) => {
+        let sum = 0;
+        let count = 0;
+        for (
+          let at = 44 + Math.round(fromMs * 24) * 6;
+          at < 44 + Math.round(toMs * 24) * 6;
+          at += 6
+        ) {
+          if (at + 6 > wav.length) break;
+          sum += wav.readInt16LE(at + channel * 2) ** 2;
+          count += 1;
+        }
+        return Math.round(Math.sqrt(sum / Math.max(1, count)));
+      };
+      const appCut = events.find(({ ev }) => ev === "app.cut");
+      const [mic, played, after] = [
+        loudness(0, 0, call.durationMs),
+        loudness(2, appCut.t - 800, appCut.t),
+        loudness(2, appCut.t + 20, appCut.t + 400),
+      ];
+      ctx.expect(mic > 50 && played > 200 && after < 5, `sound: ${mic}, ${played}, ${after}`);
+      const perHour = (lesson.bytes / lesson.durationMs) * 3_600_000;
+      return `${cut.why} | ${(perHour / 1024 / 1024).toFixed(0)} MB an hour (${Math.round(lesson.durationMs / 1000)} s call)`;
     },
   },
 ];

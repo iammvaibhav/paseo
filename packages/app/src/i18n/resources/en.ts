@@ -2898,6 +2898,15 @@ export const en = {
         assistant: "Assistant",
       },
     },
+    recording: {
+      label: "Recording of this call",
+      stopped: "This call is no longer recorded",
+      started: "This call is recorded again",
+    },
+    lost: {
+      message: "The call ended: its host went offline.",
+      restart: "Call {{name}}",
+    },
     switchBack: {
       show: "Show {{name}}",
       action: "Switch back to {{name}}",
@@ -4246,6 +4255,9 @@ export const en = {
         enabledHint: "Talk with your agents hands-free",
       },
       liveVoice: {
+        recordCalls: "Record voice calls",
+        recordCallsHint:
+          "Keeps the sound and a log of each call on this host for 7 days, to find out why the sound dropped. Never uploaded.",
         title: "Live voice",
         info: "A voice model talks with you about the agent and hands work over to it.",
         provider: "Voice model",

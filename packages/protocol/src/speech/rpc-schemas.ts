@@ -51,6 +51,8 @@ export const SpeechSettingsSchema = z
         provider: z.string(),
         voice: z.string(),
         grok: z.object({ voice: z.string() }).passthrough(),
+        /** Voice calls are logged and recorded on this host. Absent from daemons that cannot. */
+        recordCalls: z.boolean().optional(),
       })
       .passthrough()
       .optional(),
@@ -141,6 +143,7 @@ export const SpeechSettingsPatchSchema = z
         provider: z.string().nullable().optional(),
         voice: z.string().nullable().optional(),
         grok: z.object({ voice: z.string().nullable().optional() }).passthrough().optional(),
+        recordCalls: z.boolean().nullable().optional(),
       })
       .passthrough()
       .optional(),

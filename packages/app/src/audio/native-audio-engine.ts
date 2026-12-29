@@ -322,5 +322,6 @@ export function createNativeAudioEngine(
       return refs.streamDrainAtMs - now;
     },
     stopStream,
+    describe: () => ({ capturing: refs.captureActive }),
   };
 }

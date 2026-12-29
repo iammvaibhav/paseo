@@ -1,4 +1,5 @@
 import { sendClaimOf } from "./claims.js";
+import { isPlanning } from "./planning.js";
 
 /** Said right after a send, all of this is about the sending or the waiting, never an answer. */
 const WAITING_TALK =
@@ -20,18 +21,41 @@ const NOTHING: Speech = { audioChunks: [], text: "" };
 
 /**
  * What the voice says after it sent a task, before the user or the agent says anything more. It is
- * told to say nothing, and says "I've passed that on" now and then all the same. This holds each
+ * told to say nothing, and says "I've passed that on" now and then all the same. Unless the user
+ * also asked the voice something, none of it is heard. When they did, this holds each
  * sentence back until it is whole, lets the answer to a question that came with the task through,
  * and drops everything from the first talk about the sending on.
  */
 export class AfterSend {
   private audioChunks: string[] = [];
   private text = "";
-  private isDropping = false;
+  private isDropping: boolean;
+
+  /**
+   * `mayAnswer`: the user's words also had a question for the voice. Without one there is nothing
+   * to say, and what the model says all the same is small talk or noise. `onDropped` gets the audio
+   * nobody hears.
+   */
+  constructor(
+    private readonly mayAnswer: boolean,
+    private readonly onDropped: (audioChunks: readonly string[]) => void,
+    /** The model was in the middle of a sentence when it sent the task. */
+    isSpeaking = false,
+  ) {
+    this.isDropping = !mayAnswer && !isSpeaking;
+  }
+
+  /** Nothing of what the model is saying is heard. */
+  get isSilent(): boolean {
+    return this.isDropping;
+  }
 
   /** What of this may be heard now. */
   take(speech: Speech): Speech {
-    if (this.isDropping) return NOTHING;
+    if (this.isDropping) {
+      this.onDropped(speech.audioChunks);
+      return NOTHING;
+    }
     this.audioChunks.push(...speech.audioChunks);
     this.text += speech.text;
     const end = this.text.search(LAST_SENTENCE_END);
@@ -41,18 +65,25 @@ export class AfterSend {
   /** The model's turn is over; what is left without an end of a sentence is judged as it is. */
   endTurn(): Speech {
     const rest = this.isDropping ? NOTHING : this.decide(this.text.length);
+    this.onDropped(this.audioChunks);
     this.audioChunks = [];
     this.text = "";
-    this.isDropping = false;
+    this.isDropping = !this.mayAnswer;
     return rest;
   }
 
   private decide(end: number): Speech {
     const text = this.text.slice(0, end);
     this.isDropping =
-      [WAITING_TALK, NOD, NOISE].some((talk) => talk.test(text)) || sendClaimOf(text) !== null;
-    if (this.isDropping || !WORDS.test(text)) return NOTHING;
+      [WAITING_TALK, NOD, NOISE].some((talk) => talk.test(text)) ||
+      isPlanning(text) ||
+      sendClaimOf(text) !== null;
     const { audioChunks } = this;
+    if (this.isDropping || !WORDS.test(text)) {
+      this.onDropped(audioChunks);
+      this.audioChunks = [];
+      return NOTHING;
+    }
     this.audioChunks = [];
     this.text = this.text.slice(end);
     return { audioChunks, text };

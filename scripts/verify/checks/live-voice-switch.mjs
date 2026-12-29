@@ -1,5 +1,7 @@
 import fsp from "node:fs/promises";
 import path from "node:path";
+import { spawnDaemonHost, waitForDaemonHealth } from "../lib/daemon.mjs";
+import { killProcessGroup } from "../lib/procs.mjs";
 import {
   daemonLogRecords,
   installSyntheticMic,
@@ -15,6 +17,8 @@ import {
 //   s2.wav "Hand me over to the deploy agent."
 //   s3.wav "Switch me back."
 //   s4.wav "What codename did this agent tell me?"
+//   s7.wav "And what was the codename of the agent before this one?"
+//   s8.wav "Ask the agent to run sleep twelve in the shell and then say the word pineapple."
 
 export const meta = {
   name: "live-voice-switch",
@@ -23,7 +27,7 @@ export const meta = {
   video: true,
   browserArgs: ["--autoplay-policy=no-user-gesture-required"],
   description:
-    "In a live voice call, 'switch me to…' moves the call to an agent in another project and on another host without a gap, 'switch me back' goes to the one before every time, the app shows the agent's chat and no other device does, looking at another chat by hand moves nothing, and a hidden app has the right chat when it comes back. At desktop and at phone width.",
+    "In a live voice call, 'switch me to…' moves the call to an agent in another project and on another host, where it needs no voice set up and knows what was said before, 'switch me back' goes to the one before every time, the app shows the agent's chat and no other device does, looking at another chat by hand moves nothing, and a hidden app has the right chat when it comes back. Losing the agent's host leaves the call on; losing the call's host ends it. At desktop and at phone width.",
 };
 
 const GEMINI_KEY_REF =
@@ -130,6 +134,21 @@ async function allowPageOrigin(host, pageUrl) {
   await host.client.reloadDaemonConfig();
 }
 
+async function stopHost(ctx, name) {
+  const { pid } = JSON.parse(
+    await fsp.readFile(path.join(ctx.host(name).home, "paseo.pid"), "utf8"),
+  );
+  process.kill(pid, "SIGKILL");
+  if (ctx.host(name).pid) await killProcessGroup(ctx.host(name).pid);
+}
+
+async function startHost(ctx, name) {
+  const { home, port } = ctx.host(name);
+  await fsp.rm(path.join(home, "paseo.pid"), { force: true });
+  spawnDaemonHost({ hostName: name, homeDir: home, port, password: ctx.password });
+  await waitForDaemonHealth({ homeDir: home, expectedPort: port, timeoutMs: 60_000 });
+}
+
 export const steps = [
   {
     id: "setup",
@@ -137,13 +156,10 @@ export const steps = [
     async run(ctx) {
       await ctx.page.addInitScript(installSyntheticMic);
       await allowPageOrigin(ctx.host("peer-b"), ctx.host("commander").httpUrl);
-      await Promise.all(
-        ["commander", "peer-b"].map((name) =>
-          ctx.host(name).client.missionControlConfigPatch({
-            routingSecrets: { geminiApiKey: GEMINI_KEY_REF },
-          }),
-        ),
-      );
+      // Only the host the call starts on: the other one has no key and no live voice.
+      await ctx.host("commander").client.missionControlConfigPatch({
+        routingSecrets: { geminiApiKey: GEMINI_KEY_REF },
+      });
       const model = (ctx.stack.commanderModel ?? "").replace(/^omp\//, "");
       await Promise.all(
         Object.entries(agents).map(async ([key, agent]) => {
@@ -225,11 +241,21 @@ export const steps = [
           ),
         { timeoutMs: 40_000, description: "an answer from the chat on the other host" },
       );
-      const ended = daemonLogRecords(await ctx.readDaemonLog("commander")).some(
-        (record) => record.msg === "live_voice.stopped",
+      await sleep(2_500);
+      await say(ctx, "s7.wav");
+      const before2 = await pollUntil(
+        async () =>
+          voiceRows(await items(ctx, agents.deploy), "assistant_message").find((item) =>
+            /falcon/i.test(item.text),
+          ),
+        { timeoutMs: 40_000, description: "what the agent on the first host was about" },
       );
-      ctx.expect(ended, "the session on the first host has ended");
-      return `${ms} ms | ${JSON.stringify(answer.text)}`;
+      const records = daemonLogRecords(await ctx.readDaemonLog("commander"));
+      ctx.expect(
+        !records.some((record) => record.msg === "live_voice.stopped"),
+        "the session on the first host goes on",
+      );
+      return `${ms} ms | ${JSON.stringify(answer.text)} | ${JSON.stringify(before2.text)}`;
     },
   },
   {
@@ -244,6 +270,46 @@ export const steps = [
       }
       await ctx.shot("back");
       return `Guitar Jam, Fleet deploy, Guitar Jam in ${times.join(", ")} ms`;
+    },
+  },
+  {
+    id: "pending",
+    label:
+      "An agent on the other host answers after the user left, and tells it when they are back",
+    async run(ctx) {
+      await sleep(3_000);
+      await sayAndTime(ctx, "s3.wav");
+      await expectOn(ctx.page, agents.deploy);
+      await sleep(3_000);
+      await say(ctx, "s8.wav");
+      await pollUntil(
+        async () =>
+          (await items(ctx, agents.deploy)).some(
+            (item) =>
+              item.type === "user_message" && /^Said by voice: .*pineapple/i.test(item.text),
+          ),
+        { timeoutMs: 20_000, description: "the task at the agent on the other host" },
+      );
+      await sayAndTime(ctx, "s3.wav");
+      await expectOn(ctx.page, agents.guitar);
+      const said = async (agent, pattern) =>
+        voiceRows(await items(ctx, agent), "assistant_message").find(({ text }) =>
+          pattern.test(text),
+        );
+      const announced = await pollUntil(() => said(agents.guitar, /deploy has answered/i), {
+        timeoutMs: 60_000,
+        description: "word that the agent on the other host has answered",
+      });
+      await sleep(3_000);
+      await sayAndTime(ctx, "s3.wav");
+      const told = await pollUntil(() => said(agents.deploy, /pineapple/i), {
+        timeoutMs: 30_000,
+        description: "its answer, once the user is back",
+      });
+      await sleep(3_000);
+      await sayAndTime(ctx, "s3.wav");
+      await expectOn(ctx.page, agents.guitar);
+      return `${JSON.stringify(announced.text)}, then ${JSON.stringify(told.text)}`;
     },
   },
   {
@@ -355,6 +421,71 @@ export const steps = [
       await ctx.shot("phone-back");
       await endCall(ctx);
       return `there in ${there} ms, back by a tap, and back by voice in ${again} ms`;
+    },
+  },
+  {
+    id: "lost-agent-host",
+    label:
+      "The agent's host drops out: the voice says so, the call goes on, and what was said is kept",
+    async run(ctx) {
+      const { page } = ctx;
+      await page.setViewportSize(DESKTOP);
+      await startCall(ctx, agents.wren);
+      await sayAndTime(ctx, "s2.wav");
+      await expectOn(page, agents.deploy);
+      await sleep(3_000);
+      const sounds = () => page.evaluate(() => window.__liveVoiceTest.dump().outputs.length);
+      const before = await sounds();
+      // For the next step: once it is back, a call can start on this host.
+      await ctx.host("peer-b").client.missionControlConfigPatch({
+        routingSecrets: { geminiApiKey: GEMINI_KEY_REF },
+      });
+      await stopHost(ctx, "peer-b");
+      const heard = await pollUntil(async () => (await sounds()) > before, {
+        timeoutMs: 30_000,
+        description: "word that the host cannot be reached",
+      });
+      await sleep(6_000);
+      const ms = await sayAndTime(ctx, "s3.wav");
+      await expectOn(page, agents.wren);
+      await startHost(ctx, "peer-b");
+      await pollUntil(() => ctx.host("peer-b").client.isConnected, { timeoutMs: 60_000 });
+      const kept = await pollUntil(
+        async () =>
+          voiceRows(await items(ctx, agents.deploy), "assistant_message").find(({ text }) =>
+            /reach/i.test(text),
+          ),
+        { timeoutMs: 60_000, description: "what the voice said meanwhile, in the agent's chat" },
+      );
+      return `${heard && JSON.stringify(kept.text)}, back in ${ms} ms`;
+    },
+  },
+  {
+    id: "lost-call-host",
+    label: "The call's host drops out: the call ends, and the app offers a new one with the agent",
+    async run(ctx) {
+      const { page } = ctx;
+      await pollUntil(
+        async () => {
+          await sayAndTime(ctx, "s2.wav").catch(() => null);
+          return shown(page, "realtime-voice-live-label")
+            .filter({ hasText: agents.deploy.title })
+            .count();
+        },
+        { timeoutMs: 90_000, intervalMs: 3_000, description: "the call with the agent again" },
+      );
+      await sleep(3_000);
+      await stopHost(ctx, "commander");
+      const offer = shown(page, "voice-call-restart").first();
+      await offer.waitFor({ timeout: 60_000 });
+      await ctx.shot("call-lost");
+      const label = await offer.innerText();
+      await offer.click();
+      await expectOn(page, agents.deploy);
+      await sleep(2_000);
+      await ctx.shot("call-again");
+      await endCall(ctx);
+      return label;
     },
   },
 ];

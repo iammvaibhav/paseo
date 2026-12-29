@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import type pino from "pino";
 import { z } from "zod";
 import type { AgentTimelineItem } from "../../../agent/agent-sdk-types.js";
-import type { AgentManager, ManagedAgent } from "../../../agent/agent-manager.js";
 import { Pcm16MonoResampler } from "../../../agent/pcm16-resampler.js";
 import { createVoiceMirrorItem } from "../../../agent/voice-mirror.js";
 import type { LiveVoiceMode, SessionOutboundMessage } from "../../../messages.js";
@@ -12,11 +11,11 @@ import {
   AgentRelayBatch,
   type AgentRelayDeps,
   LateTexts,
-  type RelayDelivery,
   type RelayOutcome,
   type VoiceTask,
 } from "./agent-relay.js";
 import { AfterSend, type Speech } from "./after-send.js";
+import type { RelayDelivery, VoiceAgents, VoiceAgentState } from "./agents.js";
 import { sendClaimOf } from "./claims.js";
 import { MISSING_LIVE_VOICE_KEY_MESSAGE, type LiveVoiceConfig } from "./config.js";
 import {
@@ -24,17 +23,14 @@ import {
   buildRelayInstruction,
   buildSwitchNote,
   buildSystemInstruction,
-  readScreen,
-  readSystemTranscript,
-  readTranscript,
-  searchConversation,
   SWITCH_TRANSCRIPT_CHARS,
   type AgentHeaderInfo,
-  type PageReader,
   type ScreenView,
 } from "./context.js";
 import { scrubSecrets } from "./gemini-protocol.js";
 import { isLeakedLine, type SpokenLine } from "./leaked-line.js";
+import { isPlanning } from "./planning.js";
+import type { CallRecorder } from "./recording/recorder.js";
 import {
   DUPLICATE_TASK_OUTPUT,
   END_CALL_TOOL,
@@ -85,11 +81,18 @@ export const RECONNECT_BACKOFF_MS = 500;
 export const RELAY_DEDUPE_MS = 15_000;
 /** After the user lets go of a relay hold, how long the words they were saying may take to arrive. */
 export const RELAY_RELEASE_SETTLE_MS = 1_500;
-/** A message from the agent waits at most this long for the voice model and the user to pause. */
+/**
+ * A message from the agent waits this long for a pause that does not come by itself. It never cuts
+ * into something the voice is saying, however long that takes.
+ */
 export const INJECT_MAX_WAIT_MS = 8_000;
+/** The voice's next words come within this time, or its turn hangs. */
+export const SPEECH_GAP_MS = 2_000;
 /** Hanging up waits this long for a goodbye that has not started, and this long after it. */
 export const GOODBYE_WAIT_MS = 5_000;
 export const GOODBYE_TAIL_MS = 600;
+/** The user hears that an agent's host is gone when it has not come back in this time. */
+export const LOST_HOST_GRACE_MS = 4_000;
 /** PCM16 mono at 24 kHz. */
 const OUTPUT_BYTES_PER_MS = 48;
 /** 10 ms of PCM16 mono at 24 kHz: the trailing chunk that tells older clients a group ended. */
@@ -113,39 +116,21 @@ const STILL_WORKING =
 const SWITCH_WORDS =
   /\b(switch|open|go|back|show|hand|talk|speak|connect|take|bring|put|move|transfer|change|tab|next|previous|last|first)\b/i;
 
+/** Words that came with a task and are for the voice: "what is the codename? And tell it to …" */
+const ASKS_THE_VOICE = /\?|\btell me\b/i;
+
 const SwitchChoicesSchema = z.array(z.object({ id: z.string(), name: z.string() })).min(1);
 
-/** What comes with a call that was on another host until now. */
-export interface LiveHandoff {
-  /** What the user wants from this agent, said together with the switch. */
-  task?: string;
-  /** This agent answered the user while they were with another one. */
-  answered?: boolean;
-}
-
-export type LiveAgentManager = Pick<
-  AgentManager,
-  | "getAgent"
-  | "fetchTimeline"
-  | "appendTimelineItem"
-  | "subscribe"
-  | "hasInFlightRun"
-  | "getLastAssistantMessage"
->;
-
 export interface LiveVoiceDeps {
-  agentManager: LiveAgentManager;
-  /** The daemon's page store, so pages an agent showed from a file read as text; null without one. */
-  pages?: PageReader | null;
-  /** Loads the agent when it is not live. Never rewrites its system prompt or reloads its session. */
-  loadAgent(agentId: string): Promise<ManagedAgent>;
-  dispatchPrompt: AgentRelayDeps["dispatchPrompt"];
+  agents: VoiceAgents;
   logger: pino.Logger;
   getConfig(): LiveVoiceConfig;
   resolveSecret: ResolveSecret;
   readGrokToken: VoiceLineDeps["readGrokToken"];
   /** Adds a call to the Grok times kept on this host; returns the seconds of the last week. */
   recordGrokCall(seconds: number): Promise<number>;
+  /** Records the call, to find out later why the sound stopped; null when that is switched off. */
+  createRecorder?(callId: string): CallRecorder | null;
   /** Does something on the screen of the device the call comes from; absent when it cannot. */
   askScreen?(agentId: string, action: VoiceLiveScreenAction): Promise<ScreenAnswer>;
   emit(message: SessionOutboundMessage): void;
@@ -154,6 +139,17 @@ export interface LiveVoiceDeps {
   socketFactory?: LiveSocketFactory;
   setupTimeoutMs?: number;
 }
+
+/** A switch the client is carrying out for the user. */
+interface AskedSwitch {
+  /** Who the call is with now, for the voice model. */
+  note: string | null;
+  /** The agent's host could not be reached from here. */
+  isHostLost: boolean;
+}
+
+/** What happened this long before the model was cut off is taken for the cause. */
+const CUT_CAUSE_MS = 2_000;
 
 type LiveState = "idle" | "starting" | "ready" | "reconnecting" | "closed";
 
@@ -165,19 +161,6 @@ function messageOf(error: unknown): string {
 /** Which tasks a message from the agent is about, so several open ones do not get mixed up. */
 function namesOf(tasks: readonly VoiceTask[]): string {
   return tasks.map((task) => `task ${task.id} ("${task.request.slice(0, 200)}")`).join(" and ");
-}
-
-function agentHeader(agent: ManagedAgent): AgentHeaderInfo {
-  let status: AgentHeaderInfo["status"] = "idle";
-  if (agent.pendingPermissions.size > 0) status = "needs permission";
-  else if (agent.lifecycle === "running") status = "running";
-  return {
-    title: agent.config.title ?? null,
-    provider: agent.provider,
-    model: agent.config.model ?? agent.runtimeInfo?.model ?? null,
-    cwd: agent.cwd,
-    status,
-  };
 }
 
 /** Joins words heard after a model turn with a space: Gemini starts a turn's words without one. */
@@ -209,6 +192,7 @@ export class LiveVoiceSession {
 
   private readonly callId = randomUUID().slice(0, 8);
   private startedAt = 0;
+  private recorder: CallRecorder | null = null;
   /** What was said lately, for a provider that takes over in the middle of the call. */
   private recentLines: string[] = [];
   private turns = 0;
@@ -217,6 +201,12 @@ export class LiveVoiceSession {
   // Audio out
   private groupId: string | null = null;
   private chunkIndex = 0;
+  /** Counts what the voice says through the call, one for each audio group. */
+  private audioTurn = 0;
+  private groupSentMs = 0;
+  /** For the recording: what came last before the sound stopped. */
+  private lastActivityAt = 0;
+  private lastSaid = { at: 0, what: "" };
   private activityOpen = false;
   private resampler: { rate: number; instance: Pcm16MonoResampler } | null = null;
 
@@ -251,7 +241,7 @@ export class LiveVoiceSession {
   /** The user was asked which agent they mean, so a name is enough of an answer. */
   private askedWhich = false;
   /** Set while the client carries out a switch the user asked for by voice. */
-  private askedSwitch: { note: string | null } | null = null;
+  private askedSwitch: AskedSwitch | null = null;
   private pendingSwitch: Promise<unknown> | null = null;
   /** Late words of a switch that is done: the command is for no agent. */
   private skipWords = false;
@@ -274,6 +264,9 @@ export class LiveVoiceSession {
   private readonly headers = new Map<string, AgentHeaderInfo>();
   /** Follows the current agent after its reply. */
   private lateTexts: LateTexts | null = null;
+  /** The agent whose host the user was told cannot be reached. */
+  private lostAgent: string | null = null;
+  private lostTimer: ReturnType<typeof setTimeout> | undefined;
   private lastTask: { key: string; opening: string; at: number } | null = null;
   private taskCount = 0;
   private pendingInjections: string[] = [];
@@ -283,6 +276,8 @@ export class LiveVoiceSession {
   /** The end_call being carried out; the call goes on when the user talks over the goodbye. */
   private hangingUp: { epoch: number; call: VoiceFunctionCall; answered: boolean } | null = null;
   private hangUpTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The model's turn turned out to be no speech. */
+  private isTurnMuted = false;
   /** The voice model is mid-utterance: it has spoken since its last turn ended. */
   private modelTurnOpen = false;
   /** What the user has on screen in the agent's chat, as the app last reported it. */
@@ -294,7 +289,9 @@ export class LiveVoiceSession {
   private relayHold: "off" | "held" | "releasing" = "off";
   private releaseTimer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(private readonly deps: LiveVoiceDeps) {}
+  constructor(private readonly deps: LiveVoiceDeps) {
+    deps.agents.onReachChange = (agentId, isReachable) => this.onReachChange(agentId, isReachable);
+  }
 
   get agentId(): string | null {
     return this.agentIdValue;
@@ -309,11 +306,11 @@ export class LiveVoiceSession {
     return this.state !== "idle" && this.state !== "closed";
   }
 
-  /** `handoff`: the call was with an agent on another host until now. */
+  /** `serverId` names the agent's host when that is not this one. */
   async start(
     agentId: string,
     mode: LiveVoiceMode = "assistant",
-    handoff?: LiveHandoff,
+    serverId?: string,
   ): Promise<void> {
     if (this.state !== "idle") throw new Error("Live voice session already started");
     this.state = "starting";
@@ -326,7 +323,8 @@ export class LiveVoiceSession {
       }
       if (!config.enabled) throw new Error("Live voice is turned off on this host");
       this.line = new VoiceLine({ ...this.deps, config });
-      this.systemInstruction = await this.buildInstruction();
+      this.recorder = this.deps.createRecorder?.(this.callId) ?? null;
+      this.systemInstruction = await this.buildInstruction({ serverId });
       this.throwIfStopped();
       const { connection, refusal } = await this.openOrFallBack();
       if (this.isStopped()) {
@@ -336,11 +334,26 @@ export class LiveVoiceSession {
       this.connection = connection;
       this.state = "ready";
       this.startedAt = Date.now();
+      const { title, project } = this.headers.get(agentId)!;
+      const { provider } = this.line;
+      this.recorder?.event("call", {
+        callId: this.callId,
+        at: new Date().toISOString(),
+        agentId,
+        agent: title,
+        project,
+        ...(serverId ? { agentServerId: serverId } : {}),
+        provider,
+        model: provider === "grok" ? config.grok.model : config.model,
+        mode,
+      });
       this.emitStatus("ready");
       if (refusal) this.announceFallback(refusal);
-      if (handoff) this.arrive(agentId, handoff);
     } catch (error) {
       this.state = "closed";
+      this.deps.agents.close?.();
+      this.recorder?.event("start_failed", { error: messageOf(error) });
+      void this.recorder?.close();
       throw new Error(messageOf(error), { cause: error });
     }
   }
@@ -369,6 +382,7 @@ export class LiveVoiceSession {
     this.modeValue = mode;
     this.resumptionHandle = null;
     this.deps.logger.info({ agentId, mode }, "live_voice.mode_switch");
+    this.recorder?.event("mode", { mode });
     try {
       this.systemInstruction = await this.buildInstruction();
       const { connection, refusal } = await this.openOrFallBack();
@@ -384,37 +398,24 @@ export class LiveVoiceSession {
   }
 
   /** `takingOver`: another provider had the call until now, so this one is told what was said. */
-  private async buildInstruction(takingOver = false): Promise<string> {
+  private async buildInstruction(
+    options: { takingOver?: boolean; serverId?: string } = {},
+  ): Promise<string> {
     const agentId = this.agentIdValue!;
-    const header = this.rememberAgent(agentId, await this.deps.loadAgent(agentId));
+    const header = await this.deps.agents.load(agentId, options.serverId);
+    this.headers.set(agentId, header);
     if (this.modeValue === "relay") return buildRelayInstruction({ header });
-    const transcript = await readSystemTranscript(
-      this.deps.agentManager,
-      this.deps.pages ?? null,
-      agentId,
-    );
+    const transcript = await this.deps.agents.readBrief(agentId);
     return buildSystemInstruction({
       header,
       transcript,
-      saidSoFar: takingOver ? this.recentLines : [],
+      saidSoFar: options.takingOver ? this.recentLines : [],
       hasScreen: this.deps.askScreen !== undefined,
     });
   }
 
-  private rememberAgent(agentId: string, agent: ManagedAgent): AgentHeaderInfo {
-    const header = agentHeader(agent);
-    this.headers.set(agentId, header);
-    return header;
-  }
-
   private nameOf(agentId: string): string {
     return this.headers.get(agentId)?.title?.trim() || "the other agent";
-  }
-
-  /** The first words on this host: where the user is now. A task said with the switch goes out. */
-  private arrive(agentId: string, { task, answered }: LiveHandoff): void {
-    this.tell(arrivalLine(this.headers.get(agentId)!, answered === true));
-    if (task) this.sendWithSwitch(task);
   }
 
   private sendWithSwitch(request: string): void {
@@ -432,17 +433,18 @@ export class LiveVoiceSession {
   }
 
   /**
-   * Moves the conversation to another agent on this host. The connection and everything
+   * Moves the conversation to another agent; `serverId` names its host when that is not this one.
+   * The connection and everything
    * said so far stay, and from now on the tools work on the new agent. What was said about the
    * previous agent is saved into its chat; of a reply it still owes, the user hears that it came.
    */
-  async switchAgent(agentId: string): Promise<void> {
+  async switchAgent(agentId: string, serverId?: string): Promise<void> {
     if (agentId === this.agentIdValue) return;
     if (this.state === "reconnecting" && this.reconnecting) await this.reconnecting;
     if (this.state !== "ready") {
       throw new Error("Live voice is reconnecting; try again in a moment");
     }
-    const agent = await this.deps.loadAgent(agentId);
+    const header = await this.loadForSwitch(agentId, serverId);
     if (this.isStopped()) return;
     const previous = this.agentIdValue;
     const asked = this.askedSwitch;
@@ -452,7 +454,7 @@ export class LiveVoiceSession {
     }
     this.endPendingSpeech();
     this.agentIdValue = agentId;
-    const header = this.rememberAgent(agentId, agent);
+    this.headers.set(agentId, header);
     this.view = null;
     this.lateTexts?.stop();
     this.batch = [...this.batches].find((batch) => batch.agentId === agentId) ?? null;
@@ -461,28 +463,50 @@ export class LiveVoiceSession {
       { from: previous, agentId, mode: this.modeValue },
       "live_voice.agent_switch",
     );
+    this.recorder?.event("agent", {
+      agentId,
+      agent: header.title,
+      project: header.project,
+      by: asked ? "voice" : "app",
+      ...(serverId ? { agentServerId: serverId } : {}),
+    });
     this.emitReadyOrAsking();
     const answered = this.answeredAway.delete(agentId);
     if (this.modeValue === "relay") {
       this.tell(arrivalLine(header, false));
       return;
     }
-    const transcript = await readSystemTranscript(
-      this.deps.agentManager,
-      this.deps.pages ?? null,
-      agentId,
-      SWITCH_TRANSCRIPT_CHARS,
-    );
+    const transcript = await this.deps.agents.readBrief(agentId, SWITCH_TRANSCRIPT_CHARS);
     if (this.isStopped() || this.agentIdValue !== agentId) return;
     const note = buildSwitchNote({ header, transcript, answered });
     if (asked) asked.note = note;
     else this.inject(note);
   }
 
+  private async loadForSwitch(agentId: string, serverId?: string): Promise<VoiceAgentState> {
+    try {
+      return await this.deps.agents.load(agentId, serverId);
+    } catch (error) {
+      if (serverId && this.askedSwitch) this.askedSwitch.isHostLost = true;
+      throw error;
+    }
+  }
+
   /** Forgets what the user just said, and what of it is still being written down. */
   private dropWords(): void {
     this.inputText = "";
     this.skipWords = true;
+  }
+
+  /** The sign in the voice bar: the rest of this call is recorded, or it is not. */
+  setRecording(isOn: boolean): void {
+    this.recorder?.setOn(isOn);
+    if (this.state === "ready") this.emitReadyOrAsking();
+  }
+
+  /** How the client played the call and what its microphone did, for the recording. */
+  noteClient(events: ReadonlyArray<{ ago: number; kind: string } & Record<string, unknown>>): void {
+    for (const { ago, kind, ...data } of events) this.recorder?.clientEvent(kind, ago, data);
   }
 
   /** What the user has on screen in the agent's chat; reports about another agent are dropped. */
@@ -536,6 +560,7 @@ export class LiveVoiceSession {
   private async openConnection(handle: string | null): Promise<VoiceModelConnection> {
     const epoch = this.epoch + 1;
     const relay = this.modeValue === "relay";
+    const startedAt = Date.now();
     const connection = await this.line!.connect(
       {
         systemInstruction: this.systemInstruction,
@@ -549,6 +574,11 @@ export class LiveVoiceSession {
       },
     );
     this.epoch = epoch;
+    this.recorder?.event("model_connected", {
+      provider: this.line!.provider,
+      resumed: handle !== null,
+      ms: Date.now() - startedAt,
+    });
     return connection;
   }
 
@@ -624,7 +654,9 @@ export class LiveVoiceSession {
       if (resampled.length === 0) return;
       data = resampled.toString("base64");
     }
-    if (data.length > 0) connection.sendAudio(data);
+    if (data.length === 0) return;
+    connection.sendAudio(data);
+    this.recorder?.microphone(Buffer.from(data, "base64"));
   }
 
   // ---- events from the voice model ------------------------------------------------------
@@ -639,10 +671,13 @@ export class LiveVoiceSession {
       );
     }
     if (event.resumptionHandle?.resumable) this.resumptionHandle = event.resumptionHandle.newHandle;
+    if (event.goAway)
+      this.recorder?.event("model_go_away", { canResume: this.resumptionHandle !== null });
     if (event.goAway && this.resumptionHandle) void this.reconnect("go_away");
     if (event.voiceActivity) this.onVoiceActivity(event.voiceActivity);
     this.onContent(event);
     if (event.interrupted) {
+      this.recordCut();
       this.playbackEndsAt = 0;
       this.cancelHangUp();
       this.finishAudioGroup();
@@ -655,6 +690,14 @@ export class LiveVoiceSession {
     if (event.turnComplete) {
       this.turns += 1;
       this.speakHeld();
+      if (this.groupId) {
+        this.recorder?.event("model_done", {
+          turn: this.audioTurn,
+          sentMs: Math.round(this.groupSentMs),
+          leftMs: Math.max(0, Math.round(this.playbackEndsAt - Date.now())),
+          said: this.outputText.trim().slice(-80),
+        });
+      }
       this.finishAudioGroup();
       this.endModelTurn(true);
     }
@@ -668,7 +711,9 @@ export class LiveVoiceSession {
 
   private onVoiceActivity(kind: "start" | "end"): void {
     this.activityOpen = kind === "start";
+    this.recorder?.event("mic_activity", { kind, db: this.recorder.microphoneLevel() });
     if (this.activityOpen) {
+      this.lastActivityAt = Date.now();
       this.afterSend = null;
       this.lastScreenCall = null;
       this.userAsked = true;
@@ -685,6 +730,9 @@ export class LiveVoiceSession {
    * is when Paseo sends them on, and that answer is never played.
    */
   private onContent(event: VoiceModelEvent): void {
+    const isAnswering =
+      event.audioChunks.length > 0 || event.outputTranscription || event.turnComplete;
+    if (isAnswering && event.toolCalls.length === 0) this.takeMissedSwitch();
     if (event.audioChunks.length > 0 || event.outputTranscription) this.modelTurnOpen = true;
     if (event.inputTranscription && !this.skipWords) {
       this.userAsked = true;
@@ -699,13 +747,91 @@ export class LiveVoiceSession {
     this.speak(this.afterSend?.take(speech) ?? speech);
   }
 
+  /**
+   * "Switch me back" always works. Now and then, most of all after several switches, the model
+   * answers it itself ("there are no previous agents") instead of calling the tool. When the whole
+   * sentence was the command and no tool was called, the switch is made here.
+   */
+  private takeMissedSwitch(): void {
+    if (this.modeValue === "relay" || !this.deps.askScreen || !this.heardSinceTurnEnd) return;
+    if (!this.userAsked || this.lastScreenCall !== null || this.pendingSwitch) return;
+    const command = switchCommandOf(this.userWords);
+    if (!command) return;
+    const action: VoiceLiveScreenAction = { kind: "open_agent", ...command };
+    this.lastScreenCall = JSON.stringify(action);
+    this.deps.logger.info({ agentId: this.agentIdValue }, "live_voice.missed_switch");
+    this.muteTurn();
+    void this.makeMissedSwitch(action);
+  }
+
+  private async makeMissedSwitch(action: VoiceLiveScreenAction): Promise<void> {
+    const answer = await this.askSwitch(action);
+    if (this.isStopped()) return;
+    this.askedWhich = answer.status === "several" || answer.status === "none";
+    // At once: what the model is saying is not heard, so this cuts nothing off.
+    this.say(answer.note ?? `[Paseo] ${JSON.stringify(screenOutput(answer))}`, "switch");
+  }
+
+  /** The model was cut off: how much of it was heard, and what most likely did it. */
+  private recordCut(): void {
+    if (!this.recorder) return;
+    const now = Date.now();
+    const leftMs = Math.max(0, this.playbackEndsAt - now);
+    let cause = "model";
+    if (this.lastSaid.at > now - CUT_CAUSE_MS) cause = this.lastSaid.what;
+    else if (this.activityOpen || this.lastActivityAt > now - CUT_CAUSE_MS) cause = "microphone";
+    this.recorder.event("model_cut", {
+      turn: this.audioTurn,
+      cause,
+      db: this.recorder.microphoneLevel(),
+      sentMs: Math.round(this.groupSentMs),
+      heardMs: Math.round(Math.max(0, this.groupSentMs - leftMs)),
+      said: this.outputText.trim().slice(-80),
+    });
+  }
+
+  /** Gives the model a text to act on, and remembers it: said into its speech, it cuts it off. */
+  private say(text: string, what: string): boolean {
+    // Only into speech: after it, this is what the voice speaks about next.
+    if (this.modelTurnOpen) this.lastSaid = { at: Date.now(), what };
+    this.recorder?.event("told_model", { what, text: text.slice(0, 200) });
+    return this.connection?.say(text) ?? false;
+  }
+
+  /** The model sent this and nobody hears it. */
+  private readonly dropAudio = (audioChunks: readonly string[]): void => {
+    for (const chunk of audioChunks) this.recorder?.model(chunk, 0);
+  };
+
   private speak({ audioChunks, text }: Speech): void {
+    if (this.isTurnMuted) {
+      this.dropAudio(audioChunks);
+      return;
+    }
+    if (text && isPlanning(this.outputText + text)) {
+      this.deps.logger.warn({ agentId: this.agentIdValue }, "live_voice.planning_dropped");
+      this.recorder?.event("planning_dropped", { text: (this.outputText + text).slice(0, 400) });
+      this.dropAudio(audioChunks);
+      this.muteTurn();
+      return;
+    }
     if (this.modeValue === "assistant" || this.noticeOpen) {
       for (const chunk of audioChunks) this.emitAudioChunk(chunk);
     }
     // A sentence that starts after a tool call comes without the space before it.
     const startsSentence = /[.!?…]$/.test(this.outputText) && /^\p{Lu}/u.test(text);
     this.outputText += startsSentence ? ` ${text}` : text;
+  }
+
+  /** The rest of the model's turn is neither heard nor written down, and what plays of it stops. */
+  private muteTurn(): void {
+    this.isTurnMuted = true;
+    this.outputText = "";
+    this.playbackEndsAt = 0;
+    this.finishAudioGroup();
+    if (this.activityOpen) return;
+    this.emitInputState(true);
+    this.emitInputState(false);
   }
 
   private speakHeld(): void {
@@ -717,6 +843,7 @@ export class LiveVoiceSession {
   private endModelTurn(complete: boolean): void {
     this.afterSend?.endTurn();
     this.modelTurnOpen = false;
+    this.isTurnMuted = false;
     this.wordsAfterTurn = true;
     this.noticeOpen = false;
     if (complete) {
@@ -827,7 +954,6 @@ export class LiveVoiceSession {
       nothing_to_go_back_to: "There is no earlier agent to go back to.",
       archived: `${wanted} is archived. ${stay}`,
       host_offline: `The host of ${wanted} is offline. ${stay}`,
-      no_voice: `The host of ${wanted} has no live voice. ${stay}`,
     };
     this.tell(`Say only: "${lines[answer.status] ?? `The switch did not work. ${stay}`}"`);
   }
@@ -839,8 +965,8 @@ export class LiveVoiceSession {
 
   private dispatchRelayWords(agentId: string, text: string): void {
     if (!text || this.isStopped()) return;
-    void this.deps
-      .dispatchPrompt({ agentId, prompt: text, messageId: randomUUID() })
+    void this.deps.agents
+      .send({ agentId, prompt: text, messageId: randomUUID() })
       .catch((error: unknown) => {
         this.deps.logger.warn({ err: error, agentId }, "live_voice.relay.dispatch_failed");
       });
@@ -848,6 +974,8 @@ export class LiveVoiceSession {
 
   private onSocketClose(epoch: number, info: VoiceCloseInfo): void {
     if (epoch !== this.epoch || this.isStopped() || this.switching) return;
+    this.deps.logger.info({ code: info.code, reason: info.reason }, "live_voice.model_closed");
+    this.recorder?.event("model_closed", { code: info.code, reason: info.reason });
     const message = `Live voice connection closed (code ${info.code}${info.reason ? `: ${info.reason}` : ""})`;
     if (!FATAL_CLOSE_CODES.has(info.code) && this.resumptionHandle) {
       void this.reconnect("closed");
@@ -886,6 +1014,7 @@ export class LiveVoiceSession {
     if (this.modeValue === "relay") this.outputText = "";
     else void this.flushTranscripts();
     this.deps.logger.info({ agentId, reason }, "live_voice.reconnecting");
+    this.recorder?.event("model_reconnecting", { reason });
     let lastError = refusal;
     if (refusal === null) {
       lastError = await this.tryReconnect();
@@ -898,7 +1027,7 @@ export class LiveVoiceSession {
     // Another provider did not hear the call: it starts from the transcript and what was said.
     this.resumptionHandle = null;
     try {
-      this.systemInstruction = await this.buildInstruction(true);
+      this.systemInstruction = await this.buildInstruction({ takingOver: true });
       if (this.takeConnection(await this.openConnection(null))) {
         this.announceFallback(lastError ?? "it did not answer");
       }
@@ -934,7 +1063,14 @@ export class LiveVoiceSession {
   private emitAudioChunk(audio: string): void {
     const durationMs = (audio.length * 3) / 4 / OUTPUT_BYTES_PER_MS;
     this.playbackEndsAt = Math.max(this.playbackEndsAt, Date.now()) + durationMs;
-    this.groupId ??= randomUUID();
+    if (!this.groupId) {
+      this.groupId = randomUUID();
+      this.audioTurn += 1;
+      this.groupSentMs = 0;
+      this.recorder?.event("model_speaks", { turn: this.audioTurn, group: this.groupId });
+    }
+    this.groupSentMs += durationMs;
+    this.recorder?.model(audio, this.audioTurn);
     this.deps.emit({
       type: "audio_output",
       payload: {
@@ -983,6 +1119,7 @@ export class LiveVoiceSession {
         message: message ?? null,
         mode: this.modeValue,
         ...(this.line ? { provider: this.line.provider } : {}),
+        ...(this.recorder ? { recording: this.recorder.isOn } : {}),
       },
     });
   }
@@ -1028,14 +1165,17 @@ export class LiveVoiceSession {
     const rows = this.heldRows.get(agentId) ?? [];
     if (isLeakedLine(user, this.lastSpoken)) {
       this.wordsLost = true;
+      this.recorder?.event("words_lost");
       this.deps.logger.warn({ agentId }, "live_voice.words_lost");
     } else if (user) {
       rows.push(createVoiceMirrorItem("user", user, this.callId));
       this.recentLines.push(`User: ${user}`);
+      this.recorder?.event("user_said", { text: user });
     }
     if (model) {
       rows.push(createVoiceMirrorItem("assistant", model, this.callId));
       this.recentLines.push(`You: ${model}`);
+      this.recorder?.event("voice_said", { text: model });
     }
     this.recentLines = this.recentLines.slice(-RECENT_LINES);
     if (rows.length > 0) this.heldRows.set(agentId, rows);
@@ -1054,7 +1194,7 @@ export class LiveVoiceSession {
   private appendHeldRows(agentId: string, force: boolean): Promise<void> {
     const rows = this.heldRows.get(agentId);
     if (!rows || rows.length === 0) return this.appendChain;
-    if (!force && this.deps.agentManager.hasInFlightRun(agentId)) {
+    if (!force && !this.canAppend(agentId)) {
       this.appendWhenIdle(agentId);
       return this.appendChain;
     }
@@ -1065,24 +1205,24 @@ export class LiveVoiceSession {
     return this.appendChain;
   }
 
+  private canAppend(agentId: string): boolean {
+    const { agents } = this.deps;
+    return !agents.isRunning(agentId) && agents.isReachable(agentId);
+  }
+
   private appendWhenIdle(agentId: string): void {
     if (this.idleWatches.has(agentId)) return;
-    const stop = this.deps.agentManager.subscribe(
-      (event) => {
-        if (event.type !== "agent_state" || this.deps.agentManager.hasInFlightRun(agentId)) return;
-        void this.appendHeldRows(agentId, false);
-      },
-      { agentId, replayState: false },
-    );
+    const stop = this.deps.agents.subscribe(agentId, (event) => {
+      if (event.type !== "state" || !this.canAppend(agentId)) return;
+      void this.appendHeldRows(agentId, false);
+    });
     this.idleWatches.set(agentId, stop);
   }
 
   private async appendItems(agentId: string, items: AgentTimelineItem[]): Promise<void> {
     for (const item of items) {
       try {
-        // An idle agent can be unloaded during the call; its chat only takes rows while loaded.
-        if (!this.deps.agentManager.getAgent(agentId)) await this.deps.loadAgent(agentId);
-        await this.deps.agentManager.appendTimelineItem(agentId, item);
+        await this.deps.agents.append(agentId, item);
       } catch (error) {
         this.deps.logger.warn({ err: error, agentId }, "live_voice.transcript_append_failed");
       }
@@ -1098,13 +1238,14 @@ export class LiveVoiceSession {
     options: ToolAnswerOptions = { nonBlocking: false },
   ): boolean {
     if (epoch !== this.epoch) return false;
+    this.recorder?.event("tool_answer", { id: call.id, tool: call.name, status: output.status });
     return this.connection?.answerTool(call, output, options) ?? false;
   }
 
   private async handleToolCall(epoch: number, call: VoiceFunctionCall): Promise<void> {
     const agentId = this.agentIdValue!;
-    const shownPages = this.deps.pages ?? null;
     this.deps.logger.info({ agentId, tool: call.name }, "live_voice.tool_call");
+    this.recorder?.event("tool_call", { id: call.id, tool: call.name });
     if (call.name === SEND_TASK_TOOL) {
       await this.handleSendTask(epoch, call);
       return;
@@ -1117,7 +1258,7 @@ export class LiveVoiceSession {
       this.readSinceUser = true;
     }
     if (call.name === READ_TRANSCRIPT_TOOL) {
-      const read = await readTranscript(this.deps.agentManager, shownPages, agentId, {
+      const read = await this.deps.agents.readTranscript(agentId, {
         from: call.args.from === "start" ? "start" : "latest",
         pages: requestedPages(call.args),
       });
@@ -1136,7 +1277,7 @@ export class LiveVoiceSession {
     }
     if (call.name === READ_SCREEN_TOOL) {
       const [screen, open] = await Promise.all([
-        readScreen(this.deps.agentManager, shownPages, agentId, this.view),
+        this.deps.agents.readScreen(agentId, this.view),
         this.deps.askScreen?.(agentId, { kind: "list_tabs" }),
       ]);
       const { status: _status, ...tabs } = open ?? { status: "" };
@@ -1149,7 +1290,7 @@ export class LiveVoiceSession {
         this.respond(epoch, call, { error: "search_conversations needs a query" });
         return;
       }
-      const found = await searchConversation(this.deps.agentManager, agentId, {
+      const found = await this.deps.agents.search(agentId, {
         query,
         daysBack: typeof daysBack === "number" && daysBack > 0 ? daysBack : null,
       });
@@ -1229,7 +1370,8 @@ export class LiveVoiceSession {
       silent: answer.callFollows === true && answer.note === null,
     });
     if (answer.note && action.data.task) {
-      this.afterSend ??= new AfterSend();
+      // Where the user is now is still to be said.
+      this.afterSend ??= new AfterSend(true, this.dropAudio);
       this.sendWithSwitch(action.data.task);
     }
   }
@@ -1238,7 +1380,7 @@ export class LiveVoiceSession {
   private async askSwitch(
     action: VoiceLiveScreenAction,
   ): Promise<ScreenAnswer & { note: string | null }> {
-    const asked: { note: string | null } = { note: null };
+    const asked: AskedSwitch = { note: null, isHostLost: false };
     this.askedSwitch = asked;
     // "Switch me to Wren" is said to Paseo: it goes into no agent's chat, however this ends.
     if (action.kind === "open_agent") this.dropWords();
@@ -1246,6 +1388,8 @@ export class LiveVoiceSession {
     this.pendingSwitch = pending;
     try {
       const answer = await pending;
+      // The app may still see a host that this daemon cannot reach.
+      if (asked.isHostLost) answer.status = "host_offline";
       this.deps.logger.info(
         { kind: action.kind, back: action.back, status: answer.status },
         "live_voice.screen",
@@ -1258,8 +1402,7 @@ export class LiveVoiceSession {
   }
 
   private agentStatus(agentId: string): AgentHeaderInfo["status"] {
-    const agent = this.deps.agentManager.getAgent(agentId);
-    return agent ? agentHeader(agent).status : "idle";
+    return this.deps.agents.stateOf(agentId)?.status ?? "idle";
   }
 
   /** The pages, counted from the latest, on the user's screen; null when the app never said. */
@@ -1269,7 +1412,7 @@ export class LiveVoiceSession {
     const view = this.view;
     if (!view) return null;
     if (view.atLatest || view.seq === null) return { atLatest: true, pages: [0] };
-    const screen = await readScreen(this.deps.agentManager, this.deps.pages ?? null, agentId, view);
+    const screen = await this.deps.agents.readScreen(agentId, view);
     return { atLatest: screen.atLatest, pages: screen.pages };
   }
 
@@ -1322,7 +1465,11 @@ export class LiveVoiceSession {
       );
       return;
     }
-    this.afterSend ??= new AfterSend();
+    this.afterSend ??= new AfterSend(
+      ASKS_THE_VOICE.test(this.userWords),
+      this.dropAudio,
+      this.modelTurnOpen,
+    );
     this.respond(epoch, call, taskDeliveryOutput(task.id, delivery), {
       nonBlocking: true,
       silent: true,
@@ -1430,8 +1577,8 @@ export class LiveVoiceSession {
   }
 
   private relayDeps(): AgentRelayDeps {
-    const { agentManager, dispatchPrompt, logger } = this.deps;
-    return { agentManager, dispatchPrompt, logger };
+    const { agents, logger } = this.deps;
+    return { agents, logger };
   }
 
   /** The user hears that an agent they left has answered, and the answer when they come back. */
@@ -1441,23 +1588,25 @@ export class LiveVoiceSession {
     this.inject(`[Paseo] Say only: "${this.nameOf(agentId)} ${what}."`);
   }
 
-  /** An agent on another host answered what the user asked it earlier in this call. */
-  reportAnswer(from: { agentId: string; fromAgentId: string; name: string }): void {
-    if (from.agentId !== this.agentIdValue) return;
-    if (from.fromAgentId !== from.agentId) {
-      this.inject(`[Paseo] Say only: "${from.name} has answered."`);
+  /** The call goes on without the host of its agent; only the agent is out of reach. */
+  private onReachChange(agentId: string, isReachable: boolean): void {
+    this.recorder?.event("agent_host", { agentId, isReachable });
+    if (this.isStopped() || this.isAway(agentId)) return;
+    clearTimeout(this.lostTimer);
+    if (isReachable) {
+      if (this.lostAgent !== agentId) return;
+      this.lostAgent = null;
+      this.tell(`Say only: "${this.nameOf(agentId)} can be reached again."`);
       return;
     }
-    void this.tellLastAnswer(from.agentId);
-  }
-
-  private async tellLastAnswer(agentId: string): Promise<void> {
-    try {
-      const text = await this.deps.agentManager.getLastAssistantMessage(agentId);
-      if (text) this.inject(`[Agent reply]\n${text}\n\n${SUMMARIZE_REPLY}`);
-    } catch (error) {
-      this.deps.logger.warn({ err: error, agentId }, "live_voice.reported_answer_failed");
-    }
+    // Most drops are over at once.
+    this.lostTimer = setTimeout(() => {
+      if (this.isStopped() || this.isAway(agentId)) return;
+      this.lostAgent = agentId;
+      this.tell(
+        `Say in one short sentence: the machine ${this.nameOf(agentId)} runs on cannot be reached right now, and the user can switch to another agent meanwhile.`,
+      );
+    }, LOST_HOST_GRACE_MS);
   }
 
   private onBatchSettled(batch: AgentRelayBatch, outcome: RelayOutcome): void {
@@ -1499,8 +1648,11 @@ export class LiveVoiceSession {
 
   private flushInjections(force = false): void {
     if (this.pendingInjections.length === 0 || this.state !== "ready") return;
-    const talking = this.modelTurnOpen || this.heardSinceTurnEnd;
-    if (this.activityOpen || (talking && !force)) {
+    // Speech that is not heard is no reason to wait: the message cuts it off.
+    const isUnheard = this.isTurnMuted || this.afterSend?.isSilent === true;
+    const talking = !isUnheard && (this.modelTurnOpen || this.heardSinceTurnEnd);
+    const isSpeaking = this.modelTurnOpen && Date.now() < this.playbackEndsAt + SPEECH_GAP_MS;
+    if (this.activityOpen || isSpeaking || (talking && !force)) {
       this.injectionTimer ??= setTimeout(() => {
         this.injectionTimer = undefined;
         this.flushInjections(true);
@@ -1511,7 +1663,7 @@ export class LiveVoiceSession {
     this.injectionTimer = undefined;
     // One message: a second one would interrupt the model as it speaks the first.
     const text = this.pendingInjections.join("\n\n");
-    if (this.connection?.say(text)) {
+    if (this.say(text, "message")) {
       this.pendingInjections = [];
       this.afterSend = null;
       this.noticeOpen = this.modeValue === "relay";
@@ -1552,6 +1704,7 @@ export class LiveVoiceSession {
     this.clearReleaseTimer();
     clearTimeout(this.injectionTimer);
     clearTimeout(this.hangUpTimer);
+    clearTimeout(this.lostTimer);
     this.pendingInjections = [];
     const connection = this.connection;
     this.connection = null;
@@ -1568,6 +1721,9 @@ export class LiveVoiceSession {
     for (const agentId of this.heldRows.keys()) await this.appendHeldRows(agentId, true);
     for (const stopWatch of this.idleWatches.values()) stopWatch();
     this.idleWatches.clear();
+    this.deps.agents.close?.();
+    this.recorder?.event("end", { turns: this.turns });
+    await this.recorder?.close();
     if (wasStarted) {
       this.deps.logger.info(
         {

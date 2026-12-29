@@ -5,7 +5,7 @@ import { useSessionStore, type Agent } from "@/stores/session-store";
 import { getIsAppVisible } from "@/utils/app-visibility";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { isSameAgent, type VoiceAgentRef, type VoiceRuntime } from "@/voice/voice-runtime";
-import { readAgent, spokenAgentName } from "@/voice/watch-answer";
+import { readAgent, spokenAgentName } from "@/voice/call-agent";
 import { matchAgent, matchTab, type AgentCandidate, type TabCandidate } from "./match";
 import { readOpenTabs } from "./open-tabs";
 
@@ -106,29 +106,22 @@ export function showCallAgent(ref: VoiceAgentRef): void {
 async function switchCall(
   target: { ref: VoiceAgentRef; name: string; archived: boolean },
   voice: VoiceRuntime,
-  options: { task?: string; show: () => void },
+  show: () => void,
 ): Promise<ScreenResult> {
   const { ref, name } = target;
   if (isSameAgent(ref, activeCall(voice))) {
-    options.show();
+    show();
     return { status: "already_open", name };
   }
   if (target.archived) return { status: "archived", name };
-  const readiness = voice.hostReadiness(ref.serverId);
-  if (readiness !== "ready") {
-    return { status: readiness === "offline" ? "host_offline" : "no_voice", name };
-  }
+  if (!voice.isHostConnected(ref.serverId)) return { status: "host_offline", name };
   try {
-    await voice.startVoice(
-      ref.serverId,
-      ref.agentId,
-      options.task ? { task: options.task } : undefined,
-    );
+    await voice.startVoice(ref.serverId, ref.agentId);
   } catch (error) {
     console.warn("[Voice] The call could not move:", error);
     return { status: "failed", name };
   }
-  options.show();
+  show();
   return { status: "opened", name, callFollows: true };
 }
 
@@ -138,7 +131,7 @@ function activeCall(voice: VoiceRuntime): VoiceAgentRef | null {
 }
 
 /** "Switch me back", said or tapped: the agent the user talked to before this one. */
-export async function switchCallBack(voice: VoiceRuntime, task?: string): Promise<ScreenResult> {
+export async function switchCallBack(voice: VoiceRuntime): Promise<ScreenResult> {
   const ref = voice.getSnapshot().previousAgent;
   if (!ref) return { status: "nothing_to_go_back_to" };
   const agent = readAgent(ref);
@@ -149,7 +142,7 @@ export async function switchCallBack(voice: VoiceRuntime, task?: string): Promis
       archived: !agent || Boolean(agent.archivedAt),
     },
     voice,
-    { task, show: () => showCallAgent(ref) },
+    () => showCallAgent(ref),
   );
 }
 
@@ -158,7 +151,7 @@ async function openAgent(
   call: VoiceAgentRef,
   voice: VoiceRuntime,
 ): Promise<ScreenResult> {
-  if (action.back) return switchCallBack(voice, action.task);
+  if (action.back) return switchCallBack(voice);
   const match = matchAgent(action, listAgents(call, voice), call.agentId);
   if (match.kind === "none") return { status: "none" };
   if (match.kind === "several") {
@@ -170,10 +163,7 @@ async function openAgent(
     showCallAgent(ref);
     return { status: "shown_archived", name };
   }
-  return switchCall({ ref, name, archived }, voice, {
-    task: action.task,
-    show: () => showCallAgent(ref),
-  });
+  return switchCall({ ref, name, archived }, voice, () => showCallAgent(ref));
 }
 
 const nameTab = ({ name, kind }: TabCandidate) => ({ name, kind });
@@ -207,22 +197,25 @@ async function selectTab(
   const agentId = open.agentIdByTab.get(tabId);
   if (agentId && agentId !== call.agentId) {
     // The tab of another agent takes the call along, as it does by hand.
-    return switchCall({ ref: { serverId: call.serverId, agentId }, name, archived: false }, voice, {
-      show: () => open.reveal(tabId),
-    });
+    return switchCall(
+      { ref: { serverId: open.serverId, agentId }, name, archived: false },
+      voice,
+      () => open.reveal(tabId),
+    );
   }
   open.reveal(tabId);
   const isShown = await until(() => readOpenTabs()?.activeTabId === tabId, TAB_TIMEOUT_MS);
   return isShown ? { status: "switched", name } : { status: "failed" };
 }
 
-/** Does on this device what the user asked for in the call with `call`. */
+/** Does on this device what the user asked for in the call. */
 export async function performVoiceScreenAction(
   action: VoiceLiveScreenAction,
-  call: VoiceAgentRef,
   voice: VoiceRuntime,
 ): Promise<ScreenResult> {
   if (action.kind === "list_tabs") return listTabs();
+  const call = activeCall(voice);
+  if (!call) return { status: "failed" };
   if (action.kind === "open_agent") return openAgent(action, call, voice);
   if (!getIsAppVisible()) return { status: "app_not_visible" };
   return selectTab(action, call, voice);

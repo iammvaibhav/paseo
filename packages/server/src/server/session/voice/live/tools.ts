@@ -1,4 +1,4 @@
-import type { RelayDelivery } from "./agent-relay.js";
+import type { RelayDelivery } from "./agents.js";
 import type { ScreenAnswer } from "./screen-requests.js";
 import type { FunctionDeclaration } from "./voice-model.js";
 
@@ -52,8 +52,6 @@ const SCREEN_NOTES: Record<string, string> = {
     "Nothing was switched: that agent is archived. Say so, and that they stay where they are.",
   host_offline:
     "Nothing was switched: that agent's host is offline. Say so, and that they stay where they are.",
-  no_voice:
-    "Nothing was switched: the host of that agent has no live voice. Say so, and that they stay where they are.",
   shown_archived:
     "It is on their screen, but it is archived, so the call stays with the current agent. Say so.",
   no_workspace: "There are no tabs on their screen: no workspace is open there. Say so.",

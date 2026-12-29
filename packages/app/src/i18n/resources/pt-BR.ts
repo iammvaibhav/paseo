@@ -2910,6 +2910,15 @@ export const ptBR: TranslationResources = {
         assistant: "Assistente",
       },
     },
+    recording: {
+      label: "Gravação desta chamada",
+      stopped: "Esta chamada não está mais sendo gravada",
+      started: "Esta chamada está sendo gravada de novo",
+    },
+    lost: {
+      message: "A chamada terminou: o host ficou offline.",
+      restart: "Ligar para {{name}}",
+    },
     switchBack: {
       show: "Mostrar {{name}}",
       action: "Voltar para {{name}}",
@@ -3615,6 +3624,9 @@ export const ptBR: TranslationResources = {
         enabledHint: "Converse com seus agentes sem usar as mãos",
       },
       liveVoice: {
+        recordCalls: "Gravar chamadas de voz",
+        recordCallsHint:
+          "Guarda o som e um registro de cada chamada neste host por 7 dias, para descobrir por que o som caiu. Nunca é enviado.",
         title: "Voz ao vivo",
         info: "Um modelo de voz conversa com você sobre o agente e passa o trabalho para ele.",
         provider: "Modelo de voz",

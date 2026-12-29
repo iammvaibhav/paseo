@@ -22,6 +22,7 @@ import { messageTooLargeError } from "./daemon-client-transport-utils.js";
 import type { HostAdd, HostUpdate, HostDirectory } from "@getpaseo/protocol/hosts";
 import { parseHelloRejectedAction } from "@getpaseo/protocol/hello-rejected-action";
 import type {
+  VoiceAgentLinkCall,
   DaemonPermission,
   HelloRejectedAction,
   McpServerAccess,
@@ -6214,8 +6215,8 @@ export class DaemonClientCore {
       liveMode?: "assistant" | "relay";
       /** The caller answers voice.live.screen.request with `answerLiveVoiceScreen`. */
       liveScreen?: boolean;
-      /** The call comes over from an agent on another host. */
-      liveHandoff?: { task?: string; answered?: boolean };
+      /** The agent's host when it is not this daemon's; gate on `features.liveVoiceFleet`. */
+      agentServerId?: string;
     },
   ): Promise<SetVoiceModePayload> {
     const requestId = this.createRequestId();
@@ -6226,7 +6227,7 @@ export class DaemonClientCore {
       ...(options?.sendBehavior ? { sendBehavior: options.sendBehavior } : {}),
       ...(options?.liveMode ? { liveMode: options.liveMode } : {}),
       ...(options?.liveScreen ? { liveScreen: true } : {}),
-      ...(options?.liveHandoff ? { liveHandoff: options.liveHandoff } : {}),
+      ...(options?.agentServerId ? { agentServerId: options.agentServerId } : {}),
       requestId,
     });
     const response = await this.sendRequest({
@@ -6274,16 +6275,52 @@ export class DaemonClientCore {
   }
 
   /**
-   * An agent on another host has answered what the user asked it before the call moved on. Fire and
-   * forget; gate on `features.liveVoiceHandoff`.
+   * Another daemon's end of a voice call with an agent on this one; see voice.agent_link in the
+   * protocol. Gate on `features.voiceAgentLink`.
    */
-  reportLiveVoiceAnswer(agentId: string, from: { agentId: string; name: string }): void {
-    this.sendSessionMessage({
-      type: "voice.live.report_answer.request",
-      agentId,
-      fromAgentId: from.agentId,
-      name: from.name,
+  async openVoiceAgentLink(linkId: string, agentId: string, timeout: number) {
+    const payload = await this.sendCorrelatedSessionRequest({
+      message: { type: "voice.agent_link.open.request", linkId, agentId },
+      responseType: "voice.agent_link.open.response",
+      timeout,
     });
+    if (payload.error !== null) throw new Error(payload.error);
+    return payload;
+  }
+
+  async callVoiceAgentLink(
+    linkId: string,
+    call: VoiceAgentLinkCall,
+    timeout: number,
+  ): Promise<unknown> {
+    const { result, error } = await this.sendCorrelatedSessionRequest({
+      message: { type: "voice.agent_link.call.request", linkId, call },
+      responseType: "voice.agent_link.call.response",
+      timeout,
+    });
+    if (error !== null) throw new Error(error);
+    return result;
+  }
+
+  closeVoiceAgentLink(linkId: string): void {
+    this.sendSessionMessage({
+      type: "voice.agent_link.close.request",
+      requestId: this.createRequestId(),
+      linkId,
+    });
+  }
+
+  /** Records the rest of the live call, or stops it. Gate on `features.liveVoiceRecording`. */
+  setLiveVoiceRecording(agentId: string, on: boolean): void {
+    this.sendSessionMessage({ type: "voice.live.set_recording.request", agentId, on });
+  }
+
+  /** What this client played and heard of the live call. Gate on `features.liveVoiceRecording`. */
+  reportLiveVoiceClient(
+    agentId: string,
+    events: Array<{ ago: number; kind: string } & Record<string, unknown>>,
+  ): void {
+    this.sendSessionMessage({ type: "voice.live.report_client.request", agentId, events });
   }
 
   /** What came of a voice.live.screen.request. */

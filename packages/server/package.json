@@ -64,6 +64,11 @@
       "source": "./src/utils/spawn.ts",
       "default": "./dist/server/utils/spawn.js"
     },
+    "./voice-calls": {
+      "types": "./dist/server/server/session/voice/live/recording/read.d.ts",
+      "source": "./src/server/session/voice/live/recording/read.ts",
+      "default": "./dist/server/server/session/voice/live/recording/read.js"
+    },
     "./auth": {
       "types": "./dist/server/server/auth.d.ts",
       "source": "./src/server/auth.ts",

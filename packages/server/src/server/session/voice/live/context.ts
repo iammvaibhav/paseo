@@ -76,7 +76,10 @@ export interface PageReader {
 }
 
 export interface AgentHeaderInfo {
+  /** What the user calls it: its title, else its name. */
   title: string | null;
+  /** The title of its project. */
+  project: string | null;
   provider: string;
   model: string | null;
   cwd: string;
@@ -650,6 +653,7 @@ A message that starts with [Paseo] comes from Paseo, not from the user: say what
 function headerLines(header: AgentHeaderInfo): string {
   return [
     `Agent: ${header.title?.trim() || "(untitled)"}`,
+    ...(header.project ? [`Project: ${header.project}`] : []),
     `Provider: ${header.provider}${header.model ? ` / ${header.model}` : ""}`,
     `Directory: ${header.cwd}`,
     `Status: ${header.status}`,
@@ -703,7 +707,7 @@ export function arrivalLine(header: AgentHeaderInfo, answered: boolean): string 
 /** The agent's title, short enough to say. */
 function placeName(header: AgentHeaderInfo): string {
   const title = header.title?.trim();
-  if (!title) return `an agent in ${header.cwd.split("/").at(-1) || "Paseo"}`;
+  if (!title) return header.project ? `an agent in the project ${header.project}` : "another agent";
   return title.length <= MAX_SPOKEN_NAME_CHARS ? title : title.split(/\s+/).slice(0, 6).join(" ");
 }
 

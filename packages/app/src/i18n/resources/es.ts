@@ -2929,6 +2929,15 @@ export const es: TranslationResources = {
         assistant: "Asistente",
       },
     },
+    recording: {
+      label: "Grabación de esta llamada",
+      stopped: "Esta llamada ya no se graba",
+      started: "Esta llamada se graba de nuevo",
+    },
+    lost: {
+      message: "La llamada terminó: su host se desconectó.",
+      restart: "Llamar a {{name}}",
+    },
     switchBack: {
       show: "Mostrar {{name}}",
       action: "Volver a {{name}}",
@@ -3634,6 +3643,9 @@ export const es: TranslationResources = {
         enabledHint: "Habla con tus agentes sin usar las manos",
       },
       liveVoice: {
+        recordCalls: "Grabar las llamadas de voz",
+        recordCallsHint:
+          "Guarda el sonido y un registro de cada llamada en este host durante 7 días, para saber por qué se cortó el sonido. Nunca se sube.",
         title: "Voz en vivo",
         info: "Un modelo de voz habla contigo sobre el agente y le pasa el trabajo.",
         provider: "Modelo de voz",

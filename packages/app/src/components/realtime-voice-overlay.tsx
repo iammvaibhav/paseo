@@ -19,7 +19,7 @@ import {
 import { useSessionStore } from "@/stores/session-store";
 import { switchCallBack } from "@/voice/screen";
 import type { VoiceLiveStatus, VoiceRelayHold } from "@/voice/voice-runtime";
-import { spokenAgentName } from "@/voice/watch-answer";
+import { spokenAgentName } from "@/voice/call-agent";
 import { VolumeMeter } from "./volume-meter";
 
 type VoiceSendBehavior = "interrupt" | "queue";
@@ -89,6 +89,40 @@ function CallTimer({ startedAt }: { startedAt: number }) {
     </Text>
   );
 }
+
+/**
+ * A quiet dot while the call is recorded on its host. A tap stops the recording of this call, or
+ * starts it again: other people may be near.
+ */
+export function RecordingSign() {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const voice = useVoiceOptional();
+  const isRecording = voice?.isRecording ?? null;
+  const setRecording = voice?.setRecording;
+  const toggle = useCallback(() => {
+    setRecording?.(!isRecording);
+    toast.show(
+      t(isRecording ? "realtimeVoice.recording.stopped" : "realtimeVoice.recording.started"),
+    );
+  }, [isRecording, setRecording, t, toast]);
+  if (isRecording === null) return null;
+  return (
+    <Pressable
+      onPress={toggle}
+      hitSlop={RECORDING_HIT_SLOP}
+      accessibilityRole="switch"
+      aria-checked={isRecording}
+      accessibilityLabel={t("realtimeVoice.recording.label")}
+      style={styles.recordingSign}
+      testID="realtime-voice-recording"
+    >
+      <View style={isRecording ? styles.recordingDot : styles.recordingDotOff} />
+    </Pressable>
+  );
+}
+
+const RECORDING_HIT_SLOP = 12;
 
 /** The agent's name; null while the app does not know it. */
 export function useAgentName(serverId: string | null, agentId: string | null): string | null {
@@ -216,6 +250,7 @@ export function RealtimeVoiceOverlay({
           {agentName ?? providerName}
         </Text>
         {liveStartedAt === null ? null : <CallTimer startedAt={liveStartedAt} />}
+        <RecordingSign />
       </View>
       <View style={styles.liveStateRow}>
         {liveStatus === "asking_agent" ? (
@@ -366,6 +401,24 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
+  },
+  recordingSign: {
+    justifyContent: "center",
+    paddingHorizontal: theme.spacing[1],
+  },
+  recordingDot: {
+    width: 7,
+    height: 7,
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.destructive,
+    opacity: 0.8,
+  },
+  recordingDotOff: {
+    width: 7,
+    height: 7,
+    borderRadius: theme.borderRadius.full,
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.foregroundMuted,
   },
   callTimer: {
     color: theme.colors.foregroundMuted,

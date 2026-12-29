@@ -174,7 +174,9 @@ Say "switch me to the deploy agent", "hand me over to Guitar" or "let me talk to
 
 The voice bar shows the agent's name and a button that switches back. Opening another chat to look at it does not move the call: a bar above the message box says who you are talking to, and a tap on the name takes you there. The voice button in that chat moves the call to it.
 
-An agent you left goes on working. The voice says when it has answered, and tells you the answer when you are back. On an agent on another host, the voice does not know what you said before.
+An agent you left goes on working. The voice says when it has answered, and tells you the answer when you are back. Agents can be on any of your connected hosts: the call stays on the host where you started it, with that host's voice provider, and remembers what was said.
+
+Each call is logged and recorded on its host for 7 days, so that a drop in the sound can be explained later: `paseo voice calls` on that host lists them. Nothing is uploaded. Turn it off with **Record voice calls** in the host's voice settings, or for one call with a tap on the dot in the voice bar.
 
 "Go to the last tab", "switch to the terminal" and "which tabs are open?" work the same way. All of this happens on the device you are calling from.
 
