@@ -1,16 +1,25 @@
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { SegmentedControl } from "@/components/ui/segmented-control";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Pressable, Text, View } from "react-native";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import Mic from "lucide-react-native/icons/mic";
 import MicOff from "lucide-react-native/icons/mic-off";
 import Square from "lucide-react-native/icons/square";
+import Undo2 from "lucide-react-native/icons/undo-2";
 import { FOOTER_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
 import type { LiveVoiceMode } from "@getpaseo/protocol/messages";
-import { useVoiceTelemetry } from "@/contexts/voice-context";
+import { useToast } from "@/contexts/toast-context";
+import {
+  useVoiceOptional,
+  useVoiceRuntimeOptional,
+  useVoiceTelemetry,
+} from "@/contexts/voice-context";
+import { useSessionStore } from "@/stores/session-store";
+import { switchCallBack } from "@/voice/screen";
 import type { VoiceLiveStatus, VoiceRelayHold } from "@/voice/voice-runtime";
+import { spokenAgentName } from "@/voice/watch-answer";
 import { VolumeMeter } from "./volume-meter";
 
 type VoiceSendBehavior = "interrupt" | "queue";
@@ -22,6 +31,9 @@ interface RealtimeVoiceOverlayProps {
   liveProvider: string | null;
   /** When the live call started; null outside one. */
   liveStartedAt: number | null;
+  /** The agent the user is talking to. */
+  agentServerId: string | null;
+  agentId: string | null;
   /** The voice model is audibly talking. */
   isAssistantSpeaking: boolean;
   isMuted: boolean;
@@ -37,7 +49,7 @@ interface RealtimeVoiceOverlayProps {
   onStop: () => void;
 }
 
-type LiveStateKey =
+export type LiveStateKey =
   | "realtimeVoice.live.waitingForAgent"
   | "realtimeVoice.live.reconnecting"
   | "realtimeVoice.live.relayHolding"
@@ -45,7 +57,7 @@ type LiveStateKey =
   | "realtimeVoice.live.speaking"
   | "realtimeVoice.live.listening";
 
-function liveStateKey(
+export function liveStateKey(
   liveStatus: VoiceLiveStatus | null,
   relayHold: VoiceRelayHold,
   isAssistantSpeaking: boolean,
@@ -78,6 +90,55 @@ function CallTimer({ startedAt }: { startedAt: number }) {
   );
 }
 
+/** The agent's name; null while the app does not know it. */
+export function useAgentName(serverId: string | null, agentId: string | null): string | null {
+  return useSessionStore((state) => {
+    if (!serverId || !agentId) return null;
+    const session = state.sessions[serverId];
+    const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
+    return agent ? spokenAgentName(agent) : null;
+  });
+}
+
+/** Moves the call back to the agent the user talked to before this one, like "switch me back". */
+export function SwitchBackButton({ isDisabled }: { isDisabled: boolean }) {
+  const { theme } = useUnistyles();
+  const { t } = useTranslation();
+  const toast = useToast();
+  const runtime = useVoiceRuntimeOptional();
+  const previous = useVoiceOptional()?.previousAgent ?? null;
+  const name = useAgentName(previous?.serverId ?? null, previous?.agentId ?? null);
+  const handlePress = useCallback(() => {
+    if (!runtime) return;
+    void switchCallBack(runtime).then(({ status }) => {
+      if (status === "opened" || status === "already_open") return undefined;
+      const reason = status === "archived" || status === "host_offline" ? status : "failed";
+      toast.error(t(`realtimeVoice.switchBack.${reason}`, { name }));
+      return undefined;
+    });
+  }, [name, runtime, t, toast]);
+  const style = useMemo(
+    () => [styles.switchBackButton, isDisabled ? styles.buttonDisabled : undefined],
+    [isDisabled],
+  );
+  if (!runtime || !name) return null;
+  return (
+    <Pressable
+      onPress={handlePress}
+      disabled={isDisabled}
+      accessibilityRole="button"
+      accessibilityLabel={t("realtimeVoice.switchBack.action", { name })}
+      style={style}
+      testID="realtime-voice-switch-back"
+    >
+      <Undo2 size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />
+      <Text style={styles.switchBackName} numberOfLines={1}>
+        {name}
+      </Text>
+    </Pressable>
+  );
+}
+
 const OVERLAY_BUTTON_SIZE = 44;
 const OVERLAY_VERTICAL_PADDING = (FOOTER_HEIGHT - OVERLAY_BUTTON_SIZE) / 2;
 
@@ -85,6 +146,8 @@ export function RealtimeVoiceOverlay({
   liveStatus,
   liveProvider,
   liveStartedAt,
+  agentServerId,
+  agentId,
   isAssistantSpeaking,
   isMuted,
   isSwitching,
@@ -133,6 +196,9 @@ export function RealtimeVoiceOverlay({
     [t],
   );
 
+  const agentName = useAgentName(agentServerId, agentId);
+  const providerName =
+    liveProvider === "grok" ? t("realtimeVoice.live.titleGrok") : t("realtimeVoice.live.title");
   const stateKey = liveStateKey(liveStatus, relayHold, isAssistantSpeaking);
   const liveStateLabel = stateKey ? t(stateKey) : null;
   // A phone cannot fit the label, the meter, the mode switch and the buttons on one row, so a
@@ -147,9 +213,7 @@ export function RealtimeVoiceOverlay({
     >
       <View style={styles.liveTitleRow}>
         <Text style={styles.liveTitle} numberOfLines={1}>
-          {liveProvider === "grok"
-            ? t("realtimeVoice.live.titleGrok")
-            : t("realtimeVoice.live.title")}
+          {agentName ?? providerName}
         </Text>
         {liveStartedAt === null ? null : <CallTimer startedAt={liveStartedAt} />}
       </View>
@@ -158,7 +222,7 @@ export function RealtimeVoiceOverlay({
           <LoadingSpinner size={12} color={theme.colors.foregroundMuted} />
         ) : null}
         <Text style={styles.liveState} numberOfLines={1}>
-          {liveStateLabel}
+          {agentName ? `${providerName} · ${liveStateLabel}` : liveStateLabel}
         </Text>
       </View>
     </View>
@@ -202,6 +266,7 @@ export function RealtimeVoiceOverlay({
 
   const actions = (
     <View style={styles.actionsContainer}>
+      {liveStatus === null ? null : <SwitchBackButton isDisabled={isSwitching} />}
       <Pressable
         onPress={onToggleMute}
         disabled={isSwitching}
@@ -342,6 +407,21 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: OVERLAY_BUTTON_SIZE / 2,
     alignItems: "center",
     justifyContent: "center",
+  },
+  switchBackButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+    maxWidth: 132,
+    height: OVERLAY_BUTTON_SIZE,
+    paddingHorizontal: theme.spacing[2],
+    borderRadius: OVERLAY_BUTTON_SIZE / 2,
+    backgroundColor: theme.colors.surface2,
+  },
+  switchBackName: {
+    flexShrink: 1,
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
   },
   muteButton: {
     backgroundColor: theme.colors.surface2,

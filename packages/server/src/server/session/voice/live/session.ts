@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type pino from "pino";
+import { z } from "zod";
 import type { AgentTimelineItem } from "../../../agent/agent-sdk-types.js";
 import type { AgentManager, ManagedAgent } from "../../../agent/agent-manager.js";
 import { Pcm16MonoResampler } from "../../../agent/pcm16-resampler.js";
@@ -18,6 +19,7 @@ import { AfterSend, type Speech } from "./after-send.js";
 import { sendClaimOf } from "./claims.js";
 import { MISSING_LIVE_VOICE_KEY_MESSAGE, type LiveVoiceConfig } from "./config.js";
 import {
+  arrivalLine,
   buildRelayInstruction,
   buildSwitchNote,
   buildSystemInstruction,
@@ -35,7 +37,8 @@ import { isLeakedLine, type SpokenLine } from "./leaked-line.js";
 import {
   DUPLICATE_TASK_OUTPUT,
   END_CALL_TOOL,
-  OPEN_AGENT_TOOL,
+  NOT_A_SWITCH_OUTPUT,
+  REFUSED_SCREEN_OUTPUT,
   REPEATED_SCREEN_OUTPUT,
   screenOutput,
   SELECT_TAB_TOOL,
@@ -44,6 +47,8 @@ import {
   READ_TRANSCRIPT_TOOL,
   SEARCH_CONVERSATIONS_TOOL,
   SEND_TASK_TOOL,
+  SWITCH_AGENT_TOOL,
+  SWITCH_BACK_TOOL,
   taskDeliveryOutput,
 } from "./tools.js";
 import {
@@ -51,6 +56,13 @@ import {
   type VoiceLiveScreenAction,
 } from "@getpaseo/protocol/messages";
 import type { ScreenAnswer } from "./screen-requests.js";
+import {
+  asksToSwitch,
+  choiceOf,
+  type SwitchChoice,
+  type SwitchCommand,
+  switchCommandOf,
+} from "./switch-command.js";
 import { VoiceLine, type VoiceLineDeps } from "./voice-line.js";
 import {
   INPUT_SAMPLE_RATE,
@@ -95,6 +107,20 @@ const PASS_ON_UPDATE =
   "The agent is still working. If this answers a task, tell the user the answer now, once; otherwise say what is new in one short sentence. Do not repeat the request.";
 const STILL_WORKING =
   "No answer yet. Say only that the agent is still working on it, in at most six words. Do not repeat the request or guess the answer.";
+
+/** What the user may say to switch, for a call made after the model read a chat or the screen. */
+const SWITCH_WORDS =
+  /\b(switch|open|go|back|show|hand|talk|speak|connect|take|bring|put|move|transfer|change|tab|next|previous|last|first)\b/i;
+
+const SwitchChoicesSchema = z.array(z.object({ id: z.string(), name: z.string() })).min(1);
+
+/** What comes with a call that was on another host until now. */
+export interface LiveHandoff {
+  /** What the user wants from this agent, said together with the switch. */
+  task?: string;
+  /** This agent answered the user while they were with another one. */
+  answered?: boolean;
+}
 
 export type LiveAgentManager = Pick<
   AgentManager,
@@ -210,6 +236,30 @@ export class LiveVoiceSession {
   private afterSend: AfterSend | null = null;
   /** What the model last did on the screen, until the user speaks again. */
   private lastScreenCall: string | null = null;
+
+  // Switching agents
+  /**
+   * The user spoke since a message from an agent or from Paseo went to the model. Only then may the
+   * model switch: what an agent writes never does.
+   */
+  private userAsked = false;
+  /** What the user said since the model's last finished turn. */
+  private userWords = "";
+  /** The model read a chat or the screen since the user spoke. */
+  private readSinceUser = false;
+  /** The user was asked which agent they mean, so a name is enough of an answer. */
+  private askedWhich = false;
+  /** Set while the client carries out a switch the user asked for by voice. */
+  private askedSwitch: { note: string | null } | null = null;
+  private pendingSwitch: Promise<unknown> | null = null;
+  /** Late words of a switch that is done: the command is for no agent. */
+  private skipWords = false;
+  /** Agents that answered while the user was with another one. */
+  private readonly answeredAway = new Set<string>();
+  /** Relay mode: the agents the user was just asked to choose from. */
+  private relayChoices: SwitchChoice[] | null = null;
+  /** Relay mode: the model's turn says something from Paseo, which is played. */
+  private noticeOpen = false;
   /** Finished voice rows not in an agent's timeline yet: they wait while it has a run in flight. */
   private readonly heldRows = new Map<string, AgentTimelineItem[]>();
   private readonly idleWatches = new Map<string, () => void>();
@@ -220,7 +270,7 @@ export class LiveVoiceSession {
   private batch: AgentRelayBatch | null = null;
   /** Every batch still owed a reply, a previous agent's included. */
   private readonly batches = new Set<AgentRelayBatch>();
-  private readonly agentTitles = new Map<string, string>();
+  private readonly headers = new Map<string, AgentHeaderInfo>();
   private lastTask: { key: string; opening: string; at: number } | null = null;
   private taskCount = 0;
   private pendingInjections: string[] = [];
@@ -256,7 +306,12 @@ export class LiveVoiceSession {
     return this.state !== "idle" && this.state !== "closed";
   }
 
-  async start(agentId: string, mode: LiveVoiceMode = "assistant"): Promise<void> {
+  /** `handoff`: the call was with an agent on another host until now. */
+  async start(
+    agentId: string,
+    mode: LiveVoiceMode = "assistant",
+    handoff?: LiveHandoff,
+  ): Promise<void> {
     if (this.state !== "idle") throw new Error("Live voice session already started");
     this.state = "starting";
     this.agentIdValue = agentId;
@@ -280,6 +335,7 @@ export class LiveVoiceSession {
       this.startedAt = Date.now();
       this.emitStatus("ready");
       if (refusal) this.announceFallback(refusal);
+      if (handoff) this.arrive(agentId, handoff);
     } catch (error) {
       this.state = "closed";
       throw new Error(messageOf(error), { cause: error });
@@ -344,14 +400,38 @@ export class LiveVoiceSession {
 
   private rememberAgent(agentId: string, agent: ManagedAgent): AgentHeaderInfo {
     const header = agentHeader(agent);
-    this.agentTitles.set(agentId, header.title?.trim() || "(untitled)");
+    this.headers.set(agentId, header);
     return header;
+  }
+
+  private nameOf(agentId: string): string {
+    return this.headers.get(agentId)?.title?.trim() || "the other agent";
+  }
+
+  /** The first words on this host: where the user is now. A task said with the switch goes out. */
+  private arrive(agentId: string, { task, answered }: LiveHandoff): void {
+    this.tell(arrivalLine(this.headers.get(agentId)!, answered === true));
+    if (task) this.sendWithSwitch(task);
+  }
+
+  private sendWithSwitch(request: string): void {
+    const agentId = this.agentIdValue!;
+    if (this.modeValue === "relay") {
+      this.dispatchRelayWords(agentId, request);
+      return;
+    }
+    this.taskCount += 1;
+    this.sendTask(agentId, { id: this.taskCount, request }).catch((error: unknown) => {
+      this.inject(
+        `[Paseo] "${request}" was not sent, the agent could not be reached: ${messageOf(error)}. Tell the user in one short sentence.`,
+      );
+    });
   }
 
   /**
    * Moves the conversation to another agent on this host. The connection and everything
    * said so far stay, and from now on the tools work on the new agent. What was said about the
-   * previous agent is saved into its chat, and a reply it still owes is still spoken.
+   * previous agent is saved into its chat; of a reply it still owes, the user hears that it came.
    */
   async switchAgent(agentId: string): Promise<void> {
     if (agentId === this.agentIdValue) return;
@@ -362,18 +442,27 @@ export class LiveVoiceSession {
     const agent = await this.deps.loadAgent(agentId);
     if (this.isStopped()) return;
     const previous = this.agentIdValue;
+    const asked = this.askedSwitch;
+    if (asked) this.dropWords();
+    else if (this.modeValue === "relay" && previous) {
+      this.dispatchRelayWords(previous, this.takeRelayWords());
+    }
     this.endPendingSpeech();
     this.agentIdValue = agentId;
     const header = this.rememberAgent(agentId, agent);
     this.view = null;
-    this.batch = null;
+    this.batch = [...this.batches].find((batch) => batch.agentId === agentId) ?? null;
     this.lastTask = null;
     this.deps.logger.info(
       { from: previous, agentId, mode: this.modeValue },
       "live_voice.agent_switch",
     );
     this.emitReadyOrAsking();
-    if (this.modeValue === "relay") return;
+    const answered = this.answeredAway.delete(agentId);
+    if (this.modeValue === "relay") {
+      this.tell(arrivalLine(header, false));
+      return;
+    }
     const transcript = await readSystemTranscript(
       this.deps.agentManager,
       this.deps.pages ?? null,
@@ -381,7 +470,15 @@ export class LiveVoiceSession {
       SWITCH_TRANSCRIPT_CHARS,
     );
     if (this.isStopped() || this.agentIdValue !== agentId) return;
-    this.inject(buildSwitchNote({ header, transcript }));
+    const note = buildSwitchNote({ header, transcript, answered });
+    if (asked) asked.note = note;
+    else this.inject(note);
+  }
+
+  /** Forgets what the user just said, and what of it is still being written down. */
+  private dropWords(): void {
+    this.inputText = "";
+    this.skipWords = true;
   }
 
   /** What the user has on screen in the agent's chat; reports about another agent are dropped. */
@@ -570,6 +667,9 @@ export class LiveVoiceSession {
     if (this.activityOpen) {
       this.afterSend = null;
       this.lastScreenCall = null;
+      this.userAsked = true;
+      this.readSinceUser = false;
+      this.skipWords = false;
     }
     this.emitInputState(this.activityOpen);
     if (!this.activityOpen) this.flushInjections();
@@ -582,7 +682,10 @@ export class LiveVoiceSession {
    */
   private onContent(event: VoiceModelEvent): void {
     if (event.audioChunks.length > 0 || event.outputTranscription) this.modelTurnOpen = true;
-    if (event.inputTranscription) {
+    if (event.inputTranscription && !this.skipWords) {
+      this.userAsked = true;
+      if (!this.heardSinceTurnEnd) this.userWords = "";
+      this.userWords += event.inputTranscription;
       this.inputText = joinWords(this.inputText, event.inputTranscription, this.wordsAfterTurn);
       this.wordsAfterTurn = false;
       if (!this.heardSinceTurnEnd) this.actedOnWords = false;
@@ -593,7 +696,7 @@ export class LiveVoiceSession {
   }
 
   private speak({ audioChunks, text }: Speech): void {
-    if (this.modeValue === "assistant") {
+    if (this.modeValue === "assistant" || this.noticeOpen) {
       for (const chunk of audioChunks) this.emitAudioChunk(chunk);
     }
     // A sentence that starts after a tool call comes without the space before it.
@@ -611,7 +714,12 @@ export class LiveVoiceSession {
     this.afterSend?.endTurn();
     this.modelTurnOpen = false;
     this.wordsAfterTurn = true;
-    if (complete) this.heardSinceTurnEnd = false;
+    this.noticeOpen = false;
+    if (complete) {
+      this.heardSinceTurnEnd = false;
+      // The model's turn can be over before the switch it asked for is.
+      if (!this.pendingSwitch) this.skipWords = false;
+    }
     if (this.modeValue === "relay") this.endRelayTurn(complete);
     else {
       if (complete) this.checkSendClaim(this.outputText);
@@ -662,12 +770,71 @@ export class LiveVoiceSession {
     this.sendRelayWords();
   }
 
-  /** Relay mode: the user's words, as they said them, go to the agent; nothing comes back. */
+  /**
+   * Relay mode: the user's words, as they said them, go to the agent; nothing comes back. A switch
+   * is for Paseo, and what is said while it runs is for the agent it leads to.
+   */
   private sendRelayWords(): void {
+    const text = this.takeRelayWords();
+    if (!text || this.takeRelayCommand(text)) return;
+    if (!this.pendingSwitch) this.dispatchRelayWords(this.agentIdValue!, text);
+    else void this.pendingSwitch.then(() => this.dispatchRelayWords(this.agentIdValue!, text));
+  }
+
+  private takeRelayWords(): string {
     const text = this.inputText.trim();
     this.inputText = "";
-    const agentId = this.agentIdValue;
-    if (!text || !agentId) return;
+    return text;
+  }
+
+  /** True when the words were a switch, or the answer to which agent the user means. */
+  private takeRelayCommand(text: string): boolean {
+    if (!this.deps.askScreen) return false;
+    const choices = this.relayChoices;
+    this.relayChoices = null;
+    const command = switchCommandOf(text);
+    if (command) {
+      void this.relaySwitch(command);
+      return true;
+    }
+    const choice = choices ? choiceOf(text, choices) : null;
+    if (choice === "unclear") {
+      this.askRelayChoice(choices!);
+      return true;
+    }
+    if (!choice) return false;
+    void this.relaySwitch({ name: choice.id });
+    return true;
+  }
+
+  private async relaySwitch(command: SwitchCommand): Promise<void> {
+    const answer = await this.askSwitch({ kind: "open_agent", ...command });
+    if (this.isStopped() || answer.status === "opened") return;
+    const agents = SwitchChoicesSchema.safeParse(answer.agents);
+    if (answer.status === "several" && agents.success) {
+      this.askRelayChoice(agents.data);
+      return;
+    }
+    const wanted = typeof answer.name === "string" ? answer.name : "That agent";
+    const stay = `You stay with ${this.nameOf(this.agentIdValue!)}.`;
+    const lines: Record<string, string> = {
+      already_open: `You're already with ${wanted}.`,
+      none: `I found no such agent, and nothing was sent. ${stay}`,
+      nothing_to_go_back_to: "There is no earlier agent to go back to.",
+      archived: `${wanted} is archived. ${stay}`,
+      host_offline: `The host of ${wanted} is offline. ${stay}`,
+      no_voice: `The host of ${wanted} has no live voice. ${stay}`,
+    };
+    this.tell(`Say only: "${lines[answer.status] ?? `The switch did not work. ${stay}`}"`);
+  }
+
+  private askRelayChoice(choices: SwitchChoice[]): void {
+    this.relayChoices = choices;
+    this.tell(`Say only: "Which one: ${choices.map(({ name }) => name).join(", or ")}?"`);
+  }
+
+  private dispatchRelayWords(agentId: string, text: string): void {
+    if (!text || this.isStopped()) return;
     void this.deps
       .dispatchPrompt({ agentId, prompt: text, messageId: randomUUID() })
       .catch((error: unknown) => {
@@ -817,7 +984,8 @@ export class LiveVoiceSession {
   }
 
   private emitReadyOrAsking(): void {
-    this.emitStatus(this.batches.size > 0 ? "asking_agent" : "ready");
+    const owed = [...this.batches].some((batch) => batch.agentId === this.agentIdValue);
+    this.emitStatus(owed ? "asking_agent" : "ready");
   }
 
   // ---- transcripts ----------------------------------------------------------------------
@@ -935,13 +1103,22 @@ export class LiveVoiceSession {
       await this.handleSendTask(epoch, call);
       return;
     }
+    if (
+      call.name === READ_TRANSCRIPT_TOOL ||
+      call.name === READ_SCREEN_TOOL ||
+      call.name === SEARCH_CONVERSATIONS_TOOL
+    ) {
+      this.readSinceUser = true;
+    }
     if (call.name === READ_TRANSCRIPT_TOOL) {
       const read = await readTranscript(this.deps.agentManager, shownPages, agentId, {
         from: call.args.from === "start" ? "start" : "latest",
         pages: requestedPages(call.args),
       });
       const screen = await this.screenPages(agentId);
-      const openTasks = [...this.batches].flatMap((batch) => batch.tasks);
+      const openTasks = [...this.batches]
+        .filter((batch) => batch.agentId === agentId)
+        .flatMap((batch) => batch.tasks);
       this.respond(epoch, call, {
         ...read,
         agentStatus: this.agentStatus(agentId),
@@ -973,7 +1150,11 @@ export class LiveVoiceSession {
       this.respond(epoch, call, { ...found });
       return;
     }
-    if (call.name === OPEN_AGENT_TOOL || call.name === SELECT_TAB_TOOL) {
+    if (
+      call.name === SWITCH_AGENT_TOOL ||
+      call.name === SWITCH_BACK_TOOL ||
+      call.name === SELECT_TAB_TOOL
+    ) {
       await this.handleScreenCall(epoch, call);
       return;
     }
@@ -984,12 +1165,44 @@ export class LiveVoiceSession {
     this.respond(epoch, call, { error: `Unknown tool ${call.name}` });
   }
 
+  /** Why the model may not do this now: nobody asked for it, or the words were for an agent. */
+  private refuseScreenCall(
+    kind: VoiceLiveScreenAction["kind"],
+  ): { output: { status: string; note: string }; silent: boolean } | null {
+    if (!this.userAsked || (this.readSinceUser && !SWITCH_WORDS.test(this.userWords))) {
+      return { output: REFUSED_SCREEN_OUTPUT, silent: true };
+    }
+    if (kind === "open_agent" && !this.askedWhich && !asksToSwitch(this.userWords)) {
+      return { output: NOT_A_SWITCH_OUTPUT, silent: false };
+    }
+    return null;
+  }
+
   private async handleScreenCall(epoch: number, call: VoiceFunctionCall): Promise<void> {
-    const kind = call.name === OPEN_AGENT_TOOL ? "open_agent" : "select_tab";
-    const action = VoiceLiveScreenActionSchema.safeParse({ ...call.args, kind });
+    const kind = call.name === SELECT_TAB_TOOL ? "select_tab" : "open_agent";
+    const action = VoiceLiveScreenActionSchema.safeParse({
+      ...call.args,
+      kind,
+      ...(call.name === SWITCH_BACK_TOOL ? { back: true } : {}),
+    });
     if (!action.success || !this.deps.askScreen) {
       this.respond(epoch, call, { error: `${call.name} cannot do this` });
       return;
+    }
+    const refusal = this.refuseScreenCall(kind);
+    if (refusal) {
+      this.deps.logger.info({ kind, note: refusal.output.note }, "live_voice.screen_refused");
+      this.respond(epoch, call, refusal.output, { nonBlocking: true, silent: refusal.silent });
+      return;
+    }
+    // "Switch me back" and "switch me back to Wren": which of the two it is, the words say.
+    const said = kind === "open_agent" ? switchCommandOf(this.userWords) : null;
+    if (said && "back" in said) {
+      action.data.back = true;
+      delete action.data.name;
+    } else if (said && action.data.back) {
+      delete action.data.back;
+      action.data.name = said.name;
     }
     // A repeated "next tab" would skip one, and a late one would undo what the user did since.
     const key = JSON.stringify(action.data);
@@ -999,13 +1212,43 @@ export class LiveVoiceSession {
       return;
     }
     this.lastScreenCall = key;
-    const answer = await this.deps.askScreen(this.agentIdValue!, action.data);
-    this.deps.logger.info({ kind, status: answer.status }, "live_voice.screen");
-    // The call moves to the agent now on screen, and the note about that has the voice name it.
-    this.respond(epoch, call, screenOutput(answer), {
+    const answer = await this.askSwitch(action.data);
+    // The call can be on another host now, where the voice goes on.
+    if (this.isStopped()) return;
+    this.askedWhich = answer.status === "several" || answer.status === "none";
+    // COMPAT(liveVoiceHandoff): an app from before 2026-12-29 moves the call only after it answered,
+    // and then a message says where the user is; remove `silent` after 2027-06-29.
+    this.respond(epoch, call, screenOutput(answer, answer.note), {
       nonBlocking: true,
-      silent: answer.callFollows === true,
+      silent: answer.callFollows === true && answer.note === null,
     });
+    if (answer.note && action.data.task) {
+      this.afterSend ??= new AfterSend();
+      this.sendWithSwitch(action.data.task);
+    }
+  }
+
+  /** `note`: who the call is with now, when the client moved it. */
+  private async askSwitch(
+    action: VoiceLiveScreenAction,
+  ): Promise<ScreenAnswer & { note: string | null }> {
+    const asked: { note: string | null } = { note: null };
+    this.askedSwitch = asked;
+    // "Switch me to Wren" is said to Paseo: it goes into no agent's chat, however this ends.
+    if (action.kind === "open_agent") this.dropWords();
+    const pending = this.deps.askScreen!(this.agentIdValue!, action);
+    this.pendingSwitch = pending;
+    try {
+      const answer = await pending;
+      this.deps.logger.info(
+        { kind: action.kind, back: action.back, status: answer.status },
+        "live_voice.screen",
+      );
+      return { ...answer, note: asked.note };
+    } finally {
+      this.askedSwitch = null;
+      this.pendingSwitch = null;
+    }
   }
 
   private agentStatus(agentId: string): AgentHeaderInfo["status"] {
@@ -1049,6 +1292,10 @@ export class LiveVoiceSession {
       this.respond(epoch, call, { ...DUPLICATE_TASK_OUTPUT }, { nonBlocking: true, silent: true });
       return;
     }
+    // Said after a switch that is still running, it is for the agent that one leads to.
+    if (this.pendingSwitch) await this.pendingSwitch;
+    if (this.isStopped()) return;
+    const agentId = this.agentIdValue!;
     // The agent gets the conversation with the task, so the user's words go into its chat first.
     // The sentence the model says around the call is still being spoken; it follows when it is done.
     await this.flushUserWords();
@@ -1057,7 +1304,7 @@ export class LiveVoiceSession {
     const task = { id: this.taskCount, request };
     let delivery: RelayDelivery;
     try {
-      delivery = await this.sendTask(task);
+      delivery = await this.sendTask(agentId, task);
     } catch (error) {
       this.lastTask = null;
       const reason = messageOf(error);
@@ -1122,17 +1369,17 @@ export class LiveVoiceSession {
    * Sends one task now, steering into the agent's running turn. Everything sent to an agent
    * before it replies shares one batch, and its reply is spoken when the agent goes idle.
    */
-  private async sendTask(task: VoiceTask): Promise<RelayDelivery> {
+  private async sendTask(agentId: string, task: VoiceTask): Promise<RelayDelivery> {
     let batch = this.batch;
-    if (!batch?.accepting || batch.agentId !== this.agentIdValue) {
-      batch = this.startBatch();
-      this.batch = batch;
-      if (this.state === "ready") this.emitStatus("asking_agent");
+    if (!batch?.accepting || batch.agentId !== agentId) {
+      batch = this.startBatch(agentId);
+      if (agentId === this.agentIdValue) this.batch = batch;
+      if (this.state === "ready") this.emitReadyOrAsking();
     }
     return batch.send(task);
   }
 
-  private startBatch(): AgentRelayBatch {
+  private startBatch(agentId: string): AgentRelayBatch {
     const batch = new AgentRelayBatch(
       {
         agentManager: this.deps.agentManager,
@@ -1140,13 +1387,19 @@ export class LiveVoiceSession {
         logger: this.deps.logger,
       },
       {
-        agentId: this.agentIdValue!,
+        agentId,
         onNeedsPermission: (what) =>
           this.inject(
-            `[Agent needs approval] ${this.fromAgent(batch)}The agent is waiting for the user to approve ${what} in Paseo.\n\nTell the user in one short sentence.`,
+            this.isAway(agentId)
+              ? `[Paseo] Say only: "${this.nameOf(agentId)} needs your approval."`
+              : `[Agent needs approval] The agent is waiting for the user to approve ${what} in Paseo.\n\nTell the user in one short sentence.`,
           ),
         onUpdate: (text, tasks) => {
-          const about = `[Agent update] ${this.fromAgent(batch)}About ${namesOf(tasks)}.`;
+          if (this.isAway(agentId)) {
+            if (text !== null) this.answeredAway.add(agentId);
+            return;
+          }
+          const about = `[Agent update] About ${namesOf(tasks)}.`;
           this.inject(
             text === null ? `${about} ${STILL_WORKING}` : `${about}\n${text}\n\n${PASS_ON_UPDATE}`,
           );
@@ -1158,24 +1411,51 @@ export class LiveVoiceSession {
     return batch;
   }
 
-  /** Names the agent a batch belongs to when the user has since moved to another one. */
-  private fromAgent(batch: AgentRelayBatch): string {
-    if (batch.agentId === this.agentIdValue) return "";
-    const title = this.agentTitles.get(batch.agentId) ?? "(untitled)";
-    return `(From ${title}, the agent the user was on before.) `;
+  /** The user has moved on to another agent, whose words these must not be taken for. */
+  private isAway(agentId: string): boolean {
+    return agentId !== this.agentIdValue;
+  }
+
+  /** The user hears that an agent they left has answered, and the answer when they come back. */
+  private noteAnswerAway(agentId: string, outcome: RelayOutcome["kind"]): void {
+    if (outcome === "cancelled") return;
+    if (outcome === "told" && !this.answeredAway.has(agentId)) return;
+    this.answeredAway.add(agentId);
+    const what = outcome === "error" ? "ran into an error" : "has answered";
+    this.inject(`[Paseo] Say only: "${this.nameOf(agentId)} ${what}."`);
+  }
+
+  /** An agent on another host answered what the user asked it earlier in this call. */
+  reportAnswer(from: { agentId: string; fromAgentId: string; name: string }): void {
+    if (from.agentId !== this.agentIdValue) return;
+    if (from.fromAgentId !== from.agentId) {
+      this.inject(`[Paseo] Say only: "${from.name} has answered."`);
+      return;
+    }
+    void this.tellLastAnswer(from.agentId);
+  }
+
+  private async tellLastAnswer(agentId: string): Promise<void> {
+    try {
+      const text = await this.deps.agentManager.getLastAssistantMessage(agentId);
+      if (text) this.inject(`[Agent reply]\n${text}\n\n${SUMMARIZE_REPLY}`);
+    } catch (error) {
+      this.deps.logger.warn({ err: error, agentId }, "live_voice.reported_answer_failed");
+    }
   }
 
   private onBatchSettled(batch: AgentRelayBatch, outcome: RelayOutcome): void {
     this.batches.delete(batch);
     if (this.batch === batch) this.batch = null;
     if (this.isStopped()) return;
-    if (outcome.kind === "reply") {
+    if (this.isAway(batch.agentId)) this.noteAnswerAway(batch.agentId, outcome.kind);
+    else if (outcome.kind === "reply") {
       this.inject(
-        `[Agent reply] ${this.fromAgent(batch)}To ${namesOf(outcome.tasks)}.\n${outcome.text}\n\n${SUMMARIZE_REPLY}`,
+        `[Agent reply] To ${namesOf(outcome.tasks)}.\n${outcome.text}\n\n${SUMMARIZE_REPLY}`,
       );
     } else if (outcome.kind === "error") {
       this.inject(
-        `[Agent reply] ${this.fromAgent(batch)}No reply to ${namesOf(outcome.tasks)}: ${outcome.message}\n\nTell the user in one short sentence.`,
+        `[Agent reply] No reply to ${namesOf(outcome.tasks)}: ${outcome.message}\n\nTell the user in one short sentence.`,
       );
     }
     if (this.state === "ready") this.emitReadyOrAsking();
@@ -1189,6 +1469,12 @@ export class LiveVoiceSession {
   private inject(text: string): void {
     if (this.modeValue === "relay" || this.isStopped()) return;
     this.pendingInjections.push(text);
+    this.flushInjections();
+  }
+
+  /** Something the user hears from Paseo itself, in relay mode too. */
+  private tell(text: string): void {
+    this.pendingInjections.push(`[Paseo] ${text}`);
     this.flushInjections();
   }
 
@@ -1209,6 +1495,9 @@ export class LiveVoiceSession {
     if (this.connection?.say(text)) {
       this.pendingInjections = [];
       this.afterSend = null;
+      this.noticeOpen = this.modeValue === "relay";
+      // The model answers this text next, and nothing in it may switch.
+      if (!this.heardSinceTurnEnd) this.userAsked = false;
     }
   }
 

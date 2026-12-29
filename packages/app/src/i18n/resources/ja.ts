@@ -2887,6 +2887,13 @@ export const ja: TranslationResources = {
         assistant: "アシスタント",
       },
     },
+    switchBack: {
+      show: "{{name}} を表示",
+      action: "{{name}} に戻る",
+      archived: "{{name}} はアーカイブ済みです。通話はこのまま続きます。",
+      host_offline: "{{name}} のホストはオフラインです。通話はこのまま続きます。",
+      failed: "{{name}} に戻れませんでした。通話はこのまま続きます。",
+    },
     actions: {
       stopLive: "音声会話を終了",
       mute: "リアルタイム音声をミュート",

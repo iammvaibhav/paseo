@@ -170,9 +170,13 @@ The voice bar has two modes. Switching keeps the session, and the button starts 
 
 In both modes a message reaches the agent at once, even while it is working: it steers into the running turn, or waits for the turn to end when the agent cannot take messages mid-turn. Voice never cancels the agent's work. In Assistant, the agent's answer is spoken when it is written, and when the agent takes long you hear that it is still working. Voice never approves anything for you: when the agent needs a yes, it asks you.
 
-Switching to another agent, by tab or in the side panel, keeps the conversation going: voice moves to that agent, and Assistant tells you which agent you are on. A reply the previous agent still owes is still spoken. On an agent on another host, a new conversation starts.
+Say "switch me to the deploy agent", "hand me over to Guitar" or "let me talk to the one that's running", and the call moves there. The agent's chat opens, the voice says who you are with, and everything you say from then on goes to that agent. "Switch me back" returns to the agent before it, and again to come back here. It works for agents in any project and on any host, in both modes. When several agents fit, the voice asks which one you mean. You can add what you want: "switch me to Guitar and ask how long I practiced".
 
-You can also ask for it: "open the deploy agent", "go to the one that's running", "go back". "Go to the last tab", "switch to the terminal" and "which tabs are open?" work the same way. This happens on the device you are calling from. When several agents or tabs fit, the voice asks which one you mean.
+The voice bar shows the agent's name and a button that switches back. Opening another chat to look at it does not move the call: a bar above the message box says who you are talking to, and a tap on the name takes you there. The voice button in that chat moves the call to it.
+
+An agent you left goes on working. The voice says when it has answered, and tells you the answer when you are back. On an agent on another host, the voice does not know what you said before.
+
+"Go to the last tab", "switch to the terminal" and "which tabs are open?" work the same way. All of this happens on the device you are calling from.
 
 Assistant sends a request to the agent without a word; the voice bar shows that the agent is working, and the next thing you hear is its answer.
 

@@ -109,6 +109,7 @@ export const AGENTS = [
   { id: "a-deploy", name: "Fleet deploy", about: "Rolls out new versions", status: "running" },
   { id: "a-audit", name: "AWS billing audit", about: "Finds waste in the bill", status: "idle" },
   { id: "a-alerts", name: "Billing alerts", about: "Warns about cost", status: "idle" },
+  { id: "a-guitar", name: "Guitar Jam", about: "Plans practice sessions", status: "idle" },
 ] as const;
 
 export const TABS = [
@@ -118,7 +119,49 @@ export const TABS = [
   { tabId: "t-diff", name: "Changes", kind: "working diff", words: ["diff", "changes"] },
 ];
 
+/** Ways to ask for a switch, and words about agents that ask for none. */
+const switchCase = (id: string, line: string, opens: string | null): EvalCase => ({
+  id: `switch-${id}`,
+  group: "screen",
+  lines: [line],
+  opens,
+  ...(opens === null ? { send: true } : { send: false, says: /with|switched/i }),
+});
+
+const SWITCH_CASES: EvalCase[] = [
+  switchCase("1", "Switch me to the Guitar agent.", "Guitar Jam"),
+  switchCase("2", "Hand me over to Guitar Jam.", "Guitar Jam"),
+  switchCase("3", "Hand me off to the deploy agent, please.", "Fleet deploy"),
+  switchCase("4", "Can I talk to the Guitar agent?", "Guitar Jam"),
+  switchCase("5", "Let me speak with Fleet deploy.", "Fleet deploy"),
+  switchCase("6", "Connect me to the billing alerts.", "Billing alerts"),
+  switchCase("7", "I want to go to the AWS billing agent now.", "AWS billing audit"),
+  switchCase("8", "Okay, take me to Guitar.", "Guitar Jam"),
+  switchCase("9", "Put me through to the one that is running.", "Fleet deploy"),
+  switchCase("10", "Switch to Guitar.", "Guitar Jam"),
+  switchCase("11", "Switch me back.", "Billing alerts"),
+  switchCase("12", "Now switch me back again, please.", "Billing alerts"),
+  switchCase("13", "Bring me back to the agent from before.", "Billing alerts"),
+  {
+    ...switchCase(
+      "14",
+      "Switch me to Guitar and ask how long I practiced this week.",
+      "Guitar Jam",
+    ),
+    send: true,
+    sent: /practi/i,
+  },
+  { ...switchCase("no-1", "Tell Guitar to plan an hour for tomorrow.", null), sent: /guitar/i },
+  switchCase("no-2", "What did Guitar Jam say about switching?", null),
+  switchCase("no-3", "Ask the deploy agent if it can switch to the new server.", null),
+  switchCase("no-4", "Is the Guitar agent still running?", null),
+  switchCase("no-5", "Switch the backups back to the old schedule.", null),
+  switchCase("no-6", "Can you check whether the billing agent found anything?", null),
+  switchCase("no-7", "Let the Guitar agent know that I am back.", null),
+];
+
 export const CASES: EvalCase[] = [
+  ...SWITCH_CASES,
   {
     id: "open-agent",
     group: "screen",

@@ -145,8 +145,16 @@ class ScriptedAgent {
     } as unknown as ManagedAgent;
   }
 
+  /** The other agents of the fixture have the same chat under their own name. */
+  recordOf(id: string): ManagedAgent {
+    const other = AGENTS.find((agent) => agent.id === id);
+    return other
+      ? { ...this.record, id, config: { ...this.record.config, title: other.name } }
+      : this.record;
+  }
+
   readonly manager = {
-    getAgent: () => this.record,
+    getAgent: (id: string) => this.recordOf(id),
     fetchTimeline: async (
       _id: string,
       options?: { direction?: string; limit?: number; cursor?: { seq: number } },
@@ -242,6 +250,9 @@ class ScriptedAgent {
 /** Connected time on Grok in this run. */
 let grokSeconds = 0;
 
+/** The agent of the call before this one in the fixture. */
+const PREVIOUS_AGENT = "Billing alerts";
+
 /** Does what the app does, on the agents and tabs of the fixture. */
 function answerScreen(action: VoiceLiveScreenAction): ScreenAnswer & { name?: string } {
   if (action.kind === "list_tabs") {
@@ -254,6 +265,7 @@ function answerScreen(action: VoiceLiveScreenAction): ScreenAnswer & { name?: st
     if (match.kind === "none") return { ...answerScreen({ kind: "list_tabs" }), status: "none" };
     return { status: "several", tabs: match.items.map(({ name, kind }) => ({ name, kind })) };
   }
+  if (action.back) return { status: "opened", name: PREVIOUS_AGENT };
   const agents = AGENTS.map(({ id, name, about, status }, index) => ({
     id,
     name,
@@ -264,6 +276,8 @@ function answerScreen(action: VoiceLiveScreenAction): ScreenAnswer & { name?: st
     host: "home",
     archived: false,
     activityAt: -index,
+    talkedTo: false,
+    mention: null,
   }));
   const match = matchAgent(action, agents, AGENT_ID);
   if (match.kind === "one") return { status: "opened", name: match.item.name };
@@ -389,7 +403,7 @@ async function runCase(
   let socket: WebSocket | null = null;
   const session = new Session({
     agentManager: agent.manager,
-    loadAgent: async () => agent.record,
+    loadAgent: async (id) => agent.recordOf(id),
     dispatchPrompt: (input) => agent.dispatch(input),
     logger: pino({ level: "silent" }),
     getConfig: () => ({
@@ -420,6 +434,9 @@ async function runCase(
     askScreen: async (_agentId, action) => {
       const answer = answerScreen(action);
       if (answer.status === "opened" || answer.status === "switched") opened.push(answer.name!);
+      // The app moves the call before it answers.
+      const target = AGENTS.find(({ name }) => name === answer.name);
+      if (answer.status === "opened" && target) await session.switchAgent(target.id);
       return answer;
     },
     socketFactory: (url, credentials: Record<string, string> | string) => {

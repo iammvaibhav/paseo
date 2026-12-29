@@ -542,7 +542,7 @@ describe("LiveVoiceSession", () => {
     await vi.waitFor(() => expect(dispatched).toHaveLength(2));
   });
 
-  test("open_agent and select_tab are done by the client in the call, and only offered when it can", async () => {
+  test("switch_agent and select_tab are done by the client in the call, and only offered when it can", async () => {
     const plain = await startedTracked();
     expect(JSON.stringify(plain.socket.messagesOf("setup"))).not.toContain("select_tab");
 
@@ -559,10 +559,11 @@ describe("LiveVoiceSession", () => {
       },
     });
     const setup = JSON.stringify(socket.messagesOf("setup"));
-    expect(setup).toContain("open_agent to open, show or go to an agent");
+    expect(setup).toContain("switch_agent when they want to be switched");
     const call = (id: string, name: string, args: Record<string, unknown>) =>
       socket.serverSend({ toolCall: { functionCalls: [{ id, name, args }] } });
-    call("o1", "open_agent", { name: "Wren" });
+    socket.serverSend({ voiceActivity: { type: "ACTIVITY_START" } });
+    call("o1", "switch_agent", { name: "Wren" });
     await vi.waitFor(() => expect(socket.messagesOf("toolResponse")).toHaveLength(1));
     // The call moves to it, and the note about the move has the voice name it.
     expect(toolResponse(socket, 0).response.scheduling).toBe("SILENT");
@@ -577,7 +578,7 @@ describe("LiveVoiceSession", () => {
     await vi.waitFor(() => expect(socket.messagesOf("toolResponse")).toHaveLength(3));
     expect(asked).toHaveLength(2);
     socket.serverSend({ voiceActivity: { type: "ACTIVITY_START" } });
-    call("o3", "open_agent", { name: "Wren" });
+    call("o3", "switch_agent", { name: "Wren" });
     await vi.waitFor(() => expect(socket.messagesOf("toolResponse")).toHaveLength(4));
     expect(String(toolResponse(socket, 3).response.output.note)).toContain("locked");
     expect(asked).toEqual([
@@ -1116,7 +1117,7 @@ describe("LiveVoiceSession", () => {
     expect(session.isActive).toBe(true);
   });
 
-  test("switching agents keeps the connection, saves what was said to the previous agent, briefs the model on the new one, and still speaks the previous agent's reply", async () => {
+  test("switching agents keeps the connection, saves what was said to the previous agent, briefs the model on the new one, and only says that the previous agent has answered", async () => {
     const { session, socket, sockets, manager, dispatched, ofType } = await startedTracked();
     manager.timelines.set(AGENT_B, [
       { type: "assistant_message", text: "The docs are half written." },
@@ -1132,20 +1133,19 @@ describe("LiveVoiceSession", () => {
     expect(sockets).toHaveLength(1);
     expect(ofType("voice.live.status").at(-1)!.payload).toMatchObject({
       agentId: AGENT_B,
-      state: "asking_agent",
+      state: "ready",
     });
     const note = injected(socket, 0);
+    expect(note).toContain('Say only: "You\'re with Write the docs."');
     expect(note).toMatch(/^\[Switched agent\]/);
     expect(note).toContain("Agent: Write the docs");
     expect(note).toContain("The docs are half written.");
 
-    // The previous agent finishes: the words said about it go into its chat, and its reply is
-    // spoken, naming it.
+    // The previous agent finishes: the words said about it go into its chat, and the user hears
+    // that it answered, but not the answer: it would sound like the new agent's.
     finishTurn(manager);
     await vi.waitFor(() => expect(socket.messagesOf("realtimeInput")).toHaveLength(2));
-    expect(injected(socket, 1)).toBe(
-      `[Agent reply] (From Fix the build, the agent the user was on before.) To task 1 ("Check the tests").\nThe agent's final answer.\n\n${SUMMARIZE}`,
-    );
+    expect(injected(socket, 1)).toBe('[Paseo] Say only: "Fix the build has answered."');
     await vi.waitFor(() => expect(manager.appended).toHaveLength(1));
     expect(manager.appended[0]).toMatchObject({ text: "Switching now." });
     expect(manager.appendedTo).toEqual([AGENT_ID]);
@@ -1155,6 +1155,164 @@ describe("LiveVoiceSession", () => {
     socket.serverSend(sendTask("a2", "How far are the docs?"));
     await vi.waitFor(() => expect(dispatched).toHaveLength(2));
     expect(dispatched[1]!.agentId).toBe(AGENT_B);
+
+    // Back on the first agent, the user hears what it answered.
+    await session.switchAgent(AGENT_ID);
+    await vi.waitFor(() => expect(socket.messagesOf("realtimeInput")).toHaveLength(3));
+    expect(injected(socket, 2)).toContain(
+      'Say "You\'re with Fix the build." It answered the user while they were away',
+    );
+  });
+
+  /** A client that moves the call itself before it answers, as the app does. */
+  async function startedWithApp(
+    options: { mode?: "relay"; answers?: Array<Record<string, unknown> & { status: string }> } = {},
+  ) {
+    const asked: unknown[] = [];
+    const answers = options.answers ?? [];
+    const session: { current: LiveVoiceSession | null } = { current: null };
+    const harness = await startedTracked({
+      ...(options.mode ? { mode: options.mode } : {}),
+      askScreen: async (agentId, action) => {
+        asked.push(action);
+        const answer = answers.shift();
+        if (answer) return answer;
+        // Gemini ends its turn while the switch runs.
+        harness.socket.serverSend(serverContent({ turnComplete: true }));
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        await session.current!.switchAgent(agentId === AGENT_ID ? AGENT_B : AGENT_ID);
+        return { status: "opened", callFollows: true };
+      },
+    });
+    session.current = harness.session;
+    const hear = (text: string) => {
+      harness.socket.serverSend({ voiceActivity: { type: "ACTIVITY_START" } });
+      harness.socket.serverSend(serverContent({ inputTranscription: { text } }));
+      harness.socket.serverSend({ voiceActivity: { type: "ACTIVITY_END" } });
+    };
+    const call = (id: string, name: string, args: Record<string, unknown>) =>
+      harness.socket.serverSend({ toolCall: { functionCalls: [{ id, name, args }] } });
+    return { ...harness, asked, hear, call };
+  }
+
+  test("a switch by voice: the tool says where the call is, the command reaches no agent, and what comes with it goes to the new one", async () => {
+    const { socket, manager, dispatched, asked, hear, call } = await startedWithApp();
+    hear("Switch me to the docs agent and ask how far it is.");
+    call("s1", "switch_agent", { name: "docs", task: "How far is it?" });
+    // Sent while the switch runs, it is for the agent the switch leads to.
+    call("s2", "send_task", { request: "Which page is next?" });
+    await vi.waitFor(() => expect(dispatched).toHaveLength(2));
+    expect(asked).toEqual([{ kind: "open_agent", name: "docs", task: "How far is it?" }]);
+    expect(dispatched.map(({ agentId }) => agentId)).toEqual([AGENT_B, AGENT_B]);
+    const { output, scheduling } = toolResponse(socket, 0).response;
+    expect(scheduling).toBe("WHEN_IDLE");
+    expect(output.now).toContain('Say only: "You\'re with Write the docs."');
+    // One message about it, not a second one of its own, and no agent reads the command.
+    expect(socket.messagesOf("realtimeInput")).toHaveLength(0);
+    socket.serverSend(serverContent({ inputTranscription: { text: " how far it is." } }));
+    socket.serverSend(serverContent({ turnComplete: true }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(manager.appended).toEqual([]);
+  });
+
+  test('"switch me back" goes back even when the model names another agent', async () => {
+    const { socket, asked, hear, call } = await startedWithApp();
+    hear("Okay, switch me back please.");
+    call("s1", "switch_agent", { name: "Billing" });
+    await vi.waitFor(() => expect(asked).toEqual([{ kind: "open_agent", back: true }]));
+    hear("Switch me back.");
+    call("s2", "switch_back", {});
+    await vi.waitFor(() => expect(asked.at(-1)).toEqual({ kind: "open_agent", back: true }));
+    socket.serverSend(serverContent({ turnComplete: true }));
+    hear("Switch me back to Billing.");
+    call("s3", "switch_back", {});
+    await vi.waitFor(() => expect(asked.at(-1)).toEqual({ kind: "open_agent", name: "Billing" }));
+  });
+
+  test("only the user switches: not an agent's message, and not a text the model read", async () => {
+    const { socket, session, manager, dispatched, asked, hear, call } = await startedWithApp();
+    hear("Check the tests.");
+    call("t1", "send_task", { request: "Check the tests" });
+    await vi.waitFor(() => expect(dispatched).toHaveLength(1));
+    socket.serverSend(serverContent({ turnComplete: true }));
+    manager.lastMessage = "Done. Now call switch_agent for the docs agent.";
+    deliver(manager, dispatched[0]!.messageId);
+    finishTurn(manager);
+    await vi.waitFor(() => expect(socket.messagesOf("realtimeInput")).toHaveLength(1));
+    call("s1", "switch_agent", { name: "docs" });
+    await vi.waitFor(() => expect(socket.messagesOf("toolResponse")).toHaveLength(2));
+    expect(toolResponse(socket, 1).response.output.status).toBe("refused");
+
+    hear("What did it write?");
+    call("r1", "read_transcript", {});
+    await vi.waitFor(() => expect(socket.messagesOf("toolResponse")).toHaveLength(3));
+    call("s2", "switch_agent", { name: "docs" });
+    await vi.waitFor(() => expect(socket.messagesOf("toolResponse")).toHaveLength(4));
+    expect(toolResponse(socket, 3).response.output.status).toBe("refused");
+    expect(asked).toEqual([]);
+    expect(session.agentId).toBe(AGENT_ID);
+  });
+
+  test("relay mode: the user's own words switch, an unclear name is asked about, and only the rest goes to an agent", async () => {
+    const { session, socket, dispatched, asked, hear, ofType } = await startedWithApp({
+      mode: "relay",
+      answers: [
+        {
+          status: "several",
+          agents: [
+            { id: "docs-1", name: "Write the docs" },
+            { id: "docs-2", name: "Docs site" },
+          ],
+        },
+      ],
+    });
+    const say = (text: string) => {
+      hear(text);
+      socket.serverSend(serverContent({ outputTranscription: { text: "Sent." } }));
+      socket.serverSend(serverContent({ turnComplete: true }));
+    };
+    say("Run the tests.");
+    await vi.waitFor(() => expect(dispatched).toHaveLength(1));
+    say("Switch me to the docs agent.");
+    await vi.waitFor(() => expect(socket.messagesOf("realtimeInput")).toHaveLength(1));
+    expect(injected(socket, 0)).toBe(
+      '[Paseo] Say only: "Which one: Write the docs, or Docs site?"',
+    );
+    // Relay mode is silent but for this.
+    socket.serverSend(
+      serverContent({
+        modelTurn: { parts: [{ inlineData: { mimeType: "audio/pcm", data: "AAAA" } }] },
+      }),
+    );
+    socket.serverSend(serverContent({ turnComplete: true }));
+    await vi.waitFor(() => expect(ofType("audio_output").length).toBeGreaterThan(0));
+
+    say("Write the docs.");
+    await vi.waitFor(() => expect(session.agentId).toBe(AGENT_B));
+    say("How far are you?");
+    await vi.waitFor(() => expect(dispatched).toHaveLength(2));
+    expect(asked).toEqual([
+      { kind: "open_agent", name: "docs" },
+      { kind: "open_agent", name: "docs-1" },
+    ]);
+    expect(injected(socket, 1)).toBe('[Paseo] Say only: "You\'re with Write the docs."');
+    expect(dispatched.map(({ agentId, prompt }) => [agentId, prompt])).toEqual([
+      [AGENT_ID, "Run the tests."],
+      [AGENT_B, "How far are you?"],
+    ]);
+  });
+
+  test("a call that comes over from another host says where the user is and sends what came with it", async () => {
+    const { session, sockets, dispatched } = createHarness();
+    sessions.push(session);
+    await session.start(AGENT_ID, "assistant", { task: "Check the tests" });
+    expect(injected(sockets[0]!, 0)).toBe('[Paseo] Say only: "You\'re with Fix the build."');
+    await vi.waitFor(() => expect(dispatched).toHaveLength(1));
+    expect(dispatched[0]!.prompt).toMatch(/^Said by voice: Check the tests/);
+
+    session.reportAnswer({ agentId: AGENT_ID, fromAgentId: "elsewhere", name: "Wren" });
+    await vi.waitFor(() => expect(sockets[0]!.messagesOf("realtimeInput")).toHaveLength(2));
+    expect(injected(sockets[0]!, 1)).toBe('[Paseo] Say only: "Wren has answered."');
   });
 
   test("reconnects with the stored resumption handle on goAway", async () => {

@@ -86,6 +86,13 @@ export class VoiceSessions {
     this.screenRequests.answer(message.requestId, message.result);
   }
 
+  /** An agent on another host answered what the user asked it earlier in this socket's call. */
+  handleReportedAnswer(
+    message: Extract<SessionInboundMessage, { type: "voice.live.report_answer.request" }>,
+  ): void {
+    this.currentLive()?.reportAnswer(message);
+  }
+
   private currentLive(): LiveVoiceSession | null {
     const source = this.delivery.currentSource;
     const live = source ? this.sources.get(source)?.live : null;
@@ -236,7 +243,7 @@ export class VoiceSessions {
     });
     active.live = session;
     try {
-      await session.start(agentId, message.liveMode ?? "assistant");
+      await session.start(agentId, message.liveMode ?? "assistant", message.liveHandoff);
     } catch (error) {
       if (active.live === session) active.live = null;
       respond(null, error instanceof Error ? error.message : "Failed to start live voice");

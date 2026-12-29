@@ -2948,6 +2948,13 @@ export const fr: TranslationResources = {
         assistant: "Assistant",
       },
     },
+    switchBack: {
+      show: "Afficher {{name}}",
+      action: "Revenir à {{name}}",
+      archived: "{{name}} est archivé. L’appel reste ici.",
+      host_offline: "L’hôte de {{name}} est hors ligne. L’appel reste ici.",
+      failed: "Impossible de revenir à {{name}}. L’appel reste ici.",
+    },
     actions: {
       stopLive: "Terminer la conversation vocale",
       mute: "Couper la voix en temps réel",

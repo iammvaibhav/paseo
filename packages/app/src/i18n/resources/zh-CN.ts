@@ -2833,6 +2833,13 @@ export const zhCN: TranslationResources = {
         assistant: "助手",
       },
     },
+    switchBack: {
+      show: "显示 {{name}}",
+      action: "切换回 {{name}}",
+      archived: "{{name}} 已归档，通话留在这里。",
+      host_offline: "{{name}} 所在主机已离线，通话留在这里。",
+      failed: "无法切换回 {{name}}，通话留在这里。",
+    },
     actions: {
       stopLive: "结束语音对话",
       mute: "静音实时语音",

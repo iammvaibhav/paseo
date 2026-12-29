@@ -113,6 +113,7 @@ test("ending the voice waiting cue leaves a plugin's active audio playing", asyn
     activateKeepAwake: async () => {},
     deactivateKeepAwake: async () => {},
     reportLiveVoiceError: () => {},
+    watchAnswer: () => () => {},
     loadThinkingCue: async () => (await import("../voice/thinking-cue")).loadThinkingCue(),
   });
   runtime.registerSession({
@@ -124,6 +125,7 @@ test("ending the voice waiting cue leaves a plugin's active audio playing", asyn
     setAssistantAudioPlaying: () => {},
     reportLiveView: () => {},
     setLiveRelayHold: () => {},
+    reportLiveAnswer: () => {},
   });
   try {
     await runtime.startVoice("host", "agent");

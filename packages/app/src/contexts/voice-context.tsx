@@ -21,6 +21,7 @@ import {
   type VoiceRuntimeTelemetrySnapshot,
 } from "@/voice/voice-runtime";
 import { loadThinkingCue } from "@/voice/thinking-cue";
+import { watchAnswer } from "@/voice/watch-answer";
 
 interface VoiceContextValue extends VoiceRuntimeSnapshot {
   startVoice: VoiceRuntime["startVoice"];
@@ -43,6 +44,7 @@ const EMPTY_SNAPSHOT: VoiceRuntimeSnapshot = {
   relayHold: "off",
   activeServerId: null,
   activeAgentId: null,
+  previousAgent: null,
   liveStatus: null,
   liveProvider: null,
   liveStartedAt: null,
@@ -174,6 +176,7 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
           console.error("[VoiceProvider] Failed to save the live voice mode", error);
         });
       },
+      watchAnswer,
       loadThinkingCue,
     });
 

@@ -132,6 +132,7 @@ import {
   uploadFileAttachments,
   type AttachmentPersister,
 } from "@/composer/actions";
+import { VoiceCallStrip } from "@/components/voice-call-strip";
 import { useVoiceOptional } from "@/contexts/voice-context";
 import { useToast } from "@/contexts/toast-context";
 import { useStableEvent } from "@/hooks/use-stable-event";
@@ -2875,6 +2876,7 @@ function ComposerContentImpl({
           onLayout={handleDockLayout}
         >
           <View style={inputAreaContentStyle}>
+            {isFullscreen ? null : <VoiceCallStrip serverId={serverId} agentId={agentId} />}
             {!isFullscreen && hasAgent && supportsQueue ? (
               <ComposerQueueTrack
                 serverId={serverId}

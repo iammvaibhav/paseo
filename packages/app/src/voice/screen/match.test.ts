@@ -12,6 +12,8 @@ function agent(id: string, name: string, over: Partial<AgentCandidate> = {}): Ag
     status: "idle",
     archived: false,
     activityAt: 0,
+    talkedTo: false,
+    mention: null,
     ...over,
   };
 }
@@ -35,6 +37,7 @@ describe("matchAgent", () => {
   it.each([
     ["Wren", "wren"],
     ["Ren", "wren"],
+    ["Rain", "wren"],
     ["the voice agent", "voice"],
     ["Gemini composer", "voice"],
     ["deploy", "deploy"],
@@ -53,6 +56,28 @@ describe("matchAgent", () => {
     expect(agentIds({ status: "running" }, "deploy")).toEqual([]);
     expect(agentIds({ status: "idle" })).toEqual(["wren", "voice", "bill-a"]);
     expect(agentIds({ name: "bill-b" })).toBe("bill-b");
+  });
+
+  it("takes the one the user talks to over one the chat mentions, and that over any other", () => {
+    const pick = (a: Partial<AgentCandidate>, b: Partial<AgentCandidate>, current = "x") => {
+      const agents = [agent("jam", "Guitar Jam", a), agent("shop", "Guitar shop", b)];
+      const match = matchAgent({ name: "guitar" }, agents, current);
+      return match.kind === "one" ? match.item.id : match.kind;
+    };
+    expect(pick({}, {})).toBe("several");
+    expect(pick({ talkedTo: true }, { mention: 0 })).toBe("jam");
+    expect(pick({}, { mention: 2 })).toBe("shop");
+    expect(pick({ talkedTo: true }, { talkedTo: true })).toBe("several");
+    expect(pick({ talkedTo: true }, {}, "jam")).toBe("shop");
+  });
+
+  it('takes "that agent" for the one the conversation spoke of last', () => {
+    const agents = [
+      agent("old", "Docs", { mention: 3 }),
+      agent("new", "Guitar Jam", { mention: 0 }),
+    ];
+    expect(matchAgent({ name: "that agent" }, agents, null)).toMatchObject({ item: { id: "new" } });
+    expect(matchAgent({ name: "that one" }, AGENTS, null)).toEqual({ kind: "none" });
   });
 
   it("finds archived agents only when asked", () => {

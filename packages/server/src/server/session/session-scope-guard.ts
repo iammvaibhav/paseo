@@ -377,6 +377,7 @@ const FORK_INBOUND_TYPES = [
   "voice.live.report_view.request",
   "voice.live.set_relay_hold.request",
   "voice.live.screen.response",
+  "voice.live.report_answer.request",
   "client.telemetry.loader_span.report",
   "provider.usage.redeem_reset.request",
   "agent.fork.request",

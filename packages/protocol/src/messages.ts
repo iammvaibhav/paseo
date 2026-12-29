@@ -1838,7 +1838,29 @@ export const SetVoiceModeMessageSchema = z.object({
   liveMode: LiveVoiceModeSchema.optional(),
   /** This client answers voice.live.screen.request, so the voice may open agents and tabs on it. */
   liveScreen: z.boolean().optional(),
+  /**
+   * The call comes over from an agent on another host: a new session starts in the middle of it and
+   * says where the user is now. `task` is what the user wants from this agent, said with the
+   * switch; `answered` means it answered them while they were with another agent.
+   */
+  liveHandoff: z
+    .object({ task: z.string().optional(), answered: z.boolean().optional() })
+    .optional(),
   requestId: z.string().optional(),
+});
+
+/**
+ * An agent on another host that owed the user an answer has given it; the voice says so. When it is
+ * the agent the call is on again, the voice tells the answer. No response.
+ */
+// COMPAT(liveVoiceHandoff): added 2026-12-29, gated on features.liveVoiceHandoff; remove gate after 2027-06-29.
+export const VoiceLiveReportAnswerRequestSchema = z.object({
+  type: z.literal("voice.live.report_answer.request"),
+  /** The agent the call is on. */
+  agentId: z.string(),
+  /** The agent that answered, and its name. */
+  fromAgentId: z.string(),
+  name: z.string(),
 });
 
 /** The client's answer to voice.live.screen.request. The daemon passes `result` to the voice model. */
@@ -5013,6 +5035,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   VoiceLiveReportViewRequestSchema,
   VoiceLiveSetRelayHoldRequestSchema,
   VoiceLiveScreenResponseSchema,
+  VoiceLiveReportAnswerRequestSchema,
   SendAgentMessageRequestSchema,
   AgentProviderSwitchRequestSchema,
   WaitForFinishRequestSchema,
@@ -5344,12 +5367,15 @@ export const VoiceLiveStatusMessageSchema = z.object({
 
 /** What the user asks the voice to do on the screen of the device they are calling from. */
 export const VoiceLiveScreenActionSchema = z.object({
-  // open_agent takes name, status, archived and back; select_tab takes name, position and step.
+  // open_agent moves the call to an agent and takes name, status, archived, back and task;
+  // select_tab takes name, position and step.
   kind: z.enum(["open_agent", "select_tab", "list_tabs"]),
   name: z.string().optional(),
   status: z.enum(["running", "needs_you", "idle"]).optional(),
   archived: z.boolean().optional(),
   back: z.boolean().optional(),
+  /** What the user wants from that agent, for a client that moves the call to another host. */
+  task: z.string().optional(),
   position: z.number().int().optional(),
   step: z.number().int().optional(),
 });
@@ -5941,6 +5967,9 @@ export const ServerInfoStatusPayloadSchema = z
         // The daemon takes voice.live.set_relay_hold.request: relay mode holds the user's words
         // until they let go.
         liveVoiceRelayHold: z.boolean().optional(),
+        // COMPAT(liveVoiceHandoff): added 2026-12-29, remove gate after 2027-06-29.
+        // The daemon takes voice.live.report_answer.request.
+        liveVoiceHandoff: z.boolean().optional(),
         daemonAccounts: z.boolean().optional(),
       })
       .optional(),

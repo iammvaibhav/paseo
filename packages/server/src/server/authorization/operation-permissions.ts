@@ -296,6 +296,7 @@ const INBOUND_PERMISSION = {
   "voice.live.report_view.request": "workspace.write",
   "voice.live.set_relay_hold.request": "workspace.write",
   "voice.live.screen.response": "workspace.write",
+  "voice.live.report_answer.request": "workspace.write",
   shutdown_server_request: "daemon.manage",
   start_workspace_script_request: "workspace.write",
   stash_list_request: "workspace.read",

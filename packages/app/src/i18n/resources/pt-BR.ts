@@ -2910,6 +2910,13 @@ export const ptBR: TranslationResources = {
         assistant: "Assistente",
       },
     },
+    switchBack: {
+      show: "Mostrar {{name}}",
+      action: "Voltar para {{name}}",
+      archived: "{{name}} está arquivado. A chamada continua aqui.",
+      host_offline: "O host de {{name}} está offline. A chamada continua aqui.",
+      failed: "Não foi possível voltar para {{name}}. A chamada continua aqui.",
+    },
     actions: {
       stopLive: "Encerrar a conversa por voz",
       mute: "Silenciar voz em tempo real",

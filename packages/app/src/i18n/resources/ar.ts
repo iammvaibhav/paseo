@@ -2895,6 +2895,13 @@ export const ar: TranslationResources = {
         assistant: "المساعد",
       },
     },
+    switchBack: {
+      show: "عرض {{name}}",
+      action: "العودة إلى {{name}}",
+      archived: "{{name}} مؤرشف. تبقى المكالمة هنا.",
+      host_offline: "مضيف {{name}} غير متصل. تبقى المكالمة هنا.",
+      failed: "تعذرت العودة إلى {{name}}. تبقى المكالمة هنا.",
+    },
     actions: {
       stopLive: "إنهاء المحادثة الصوتية",
       mute: "كتم صوت الوقت الحقيقي",

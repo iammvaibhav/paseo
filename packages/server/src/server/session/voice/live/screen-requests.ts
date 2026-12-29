@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { VoiceLiveScreenAction } from "@getpaseo/protocol/messages";
 import type { SessionOutboundMessage } from "../../../messages.js";
 
-/** The client waits up to four seconds for a screen to show before it answers. */
-const ANSWER_TIMEOUT_MS = 8_000;
+/** The client answers once the call has moved, which on another host opens a new voice line. */
+const ANSWER_TIMEOUT_MS = 20_000;
 
 export type ScreenAnswer = { status: string } & Record<string, unknown>;
 

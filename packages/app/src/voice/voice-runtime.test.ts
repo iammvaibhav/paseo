@@ -45,6 +45,7 @@ function createSessionAdapter(serverId = "server-1"): VoiceSessionAdapter {
     setAssistantAudioPlaying: vi.fn(),
     reportLiveView: vi.fn(),
     setLiveRelayHold: vi.fn(),
+    reportLiveAnswer: vi.fn(),
   };
 }
 
@@ -69,7 +70,12 @@ function createAudioPayload(args: {
 function createLiveServerInfo(): DaemonServerInfo {
   return {
     ...createServerInfo(),
-    features: { liveVoice: true, liveVoiceView: true, liveVoiceRelayHold: true },
+    features: {
+      liveVoice: true,
+      liveVoiceView: true,
+      liveVoiceRelayHold: true,
+      liveVoiceHandoff: true,
+    },
   };
 }
 
@@ -108,6 +114,7 @@ function createRuntime(options?: {
   const deactivateKeepAwake = vi.fn().mockResolvedValue(undefined);
   const reportLiveVoiceError = vi.fn();
   const onLiveModeSelected = vi.fn();
+  const answers = new Map<string, (name: string) => void>();
   const runtime = createVoiceRuntime({
     engine,
     getServerInfo: options?.getServerInfo ?? (() => createServerInfo()),
@@ -115,10 +122,21 @@ function createRuntime(options?: {
     deactivateKeepAwake,
     reportLiveVoiceError,
     onLiveModeSelected,
+    watchAnswer: (agent, onAnswered) => {
+      answers.set(agent.agentId, onAnswered);
+      return () => answers.delete(agent.agentId);
+    },
     loadThinkingCue: loadPreloadedCue,
   });
 
-  return { runtime, engine, deactivateKeepAwake, reportLiveVoiceError, onLiveModeSelected };
+  return {
+    runtime,
+    engine,
+    deactivateKeepAwake,
+    reportLiveVoiceError,
+    onLiveModeSelected,
+    answers,
+  };
 }
 
 describe("voice runtime", () => {
@@ -864,6 +882,116 @@ describe("live voice runtime", () => {
       activeAgentId: "agent-1",
       isVoiceSwitching: false,
     });
+  });
+
+  async function startLiveOnTwoHosts() {
+    const first = createSessionAdapter("server-1");
+    const second = createSessionAdapter("server-2");
+    const live = createRuntime({ getServerInfo: () => createLiveServerInfo() });
+    live.runtime.registerSession(first);
+    live.runtime.registerSession(second);
+    await live.runtime.startVoice("server-1", "wren");
+    vi.mocked(first.setVoiceMode).mockClear();
+    vi.mocked(live.engine.startCapture).mockClear();
+    return { ...live, first, second };
+  }
+
+  it("moves the call to an agent on another host without a gap, and what is said meanwhile goes there", async () => {
+    const { runtime, engine, first, second } = await startLiveOnTwoHosts();
+    const startedAt = runtime.getSnapshot().liveStartedAt;
+    let open: () => void = () => undefined;
+    vi.mocked(second.setVoiceMode).mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        open = resolve;
+      }),
+    );
+    const moving = runtime.startVoice("server-2", "guitar", { task: "Tune it" });
+    await vi.waitFor(() => expect(second.setVoiceMode).toHaveBeenCalled());
+    expect(second.setVoiceMode).toHaveBeenCalledWith(true, "guitar", {
+      sendBehavior: "interrupt",
+      liveMode: "assistant",
+      liveHandoff: { task: "Tune it" },
+    });
+    // Until the other host has the call it stays here, but the words are for the new agent.
+    expect(runtime.getSnapshot().activeAgentId).toBe("wren");
+    runtime.handleCapturePcm(new Uint8Array([1, 2]));
+    runtime.handleLiveStatus("server-2", { agentId: "guitar", state: "ready", provider: "grok" });
+    open();
+    await moving;
+
+    expect(first.sendVoiceAudioChunk).not.toHaveBeenCalled();
+    expect(second.sendVoiceAudioChunk).toHaveBeenCalledTimes(1);
+    expect(first.setVoiceMode).toHaveBeenCalledWith(false);
+    expect(engine.startCapture).not.toHaveBeenCalled();
+    expect(engine.stopCapture).not.toHaveBeenCalled();
+    expect(runtime.getSnapshot()).toMatchObject({
+      activeServerId: "server-2",
+      activeAgentId: "guitar",
+      previousAgent: { serverId: "server-1", agentId: "wren" },
+      liveProvider: "grok",
+      liveStartedAt: startedAt,
+      isVoiceSwitching: false,
+    });
+  });
+
+  it("stays in the call when the other host cannot take it, and loses no word", async () => {
+    const { runtime, first, second } = await startLiveOnTwoHosts();
+    vi.mocked(second.setVoiceMode).mockImplementationOnce(async () => {
+      runtime.handleCapturePcm(new Uint8Array([1, 2]));
+      throw new Error("no key");
+    });
+    await expect(runtime.startVoice("server-2", "guitar")).rejects.toThrow("no key");
+    expect(first.sendVoiceAudioChunk).toHaveBeenCalledTimes(1);
+    expect(first.setVoiceMode).not.toHaveBeenCalled();
+    expect(runtime.getSnapshot()).toMatchObject({
+      isVoiceMode: true,
+      activeAgentId: "wren",
+      previousAgent: null,
+      isVoiceSwitching: false,
+    });
+  });
+
+  it("ends the call for good when it is stopped while it moves to another host", async () => {
+    const { runtime, first, second } = await startLiveOnTwoHosts();
+    vi.mocked(second.setVoiceMode).mockImplementationOnce(async () => {
+      await runtime.stopVoice();
+    });
+    await runtime.startVoice("server-2", "guitar");
+    expect(first.setVoiceMode).toHaveBeenCalledWith(false);
+    expect(second.setVoiceMode).toHaveBeenLastCalledWith(false);
+    expect(runtime.getSnapshot().isVoiceMode).toBe(false);
+  });
+
+  it("goes back to the agent before this one, after any number of switches and in the next call", async () => {
+    const { runtime } = await startLiveOnTwoHosts();
+    const previous = () => runtime.getSnapshot().previousAgent?.agentId ?? null;
+    expect(previous()).toBeNull();
+    await runtime.startVoice("server-1", "docs");
+    await runtime.startVoice("server-2", "guitar");
+    expect(previous()).toBe("docs");
+    await runtime.startVoice("server-1", "docs");
+    expect(previous()).toBe("guitar");
+    await runtime.stopVoice();
+    await runtime.startVoice("server-1", "wren");
+    expect(previous()).toBe("docs");
+  });
+
+  it("says that an agent on the host it left has answered, and tells the answer to a user who is back", async () => {
+    const { runtime, first, second, answers } = await startLiveOnTwoHosts();
+    const asked = { agentId: "wren", state: "asking_agent" } as const;
+    runtime.handleLiveStatus("server-1", asked);
+    await runtime.startVoice("server-2", "guitar");
+    answers.get("wren")!("Wren");
+    expect(second.reportLiveAnswer).toHaveBeenCalledWith("guitar", {
+      agentId: "wren",
+      name: "Wren",
+    });
+    await runtime.startVoice("server-1", "wren");
+    expect(first.setVoiceMode).toHaveBeenLastCalledWith(
+      true,
+      "wren",
+      expect.objectContaining({ liveHandoff: { answered: true } }),
+    );
   });
 
   it("sends the chat view of the agent voice is on, at most once an interval, and again after a move", async () => {

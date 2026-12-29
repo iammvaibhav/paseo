@@ -3895,6 +3895,8 @@ export class VoiceAssistantWebSocketServer {
         ...(liveVoiceEnabled ? { liveVoiceView: true } : {}),
         // COMPAT(liveVoiceRelayHold): added 2026-12-04, remove gate after 2027-06-04.
         ...(liveVoiceEnabled ? { liveVoiceRelayHold: true } : {}),
+        // COMPAT(liveVoiceHandoff): added 2026-12-29, remove gate after 2027-06-29.
+        ...(liveVoiceEnabled ? { liveVoiceHandoff: true } : {}),
         connectedHosts: true,
         hostMultiplexing: true,
         // COMPAT(relayProtectedSecurity): added in v0.13.0, remove gate after 2027-04-21.

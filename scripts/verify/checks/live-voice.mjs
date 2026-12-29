@@ -1,6 +1,15 @@
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import {
+  CLIPS_DIR,
+  daemonLogRecords,
+  installSyntheticMic,
+  pollUntil,
+  say,
+  sleep,
+  voiceRows,
+} from "../lib/voice-call.mjs";
 
 // Live voice (Gemini Live) end to end on the real web UI, against real Gemini Live and a real
 // omp agent. The microphone is synthetic: a getUserMedia override feeds TTS clips (local
@@ -52,14 +61,11 @@ export const meta = {
   video: true,
   browserArgs: ["--autoplay-policy=no-user-gesture-required"],
   description:
-    "The composer's one voice mode button starts Gemini Live on an existing omp agent: the voice model answers from the agent's transcript and from the text of a page the agent showed, 'ask the bigger model' reaches the real agent and its reply is spoken back, 'tell the agent' passes a statement on as one, relay mode silently passes the user's own words on and Space held or tapped keeps them collecting across pauses, the voice model reads what is at the top of the user's screen, switching tabs moves the same session to another agent, the voice turns land in the agent chat, and the agent's next typed turn knows what was said by voice.",
+    "The composer's one voice mode button starts Gemini Live on an existing omp agent: the voice model answers from the agent's transcript and from the text of a page the agent showed, 'ask the bigger model' reaches the real agent and its reply is spoken back, 'tell the agent' passes a statement on as one, relay mode silently passes the user's own words on and Space held or tapped keeps them collecting across pauses, the voice model reads what is at the top of the user's screen, the voice button of another chat and the back button move the same session between agents, the voice turns land in the agent chat, and the agent's next typed turn knows what was said by voice.",
 };
 
 const GEMINI_KEY_REF =
   process.env.LIVE_VOICE_KEY_REF ?? "aside://iammvaibhav@gmail.com/XY6zHQGf422JauA3";
-const CLIPS_DIR =
-  process.env.LIVE_VOICE_CLIPS_DIR ??
-  path.join(process.env.HOME ?? "", ".cache", "paseo-verify", "live-voice");
 const UI_TIMEOUT_MS = 60_000;
 /** The composer's voice mode button on a Gemini Live host (composer.voice.enableVoiceMode). */
 const VOICE_BUTTON = "Enable Voice mode";
@@ -75,47 +81,10 @@ const state = {
   viewReports: [],
 };
 
-function readWavPcm16(file) {
-  const buf = fs.readFileSync(file);
-  const rate = buf.readUInt32LE(24);
-  const dataIdx = buf.indexOf("data");
-  const size = buf.readUInt32LE(dataIdx + 4);
-  return { rate, pcm: buf.subarray(dataIdx + 8, dataIdx + 8 + size) };
-}
-
-async function pollUntil(fn, { timeoutMs, intervalMs = 500, description }) {
-  const started = Date.now();
-  let last;
-  while (Date.now() - started < timeoutMs) {
-    last = await fn();
-    if (last) return last;
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
-  }
-  throw new Error(`Timed out after ${timeoutMs} ms waiting for ${description}`);
-}
-
 async function timelineItems(ctx, agentId = state.agentId) {
   const page = await ctx.host().client.fetchAgentTimeline(agentId, { limit: 200 });
   const rows = page?.rows ?? page?.entries ?? page?.items ?? [];
   return rows.map((row) => row.item ?? row);
-}
-
-function daemonLogRecords(text) {
-  const records = [];
-  for (const line of text.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith("{")) continue;
-    try {
-      records.push(JSON.parse(trimmed));
-    } catch {
-      // Non-JSON log line; ignore.
-    }
-  }
-  return records;
-}
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /** The user's own words relayed as a prompt, found by a pattern; the last one wins. */
@@ -135,110 +104,6 @@ async function scrollChat(page, to) {
     chat.scrollTop = where === "top" ? 0 : chat.scrollHeight;
     return chat.scrollHeight > chat.clientHeight;
   }, to);
-}
-
-function voiceRows(items, type) {
-  return items.filter((item) => item.type === type && item.voiceMirrorKind);
-}
-
-async function say(ctx, clip) {
-  const { rate, pcm } = readWavPcm16(path.join(CLIPS_DIR, clip));
-  const seconds = await ctx.page.evaluate(
-    ({ base64, sampleRate }) => window.__liveVoiceTest.say(base64, sampleRate),
-    { base64: pcm.toString("base64"), sampleRate: rate },
-  );
-  // Let the clip play out, plus a beat of silence for Gemini's end-of-speech detection.
-  await new Promise((resolve) => setTimeout(resolve, Math.ceil(seconds * 1000) + 1500));
-  return seconds;
-}
-
-/** Synthetic mic + playback recorder, installed before the app loads. */
-function installSyntheticMic() {
-  const recorder = { ctx: null, dest: null, nextAt: 0, streamEnd: 0, inputs: [], outputs: [] };
-  const ensure = () => {
-    if (!recorder.ctx) {
-      recorder.ctx = new AudioContext({ sampleRate: 48000 });
-      recorder.dest = recorder.ctx.createMediaStreamDestination();
-    }
-    return recorder.ctx;
-  };
-  const mediaDevices = navigator.mediaDevices;
-  const originalGetUserMedia = mediaDevices.getUserMedia.bind(mediaDevices);
-  mediaDevices.getUserMedia = async (constraints) => {
-    if (constraints && constraints.audio) {
-      const ctx = ensure();
-      await ctx.resume().catch(() => undefined);
-      return recorder.dest.stream;
-    }
-    return originalGetUserMedia(constraints);
-  };
-  // The app streams the voice model's audio into one AudioWorklet ("paseo-pcm-stream") as
-  // PCM16 ArrayBuffers; record each one as it is queued.
-  const OriginalWorkletNode = window.AudioWorkletNode;
-  window.AudioWorkletNode = class extends OriginalWorkletNode {
-    constructor(context, name, options) {
-      super(context, name, options);
-      if (name !== "paseo-pcm-stream") return;
-      const port = this.port;
-      const post = port.postMessage.bind(port);
-      port.postMessage = (message, transfer) => {
-        try {
-          if (message instanceof ArrayBuffer) {
-            const pcm = new Int16Array(message.slice(0));
-            const start = Math.max(Date.now(), recorder.streamEnd);
-            recorder.streamEnd = start + (pcm.length / context.sampleRate) * 1000;
-            recorder.outputs.push({ wall: start, rate: context.sampleRate, pcm });
-          } else if (message === "flush") {
-            recorder.streamEnd = Date.now();
-          }
-        } catch {
-          // Recording is best effort; playback must never break.
-        }
-        return post(message, transfer);
-      };
-    }
-  };
-  const encode = (int16) => {
-    const bytes = new Uint8Array(int16.buffer, int16.byteOffset, int16.byteLength);
-    let binary = "";
-    for (let i = 0; i < bytes.length; i += 0x8000) {
-      binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-    }
-    return btoa(binary);
-  };
-  window.__liveVoiceTest = {
-    async say(base64, sampleRate) {
-      const ctx = ensure();
-      await ctx.resume().catch(() => undefined);
-      const binary = atob(base64);
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-      const pcm = new Int16Array(bytes.buffer, 0, Math.floor(bytes.length / 2));
-      const buffer = ctx.createBuffer(1, pcm.length, sampleRate);
-      const channel = buffer.getChannelData(0);
-      for (let i = 0; i < pcm.length; i += 1) channel[i] = pcm[i] / 0x8000;
-      const source = ctx.createBufferSource();
-      source.buffer = buffer;
-      source.connect(recorder.dest);
-      const at = Math.max(ctx.currentTime + 0.05, recorder.nextAt);
-      source.start(at);
-      recorder.nextAt = at + buffer.duration;
-      recorder.inputs.push({
-        wall: Date.now() + (at - ctx.currentTime) * 1000,
-        rate: sampleRate,
-        pcm,
-      });
-      return buffer.duration;
-    },
-    dump() {
-      const pack = (list) =>
-        list.map((clip) => ({ wall: clip.wall, rate: clip.rate, pcm: encode(clip.pcm) }));
-      return { inputs: pack(recorder.inputs), outputs: pack(recorder.outputs) };
-    },
-    playedSeconds() {
-      return recorder.outputs.reduce((sum, clip) => sum + clip.pcm.length / clip.rate, 0);
-    },
-  };
 }
 
 /** Mix the recorded clips onto one 24 kHz track aligned with the video's first frame. */
@@ -732,9 +597,10 @@ export const steps = [
   },
   {
     id: "agent-switch",
-    label: "Switching tabs moves the same voice session to the other agent and back",
+    label:
+      "Looking at another chat leaves the call where it is; its voice button and the back button move it",
     narrate:
-      "With voice on, the user opens the second agent's tab. The conversation goes on without a restart: Gemini Live names the new agent and answers from its chat, then follows the user back.",
+      "With voice on, the user opens the second agent's tab. The call stays with the first one and a bar says so. The voice button there moves the call, without a restart, and the back button returns it.",
     async run(ctx) {
       const page = ctx.page;
       const tab = (agentId) =>
@@ -742,18 +608,29 @@ export const steps = [
       // The other tab stays mounted, hidden: only what is visible counts.
       const visible = (locator) =>
         locator.filter({ visible: true }).first().waitFor({ timeout: UI_TIMEOUT_MS });
-      const liveLabel = page.locator('[data-testid="realtime-voice-live-label"]');
+      const shown = (testId) => page.locator(`[data-testid="${testId}"]`).filter({ visible: true });
+      const switches = async () =>
+        daemonLogRecords(await ctx.readDaemonLog()).filter(
+          (record) => record.msg === "live_voice.agent_switch",
+        );
       await tab(state.secondAgentId).click();
       await visible(page.getByText(/red falcon/i));
+      await visible(shown("voice-call-strip").filter({ hasText: "Live voice check" }));
+      await sleep(2_000);
+      ctx.expect((await switches()).length === 0, "looking at another chat moves nothing");
+      await ctx.shot("looking");
+      await page
+        .getByRole("button", { name: VOICE_BUTTON })
+        .filter({ visible: true })
+        .first()
+        .click();
       const named = await pollUntil(
         async () =>
           voiceRows(await timelineItems(ctx, state.secondAgentId), "assistant_message")[0],
-        {
-          timeoutMs: 60_000,
-          description: "the voice model naming the agent, in that agent's chat",
-        },
+        { timeoutMs: 60_000, description: "the voice naming the agent, in that agent's chat" },
       );
-      await visible(liveLabel);
+      ctx.expect(/second agent/i.test(named.text), `the voice says where it is (${named.text})`);
+      await visible(shown("realtime-voice-live-label").filter({ hasText: "Second agent" }));
       await ctx.shot("switched");
       await say(ctx, "q11.wav");
       const answered = await pollUntil(
@@ -770,29 +647,18 @@ export const steps = [
       );
       await ctx.shot("second-agent-answer");
 
-      await tab(state.agentId).click();
+      await shown("realtime-voice-switch-back").first().click();
       await visible(page.getByText(/blue heron/i));
-      const records = await pollUntil(
-        async () => {
-          const all = daemonLogRecords(await ctx.readDaemonLog());
-          const switches = all.filter((record) => record.msg === "live_voice.agent_switch");
-          return switches.some((record) => record.agentId === state.agentId) ? all : null;
-        },
-        { timeoutMs: 30_000, description: "the session moving back to the first agent" },
-      );
-      const switches = records.filter((record) => record.msg === "live_voice.agent_switch");
+      const moves = await switches();
+      ctx.expect(moves.length === 2, `the call moved there and back (got ${moves.length})`);
       ctx.expect(
-        switches.some(
-          (record) => record.from === state.agentId && record.agentId === state.secondAgentId,
+        !daemonLogRecords(await ctx.readDaemonLog()).some(
+          (record) => record.msg === "live_voice.stopped",
         ),
-        "the daemon moved the session to the second agent",
-      );
-      ctx.expect(
-        !records.some((record) => record.msg === "live_voice.stopped"),
         "the voice session never restarted",
       );
-      await visible(liveLabel.filter({ hasText: /Listening/ }));
-      return `named: ${JSON.stringify(named.text)} | answered: ${JSON.stringify(answered.text)} | moves: ${switches.map((record) => `${record.from.slice(0, 8)}→${record.agentId.slice(0, 8)}`).join(", ")}`;
+      await visible(shown("realtime-voice-live-label").filter({ hasText: /Listening/ }));
+      return `named: ${JSON.stringify(named.text)} | answered: ${JSON.stringify(answered.text)} | moves: ${moves.map((record) => `${record.from.slice(0, 8)}→${record.agentId.slice(0, 8)}`).join(", ")}`;
     },
   },
   {
@@ -833,7 +699,10 @@ export const steps = [
       await sleep(2_000);
       await ctx.shot("tab-by-voice");
       // The next steps go on in the first agent.
-      await page.locator(`[data-testid="workspace-tab-agent_${state.agentId}"]`).first().click();
+      const label = page.locator('[data-testid="realtime-voice-live-label"]');
+      if (!(await label.filter({ hasText: "Live voice check" }).first().isVisible())) {
+        await page.locator('[data-testid="realtime-voice-switch-back"]').first().click();
+      }
       await visible(/blue heron/i);
       await sleep(8_000);
       return `named: ${JSON.stringify(named.text)} | first tab: ${first} | ${screens.map((record) => `${record.kind} ${record.status}`).join(", ")}`;

@@ -2886,6 +2886,13 @@ export const ko: TranslationResources = {
         assistant: "어시스턴트",
       },
     },
+    switchBack: {
+      show: "{{name}} 보기",
+      action: "{{name}}(으)로 돌아가기",
+      archived: "{{name}}은(는) 보관되었습니다. 통화는 여기서 계속됩니다.",
+      host_offline: "{{name}}의 호스트가 오프라인입니다. 통화는 여기서 계속됩니다.",
+      failed: "{{name}}(으)로 돌아가지 못했습니다. 통화는 여기서 계속됩니다.",
+    },
     actions: {
       stopLive: "음성 대화 종료",
       mute: "실시간 음성 음소거",

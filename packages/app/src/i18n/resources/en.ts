@@ -2898,6 +2898,13 @@ export const en = {
         assistant: "Assistant",
       },
     },
+    switchBack: {
+      show: "Show {{name}}",
+      action: "Switch back to {{name}}",
+      archived: "{{name}} is archived. The call stays here.",
+      host_offline: "The host of {{name}} is offline. The call stays here.",
+      failed: "Could not switch back to {{name}}. The call stays here.",
+    },
     actions: {
       stopLive: "End voice conversation",
       mute: "Mute realtime voice",

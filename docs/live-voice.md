@@ -23,7 +23,7 @@ A mode is a system instruction and a tool set, both fixed when a Gemini connecti
 
   `search_conversations` finds what was said about a topic anywhere in this agent's chat. It matches an answer together with its question, since an answer like "we settled on Hetzner" lacks the words that were asked. It stays inside this agent: a call about a personal agent must not pull a work agent's chat into the voice provider, so other agents' chats go through `send_task`.
 
-- **Relay** is silent. It gets no tools and no transcript, and is told to answer each utterance with "Sent."; that turn exists only to end the model's turn, and no audio of it is played. The daemon, not the model, sends the user's words: when the model's turn completes, the input transcription collected since the last send goes to the agent untouched, outside any batch, so no reply is injected or spoken. An interrupted model turn means the user kept talking, so the words keep collecting. Nothing is mirrored into the timeline; the prompt itself is the record.
+- **Relay** is silent. It gets no tools and no transcript, and is told to answer each utterance with "Sent."; that turn exists only to end the model's turn, and no audio of it is played. The daemon, not the model, sends the user's words: when the model's turn completes, the input transcription collected since the last send goes to the agent untouched, outside any batch, so no reply is injected or spoken. An interrupted model turn means the user kept talking, so the words keep collecting. Nothing is mirrored into the timeline; the prompt itself is the record. The voice speaks only to say where a [switch](#moving-to-another-agent) led.
 
   A hold (`voice.live.set_relay_hold.request`) keeps the words collecting across completed turns. Letting go sends `realtimeInput.audioStreamEnd`, which ends the user's turn at once, and sends the words when that turn completes, or after 1.5 seconds; without speech since the last completed turn, it sends at once.
 
@@ -37,9 +37,20 @@ The model pulls the view; nothing pushes it. A `clientContent` turn sent mid-ses
 
 ## Moving to another agent
 
-Live voice follows the agent the user is on. When the composer taking input belongs to another agent, the app moves the session 600 ms later, so tabbing through agents does not move it at every step. On the same host, `set_voice_mode` for another agent on a running session calls `switchAgent`: the Gemini connection and the conversation stay, the voice rows said so far go to the previous agent's chat, and a reply that agent still owes is still spoken, introduced as coming from it. Assistant gets a `[Switched agent]` message with the new agent's header and latest transcript, and names the agent in one sentence. Relay moves silently. On another host, the session stops and a new one starts. It knows nothing of the first: a call about work must not reach a personal host by accident.
+A call moves when the user says so ("switch me to Guitar", "switch me back"), taps the back button in the voice bar, or taps the voice button in another agent's chat. Opening another chat to look at it does not move the call: a bar above that chat's composer names the agent on the call, and a tap on the name goes there. Whatever moves the call, the voice says "You're with …", in Relay too.
 
-The app makes the new agent active before it asks, so the daemon's statuses for it are taken, and goes back to the previous agent if the daemon refuses. Moves run one at a time.
+**The app moves the call.** It knows the agents of every host, and it is the only part that is there on both sides of a move between hosts. The voice model recognises the wish and passes the name as heard; no agent is asked. The daemon sends `voice.live.screen.request`, the app finds the agent (`packages/app/src/voice/screen/`), moves the call with `startVoice`, shows the chat, and answers.
+
+- **Same host:** `set_voice_mode` for the other agent on the running session calls `switchAgent`. The connection and the conversation stay, the voice rows said so far go to the previous agent's chat, and the tool's answer carries the new agent's header and latest transcript as a `[Switched agent]` note.
+- **Another host:** the session there starts before the one here ends, and the microphone's audio is held in between and then sent to the new one (`runHostMove` in `voice-runtime.ts`). A host that cannot take the call leaves it where it is. The new session gets `liveHandoff` and knows nothing of the first conversation: a call about work must not reach a personal host by accident.
+- **Back** is the agent the user talked to by voice before this one, so saying it again returns. The app keeps the list, through host changes and into the next call. When that agent is archived or its host is offline, the voice says so and the call stays.
+- **A name** is matched loosely, by spelling and by sound. Among agents that fit about as well, the ones the user talked to in the last 14 days go first, then the ones the current chat mentions by id or link, then the rest. Two of the same kind are asked about, at most three by name. "That agent" is the one the chat mentioned last.
+- **The command reaches no agent.** Its words are dropped from the voice rows. What the user wants from the new agent, said in the same sentence, comes as `task` and is sent once the call is there; a `send_task` made while the switch runs waits for it.
+- **An agent the user left** goes on working. When it answers, the voice says "Wren has answered", no more, and tells the answer when the user is back. Across hosts the app watches for that and reports it (`voice.live.report_answer.request`).
+
+**Only the user switches.** The session refuses a switch when the user has not spoken since the last message from an agent or Paseo, and one that follows a read of a chat unless their words ask for it. It also refuses when their words do not ask to be switched (`asksToSwitch` in `switch-command.ts`): the model takes "is the Guitar agent still running?" for a switch now and then, whatever the instruction says, and then has to send it as a message.
+
+**Relay** has no tools, so there `switch-command.ts` reads the switch out of the user's words. The whole utterance has to be the command; anything else goes to the agent untouched.
 
 ## Gemini Live rules that cost time to learn
 
@@ -73,9 +84,9 @@ The agent's model sees them through one hidden `chat_history` attachment ("Voice
 
 ## Who answers
 
-The voice only talks; the agent does the work and keeps the approvals. The voice has `send_task`, `read_transcript`, `read_screen`, `search_conversations`, `end_call`, and `open_agent` and `select_tab` for [the screen](#agents-and-tabs-on-screen). It gets no ToolHive, shell or web: a second set of hands would need the agent's safety rules too.
+The voice only talks; the agent does the work and keeps the approvals. The voice has `send_task`, `read_transcript`, `read_screen`, `search_conversations`, `end_call`, `switch_agent` and `switch_back` for [moving the call](#moving-to-another-agent), and `select_tab` for [tabs](#tabs-on-screen). It gets no ToolHive, shell or web: a second set of hands would need the agent's safety rules too.
 
-The instruction gives it one list of choices for each thing the user says: send it, look it up, open it on screen, or answer. Two parts of it came out of real calls and are easy to break:
+The instruction gives it one list of choices for each thing the user says: send it, look it up, switch, or answer. Two parts of it came out of real calls and are easy to break:
 
 - Say what the agent can do before anything else. A model told only about itself answers "I can't open applications".
 - "Never say you don't know" needs "send it" next to it, or the model fills the gap with a guess.
@@ -112,14 +123,13 @@ The instruction, the tool results and `SILENT` scheduling (on Grok: no `response
 
 A short line the agent writes in the middle of its turn ("on it") waits up to 12 seconds, so it is told together with the answer that follows instead of being read out as news of its own (`SHORT_NEWS_HOLD_MS`).
 
-## Agents and tabs on screen
+## Tabs on screen
 
-`open_agent` opens an agent, `select_tab` switches between open tabs. The daemon only carries the question: `voice.live.screen.request` goes to the socket that has the call, and the app answers with `voice.live.screen.response`. The app decides which agent or tab is meant (`packages/app/src/voice/screen/match.ts`), because only it knows the agents of every host, the names on the tabs and their order. The tools exist only in a call whose client sent `liveScreen`.
+`select_tab` switches between the open tabs of the workspace on screen, over the same `voice.live.screen.request` as [a switch between agents](#moving-to-another-agent). The tools exist only in a call whose client sent `liveScreen`; the request goes to the socket that has the call, so other devices do not jump.
 
-- Several matches come back as a list, and the voice asks. "Opened" is said once the app has seen it on screen; a hidden or locked app says so instead.
 - Positions count in the pane in use. Names and kinds are looked up in all panes.
-- When the new tab or agent is another agent, the call moves to it, and the `[Switched agent]` note has the voice name it, so the tool result itself stays silent.
-- On another host the app waits until the voice has said that a new call starts there, then switches.
+- The tab of another agent takes the call along. A file or a terminal does not.
+- Tabs need the screen, so a hidden or locked app says so. A switch between agents does not, and the chat is there when the app comes back.
 
 ## Behaviour check
 

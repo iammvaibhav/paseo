@@ -65,6 +65,17 @@ export interface VoiceChatView {
   seq: number | null;
   atLatest: boolean;
 }
+export interface VoiceAgentRef {
+  serverId: string;
+  agentId: string;
+}
+/** Whether a call can move to an agent on this host. */
+export type VoiceHostReadiness = "ready" | "offline" | "no_live_voice";
+export interface StartVoiceOptions {
+  sendBehavior?: VoiceSendBehavior;
+  /** What the user wants from the new agent, said together with the switch. */
+  task?: string;
+}
 export interface VoiceRuntimeSnapshot {
   phase: VoiceRuntimePhase;
   isVoiceMode: boolean;
@@ -76,6 +87,8 @@ export interface VoiceRuntimeSnapshot {
   relayHold: VoiceRelayHold;
   activeServerId: string | null;
   activeAgentId: string | null;
+  /** The agent the user talked to by voice before this one: where "switch me back" goes. */
+  previousAgent: VoiceAgentRef | null;
   liveStatus: VoiceLiveStatus | null;
   /** The voice model on the line, "gemini" or "grok"; null while the host has not said. */
   liveProvider: string | null;
@@ -94,7 +107,11 @@ export interface VoiceSessionAdapter {
   setVoiceMode(
     enabled: boolean,
     agentId?: string,
-    options?: { sendBehavior?: VoiceSendBehavior; liveMode?: LiveVoiceMode },
+    options?: {
+      sendBehavior?: VoiceSendBehavior;
+      liveMode?: LiveVoiceMode;
+      liveHandoff?: { task?: string; answered?: boolean };
+    },
   ): Promise<void>;
   sendVoiceAudioChunk(audioData: string, mimeType: string): Promise<void>;
   audioPlayed(chunkId: string): Promise<void>;
@@ -104,6 +121,8 @@ export interface VoiceSessionAdapter {
   reportLiveView(agentId: string, view: VoiceChatView): void;
   /** Relay mode: hold the user's words, or let go and send them. Fire and forget. */
   setLiveRelayHold(agentId: string, held: boolean): void;
+  /** An agent on another host answered what the user asked before the call moved on. Fire and forget. */
+  reportLiveAnswer(agentId: string, from: { agentId: string; name: string }): void;
 }
 
 export interface VoiceRuntimeDeps {
@@ -115,6 +134,8 @@ export interface VoiceRuntimeDeps {
   reportLiveVoiceError(message: string): void;
   /** The user picked a live voice mode; the next session starts in it. */
   onLiveModeSelected?(mode: LiveVoiceMode): void;
+  /** Calls back once with the agent's name when its running turn ends. Returns how to stop. */
+  watchAnswer(agent: VoiceAgentRef, onAnswered: (name: string) => void): () => void;
   loadThinkingCue(): Promise<ThinkingCue>;
 }
 
@@ -127,6 +148,9 @@ interface ContinuousVoiceUploader {
   reset(): void;
   pushPcmChunk(chunk: Uint8Array): void;
 }
+
+/** Agents remembered as talked to by voice. */
+const RECENT_AGENTS = 20;
 
 interface RuntimeState {
   snapshot: VoiceRuntimeSnapshot;
@@ -146,6 +170,16 @@ interface RuntimeState {
   chatViewTimer: ReturnType<typeof setTimeout> | null;
   relayKeyDown: boolean;
   relayKeyPressedAt: number;
+  /** Agents the user talked to by voice, the latest first, earlier calls included. */
+  recentAgents: VoiceAgentRef[];
+  /** What the microphone hears while the call moves to another host: it is for the agent there. */
+  heldCapture: Uint8Array[] | null;
+  /** The voice model on the line the call is moving to; its host says so before the call is there. */
+  arrivingProvider: string | null;
+  /** Agents on hosts the call left that still owe an answer, and how to stop waiting for it. */
+  owedAnswers: Map<string, () => void>;
+  /** Agents that answered after the call left their host. */
+  answeredAway: Set<string>;
 }
 
 type AudioOutputPayload = Extract<SessionOutboundMessage, { type: "audio_output" }>["payload"];
@@ -190,6 +224,7 @@ const INITIAL_SNAPSHOT: VoiceRuntimeSnapshot = {
   relayHold: "off",
   activeServerId: null,
   activeAgentId: null,
+  previousAgent: null,
   liveStatus: null,
   liveProvider: null,
   liveStartedAt: null,
@@ -203,6 +238,10 @@ const INITIAL_TELEMETRY: VoiceRuntimeTelemetrySnapshot = {
 
 let nextVoiceRuntimeInstanceId = 1;
 
+export function isSameAgent(left: VoiceAgentRef | null, right: VoiceAgentRef | null): boolean {
+  return left?.serverId === right?.serverId && left?.agentId === right?.agentId;
+}
+
 function snapshotsEqual(left: VoiceRuntimeSnapshot, right: VoiceRuntimeSnapshot): boolean {
   return (
     left.phase === right.phase &&
@@ -214,6 +253,7 @@ function snapshotsEqual(left: VoiceRuntimeSnapshot, right: VoiceRuntimeSnapshot)
     left.relayHold === right.relayHold &&
     left.activeServerId === right.activeServerId &&
     left.activeAgentId === right.activeAgentId &&
+    isSameAgent(left.previousAgent, right.previousAgent) &&
     left.liveStatus === right.liveStatus &&
     left.liveProvider === right.liveProvider &&
     left.liveStartedAt === right.liveStartedAt
@@ -247,14 +287,15 @@ export interface VoiceRuntime {
   handleAudioOutput(serverId: string, payload: AudioOutputPayload): void;
   handleLiveStatus(serverId: string, payload: VoiceLiveStatusPayload): void;
   /**
-   * Starts voice on this agent. A live session already running on the same host moves to the
-   * agent instead, and the conversation goes on.
+   * Starts voice on this agent. A live call that is already running moves to the agent instead: on
+   * the same host the voice session itself moves, on another host a new one takes the call over
+   * without a gap. When that fails, the call stays where it is.
    */
-  startVoice(
-    serverId: string,
-    agentId: string,
-    options?: { sendBehavior?: VoiceSendBehavior },
-  ): Promise<void>;
+  startVoice(serverId: string, agentId: string, options?: StartVoiceOptions): Promise<void>;
+  hostReadiness(serverId: string): VoiceHostReadiness;
+  /** Agents the user talked to by voice, the latest first. */
+  getRecentAgents(): readonly VoiceAgentRef[];
+
   stopVoice(): Promise<void>;
   destroy(): Promise<void>;
   toggleMute(): void;
@@ -297,6 +338,11 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     chatViewTimer: null,
     relayKeyDown: false,
     relayKeyPressedAt: 0,
+    recentAgents: [],
+    heldCapture: null,
+    arrivingProvider: null,
+    owedAnswers: new Map(),
+    answeredAway: new Set(),
   };
   const playback: RuntimePlaybackState = {
     groups: new Map(),
@@ -364,7 +410,9 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     return sessions.get(state.snapshot.activeServerId) ?? null;
   }
 
-  function liveFeature(feature: "liveVoiceView" | "liveVoiceRelayHold"): boolean {
+  function liveFeature(
+    feature: "liveVoiceView" | "liveVoiceRelayHold" | "liveVoiceHandoff",
+  ): boolean {
     const serverId = state.snapshot.activeServerId;
     return serverId !== null && deps.getServerInfo(serverId)?.features?.[feature] === true;
   }
@@ -415,23 +463,135 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     patchSnapshot((prev) => ({ ...prev, relayHold: "off" }));
   }
 
-  function canMoveLiveSession(serverId: string, agentId: string): boolean {
+  /** The call is running and can move to this agent. */
+  function canMoveLiveCall(serverId: string, agentId: string): boolean {
     return (
       state.snapshot.isVoiceMode &&
       state.snapshot.liveStatus !== null &&
       state.snapshot.phase !== "stopping" &&
-      state.snapshot.activeServerId === serverId &&
-      state.snapshot.activeAgentId !== agentId
+      !isSameAgent(activeAgent(), { serverId, agentId })
     );
+  }
+
+  function activeAgent(): VoiceAgentRef | null {
+    const { activeServerId: serverId, activeAgentId: agentId } = state.snapshot;
+    return serverId && agentId ? { serverId, agentId } : null;
+  }
+
+  /** The user talks to this agent now. "Back" is always the one before it. */
+  function rememberAgent(agent: VoiceAgentRef): void {
+    state.recentAgents = [
+      agent,
+      ...state.recentAgents.filter((recent) => !isSameAgent(recent, agent)),
+    ].slice(0, RECENT_AGENTS);
+    patchSnapshot({ previousAgent: state.recentAgents[1] ?? null });
+  }
+
+  /** The call left this agent for another host while it owes the user an answer. */
+  function awaitAnswer(agent: VoiceAgentRef): void {
+    const key = chatViewKey(agent.serverId, agent.agentId);
+    state.owedAnswers.get(key)?.();
+    const stop = deps.watchAnswer(agent, (name) => {
+      state.owedAnswers.delete(key);
+      const active = activeAgent();
+      const session = getActiveSession();
+      if (!active || !isLiveSessionOn()) return;
+      if (!isSameAgent(active, agent)) state.answeredAway.add(key);
+      if (session?.connected && liveFeature("liveVoiceHandoff")) {
+        session.adapter.reportLiveAnswer(active.agentId, { agentId: agent.agentId, name });
+      }
+    });
+    state.owedAnswers.set(key, stop);
+  }
+
+  function forgetAnswers(): void {
+    for (const stop of state.owedAnswers.values()) stop();
+    state.owedAnswers.clear();
+    state.answeredAway.clear();
   }
 
   /** Moves run one at a time, in order, so the daemon ends on the agent picked last. */
   let liveMoves: Promise<void> = Promise.resolve();
 
-  function moveLiveSession(session: RuntimeSessionState, agentId: string): Promise<void> {
-    const move = liveMoves.then(() => runLiveMove(session, agentId));
+  function moveLiveCall(
+    session: RuntimeSessionState,
+    agentId: string,
+    options: StartVoiceOptions,
+  ): Promise<void> {
+    const target = { serverId: session.adapter.serverId, agentId };
+    const run = async (): Promise<void> => {
+      // Voice may have stopped, or moved on, while an earlier move was in flight.
+      const from = activeAgent();
+      if (!from || !canMoveLiveCall(target.serverId, agentId)) return;
+      if (from.serverId === target.serverId) await runLiveMove(session, agentId);
+      else await runHostMove(session, target, from, options);
+      if (!isSameAgent(activeAgent(), target)) return;
+      rememberAgent(target);
+      sendChatView();
+    };
+    const move = liveMoves.then(run);
     liveMoves = move.catch(() => undefined);
     return move;
+  }
+
+  /**
+   * Moves the call to an agent on another host. The session there starts before the one here ends,
+   * and the microphone keeps running, so a host that cannot take the call leaves it as it was.
+   */
+  async function runHostMove(
+    session: RuntimeSessionState,
+    target: VoiceAgentRef,
+    from: VoiceAgentRef,
+    options: StartVoiceOptions,
+  ): Promise<void> {
+    const previousSession = getActiveSession();
+    const generation = state.generation;
+    const isStillOn = () => state.generation === generation && isSameAgent(activeAgent(), from);
+    const wasOwed = state.snapshot.liveStatus === "asking_agent";
+    const key = chatViewKey(target.serverId, target.agentId);
+    const held: Uint8Array[] = [];
+    clearRelayHold();
+    state.heldCapture = held;
+    state.arrivingProvider = null;
+    patchSnapshot({ isVoiceSwitching: true });
+    try {
+      await session.adapter.setVoiceMode(true, target.agentId, {
+        sendBehavior: state.snapshot.sendBehavior,
+        liveMode: state.snapshot.liveMode,
+        liveHandoff: {
+          ...(options.task ? { task: options.task } : {}),
+          ...(state.answeredAway.has(key) ? { answered: true } : {}),
+        },
+      });
+      if (!isStillOn()) {
+        // The call ended meanwhile, and with it the session it would have moved to.
+        await session.adapter.setVoiceMode(false).catch(() => undefined);
+        return;
+      }
+      state.answeredAway.delete(key);
+      stopStreamedAudio();
+      previousSession?.adapter.setAssistantAudioPlaying(false);
+      state.serverSpeechDetected = false;
+      patchSnapshot({
+        activeServerId: target.serverId,
+        activeAgentId: target.agentId,
+        phase: "listening",
+        liveStatus: "ready",
+        liveProvider: state.arrivingProvider,
+      });
+      state.transportReady = true;
+      if (previousSession?.connected) {
+        void previousSession.adapter.setVoiceMode(false).catch((error: unknown) => {
+          console.warn("[VoiceRuntime] The host the call left did not end its session:", error);
+        });
+      }
+      if (wasOwed) awaitAnswer(from);
+    } finally {
+      state.heldCapture = null;
+      // To the new agent, or on a failed move to the one the call is still on.
+      for (const chunk of held) uploader.pushPcmChunk(chunk);
+      patchSnapshot({ isVoiceSwitching: false });
+    }
   }
 
   /**
@@ -440,10 +600,6 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
    * are taken; a refused move goes back to the previous agent.
    */
   async function runLiveMove(session: RuntimeSessionState, agentId: string): Promise<void> {
-    // Voice may have stopped, or moved on, while an earlier move was in flight.
-    if (!canMoveLiveSession(session.adapter.serverId, agentId)) {
-      return;
-    }
     const previousAgentId = state.snapshot.activeAgentId;
     clearRelayHold();
     patchSnapshot((prev) => ({ ...prev, activeAgentId: agentId, isVoiceSwitching: true }));
@@ -460,7 +616,6 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     } finally {
       patchSnapshot((prev) => ({ ...prev, isVoiceSwitching: false }));
     }
-    sendChatView();
   }
 
   function decodeAudioChunk(base64: string): Uint8Array {
@@ -731,6 +886,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     state.lastDisplayVolumePublishMs = 0;
     state.relayKeyDown = false;
     clearChatViewTimer();
+    forgetAnswers();
     uploader.reset();
     resetCaptureTelemetry();
     // The mode is a preference that outlives the session.
@@ -825,6 +981,13 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     );
   }
 
+  function connectedSession(serverId: string): RuntimeSessionState {
+    const session = sessions.get(serverId);
+    if (!session) throw new Error(`Voice runtime is not ready for host ${serverId}`);
+    if (!session.connected) throw new Error(`Host ${serverId} is not connected`);
+    return session;
+  }
+
   function acceptsVoiceEvents(serverId: string): boolean {
     return (
       state.snapshot.isVoiceMode &&
@@ -892,7 +1055,8 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       if (!state.snapshot.isVoiceMode || state.snapshot.isMuted) {
         return;
       }
-      uploader.pushPcmChunk(chunk);
+      if (state.heldCapture) state.heldCapture.push(chunk.slice());
+      else uploader.pushPcmChunk(chunk);
     },
 
     handleCaptureVolume(level) {
@@ -972,6 +1136,9 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     },
 
     handleLiveStatus(serverId, payload) {
+      if (state.heldCapture && serverId !== state.snapshot.activeServerId && payload.provider) {
+        state.arrivingProvider = payload.provider;
+      }
       if (
         serverId !== state.snapshot.activeServerId ||
         payload.agentId !== state.snapshot.activeAgentId ||
@@ -999,18 +1166,12 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     },
 
     async startVoice(serverId, agentId, options) {
-      const session = sessions.get(serverId);
-      if (!session) {
-        throw new Error(`Voice runtime is not ready for host ${serverId}`);
-      }
-      if (!session.connected) {
-        throw new Error(`Host ${serverId} is not connected`);
-      }
+      const session = connectedSession(serverId);
 
       const serverInfo = deps.getServerInfo(serverId);
       const live = serverInfo?.features?.liveVoice === true;
-      if (live && canMoveLiveSession(serverId, agentId)) {
-        await moveLiveSession(session, agentId);
+      if (live && canMoveLiveCall(serverId, agentId)) {
+        await moveLiveCall(session, agentId, options ?? {});
         return;
       }
       // A live host runs voice on Gemini Live, not the speech-to-text/text-to-speech providers
@@ -1084,6 +1245,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
           sendBehavior,
           isMuted: deps.engine.isMuted(),
         }));
+        if (live) rememberAgent({ serverId, agentId });
         sendChatView();
       } catch (error) {
         if (enabledCurrentVoiceMode) {
@@ -1092,6 +1254,15 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
         await performLocalStop();
         throw error;
       }
+    },
+
+    hostReadiness(serverId) {
+      if (!sessions.get(serverId)?.connected) return "offline";
+      return deps.getServerInfo(serverId)?.features?.liveVoice === true ? "ready" : "no_live_voice";
+    },
+
+    getRecentAgents() {
+      return state.recentAgents;
     },
 
     async stopVoice() {

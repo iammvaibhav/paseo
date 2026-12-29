@@ -2929,6 +2929,13 @@ export const es: TranslationResources = {
         assistant: "Asistente",
       },
     },
+    switchBack: {
+      show: "Mostrar {{name}}",
+      action: "Volver a {{name}}",
+      archived: "{{name}} está archivado. La llamada sigue aquí.",
+      host_offline: "El host de {{name}} está sin conexión. La llamada sigue aquí.",
+      failed: "No se pudo volver a {{name}}. La llamada sigue aquí.",
+    },
     actions: {
       stopLive: "Terminar la conversación de voz",
       mute: "Silenciar voz en tiempo real",

@@ -257,6 +257,13 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
           console.warn("[Session] Failed to set the relay hold:", error);
         }
       },
+      reportLiveAnswer: (agentId, from) => {
+        try {
+          client?.reportLiveVoiceAnswer(agentId, from);
+        } catch (error) {
+          console.warn("[Session] Failed to report an agent's answer to live voice:", error);
+        }
+      },
     });
     return () => unregister?.();
   }, [client, serverId, setIsPlayingAudio, t, voiceRuntime]);
@@ -571,7 +578,8 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
     const unsubVoiceScreen = client.on("voice.live.screen.request", (message) => {
       if (message.type !== "voice.live.screen.request") return;
       const { requestId, agentId, action } = message.payload;
-      void performVoiceScreenAction(action, { serverId, agentId })
+      if (!voiceRuntime) return;
+      void performVoiceScreenAction(action, { serverId, agentId }, voiceRuntime)
         .catch((error: unknown) => {
           console.warn("[Session] Live voice could not change the screen:", error);
           return { status: "failed" };

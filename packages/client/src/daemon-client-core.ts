@@ -6214,6 +6214,8 @@ export class DaemonClientCore {
       liveMode?: "assistant" | "relay";
       /** The caller answers voice.live.screen.request with `answerLiveVoiceScreen`. */
       liveScreen?: boolean;
+      /** The call comes over from an agent on another host. */
+      liveHandoff?: { task?: string; answered?: boolean };
     },
   ): Promise<SetVoiceModePayload> {
     const requestId = this.createRequestId();
@@ -6224,6 +6226,7 @@ export class DaemonClientCore {
       ...(options?.sendBehavior ? { sendBehavior: options.sendBehavior } : {}),
       ...(options?.liveMode ? { liveMode: options.liveMode } : {}),
       ...(options?.liveScreen ? { liveScreen: true } : {}),
+      ...(options?.liveHandoff ? { liveHandoff: options.liveHandoff } : {}),
       requestId,
     });
     const response = await this.sendRequest({
@@ -6268,6 +6271,19 @@ export class DaemonClientCore {
    */
   setLiveVoiceRelayHold(agentId: string, held: boolean): void {
     this.sendSessionMessage({ type: "voice.live.set_relay_hold.request", agentId, held });
+  }
+
+  /**
+   * An agent on another host has answered what the user asked it before the call moved on. Fire and
+   * forget; gate on `features.liveVoiceHandoff`.
+   */
+  reportLiveVoiceAnswer(agentId: string, from: { agentId: string; name: string }): void {
+    this.sendSessionMessage({
+      type: "voice.live.report_answer.request",
+      agentId,
+      fromAgentId: from.agentId,
+      name: from.name,
+    });
   }
 
   /** What came of a voice.live.screen.request. */

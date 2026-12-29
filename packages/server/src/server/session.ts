@@ -5158,6 +5158,9 @@ export class Session {
       case "voice.live.screen.response":
         this.voiceSessions.handleScreenAnswer(msg);
         return undefined;
+      case "voice.live.report_answer.request":
+        this.voiceSessions.handleReportedAnswer(msg);
+        return undefined;
       case "restart_server_request":
         return this.handleRestartServerRequest(msg.requestId, msg.reason, {
           keepTerminals: msg.killTerminals !== true,
