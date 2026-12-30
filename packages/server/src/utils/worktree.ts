@@ -1,6 +1,6 @@
 import { promisify } from "util";
-import { constants as fsConstants, type Dirent, realpath } from "fs";
-import { copyFile, mkdir, readdir, rm, rmdir, stat } from "fs/promises";
+import { constants as fsConstants, realpath } from "fs";
+import { copyFile, mkdir, rm, rmdir, stat } from "fs/promises";
 import { join, basename, dirname, isAbsolute, resolve, sep } from "path";
 import net from "node:net";
 import { createHash } from "node:crypto";
@@ -75,6 +75,7 @@ import { hasWarmWorktreeMarker } from "./warm-worktree-marker.js";
 import { validateWorktreePath } from "./worktree-path.js";
 import type { PluginWorktreeManagerRuntime } from "../server/plugins/runtime.js";
 import type { DaemonCaller } from "../server/authorization/index.js";
+import { repositoriesAtRisk } from "../server/workspace-repositories/discovery.js";
 import { findWorktreeLosses } from "../server/workspace-repositories/losses.js";
 
 export { slugify, validateBranchSlug } from "@getpaseo/protocol/branch-slug";
@@ -1865,41 +1866,13 @@ function isNestedRepositoryRefusal(message: string): boolean {
 }
 
 async function assertNoNestedLinkedWorktrees(worktreePath: string): Promise<void> {
-  const pending = [worktreePath];
-  for (let directory = pending.pop(); directory !== undefined; directory = pending.pop()) {
-    let entries: Dirent[];
-    try {
-      entries = await readdir(directory, { withFileTypes: true });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-      throw error;
-    }
-    if (
-      directory !== worktreePath &&
-      entries.some((entry) => entry.name === ".git" && !entry.isDirectory()) &&
-      (await isLinkedGitWorktree(directory))
-    ) {
+  for await (const repository of repositoriesAtRisk(worktreePath)) {
+    if (repository.path && repository.gitDir !== repository.commonDir) {
       throw new Error(
-        `Refusing to delete worktree ${worktreePath}: contains nested Git worktree ${directory}`,
+        `Refusing to delete worktree ${worktreePath}: contains nested Git worktree ${repository.absolutePath}`,
       );
     }
-    for (const entry of entries) {
-      if (entry.name !== ".git" && entry.isDirectory()) {
-        pending.push(join(directory, entry.name));
-      }
-    }
   }
-}
-
-async function isLinkedGitWorktree(directory: string): Promise<boolean> {
-  // A linked worktree's Git directory contains a commondir file pointing to the
-  // shared repository. A submodule or a clone with a separate Git directory
-  // uses its own Git directory as the common directory.
-  const result = await runGitCommand(
-    ["rev-parse", "--path-format=absolute", "--git-path", "commondir"],
-    { cwd: directory, envOverlay: READ_ONLY_GIT_ENV },
-  ).catch(() => null);
-  return result !== null && (await pathExists(result.stdout.replace(/\r?\n$/, "")));
 }
 
 async function pruneWorktreesBestEffort(cwd: string | null): Promise<void> {
@@ -2013,7 +1986,9 @@ async function pathExists(path: string): Promise<boolean> {
     await stat(path);
     return true;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+    const { code } = error as NodeJS.ErrnoException;
+    // ENOTDIR: a file has taken the place of one of the parent directories.
+    if (code === "ENOENT" || code === "ENOTDIR") {
       return false;
     }
     throw error;

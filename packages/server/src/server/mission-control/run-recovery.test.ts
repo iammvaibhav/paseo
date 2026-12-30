@@ -72,7 +72,7 @@ describe("MissionControlService run recovery and terminal events", () => {
       } as unknown as AgentManager,
       agentStorage: {
         get: getRecord,
-        listAll: listRecords,
+        readFleetInventory: listRecords,
         upsert: upsertRecord,
       } as unknown as AgentStorage,
       daemonConfigStore: { get: () => ({}) } as unknown as DaemonConfigStore,

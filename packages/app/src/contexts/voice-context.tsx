@@ -11,7 +11,7 @@ import {
 import { AppState, Platform } from "react-native";
 import { activateKeepAwakeAsync, deactivateKeepAwake } from "expo-keep-awake";
 import { useSessionStore } from "@/stores/session-store";
-import { ActionUndoToast } from "@/components/ui/action-undo-toast";
+import { ActionToast } from "@/components/ui/action-toast";
 import { useTranslation } from "react-i18next";
 import { useToast } from "@/contexts/toast-context";
 import { createAudioEngine } from "@/audio";
@@ -160,11 +160,11 @@ function CallLostToast({
     });
   }, [agent, runtime, toast]);
   return (
-    <ActionUndoToast
+    <ActionToast
       message={message}
-      undoLabel={t("realtimeVoice.lost.restart", { name: spokenAgentName(readAgent(agent)) })}
-      undoTestID="voice-call-restart"
-      onUndo={restart}
+      actionLabel={t("realtimeVoice.lost.restart", { name: spokenAgentName(readAgent(agent)) })}
+      actionTestID="voice-call-restart"
+      onAction={restart}
     />
   );
 }

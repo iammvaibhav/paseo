@@ -13,7 +13,6 @@ import {
 import { extraMutedIconColorMapping } from "@/components/ui/icon-button-chrome";
 import {
   isToolbarLabelTriggerHighlighted,
-  ToolbarLabelTriggerIcon,
   toolbarLabelTriggerStyle,
   toolbarLabelTriggerTextStyle,
 } from "@/components/ui/toolbar-label-trigger";
@@ -105,9 +104,9 @@ export function AgentGridControls(): ReactElement {
                   <Text style={toolbarLabelTriggerTextStyle(highlighted)} numberOfLines={1}>
                     {countLabel(visibleCount)}
                   </Text>
-                  <ToolbarLabelTriggerIcon>
+                  <View>
                     <ThemedChevronDown size={12} uniProps={extraMutedIconColorMapping} />
-                  </ToolbarLabelTriggerIcon>
+                  </View>
                 </>
               );
             }}
@@ -140,9 +139,9 @@ export function AgentGridControls(): ReactElement {
                 <Text style={toolbarLabelTriggerTextStyle(highlighted)} numberOfLines={1}>
                   {fontSizeLabel(agentGridFontSize)}
                 </Text>
-                <ToolbarLabelTriggerIcon>
+                <View>
                   <ThemedChevronDown size={12} uniProps={extraMutedIconColorMapping} />
-                </ToolbarLabelTriggerIcon>
+                </View>
               </>
             );
           }}

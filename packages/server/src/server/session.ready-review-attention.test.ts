@@ -36,6 +36,8 @@ function makeStoredAgent(
     cwd: "/tmp/project-aria",
     title: "Implement feature",
     provider: "omp",
+    runtimeInfo: { provider: "omp", sessionId: null },
+    config: { provider: "omp", cwd: "/tmp/project-aria" },
     lastStatus: "idle",
     labels: {},
     internal: false,
@@ -157,7 +159,8 @@ function createHarness(options: TestHarnessOptions) {
 
   const agentStorage = asAgentStorage({
     get: vi.fn(async (id: string) => (id === stored.id ? { ...stored } : null)),
-    listAll: vi.fn(async () => [{ ...stored }]),
+    records: () => [{ ...stored }],
+    listIdsByPrefix: async (prefix: string) => (stored.id.startsWith(prefix) ? [stored.id] : []),
     upsert: vi.fn(async (record: StoredAgentRecord) => {
       stored = { ...record };
     }),
@@ -191,6 +194,8 @@ function createHarness(options: TestHarnessOptions) {
     workspaceRegistry: {
       get: vi.fn().mockResolvedValue(workspace),
       listAll: vi.fn().mockResolvedValue([workspace]),
+      listMetadataByIds: async () => new Map([[workspace.workspaceId, workspace]]),
+      listWorkspaceIdsByFilter: async () => [workspace.workspaceId],
     },
     checkoutDiffManager: asCheckoutDiffManager({
       scheduleRefreshForCwd: vi.fn(),
@@ -249,7 +254,10 @@ function createHarness(options: TestHarnessOptions) {
     const response = emitted.find((msg) => msg.type === "fetch_agents_response");
     const subscriptionId =
       response?.type === "fetch_agents_response" ? response.payload.subscriptionId : undefined;
-    if (!subscriptionId) throw new Error("fetch_agents_request did not open a subscription");
+    if (!subscriptionId) {
+      const error = emitted.find((msg) => msg.type === "rpc_error");
+      throw new Error(error?.payload.error ?? "fetch_agents_request did not open a subscription");
+    }
     emitted.length = 0;
     return { source, subscriptionId };
   }

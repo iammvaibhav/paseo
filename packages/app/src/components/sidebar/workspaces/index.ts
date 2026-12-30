@@ -5,6 +5,7 @@ export {
   useSidebarListMeta,
   useSidebarModel,
   useSidebarSearchResult,
+  useSidebarModelPortalBridge,
   type SidebarDisplayModel,
   type SidebarEntriesStore,
   type SidebarListMeta,

@@ -6,9 +6,10 @@ import type { AgentStorage } from "./agent/agent-storage.js";
 import type { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import type { DaemonConfigStore } from "./daemon-config-store.js";
 import type { DownloadTokenStore } from "./file-download/token-store.js";
-import type { ScheduleService } from "./schedule/service.js";
 import { asInternals, createStub } from "./test-utils/class-mocks.js";
-import { createProviderSnapshotManagerStub } from "./test-utils/session-stubs.js";
+import {
+  createProviderSnapshotManagerStub,
+} from "./test-utils/session-stubs.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 
@@ -30,7 +31,7 @@ vi.mock("ws", () => ({
   WebSocketServer: wsModuleMock.MockWebSocketServer,
 }));
 
-import { createTestServerResources } from "./test-utils/session-stubs.js";
+import { createTestServerAuth, createTestServerResources } from "./test-utils/session-stubs.js";
 import { VoiceAssistantWebSocketServer } from "./websocket-server.js";
 import { SuspendGapDetector } from "../utils/suspend-gap-detector.js";
 
@@ -89,6 +90,7 @@ function createSlowRequestHarness(options?: {
     onChange: vi.fn(() => () => {}),
   };
 
+  const serverResources = createTestServerResources();
   const server = new VoiceAssistantWebSocketServer(
     createStub<HTTPServer>({}),
     logger,
@@ -101,7 +103,7 @@ function createSlowRequestHarness(options?: {
     null,
     {
       allowedOrigins: new Set(),
-      ...createTestServerResources(),
+      ...serverResources,
       ...(options?.monotonicNow ? { monotonicNow: options.monotonicNow } : {}),
       ...(options?.suspendGapDetector ? { suspendGapDetector: options.suspendGapDetector } : {}),
     } as never,
@@ -110,7 +112,7 @@ function createSlowRequestHarness(options?: {
       scheduleForDirectory: () => {},
     }),
     createWorkspaceRuntimeStore(),
-    undefined,
+    createTestServerAuth({ database: serverResources.database }),
     undefined,
     undefined,
     undefined,
@@ -118,7 +120,6 @@ function createSlowRequestHarness(options?: {
     undefined,
     undefined,
     undefined,
-    createStub<ScheduleService>({}),
     createStub<CheckoutDiffManager>({
       subscribe: vi.fn(),
       scheduleRefreshForCwd: vi.fn(),
@@ -130,7 +131,6 @@ function createSlowRequestHarness(options?: {
       })),
       dispose: vi.fn(),
     }),
-    undefined,
     undefined,
     undefined,
     undefined,

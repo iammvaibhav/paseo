@@ -3,6 +3,7 @@ import {
   Pressable,
   View,
   type NativeSyntheticEvent,
+  type PressableStateCallbackType,
   type TextInputKeyPressEventData,
   type TextInputProps,
 } from "react-native";
@@ -18,7 +19,7 @@ import {
   FLOATING_CONTROL_SIZE,
   floatingChrome,
 } from "@/components/ui/floating-control";
-import { iconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
+import { Icon } from "@/components/ui/icon";
 
 const ThemedSearch = withUnistyles(Search);
 const ThemedX = withUnistyles(X);
@@ -53,6 +54,7 @@ export interface SearchFieldProps {
   /** Escape empties the field. Off where Escape already closes the surface around it. */
   clearOnEscape?: boolean;
   autoFocus?: boolean;
+  onFocus?: () => void;
   onSubmitEditing?: () => void;
   /** After the text and the clear button, such as a loading indicator. */
   trailing?: ReactNode;
@@ -64,7 +66,6 @@ export interface SearchFieldProps {
   clearTestID?: string;
   /** Escape on web; native keyboards have no Escape key. */
   onEscape?: () => void;
-  onFocus?: () => void;
   onBlur?: () => void;
 }
 
@@ -85,6 +86,7 @@ export const SearchField = forwardRef<EditingTextInputHandle, SearchFieldProps>(
       variant = "default",
       clearOnEscape = false,
       autoFocus,
+      onFocus,
       onSubmitEditing,
       trailing,
       role,
@@ -94,7 +96,6 @@ export const SearchField = forwardRef<EditingTextInputHandle, SearchFieldProps>(
       testID,
       clearTestID,
       onEscape,
-      onFocus,
       onBlur,
     },
     ref,
@@ -135,6 +136,13 @@ export const SearchField = forwardRef<EditingTextInputHandle, SearchFieldProps>(
       },
       [clearOnEscape, handleClear, onEscape],
     );
+    // The input owns its text while focused. When the owner clears `value` — or updates it while
+    // unfocused, such as a retained route syncing a shared search — keep the input in sync.
+    useEffect(() => {
+      const input = inputRef.current;
+      if (!input || input.getText() === value) return;
+      if (value === "" || !input.isFocused()) input.replaceText(value);
+    }, [value]);
 
     const isCompact = useIsCompactFormFactor();
     const card = variant === "card";
@@ -142,16 +150,13 @@ export const SearchField = forwardRef<EditingTextInputHandle, SearchFieldProps>(
       if (variant === "floating") {
         return (
           <View style={styles.floatingLeadingSlot}>
-            <ThemedSearch
-              size={iconButtonChromeGlyphSize("floating", isCompact)}
-              uniProps={mutedColorMapping}
-            />
+            <Icon name="search" size="lg" tone="muted" />
           </View>
         );
       }
       const icon = <ThemedSearch size={ICON_SIZE.sm} uniProps={mutedColorMapping} />;
       return variant === "card" ? <View style={styles.leadingSlot}>{icon}</View> : icon;
-    }, [isCompact, variant]);
+    }, [variant]);
     const trailingContent = useMemo(() => {
       if (variant !== "floating") return trailing;
       return (
@@ -225,6 +230,25 @@ function FloatingClearSlot({
   accessibilityLabel: string;
   testID?: string;
 }) {
+  const renderDisc = useCallback(
+    ({ hovered = false, pressed }: PressableStateCallbackType & { hovered?: boolean }) => (
+      <View
+        style={[
+          styles.floatingClearDisc,
+          hovered ? styles.floatingClearDiscHovered : null,
+          pressed ? styles.floatingClearDiscPressed : null,
+        ]}
+      >
+        <ThemedX
+          size={FLOATING_CLEAR_GLYPH_SIZE}
+          strokeWidth={FLOATING_CLEAR_GLYPH_STROKE}
+          absoluteStrokeWidth
+          uniProps={floatingFillColorMapping}
+        />
+      </View>
+    ),
+    [],
+  );
   if (!visible) return <View style={styles.floatingTrailingSlot} />;
   return (
     <Pressable
@@ -234,14 +258,7 @@ function FloatingClearSlot({
       testID={testID}
       style={styles.floatingTrailingSlot}
     >
-      <View style={styles.floatingClearDisc}>
-        <ThemedX
-          size={FLOATING_CLEAR_GLYPH_SIZE}
-          strokeWidth={FLOATING_CLEAR_GLYPH_STROKE}
-          absoluteStrokeWidth
-          uniProps={floatingFillColorMapping}
-        />
-      </View>
+      {renderDisc}
     </Pressable>
   );
 }
@@ -299,6 +316,12 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.foregroundMuted,
     alignItems: "center",
     justifyContent: "center",
+  },
+  floatingClearDiscHovered: {
+    backgroundColor: theme.colors.foreground,
+  },
+  floatingClearDiscPressed: {
+    opacity: 0.85,
   },
   leadingSlot: {
     width: 16,

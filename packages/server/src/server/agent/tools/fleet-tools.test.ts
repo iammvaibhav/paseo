@@ -1,3 +1,4 @@
+import { workspaceReadsFromListAll } from "../../test-utils/workspace-reads.js";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -133,7 +134,7 @@ function createCatalog(
     agentManager: agentManager ?? ({} as unknown as AgentManager),
     agentStorage: asAgentStorage({
       get: async () => null,
-      listAll: async () => [],
+      records: async () => [],
     }) as unknown as AgentStorage,
     providerSnapshotManager: createProviderSnapshotManagerStub()
       .manager as unknown as ProviderSnapshotManager,
@@ -322,6 +323,8 @@ describe("fleet_list_agents roster enrichment", () => {
     const stored = ["/work/mine", "/work/other"].map((cwd, index) => ({
       id: `stored-${index}`,
       provider: "omp",
+      workspaceId: `ws-${index}`,
+      config: {},
       cwd,
       createdAt: now,
       updatedAt: now,
@@ -344,7 +347,7 @@ describe("fleet_list_agents roster enrichment", () => {
       } as unknown as AgentManager,
       agentStorage: asAgentStorage({
         get: async () => null,
-        listAll: async () => stored,
+        records: async () => stored,
       }) as unknown as AgentStorage,
       providerSnapshotManager: createProviderSnapshotManagerStub()
         .manager as unknown as ProviderSnapshotManager,
@@ -469,9 +472,11 @@ describe("fleet_list_agents roster enrichment", () => {
       } as unknown as AgentManager,
       agentStorage: asAgentStorage({
         get: async () => null,
-        listAll: async () => [
+        records: async () => [
           {
             id: "local-1",
+            workspaceId: "ws-local",
+            config: {},
             provider: "omp",
             cwd: "/tmp",
             labels: {},
@@ -504,7 +509,7 @@ describe("fleet_send_prompt mode", () => {
       agentManager: {} as unknown as AgentManager,
       agentStorage: asAgentStorage({
         get: async () => null,
-        listAll: async () => [],
+        records: async () => [],
       }) as unknown as AgentStorage,
       providerSnapshotManager: createProviderSnapshotManagerStub()
         .manager as unknown as ProviderSnapshotManager,
@@ -674,7 +679,7 @@ describe("fleet_send_prompt mode", () => {
       agentManager,
       agentStorage: asAgentStorage({
         get: async () => null,
-        listAll: async () => [],
+        records: async () => [],
       }) as unknown as AgentStorage,
       providerSnapshotManager: createProviderSnapshotManagerStub()
         .manager as unknown as ProviderSnapshotManager,
@@ -722,7 +727,7 @@ describe("fleet_send_prompt mode", () => {
       agentManager,
       agentStorage: asAgentStorage({
         get: async () => null,
-        listAll: async () => [],
+        records: async () => [],
       }) as unknown as AgentStorage,
       providerSnapshotManager: createProviderSnapshotManagerStub()
         .manager as unknown as ProviderSnapshotManager,
@@ -768,7 +773,7 @@ describe("fleet_send_prompt mode", () => {
       agentMessages: createAgentMessageDeliveryStub(),
       agentStorage: asAgentStorage({
         get: async () => null,
-        listAll: async () => [],
+        records: async () => [],
       }) as unknown as AgentStorage,
       agentId: "agent-1",
       prompt: "You've been quiet for a while. Post a one-line report_status.",
@@ -808,7 +813,7 @@ describe("fleet_send_prompt mode", () => {
       agentMessages: createAgentMessageDeliveryStub(),
       agentStorage: asAgentStorage({
         get: async () => null,
-        listAll: async () => [],
+        records: async () => [],
       }) as unknown as AgentStorage,
       agentId: "agent-1",
       prompt: "status please",
@@ -845,7 +850,7 @@ describe("fleet_send_prompt mode", () => {
       agentManager,
       agentStorage: asAgentStorage({
         get: async () => null,
-        listAll: async () => [],
+        records: async () => [],
       }) as unknown as AgentStorage,
       providerSnapshotManager: createProviderSnapshotManagerStub()
         .manager as unknown as ProviderSnapshotManager,
@@ -890,7 +895,7 @@ describe("fleet_send_prompt mode", () => {
       agentMessages: createAgentMessageDeliveryStub(),
       agentStorage: asAgentStorage({
         get: async () => null,
-        listAll: async () => [],
+        records: async () => [],
       }) as unknown as AgentStorage,
       agentId: "agent-1",
       prompt: "also check the tests",
@@ -921,7 +926,7 @@ describe("fleet_send_prompt mode", () => {
         agentMessages: createAgentMessageDeliveryStub(),
         agentStorage: asAgentStorage({
           get: async () => null,
-          listAll: async () => [],
+          records: async () => [],
         }) as unknown as AgentStorage,
         agentId: "agent-1",
         prompt: "also check the tests",
@@ -949,7 +954,7 @@ describe("fleet_send_prompt mode", () => {
       agentMessages: createAgentMessageDeliveryStub(),
       agentStorage: asAgentStorage({
         get: async () => null,
-        listAll: async () => [],
+        records: async () => [],
       }) as unknown as AgentStorage,
       agentId: "agent-1",
       prompt: "also check the tests",
@@ -977,7 +982,7 @@ describe("fleet_send_prompt mode", () => {
       agentMessages: createAgentMessageDeliveryStub(),
       agentStorage: asAgentStorage({
         get: async () => null,
-        listAll: async () => [],
+        records: async () => [],
       }) as unknown as AgentStorage,
       agentId: "agent-1",
       prompt: "see this screenshot",
@@ -1114,7 +1119,7 @@ describe("fleet_send_prompt mode", () => {
       agentManager,
       agentStorage: asAgentStorage({
         get: async () => null,
-        listAll: async () => [],
+        records: async () => [],
       }) as unknown as AgentStorage,
       providerSnapshotManager: createProviderSnapshotManagerStub()
         .manager as unknown as ProviderSnapshotManager,
@@ -1201,7 +1206,7 @@ describe("fleet spawns and sends", () => {
       agentManager: { getPluginTools: () => [] } as unknown as AgentManager,
       agentStorage: asAgentStorage({
         get: async () => null,
-        listAll: async () => [],
+        records: async () => [],
       }) as unknown as AgentStorage,
       providerSnapshotManager: createProviderSnapshotManagerStub()
         .manager as unknown as ProviderSnapshotManager,
@@ -1288,9 +1293,10 @@ describe("fleet_list_agents roster fields (spec 03)", () => {
       } as unknown as AgentManager,
       agentStorage: asAgentStorage({
         get: async () => null,
-        listAll: async () => [
+        records: async () => [
           {
             id: "local-agent-uuid-0001",
+            config: {},
             provider: "omp",
             cwd: "/tmp/local",
             workspaceId: "wks_local",
@@ -1305,6 +1311,7 @@ describe("fleet_list_agents roster fields (spec 03)", () => {
         ],
       }) as unknown as AgentStorage,
       workspaceRegistry: {
+        ...workspaceReadsFromListAll,
         get: async () => null,
         listAll: async () => [
           { workspaceId: "wks_local", projectId: "prj_local", displayName: "Local" },
@@ -1570,6 +1577,8 @@ describe("fleet_list_agents roster fields (spec 03)", () => {
       id,
       provider: "omp",
       cwd: "/work",
+      workspaceId: "ws-local",
+      config: {},
       createdAt: updatedAt,
       updatedAt,
       title: id,
@@ -1589,7 +1598,7 @@ describe("fleet_list_agents roster fields (spec 03)", () => {
       } as unknown as AgentManager,
       agentStorage: asAgentStorage({
         get: async () => null,
-        listAll: async () => stored,
+        records: async () => stored,
       }) as unknown as AgentStorage,
       providerSnapshotManager: createProviderSnapshotManagerStub()
         .manager as unknown as ProviderSnapshotManager,
@@ -1633,9 +1642,10 @@ describe("fleet_create_agent call-time validation (spec 03)", () => {
       agentManager: { getPluginTools: () => [] } as unknown as AgentManager,
       agentStorage: asAgentStorage({
         get: async () => null,
-        listAll: async () => [],
+        records: async () => [],
       }) as unknown as AgentStorage,
       workspaceRegistry: {
+        ...workspaceReadsFromListAll,
         get: async (id: string) =>
           id === "wks_a0fd1234567890abcd"
             ? { workspaceId: "wks_a0fd1234567890abcd", projectId: "prj_1", archivedAt: null }
@@ -1738,7 +1748,7 @@ describe("fleet_send_prompt agentId contract (spec 03)", () => {
       } as unknown as AgentManager,
       agentStorage: asAgentStorage({
         get: async () => null,
-        listAll: async () => [],
+        records: async () => [],
       }) as unknown as AgentStorage,
       providerSnapshotManager: createProviderSnapshotManagerStub()
         .manager as unknown as ProviderSnapshotManager,
@@ -1804,17 +1814,17 @@ describe("list_agents stored roster (Mission Control caller)", () => {
       getPluginTools: () => [],
       ...overrides.agentManager,
     } as unknown as AgentManager;
-    const agentStorage = {
+    const agentStorage = asAgentStorage({
       get: async () => null,
-      listAll: async () => [],
-      listActive: async () => [],
+      records: overrides.agentStorage?.listActive,
       ...overrides.agentStorage,
-    } as unknown as AgentStorage;
+    });
     return createPaseoToolCatalog({
       agentManager,
       agentStorage,
       // list_agents reads the agent directory, which places agents through the workspace registry.
       workspaceRegistry: {
+        ...workspaceReadsFromListAll,
         get: async () => null,
         listAll: async () => [],
         listActive: async () => [],
@@ -1917,6 +1927,7 @@ describe("fleet_create_agent placement and model form from a remote MCP client",
       agentManager,
       agentStorage: storage,
       workspaceRegistry: {
+        ...workspaceReadsFromListAll,
         get: async (id: string) => (id === WORKSPACE_ID ? workspace : null),
         listAll: async () => [workspace],
       } as never,
@@ -1980,7 +1991,7 @@ describe("fleet_create_agent placement and model form from a remote MCP client",
       agentManager: { getPluginTools: () => [] } as unknown as AgentManager,
       agentStorage: asAgentStorage({
         get: async () => null,
-        listAll: async () => [],
+        records: async () => [],
       }) as unknown as AgentStorage,
       providerSnapshotManager: createProviderSnapshotManagerStub()
         .manager as unknown as ProviderSnapshotManager,
@@ -2090,9 +2101,10 @@ describe("fleet_create_agent host names (PASEO-96)", () => {
         input.agentStorage ??
         (asAgentStorage({
           get: async () => null,
-          listAll: async () => [],
+          records: async () => [],
         }) as unknown as AgentStorage),
       workspaceRegistry: {
+        ...workspaceReadsFromListAll,
         get: async (id: string) => (id === WORKSPACE_ID ? workspace : null),
         listAll: async () => [workspace],
       } as never,

@@ -132,8 +132,8 @@ it.each([
 ])(
   "finds a selection in a message that is being written: %s",
   async (_p, index, text, start, n) => {
-    const { head, tail } = createStreamingMarkdownSplitter()(MESSAGE);
-    const parts = [...head, tail];
+    const { head, tail } = createStreamingMarkdownSplitter()(MESSAGE, { streaming: true, fenceLanguages: [] });
+    const parts = [...head.map((part) => part.text), tail!.text];
     const partStart = parts.slice(0, index).join("").length;
     expect(parts).toHaveLength(2);
     const selected = { text, start, block: null, part: parts[index]!, partStart };

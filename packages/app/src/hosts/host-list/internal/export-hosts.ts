@@ -1,7 +1,6 @@
 import { parseRelayConnectionUri, serializeRelayConnectionUri } from "@/utils/daemon-endpoints";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { isLoopbackEndpoint } from "@/hosts/connection-display";
-import { keepsSavedPassword } from "@/hosts/saved-password";
 import { hostConnectionUri, type HostConnection, type HostProfile } from "@/types/host-connection";
 import { listedDirectHost, listedRelayHost, type ListedHost } from "./format";
 
@@ -28,7 +27,7 @@ export interface HostExport {
 type InviteClient = Pick<DaemonClient, "getLastServerInfoMessage" | "createAccessInvitation">;
 
 /**
- * Lists the saved hosts for another device. A host with accounts keeps no password on this device
+ * Lists the saved hosts for another device. A host with accounts may have no password on this device
  * (docs/permissions.md), so its line carries a single-use invite to the account signed in here.
  */
 export async function exportHosts(input: {
@@ -46,9 +45,16 @@ export async function exportHosts(input: {
         if (host.connections.some(({ type }) => type !== "routed")) leftOut.push(host.label);
         return [];
       }
-      const invite = host.password ? null : await createInvite(input.getClient(host.serverId));
-      const entry = listHost(host, connection, invite);
-      return [{ entry, login: loginOf(host.password, invite) }];
+      // Password sign-in now persists even on account hosts. Prefer a single-use login
+      // over copying the owner's reusable password to another device.
+      const client = input.getClient(host.serverId);
+      const info = client?.getLastServerInfoMessage();
+      const accounts = info?.features?.daemonAccounts === true;
+      const accountId = info?.currentAccount?.id;
+      const invite = client && accounts && accountId ? await createInvite(client, accountId) : null;
+      const password = accounts ? undefined : host.password;
+      const entry = listHost(host, connection, invite, password);
+      return [{ entry, login: loginOf(password, invite) }];
     }),
   );
   const waiting = input.waiting.map((entry) => ({ entry, login: waitingLogin(entry) }));
@@ -92,8 +98,9 @@ function listHost(
   host: HostProfile,
   connection: PortableConnection,
   invite: string | null,
+  password: string | undefined,
 ): ListedHost {
-  const { password, label, serverId } = host;
+  const { label, serverId } = host;
   if (connection.type === "directTcp") {
     return listedDirectHost(label, {
       endpoint: connection.endpoint,
@@ -109,10 +116,7 @@ function listHost(
   );
 }
 
-async function createInvite(client: InviteClient | null): Promise<string | null> {
-  const serverInfo = client?.getLastServerInfoMessage() ?? null;
-  const targetAccountId = serverInfo?.currentAccount?.id;
-  if (!client || keepsSavedPassword(serverInfo) || !targetAccountId) return null;
+async function createInvite(client: InviteClient, targetAccountId: string): Promise<string | null> {
   try {
     const { token } = await client.createAccessInvitation({
       targetKind: "existing_account",

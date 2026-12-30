@@ -1,6 +1,6 @@
 {
   "name": "paseo",
-  "version": "0.22.4",
+  "version": "0.23.2",
   "private": true,
   "description": "Paseo: voice-controlled development environment for local AI coding agents",
   "keywords": [
@@ -89,7 +89,7 @@
     "verify:down": "node scripts/verify/stack.mjs down",
     "verify:ls": "node scripts/verify/stack.mjs ls",
     "verify:sweep": "node scripts/verify/stack.mjs sweep",
-    "version": "pnpm run version:sync-internal && pnpm run fdroid:changelogs && pnpm run release:prepare && git add -A",
+    "version": "pnpm run version:sync-internal && pnpm run fdroid:changelogs && pnpm run release:prepare && node --test scripts/published-package-deps.test.mjs && git add -A",
     "version:sync-internal": "node scripts/sync-workspace-versions.mjs",
     "release:prepare": "pnpm install",
     "version:all:patch": "node scripts/set-release-version.mjs --mode patch",
@@ -100,7 +100,7 @@
     "version:all:beta:major": "node scripts/set-release-version.mjs --mode beta-major",
     "version:all:beta:next": "node scripts/set-release-version.mjs --mode beta-next",
     "version:all:promote": "node scripts/set-release-version.mjs --mode promote",
-    "release:check": "pnpm run release:prepare && pnpm --filter @getpaseo/highlight run typecheck && pnpm --filter @getpaseo/relay run typecheck && pnpm --filter @getpaseo/protocol run typecheck && pnpm run build:client:clean && pnpm --filter @getpaseo/client run typecheck && pnpm --filter @getpaseo/plugin run typecheck && pnpm run build:server:clean && pnpm --filter @getpaseo/server run typecheck && pnpm --filter @getpaseo/cli run typecheck && pnpm --filter @getpaseo/highlight pack --dry-run && pnpm --filter @getpaseo/relay pack --dry-run && pnpm --filter @getpaseo/protocol pack --dry-run && pnpm --filter @getpaseo/client pack --dry-run && pnpm --filter @getpaseo/plugin pack --dry-run && pnpm --filter @getpaseo/server pack --dry-run && pnpm --filter @getpaseo/cli pack --dry-run",
+    "release:check": "pnpm run release:prepare && node --test scripts/published-package-deps.test.mjs && pnpm --filter @getpaseo/highlight run typecheck && pnpm --filter @getpaseo/relay run typecheck && pnpm --filter @getpaseo/protocol run typecheck && pnpm run build:client:clean && pnpm --filter @getpaseo/client run typecheck && pnpm --filter @getpaseo/plugin run typecheck && pnpm run build:server:clean && pnpm --filter @getpaseo/server run typecheck && pnpm --filter @getpaseo/cli run typecheck && pnpm --filter @getpaseo/highlight pack --dry-run && pnpm --filter @getpaseo/relay pack --dry-run && pnpm --filter @getpaseo/protocol pack --dry-run && pnpm --filter @getpaseo/client pack --dry-run && pnpm --filter @getpaseo/plugin pack --dry-run && pnpm --filter @getpaseo/server pack --dry-run && pnpm --filter @getpaseo/cli pack --dry-run",
     "release:prep:patch": "pnpm run release:check && pnpm run version:all:patch",
     "release:prep:minor": "pnpm run release:check && pnpm run version:all:minor",
     "release:prep:major": "pnpm run release:check && pnpm run version:all:major",

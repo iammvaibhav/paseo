@@ -341,9 +341,15 @@ export class WorkspaceReconciliationService {
       // one) may have already set the pointer while we were queued.
       const current = await this.projectRegistry.get(projectId);
       if (!current || current.archivedAt || current.baseWorkspaceId) return;
-      const workspace = await workspaceProvisioning.findOrCreateWorkspaceForDirectory(
-        current.rootPath,
+      // The ordinary open path restores archived agents too. Passive backfill must not
+      // reopen a user's closed work on startup or take another project's checkout.
+      const roots = (await this.workspaceRegistry.listByDirectories([current.rootPath])).filter(
+        (workspace) => workspace.projectId === projectId && !workspace.background,
       );
+      const workspace =
+        roots.find((root) => !root.archivedAt) ??
+        roots[0] ??
+        (await workspaceProvisioning.findOrCreateWorkspaceForDirectory(current.rootPath));
       await this.projectRegistry.update(projectId, (record) =>
         record.baseWorkspaceId ? record : { ...record, baseWorkspaceId: workspace.workspaceId },
       );

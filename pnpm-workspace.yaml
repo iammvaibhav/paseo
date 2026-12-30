@@ -38,7 +38,6 @@ allowBuilds:
   node-pty: true
   react-dom: true
   react-native: true
-  react-native-draggable-flatlist: true
   react-native-gesture-handler: true
   react-native-reanimated: true
   react-native-svg: true
@@ -69,7 +68,6 @@ patchedDependencies:
   node-pty@1.2.0-beta.15: patches/node-pty@1.2.0-beta.15.patch
   react-dom@19.2.3: patches/react-dom@19.2.3.patch
   react-native@0.86.3: patches/react-native@0.86.3.patch
-  react-native-draggable-flatlist@4.0.3: patches/react-native-draggable-flatlist@4.0.3.patch
   react-native-gesture-handler@2.32.0: patches/react-native-gesture-handler@2.32.0.patch
   react-native-reanimated@4.5.5: patches/react-native-reanimated@4.5.5.patch
   react-native-svg@15.15.4: patches/react-native-svg@15.15.4.patch
@@ -80,8 +78,8 @@ patchedDependencies:
 # Supply-chain hardening: refuse to resolve a package version published less
 # than a week ago. Malicious releases are almost always pulled within days.
 minimumReleaseAge: 10080
-# packages/server keeps @anthropic-ai/claude-agent-sdk at 0.3.326: upstream's 0.3.354 was published
-# 2026-12-21T18:19Z, inside the cooldown. Bump it to upstream's version after 2026-12-28.
+# 2026-12-30: the separate experimental GPUI install stays on paseo-22. The paseo-43
+# tarballs published 2026-12-30 11:35 UTC are eligible 2027-01-06 11:35 UTC.
 minimumReleaseAgeExclude:
   - "@getpaseo/client@0.8.0-beta.1"
   - "@getpaseo/highlight@0.8.0-beta.1"
@@ -122,6 +120,8 @@ overrides:
   # 57.0.23; pnpm resolves the newest match instead, which ships a second, unpatched
   # copy. Pin both to the versions upstream's lockfile resolves.
   expo: "57.0.30"
+  # Expo Router and the app must link the same native Liquid Glass module.
+  expo-glass-effect: "57.0.5"
   "expo>expo-modules-core": "57.0.23"
   expo-router: "57.0.29"
   lightningcss: "1.30.1"

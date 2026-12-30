@@ -1,5 +1,6 @@
 import type { WorkspaceRepository } from "@getpaseo/protocol/messages";
-import { useFetchQuery } from "@/data/query";
+import { useQueryClient } from "@tanstack/react-query";
+import { useHostQueries } from "@/data/host-query";
 import { workspaceRepositoriesQueryKey } from "@/git/query-keys";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useHostFeature } from "@/runtime/host-features";
@@ -35,23 +36,36 @@ export function useRepositoriesQuery({
   const isSupported = useHostFeature(serverId, "nestedRepositories");
   const refreshMs = includeChanges ? CHANGES_REFRESH_MS : BRANCHES_REFRESH_MS;
 
-  const query = useFetchQuery({
-    dataShape: "value",
-    queryKey: workspaceRepositoriesQueryKey(serverId, cwd, includeChanges),
-    queryFn: async () =>
-      client ? await client.listCheckoutRepositories(cwd, { includeChanges }) : NO_REPOSITORIES,
-    enabled: Boolean(client) && isConnected && isSupported && Boolean(cwd) && enabled,
-    staleTimeMs: refreshMs,
-    refetchInterval: refreshMs,
-    refetchOnReconnect: true,
-    refetchOnWindowFocus: false,
-  });
+  const queryClient = useQueryClient();
+  const queryKey = workspaceRepositoriesQueryKey(serverId, cwd, includeChanges);
+  const observe =
+    isSupported && Boolean(cwd) && (enabled || queryClient.getQueryState(queryKey) !== undefined);
+  const [query] = useHostQueries<WorkspaceRepository[]>(
+    observe
+      ? [
+          {
+            serverId,
+            dataShape: "value",
+            queryKey,
+            read: async (hostClient) =>
+              hostClient
+                ? await hostClient.listCheckoutRepositories(cwd, { includeChanges })
+                : NO_REPOSITORIES,
+            enabled: Boolean(client) && isConnected && isSupported && Boolean(cwd) && enabled,
+            staleTimeMs: refreshMs,
+            refetchInterval: refreshMs,
+            refetchOnReconnect: true,
+            refetchOnWindowFocus: false,
+          },
+        ]
+      : [],
+  );
 
   return {
-    repositories: query.data ?? NO_REPOSITORIES,
+    repositories: query?.data ?? NO_REPOSITORIES,
     /** False until the host answered once, so a remembered repository is not dropped early. */
-    isResolved: query.data !== undefined,
+    isResolved: query?.data !== undefined,
     isSupported,
-    refetch: query.refetch,
+    refetch: query?.refetch,
   };
 }

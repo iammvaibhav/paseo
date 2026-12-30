@@ -79,25 +79,9 @@ export interface AgentInputDraft {
   composerState: DraftComposerState | null;
 }
 
-export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDraft {
-  const composerOptions = input.composer ?? null;
-  const workingDir = composerOptions?.lockedWorkingDir?.trim() || "";
-  const formState = useAgentFormState({
-    workingDir,
-    serverId: composerOptions?.initialServerId ?? null,
-    initialValues: composerOptions?.initialValues,
-    isVisible: composerOptions?.isVisible ?? false,
-    isCreateFlow: true,
-    preferenceScope: composerOptions?.preferenceScope ?? null,
-  });
-  const draftKey = useMemo(
-    () =>
-      resolveDraftKey({
-        draftKey: input.draftKey,
-        selectedServerId: formState.selectedServerId,
-      }),
-    [formState.selectedServerId, input.draftKey],
-  );
+type BaseAgentInputDraft = Omit<AgentInputDraft, "composerState">;
+
+function useDraftInputCore(draftKey: string): BaseAgentInputDraft {
   const attachments = useDraftStore(
     useShallow((state) =>
       state.drafts[draftKey]?.lifecycle === "active"
@@ -224,13 +208,6 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     [saveDraft],
   );
 
-  const metadata = useDraftStore((state) => state.metadataByDraftKey[draftKey] ?? NO_METADATA);
-  const setMetadata = useCallback(
-    (patch: Record<string, JsonValue>) =>
-      useDraftStore.getState().patchDraftMetadata({ draftKey, patch }),
-    [draftKey],
-  );
-
   const getRevision = useCallback(
     () => useDraftStore.getState().getDraftRevision(draftKey),
     [draftKey],
@@ -244,6 +221,32 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     },
     [draftKey],
   );
+
+  useEffect(() => {
+    return useDraftStore.subscribe((state, previous) => {
+      const currentRecord = state.drafts[draftKey];
+      const previousRecord = previous.drafts[draftKey];
+      const currentText = currentRecord?.lifecycle === "active" ? currentRecord.input.text : "";
+      const previousText = previousRecord?.lifecycle === "active" ? previousRecord.input.text : "";
+
+      // Sync external text edits, and clear when another pane sends or abandons the draft.
+      // Creating the record (an attachment saved before staged text flushes) is neither.
+      const leftActive =
+        previousRecord?.lifecycle === "active" && currentRecord?.lifecycle !== "active";
+      if (currentText === previousText && !leftActive) {
+        return;
+      }
+
+      if (currentText !== localTextRef.current) {
+        if (currentRecord?.lifecycle === "active") {
+          replaceText(currentText);
+        } else {
+          localTextRef.current = currentText;
+          publishTextReplacement("replace", currentText);
+        }
+      }
+    });
+  }, [draftKey, publishTextReplacement, replaceText]);
 
   useEffect(() => {
     const flush = () => useDraftStore.getState().flushDraftText(draftKey);
@@ -289,31 +292,59 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     };
   }, [draftKey, publishTextReplacement]);
 
-  useEffect(() => {
-    return useDraftStore.subscribe((state, previous) => {
-      const currentRecord = state.drafts[draftKey];
-      const previousRecord = previous.drafts[draftKey];
-      const currentText = currentRecord?.lifecycle === "active" ? currentRecord.input.text : "";
-      const previousText = previousRecord?.lifecycle === "active" ? previousRecord.input.text : "";
+  return {
+    textSource,
+    editText,
+    replaceText,
+    restoreIfEmpty,
+    textReplacement,
+    attachments,
+    setAttachments,
+    getRevision,
+    clear,
+    isHydrated,
+    attachmentFocusRequestId,
+  };
+}
 
-      // Sync external text edits, and clear when another pane sends or abandons the draft.
-      // Creating the record (an attachment saved before staged text flushes) is neither.
-      const leftActive =
-        previousRecord?.lifecycle === "active" && currentRecord?.lifecycle !== "active";
-      if (currentText === previousText && !leftActive) {
-        return;
-      }
+/**
+ * Draft text and attachment state for a live agent composer, without the create-agent form state
+ * and provider-option subscriptions needed by draft/new-workspace composers.
+ */
+export function useLiveAgentInputDraft(draftKey: string): AgentInputDraft {
+  const baseDraft = useDraftInputCore(draftKey);
+  return {
+    ...baseDraft,
+    composerState: null,
+  };
+}
 
-      if (currentText !== localTextRef.current) {
-        if (currentRecord?.lifecycle === "active") {
-          replaceText(currentText);
-        } else {
-          localTextRef.current = currentText;
-          publishTextReplacement("replace", currentText);
-        }
-      }
-    });
-  }, [draftKey, publishTextReplacement, replaceText]);
+export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDraft {
+  const composerOptions = input.composer ?? null;
+  const workingDir = composerOptions?.lockedWorkingDir?.trim() || "";
+  const formState = useAgentFormState({
+    workingDir,
+    serverId: composerOptions?.initialServerId ?? null,
+    initialValues: composerOptions?.initialValues,
+    isVisible: composerOptions?.isVisible ?? false,
+    isCreateFlow: true,
+  });
+  const draftKey = useMemo(
+    () =>
+      resolveDraftKey({
+        draftKey: input.draftKey,
+        selectedServerId: formState.selectedServerId,
+      }),
+    [formState.selectedServerId, input.draftKey],
+  );
+  const baseDraft = useDraftInputCore(draftKey);
+
+  const metadata = useDraftStore((state) => state.metadataByDraftKey[draftKey] ?? NO_METADATA);
+  const setMetadata = useCallback(
+    (patch: Record<string, JsonValue>) =>
+      useDraftStore.getState().patchDraftMetadata({ draftKey, patch }),
+    [draftKey],
+  );
 
   const providerSelection = useMemo<ProviderSelectionState>(
     () => ({
@@ -447,17 +478,7 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
   ]);
 
   return {
-    textSource,
-    editText,
-    replaceText,
-    restoreIfEmpty,
-    textReplacement,
-    attachments,
-    setAttachments,
-    getRevision,
-    clear,
-    isHydrated,
-    attachmentFocusRequestId,
+    ...baseDraft,
     composerState,
   };
 }

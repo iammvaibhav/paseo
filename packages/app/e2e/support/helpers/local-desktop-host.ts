@@ -10,6 +10,7 @@ export async function installLocalDesktopHost(
   directory: string,
   // `fileManager` adds the editor bridge: a file manager of that name, and the default-app opener.
   // `launchFolder` is the folder the desktop app was launched with.
+  // `platform` decides the window controls: "darwin" puts them over the top-left corner.
   {
     platform = "linux",
     fileManager = null,

@@ -7,7 +7,7 @@ import type {
 } from "@getpaseo/protocol/doc-threads/types";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
 import { useToast } from "@/contexts/toast-context";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { getStreamItemMessageId, type StreamItem, type TimelinePosition } from "@/types/stream";
@@ -66,14 +66,15 @@ export function useAgentThreads(serverId: string, agentId: string | null): Agent
   const toast = useToast();
   const enabled = Boolean(client && connected && supported && agentId);
   const queryKey = useMemo(() => agentThreadsKey(serverId, agentId ?? ""), [agentId, serverId]);
-  const { data } = useFetchQuery({
+  const { data } = useHostQuery({
+    serverId,
     queryKey,
     dataShape: "list",
     staleTimeMs: 30_000,
     enabled,
-    queryFn: async () => {
-      if (!client || !agentId) return NO_THREADS;
-      const response = await client.docThreadsRequest("doc_threads.list.request", {
+    read: async (hostClient) => {
+      if (!hostClient || !agentId) return NO_THREADS;
+      const response = await hostClient.docThreadsRequest("doc_threads.list.request", {
         cwd: "",
         agentId,
         subjects: true,

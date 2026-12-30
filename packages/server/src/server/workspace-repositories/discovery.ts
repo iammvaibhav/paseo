@@ -155,6 +155,40 @@ async function readSubmodulePaths(root: string): Promise<string[]> {
   ).filter((candidate) => candidate.startsWith(root + sep));
 }
 
+/** Deletion cannot use the picker's depth, directory or visibility limits. A linked checkout
+ * under an ignored directory can move without Git updating its registration. */
+export async function* repositoriesAtRisk(
+  worktreePath: string,
+): AsyncGenerator<RepositoryLocation> {
+  const pending = [worktreePath];
+  for (let directory = pending.pop(); directory !== undefined; directory = pending.pop()) {
+    let entries;
+    try {
+      entries = await readdir(directory, { withFileTypes: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+    if (entries.some((entry) => entry.name === ".git")) {
+      const path = toPosix(relative(worktreePath, directory));
+      const repository = await readLocation({
+        workspaceRoot: worktreePath,
+        absolutePath: directory,
+        path,
+        parentPath: null,
+        kind: path ? "repository" : "workspace",
+      });
+      if (!repository) throw new Error(`Git could not check ${directory}.`);
+      yield repository;
+    }
+    for (const entry of entries) {
+      if (entry.name !== ".git" && entry.isDirectory()) {
+        pending.push(join(directory, entry.name));
+      }
+    }
+  }
+}
+
 async function readLocation(
   input: Pick<RepositoryLocation, "path" | "absolutePath" | "parentPath" | "kind"> & {
     workspaceRoot: string;

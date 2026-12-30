@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { DocThread, DocThreadRecipient } from "@getpaseo/protocol/doc-threads/types";
 import { useToast } from "@/contexts/toast-context";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { withAnswerPiece } from "@/threads/state";
@@ -57,14 +57,15 @@ export function useFileThreads(input: {
   const content = useSettledText(input.content);
   const digest = useMemo(() => (content === null ? null : digestText(content)), [content]);
   const enabled = Boolean(client && connected && supported && cwd && content !== null);
-  const list = useFetchQuery({
+  const list = useHostQuery({
+    serverId,
     queryKey: [...fileThreadsQueryRoot(serverId), "list", cwd, path, digest] as const,
     dataShape: "list",
     staleTimeMs: 5_000,
     enabled,
-    queryFn: async () => {
-      if (!client) return NO_THREADS;
-      const response = await client.docThreadsRequest("doc_threads.list.request", {
+    read: async (hostClient) => {
+      if (!hostClient) return NO_THREADS;
+      const response = await hostClient.docThreadsRequest("doc_threads.list.request", {
         cwd,
         path,
         ...(content !== null && content.length <= MAX_CONTENT_CHARS ? { content } : {}),
@@ -73,14 +74,15 @@ export function useFileThreads(input: {
       return response.threads;
     },
   });
-  const recipients = useFetchQuery({
+  const recipients = useHostQuery({
+    serverId,
     queryKey: [...fileThreadsQueryRoot(serverId), "recipients", cwd] as const,
     dataShape: "list",
     staleTimeMs: 10_000,
     enabled,
-    queryFn: async () => {
-      if (!client) return NO_RECIPIENTS;
-      const response = await client.docThreadsRequest("doc_threads.recipients.request", { cwd });
+    read: async (hostClient) => {
+      if (!hostClient) return NO_RECIPIENTS;
+      const response = await hostClient.docThreadsRequest("doc_threads.recipients.request", { cwd });
       if (response.error) throw new Error(response.error);
       return response.recipients;
     },

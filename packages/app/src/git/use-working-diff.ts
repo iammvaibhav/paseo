@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback } from "react";
+import { useEffect, useMemo } from "react";
 import {
   buildWorkspaceAttachmentScopeKey,
   useWorkspaceAttachmentsStore,
@@ -68,9 +69,7 @@ export function useWorkingDiff({
     cwd,
     repositoryPath,
   });
-  const selectUncommitted = useCallback(() => selectComparison("uncommitted"), [selectComparison]);
-  const selectAll = useCallback(() => selectComparison("all"), [selectComparison]);
-  const selectBase = useCallback(() => selectComparison("base"), [selectComparison]);
+  const selectMode = selectComparison;
   // Picking the default by name is the same as clearing the pick, so the comparison keeps
   // following the checkout's stored base if that base later changes.
   const selectBaseRef = useCallback(
@@ -137,9 +136,7 @@ export function useWorkingDiff({
     selectBaseRef,
     currentBranchName,
     diffMode,
-    selectUncommitted,
-    selectBase,
-    selectAll,
+    selectMode,
     files,
     treeFiles,
     diffPayloadError,

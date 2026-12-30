@@ -48,10 +48,10 @@ interface BrowserShortcutPolicyInput {
  * previous/next editor).
  */
 const EDITOR_NATIVE_ACTIONS: Record<string, true> = {
-  "paseo/command-center.files": true,
-  "paseo/project.open": true,
-  "paseo/workspace.tab.previous": true,
-  "paseo/workspace.tab.next": true,
+  "paseo.command-center.files": true,
+  "paseo.project.open": true,
+  "paseo.workspace.tab.previous": true,
+  "paseo.workspace.tab.next": true,
 };
 
 /**
@@ -61,13 +61,13 @@ const EDITOR_NATIVE_ACTIONS: Record<string, true> = {
  * indent and editor switcher give way to them.
  */
 const EDITOR_PASEO_ACTIONS: Record<string, true> = {
-  "paseo/command-center.toggle": true,
-  "paseo/tab.history.back": true,
-  "paseo/tab.history.forward": true,
-  "paseo/tab.recent.next": true,
-  "paseo/tab.recent.previous": true,
-  "paseo/workspace.switcher.next": true,
-  "paseo/workspace.switcher.previous": true,
+  "paseo.command-center.toggle": true,
+  "paseo.tab.history.back": true,
+  "paseo.tab.history.forward": true,
+  "paseo.tab.recent.next": true,
+  "paseo.tab.recent.previous": true,
+  "paseo.workspace.switcher.next": true,
+  "paseo.workspace.switcher.previous": true,
 };
 
 export function shouldPublishBrowserShortcutPolicy(input: {

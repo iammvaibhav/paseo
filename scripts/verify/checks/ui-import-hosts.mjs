@@ -161,8 +161,9 @@ const checkSteps = [
       await shot(ctx, page, "phone-4-results");
 
       const { hosts, waiting } = await stored(page);
-      ctx.expect(hosts.length === 1 && hosts[0].label === "Laptop", JSON.stringify(hosts));
-      ctx.expect(!JSON.stringify(hosts).includes(ctx.password), "the registry kept the password");
+      ctx.expect(hosts.length === 1 && hosts[0].label === "Laptop", "wrong registered host");
+      ctx.expect(hosts[0].password === ctx.password, "missing login for password reconnection");
+      ctx.expect(!JSON.stringify(hosts).includes("made-up-wrong"), "saved a refused login");
       ctx.expect(waiting.length === 1, `waiting: ${waiting.length}`);
       return "1 connected, 1 refused, 1 waiting";
     },
@@ -228,7 +229,10 @@ const checkSteps = [
       const { hosts, waiting } = await stored(page);
       ctx.expect(waiting.length === 0, "still waiting");
       // It is the second daemon behind another address.
-      ctx.expect(hosts.length === 2 && hosts[1].connections.length === 2, JSON.stringify(hosts));
+      ctx.expect(
+        hosts.length === 2 && hosts[1].connections.length === 2,
+        "wrong merged route count",
+      );
       ctx.expect(hosts[1].label === "Sleeping", hosts[1].label);
       return "connected and merged";
     },
@@ -245,7 +249,7 @@ const checkSteps = [
       await page.getByTestId("export-hosts-list").waitFor({ timeout: UI_TIMEOUT_MS });
       const list = await page.getByTestId("export-hosts-list").innerText();
       ctx.expect(list.split("Invite included").length === 3, list);
-      await page.getByRole("img", { name: "Pairing QR code" }).waitFor();
+      await page.getByRole("img", { name: "Connection QR code" }).waitFor();
       await shot(ctx, page, "phone-7-export");
       await page.getByTestId("export-hosts-copy").click();
       await page.getByText("Copied", { exact: true }).waitFor();
@@ -285,6 +289,7 @@ const checkSteps = [
     label: "An unreadable line is named by number and a used invite is refused",
     async run(ctx) {
       const { desktop: page } = state;
+      await openHostSettings(page);
       await page.getByTestId("client-hosts-import").click();
       const input = page.getByTestId("import-hosts-input");
       await input.fill(`${state.exported}\nnonsense`);

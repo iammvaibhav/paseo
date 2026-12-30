@@ -14,7 +14,8 @@ interface MediaReport {
 }
 
 const theme = buildPageKitTheme(PAGE_PREVIEW_THEMES.dark);
-const clipUrl = new URL("../../../e2e/support/fixtures/recording.webm", import.meta.url).href;
+const clipUrl = new URL("../../../../website/e2e/stand-in-video.fixture.webm", import.meta.url)
+  .href;
 const mountedFrames: HTMLIFrameElement[] = [];
 
 /**

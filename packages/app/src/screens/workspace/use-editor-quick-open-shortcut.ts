@@ -25,14 +25,14 @@ export function useEditorQuickOpenShortcut(input: {
 }): void {
   const { browserEditorUrl, workspaceDirectory, workspaceFile } = input;
   useActionHandler(
-    ["paseo/workspace.editor.quick-open", "paseo/workspace.editor.open-file"],
+    ["paseo.workspace.editor.quick-open", "paseo.workspace.editor.open-file"],
     ({ actionId }: ActionInvocation) => {
       if (!browserEditorUrl || !workspaceDirectory) return DECLINED;
       const ran = runBrowserEditorCommand({
         browserEditorUrl,
         workspaceDirectory,
         workspaceFile,
-        command: actionId === "paseo/workspace.editor.open-file" ? "openFile" : "quickOpen",
+        command: actionId === "paseo.workspace.editor.open-file" ? "openFile" : "quickOpen",
         ...input.readTabActions(),
       });
       return ran ? undefined : DECLINED;

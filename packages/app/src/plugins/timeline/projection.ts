@@ -1,5 +1,16 @@
-import type { AgentTimelineItem, ToolCallTimelineItem } from "@getpaseo/protocol/agent-types";
-import type { AgentToolCallData, PluginTimelineStreamItem, StreamItem } from "@/types/stream";
+import type {
+  AgentTimelineItem,
+  ToolCallTimelineItem,
+  UploadedImage,
+} from "@getpaseo/protocol/agent-types";
+import type {
+  AgentToolCallData,
+  PluginTimelineStreamItem,
+  ProviderSwitchItem,
+  StreamItem,
+  UserMessageImage,
+  UserMessageItem,
+} from "@/types/stream";
 import { cloneAndFreeze } from "../freeze";
 import type { TimelineItemTransform } from "./model";
 
@@ -31,15 +42,48 @@ function sourceToolCallTimelineItem(data: AgentToolCallData): ToolCallTimelineIt
   }
 }
 
+// Where the app keeps an image is private. An image still being sent has no daemon path yet, and
+// is listed anyway so a transformer sees it from the first render.
+function sourceImage(image: UserMessageImage): UploadedImage | { data: string; mimeType: string } {
+  if ("data" in image) return image;
+  if (image.storageType === "daemon-upload") {
+    const { id, fileName, mimeType, size, path } = image;
+    return { id, fileName, mimeType, size, path };
+  }
+  const { id, fileName, mimeType, byteSize } = image;
+  return { id, fileName: fileName ?? "", mimeType, size: byteSize ?? 0, path: "" };
+}
+
+function sourceUserMessageTimelineItem(item: UserMessageItem): AgentTimelineItem {
+  return {
+    type: "user_message",
+    text: item.text,
+    ...(item.messageId ? { messageId: item.messageId } : {}),
+    ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
+    ...(item.images?.length ? { images: item.images.map(sourceImage) } : {}),
+    ...(item.author ? { author: item.author } : {}),
+  };
+}
+
+function sourceProviderSwitchTimelineItem(item: ProviderSwitchItem): AgentTimelineItem | null {
+  // A switch still in flight has no context summary until the daemon commits it.
+  if (!item.context) return null;
+  return {
+    type: "provider_switch",
+    fromProvider: item.fromProvider,
+    toProvider: item.toProvider,
+    ...(item.fromModel !== undefined ? { fromModel: item.fromModel } : {}),
+    ...(item.toModel !== undefined ? { toModel: item.toModel } : {}),
+    ...(item.fromSessionId !== undefined ? { fromSessionId: item.fromSessionId } : {}),
+    ...(item.toSessionId !== undefined ? { toSessionId: item.toSessionId } : {}),
+    context: item.context,
+  };
+}
+
 function sourceTimelineItem(item: StreamItem): AgentTimelineItem | null {
   switch (item.kind) {
     case "user_message":
-      return {
-        type: "user_message",
-        text: item.text,
-        ...(item.messageId ? { messageId: item.messageId } : {}),
-        ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
-      };
+      return sourceUserMessageTimelineItem(item);
     case "assistant_message":
       return {
         type: "assistant_message",
@@ -74,7 +118,11 @@ function sourceTimelineItem(item: StreamItem): AgentTimelineItem | null {
         ...(item.toolName ? { toolName: item.toolName } : {}),
       };
     // Plugin rows, and rows that only the presentation makes.
-    default:
+    case "provider_switch":
+      return sourceProviderSwitchTimelineItem(item);
+    case "plugin":
+    case "voice_call":
+    case "turn_summary":
       return null;
   }
 }

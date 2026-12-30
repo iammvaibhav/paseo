@@ -2,7 +2,7 @@ import React, { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { onTestFinished, vi } from "vitest";
 import type { ToastApi } from "@/components/toast-host";
-import { CoreRegistriesProvider } from "@/core-actions/testing";
+import { OverlayTestProvider } from "@/core-actions/testing";
 import { i18n } from "@/i18n/i18next";
 
 void i18n;
@@ -18,7 +18,7 @@ export function renderInHost(node: ReactNode): (next: ReactNode) => void {
     vi.unstubAllGlobals();
   });
   const render = (next: ReactNode) =>
-    act(() => root.render(<CoreRegistriesProvider>{next}</CoreRegistriesProvider>));
+    act(() => root.render(<OverlayTestProvider>{next}</OverlayTestProvider>));
   render(node);
   return render;
 }

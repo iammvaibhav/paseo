@@ -1,13 +1,12 @@
 import { mkdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { WebSocket } from "ws";
-import { DaemonRpcError } from "@getpaseo/client";
+import { createPaseoApi, DaemonRpcError } from "@getpaseo/client";
 import { ArchivedWorkspaceHead } from "@getpaseo/protocol/sync/resources";
 import { expect, test } from "vitest";
 import { createTempDir } from "../../test-utils/temp-dir.js";
 import { hashDaemonPassword } from "../auth.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
-import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import {
   makeOwnerIpcClient,
@@ -15,6 +14,8 @@ import {
   waitForCondition,
   writeTestPlugin,
 } from "./test-fixtures/access-e2e-harness.js";
+import { createAttentionLog } from "./test-fixtures/attention-log.js";
+import { createImportableAgentClient } from "./test-fixtures/importable-agent-client.js";
 
 const VERSION = resolveDaemonVersion(import.meta.url);
 
@@ -74,6 +75,7 @@ const listViaCtx = defineRpc({
     workspaceIds: z.array(z.string()),
     agentIds: z.array(z.string()),
     terminalIds: z.array(z.string()),
+    scheduleIds: z.array(z.string()),
   }),
 });
 const probeScope = defineRpc({
@@ -107,6 +109,18 @@ export default function contribute(server: PluginServerContext) {
           sessionMetadata: { user: "alice" },
         };
       }
+      if (conn.auth?.payload?.token === "bob") {
+        return {
+          type: "authenticated",
+          identity: {
+            type: "external",
+            provider: "oidc",
+            subject: "bob",
+            label: "Bob",
+            permissions: ["daemon.read", "workspace.read", "workspace.write"],
+          },
+        };
+      }
       return { type: "abstain" };
     },
   });
@@ -120,17 +134,19 @@ export default function contribute(server: PluginServerContext) {
   server.handle(getDenied, async () => ({ events: [...deniedEvents] }));
   server.handle(probeScope, async (_input, ctx) => ({ sessionId: ctx.origin.sessionId ?? null }));
   server.handle(listViaCtx, async (_input, ctx) => {
-    const [projects, workspaces, agents, terminals] = await Promise.all([
+    const [projects, workspaces, agents, terminals, schedules] = await Promise.all([
       ctx.paseo.projects.list(),
       ctx.paseo.workspaces.list(),
       ctx.paseo.agents.list(),
       ctx.paseo.terminals.list(),
+      ctx.paseo.schedules.list(),
     ]);
     return {
       projectIds: projects.projects.map((p) => p.projectId),
       workspaceIds: workspaces.entries.map((w) => w.id),
       agentIds: agents.entries.map((a) => a.agent.id),
       terminalIds: terminals.entries.map((t) => t.id),
+      scheduleIds: schedules.map((s) => s.id),
     };
   });
   return () => {};
@@ -161,7 +177,12 @@ export default function contribute(server: PluginServerContext) {
     daemonVersion: VERSION,
     pluginsEnabled: true,
     auth: { password: hashDaemonPassword("owner-pw") },
-    agentClients: { claude: createTestAgentClient("claude") },
+    agentClients: {
+      claude: createImportableAgentClient("claude", [
+        { providerHandleId: "session-a", cwd: dirA },
+        { providerHandleId: "session-b", cwd: dirB },
+      ]),
+    },
     plugins: {
       "scope-auth": { source: "directory", path: authDir, enabled: true },
       "z-scope-narrow": { source: "directory", path: narrowDir, enabled: true },
@@ -177,6 +198,10 @@ export default function contribute(server: PluginServerContext) {
       aliceWs = new WebSocket(url);
       return aliceWs as unknown as globalThis.WebSocket;
     },
+  });
+
+  const bob = makeTestDaemonClient(wsUrl, VERSION, "clid_scope_bob", {
+    pluginAuth: { payload: { token: "bob" } },
   });
 
   try {
@@ -244,6 +269,7 @@ export default function contribute(server: PluginServerContext) {
       workspaceIds: [wsA.workspace.id],
       agentIds: [agentA.id],
       terminalIds: [termA.terminal!.id],
+      scheduleIds: [],
     });
 
     // workspace.archive.sync returns ONLY archived A (never archived B).
@@ -255,6 +281,50 @@ export default function contribute(server: PluginServerContext) {
     expect(aliceArchiveSync.items.map((item) => item.workspaceId)).toEqual([
       archivedA.workspace.id,
     ]);
+
+    // SDK workspace handles obey the same scope.
+    const aliceSdk = createPaseoApi(alice);
+    const sdkWsB = aliceSdk.workspaces.ref(wsB.workspace.id);
+    const sdkArchivedB = aliceSdk.workspaces.ref(archivedB.workspace.id);
+    await expectAccessDenied(sdkWsB.clearAttention(), "workspace.clear_attention B");
+    await expectAccessDenied(sdkWsB.markUnread(), "workspace.mark_unread B");
+    const sdkTerminalB = aliceSdk.terminals.ref(termB.terminal!.id);
+    await expectAccessDenied(sdkTerminalB.rename("Hacked"), "terminal.rename B");
+    await expectAccessDenied(sdkTerminalB.subscribe(() => {}).ready, "subscribe_terminal B");
+    await expectAccessDenied(
+      sdkWsB.setLabel("Scoped", { assigned: true }),
+      "workspace.label.assignment.set B",
+    );
+    await expectAccessDenied(sdkWsB.scripts.list(), "workspace.script.list B");
+    await expectAccessDenied(sdkWsB.scripts.start("any"), "workspace.script.start B");
+    await expectAccessDenied(sdkWsB.scripts.stop("any"), "workspace.script.stop B");
+    await expectAccessDenied(sdkArchivedB.inspectRecovery(), "workspace.recovery.inspect B");
+    await expectAccessDenied(sdkArchivedB.restore(), "workspace.recovery.restore B");
+    expect(
+      (await aliceSdk.workspaces.listArchived()).workspaces.map((entry) => entry.workspaceId),
+    ).toEqual([archivedA.workspace.id]);
+    await aliceSdk.dispose();
+
+    // Without workspace.manage a session can read the catalog and recovery state, not change them.
+    await bob.connect();
+    const bobSdk = createPaseoApi(bob);
+    const bobArchivedA = bobSdk.workspaces.ref(archivedA.workspace.id);
+    await expect(bobArchivedA.inspectRecovery()).resolves.toMatchObject({ kind: "recoverable" });
+    await expect(bobSdk.workspaces.labels.list()).resolves.toEqual({ labels: [] });
+    await expectAccessDenied(bobArchivedA.restore(), "workspace.recovery.restore without manage");
+    await expectAccessDenied(
+      bobSdk.workspaces.ref(wsA.workspace.id).setLabel("Bob", { assigned: true }),
+      "workspace.label.assignment.set without manage",
+    );
+    await expectAccessDenied(
+      bobSdk.workspaces.labels.update({ name: "Bob", color: "sky" }),
+      "workspace.label.update without manage",
+    );
+    await expectAccessDenied(
+      bobSdk.workspaces.labels.delete("Bob"),
+      "workspace.label.delete without manage",
+    );
+    await bobSdk.dispose();
 
     // Path-only session can resolve visible project IDs for project.icon.get.
     expect((await alice.getProjectIcon(projectAId)).error).toBeNull();
@@ -463,6 +533,58 @@ export default function contribute(server: PluginServerContext) {
       legacyFrames.filter((f) => f.includes(projectBId) || f.includes("Secret B Renamed")),
     ).toEqual([]);
 
+    // A scoped session hears attention only for its own agents. B finishes first, so its alert
+    // would arrive ahead of A's.
+    const ownerAttentionSdk = createPaseoApi(owner);
+    const aliceAttentionSdk = createPaseoApi(alice);
+    const heardByOwner = createAttentionLog();
+    const heardByAlice = createAttentionLog();
+    await Promise.all([
+      ownerAttentionSdk.agents.subscribeAttention(heardByOwner.record).ready,
+      aliceAttentionSdk.agents.subscribeAttention(heardByAlice.record).ready,
+    ]);
+    await owner.sendAgentMessage(agentB.id, "finish");
+    await heardByOwner.through(agentB.id);
+    await owner.sendAgentMessage(agentA.id, "finish");
+    await expect(heardByAlice.through(agentA.id)).resolves.toEqual([agentA.id]);
+    await Promise.all([ownerAttentionSdk.dispose(), aliceAttentionSdk.dispose()]);
+
+    // A scoped session lists and imports only the provider sessions inside its scope.
+    const aliceImportSdk = createPaseoApi(alice);
+    const listedHandles = async (api: ReturnType<typeof createPaseoApi>) =>
+      (await api.agents.listRecentProviderSessions({ providers: ["claude"] })).entries
+        .map((entry) => entry.providerHandleId)
+        .sort();
+    expect(await listedHandles(createPaseoApi(owner))).toEqual(["session-a", "session-b"]);
+    expect(await listedHandles(aliceImportSdk)).toEqual(["session-a"]);
+    const sessionA = { providerId: "claude", providerHandleId: "session-a", cwd: dirA };
+    await expectAccessDenied(
+      aliceImportSdk.agents.import({
+        providerId: "claude",
+        providerHandleId: "session-b",
+        cwd: dirB,
+      }),
+      "agents.import cwd dirB",
+    );
+    await expectAccessDenied(
+      aliceImportSdk.agents.import({ ...sessionA, workspaceId: wsB.workspace.id }),
+      "agents.import into workspace B",
+    );
+    const importedA = await aliceImportSdk.agents.import(sessionA);
+    expect((await alice.fetchAgents({})).entries.map((a) => a.agent.id).sort()).toEqual(
+      [agentA.id, importedA.id].sort(),
+    );
+    await aliceImportSdk.dispose();
+
+    // A scoped session reads the host's usage and its own agent's, never an outside agent's.
+    const aliceUsageSdk = createPaseoApi(alice);
+    await expect(aliceUsageSdk.usage.list()).resolves.toEqual({ reports: [] });
+    await expect(aliceUsageSdk.usage.list({ agentId: agentA.id })).resolves.toEqual({
+      reports: [],
+    });
+    await expectAccessDenied(aliceUsageSdk.usage.list({ agentId: agentB.id }), "usage.list B");
+    await aliceUsageSdk.dispose();
+
     // HTTP download token works while in scope, then fails with 403 after live setScope narrows it out.
     const token1 = await alice.requestDownloadToken(dirA, "hello.txt");
     const res1 = await fetch(
@@ -517,6 +639,7 @@ export default function contribute(server: PluginServerContext) {
       workspaceIds: [],
       agentIds: [],
       terminalIds: [],
+      scheduleIds: [],
     });
 
     await waitForCondition(
@@ -534,6 +657,7 @@ export default function contribute(server: PluginServerContext) {
     );
   } finally {
     await alice.close().catch(() => undefined);
+    await bob.close().catch(() => undefined);
     await owner.close().catch(() => undefined);
     await daemon.close();
   }

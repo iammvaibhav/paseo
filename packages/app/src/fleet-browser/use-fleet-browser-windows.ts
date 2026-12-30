@@ -4,7 +4,7 @@ import type {
   FleetBrowserThumbnail,
   FleetBrowserWindow,
 } from "@getpaseo/protocol/fleet-browser/types";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 
@@ -38,15 +38,16 @@ export function useFleetBrowserWindows(input: {
   const connected = useHostRuntimeIsConnected(input.serverId);
   const supported = useHostFeature(input.serverId, "fleetBrowser");
   const enabled = Boolean(client && connected && supported && input.workspaceId);
-  const query = useFetchQuery({
+  const query = useHostQuery({
+    serverId: input.serverId,
     queryKey: fleetBrowserWindowsQueryKey(input.serverId, input.workspaceId),
     dataShape: "list",
     staleTimeMs: 5_000,
     enabled,
     refetchInterval: enabled ? WINDOWS_POLL_MS : false,
-    queryFn: async () => {
-      if (!client) return NO_WINDOWS;
-      const response = await client.fleetBrowserRequest("fleet_browser.windows.list.request", {
+    read: async (hostClient) => {
+      if (!hostClient) return NO_WINDOWS;
+      const response = await hostClient.fleetBrowserRequest("fleet_browser.windows.list.request", {
         workspaceId: input.workspaceId,
       });
       if (response.error) throw new Error(response.error);
@@ -99,15 +100,16 @@ export function useFleetBrowserThumbnail(input: {
   const client = useHostRuntimeClient(input.serverId);
   const connected = useHostRuntimeIsConnected(input.serverId);
   const enabled = Boolean(client && connected && input.active);
-  const query = useFetchQuery({
+  const query = useHostQuery({
+    serverId: input.serverId,
     queryKey: ["fleet-browser", "thumbnail", input.serverId, input.windowId] as const,
     dataShape: "value",
     staleTimeMs: THUMBNAIL_POLL_MS,
     enabled,
     refetchInterval: enabled ? THUMBNAIL_POLL_MS : false,
-    queryFn: async () => {
-      if (!client) return null;
-      const response = await client.fleetBrowserRequest("fleet_browser.window.thumbnail.request", {
+    read: async (hostClient) => {
+      if (!hostClient) return null;
+      const response = await hostClient.fleetBrowserRequest("fleet_browser.window.thumbnail.request", {
         windowId: input.windowId,
         maxWidth: 360,
       });

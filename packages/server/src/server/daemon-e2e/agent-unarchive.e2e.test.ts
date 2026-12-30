@@ -35,6 +35,12 @@ test("unarchiveAgent restores an archived agent without close/respawn/history-re
     metrics[provider] = stat;
     let nativelyArchived = false;
     const base = createTestAgentClient(provider, {
+      archiveNativeSession: withNativeArchive
+        ? async () => {
+            stat.nativeArchiveCalls += 1;
+            nativelyArchived = true;
+          }
+        : undefined,
       onStartTurn(prompt) {
         stat.prompts.push(typeof prompt === "string" ? prompt : JSON.stringify(prompt));
       },
@@ -56,10 +62,6 @@ test("unarchiveAgent restores an archived agent without close/respawn/history-re
       return originalResume(...args);
     };
     if (withNativeArchive) {
-      base.archiveNativeSession = async () => {
-        stat.nativeArchiveCalls += 1;
-        nativelyArchived = true;
-      };
       base.unarchiveNativeSession = async () => {
         stat.nativeUnarchiveCalls += 1;
         nativelyArchived = false;

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import equal from "fast-deep-equal";
-import { useFetchQueries } from "@/data/query";
+import { useHostQueries } from "@/data/host-query";
 import {
   fetchMissionControlEvents,
   missionControlEventsQueryKey,
@@ -117,14 +117,11 @@ export function useAggregatedMissionControlEvents(options?: {
   // COMPAT(missionControlEventSubscription): added 2026-09-30, remove gate after 2027-03-30.
   const pushSubscribable = useHostFeatureMap(serverIds, "missionControlEventSubscription");
 
-  const hostQueries = useFetchQueries(
+  const hostQueries = useHostQueries(
     hosts.map((host) => ({
       queryKey: missionControlEventsQueryKey(host.serverId),
-      queryFn: async (): Promise<MissionControlEvent[]> => {
-        const client = runtime.getClient(host.serverId);
-        if (!client) {
-          return [];
-        }
+      serverId: host.serverId,
+      read: async (client): Promise<MissionControlEvent[]> => {
         return fetchMissionControlEvents({ client, limit: DEFAULT_EVENT_FETCH_LIMIT });
       },
       enabled: enabled && connectionStatuses.get(host.serverId) === "online",

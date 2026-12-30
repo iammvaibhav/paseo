@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { within } from "@testing-library/dom";
@@ -19,6 +20,7 @@ const toast: ToastApi = {
 };
 
 describe("BlockCopyButton", () => {
+  const queryClient = new QueryClient();
   let root: Root;
   let host: HTMLDivElement;
 
@@ -38,11 +40,13 @@ describe("BlockCopyButton", () => {
   function render(onCopy: () => Promise<boolean>, visible = true) {
     flushSync(() =>
       root.render(
-        <I18nextProvider i18n={i18n}>
-          <ToastApiProvider api={toast}>
-            <BlockCopyButton onCopy={onCopy} visible={visible} label={LABEL} />
-          </ToastApiProvider>
-        </I18nextProvider>,
+        <QueryClientProvider client={queryClient}>
+          <I18nextProvider i18n={i18n}>
+            <ToastApiProvider api={toast}>
+              <BlockCopyButton onCopy={onCopy} visible={visible} label={LABEL} />
+            </ToastApiProvider>
+          </I18nextProvider>
+        </QueryClientProvider>,
       ),
     );
   }

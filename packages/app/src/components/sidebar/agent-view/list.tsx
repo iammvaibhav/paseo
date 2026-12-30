@@ -1,7 +1,6 @@
 import { useCallback, useMemo, type MutableRefObject, type ReactElement } from "react";
-import { ScrollView, Text, View } from "react-native";
-import { NestableScrollContainer } from "react-native-draggable-flatlist";
-import type { GestureType } from "react-native-gesture-handler";
+import { Text, View } from "react-native";
+import { ScrollView as GHScrollView, type GestureType } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -23,6 +22,7 @@ import {
 import { SidebarAgentViewRow } from "./row";
 import { SidebarAgentViewSectionHeader } from "./section-header";
 import { SidebarPinnedSection } from "@/components/sidebar/sidebar-pinned-section";
+import { SidebarListScroll } from "@/components/sidebar/sidebar-list-scroll";
 import { WorkspacesSectionHeader } from "@/components/sidebar/workspaces-section-header";
 import { SidebarSectionBody } from "@/components/sidebar/sidebar-section-header";
 import { sidebarGroupStyles } from "@/components/sidebar/sidebar-group-header";
@@ -116,22 +116,18 @@ export function SidebarAgentViewList({
     return (
       <View style={styles.container}>
         {platformIsNative ? (
-          <NestableScrollContainer
+          <GHScrollView
             {...nativeScrollGestureProps}
             style={styles.list}
             contentContainerStyle={styles.listContent}
             showsVerticalScrollIndicator={false}
           >
             {skeletonContent}
-          </NestableScrollContainer>
+          </GHScrollView>
         ) : (
-          <ScrollView
-            style={styles.list}
-            contentContainerStyle={styles.listContent}
-            showsVerticalScrollIndicator={false}
-          >
+          <SidebarListScroll testID="sidebar-agent-view-loading">
             {skeletonContent}
-          </ScrollView>
+          </SidebarListScroll>
         )}
       </View>
     );
@@ -181,7 +177,7 @@ export function SidebarAgentViewList({
   return (
     <View style={styles.container}>
       {platformIsNative ? (
-        <NestableScrollContainer
+        <GHScrollView
           {...nativeScrollGestureProps}
           style={styles.list}
           contentContainerStyle={styles.listContent}
@@ -189,16 +185,9 @@ export function SidebarAgentViewList({
           testID="sidebar-agent-view-list"
         >
           {content}
-        </NestableScrollContainer>
+        </GHScrollView>
       ) : (
-        <ScrollView
-          style={styles.list}
-          contentContainerStyle={styles.listContent}
-          showsVerticalScrollIndicator={false}
-          testID="sidebar-agent-view-list"
-        >
-          {content}
-        </ScrollView>
+        <SidebarListScroll testID="sidebar-agent-view-list">{content}</SidebarListScroll>
       )}
     </View>
   );

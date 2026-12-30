@@ -40,7 +40,7 @@ function createNamingHarness(options: NamingHarnessOptions = {}) {
     (options.liveAgents ?? []).map((agent) => Object.assign({ labels: {} }, agent)),
   );
   const agentStorage = {
-    listAll: vi.fn(async () =>
+    readFleetInventory: vi.fn(async () =>
       (options.storedRecords ?? []).map((record) => ({
         id: record.id,
         provider: "omp",
@@ -177,7 +177,7 @@ describe("AgentNamingService theme changes affect future assignments only", () =
       // assignments must see the theme as of call time, not boot time.
       const service = new AgentNamingService({
         agentStorage: {
-          listAll: vi.fn(async () => [
+          readFleetInventory: vi.fn(async () => [
             {
               id: "existing",
               provider: "omp",

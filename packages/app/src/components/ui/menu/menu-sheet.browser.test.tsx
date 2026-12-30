@@ -7,7 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { Dimensions, Text } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
-import { CoreRegistriesProvider } from "@/core-actions/testing";
+import { OverlayTestProvider } from "@/core-actions/testing";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { i18n } from "@/i18n/i18next";
@@ -71,19 +71,21 @@ function mount(node: ReactNode, panelActive = true): HTMLDivElement {
     "width:390px;height:844px;display:flex;flex-direction:column;position:relative;";
   document.body.appendChild(container);
   const root = createRoot(container);
+
   act(() =>
     root.render(
       <I18nextProvider i18n={i18n}>
         <SafeAreaProvider initialMetrics={SAFE_AREA}>
           <ViewportProvider>
-            <CoreRegistriesProvider>
+            <OverlayTestProvider>
+              {" "}
               <PortalProvider>
                 <BottomSheetModalProvider>
                   <RetainedPanelActivity active={panelActive}>{node}</RetainedPanelActivity>
                   <PortalHost name="bottom-sheet" />
                 </BottomSheetModalProvider>
               </PortalProvider>
-            </CoreRegistriesProvider>
+            </OverlayTestProvider>
           </ViewportProvider>
         </SafeAreaProvider>
       </I18nextProvider>,

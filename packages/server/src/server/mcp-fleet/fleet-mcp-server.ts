@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { RequestHandlerExtra } from "@modelcontextprotocol/sdk/shared/protocol.js";
 import type {
   CallToolResult,
@@ -444,6 +444,8 @@ export function createFleetMcpWaitForAgent(catalog: PaseoToolCatalog): McpFinish
 
 export async function createFleetMcpServer(options: FleetMcpServerOptions): Promise<McpServer> {
   const catalog = options.catalog ?? (await createPaseoToolCatalog(options.hostDependencies));
+  // The daemon also imports the wait helper at boot, before anyone needs an SDK server.
+  const { McpServer } = await import("@modelcontextprotocol/sdk/server/mcp.js");
   const server = new McpServer(
     {
       name: "paseo-fleet",

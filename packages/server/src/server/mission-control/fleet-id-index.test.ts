@@ -30,7 +30,7 @@ describe("fleet-id-index unit tests", () => {
 
     const agentStorage = {
       get: vi.fn(async (id: string) => (id === localAgentId ? { id: localAgentId } : null)),
-      listAll: vi.fn(async () => [{ id: localAgentId }]),
+      readFleetInventory: vi.fn(async () => [{ id: localAgentId }]),
     } as unknown as AgentStorage;
 
     const workspaceRegistry = {
@@ -226,7 +226,7 @@ describe("agent id prefixes with unreachable peers", () => {
     const index = createFleetIdIndex({
       agentStorage: {
         get: async () => null,
-        listAll: async () => [{ id: localTwinId }],
+        readFleetInventory: async () => [{ id: localTwinId }],
       } as unknown as AgentStorage,
       peerManager: peerManagerWith([{ name: "blrofc3", state: "online" }], {
         blrofc3: peerClientWithAgents([blrofc3AgentId]),
@@ -325,7 +325,7 @@ describe("fleet tools with fleet-id-index integration", () => {
 
     const agentStorage = {
       get: vi.fn(async (id: string) => (localAgents.includes(id) ? { id } : null)),
-      listAll: vi.fn(async () => localAgents.map((id) => ({ id }))),
+      readFleetInventory: vi.fn(async () => localAgents.map((id) => ({ id }))),
     } as unknown as AgentStorage;
 
     const agentManager = {
@@ -364,7 +364,7 @@ describe("fleet tools with fleet-id-index integration", () => {
 
     const workspaceRegistry = {
       get: vi.fn(async (id: string) => (localWorkspaces.includes(id) ? { workspaceId: id } : null)),
-      listAll: vi.fn(async () =>
+      readFleetInventory: vi.fn(async () =>
         localWorkspaces.map((id) => ({
           workspaceId: id,
           projectId: "prj_1",

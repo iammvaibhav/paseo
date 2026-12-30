@@ -2,7 +2,7 @@ import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { DocThreadState } from "@getpaseo/protocol/doc-threads/state";
 import type { DocThread } from "@getpaseo/protocol/doc-threads/types";
-import { ActionUndoToast } from "@/components/ui/action-undo-toast";
+import { ActionToast } from "@/components/ui/action-toast";
 import { useToast } from "@/contexts/toast-context";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { createArchiveFinished } from "@/subagents/archive-finished";
@@ -53,11 +53,11 @@ function ThreadsArchivedToast({
     for (const threadId of threadIds) void setClosed(threadId, false);
   }, [setClosed, threadIds]);
   return (
-    <ActionUndoToast
+    <ActionToast
       message={t("threads.archived", { count: threadIds.length })}
-      undoLabel={t("workspace.tabs.toasts.undoArchive")}
-      undoTestID="threads-archived-undo"
-      onUndo={undo}
+      actionLabel={t("workspace.tabs.toasts.undoArchive")}
+      actionTestID="threads-archived-undo"
+      onAction={undo}
     />
   );
 }

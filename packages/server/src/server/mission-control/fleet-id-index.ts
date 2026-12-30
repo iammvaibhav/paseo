@@ -34,7 +34,7 @@ export interface PeerSnapshotEntry {
 }
 
 export interface FleetIdIndexDependencies {
-  agentStorage?: Pick<AgentStorage, "listAll" | "get">;
+  agentStorage?: Pick<AgentStorage, "readFleetInventory" | "get">;
   agentManager?: Pick<AgentManager, "listAgents" | "getAgent"> | null;
   workspaceRegistry?: Pick<WorkspaceRegistry, "listAll" | "get"> | null;
   projectRegistry?: Pick<ProjectRegistry, "list" | "get"> | null;
@@ -228,7 +228,7 @@ export class FleetIdIndex {
       this.logger?.debug({ err }, "Error listing live agents for prefix lookup");
     }
     try {
-      for (const record of (await agentStorage?.listAll()) ?? []) {
+      for (const record of (await agentStorage?.readFleetInventory()) ?? []) {
         ids.add(record.id);
       }
     } catch (err) {

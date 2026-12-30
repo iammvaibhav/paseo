@@ -7,6 +7,8 @@ import { CHAT_COLUMN_RAIL_DATASET } from "@/chat-rail";
 import { useContainerWidthBelow } from "@/hooks/use-container-width";
 import invariant from "tiny-invariant";
 import { Composer } from "@/composer";
+import type { DictationTarget } from "@/dictation";
+import { useReturnToPaneTab } from "@/panels/use-return-to-pane-tab";
 import { type ComposerEditingSession, useComposerFullscreen } from "@/composer/editing-session";
 import { ComposerImportPill } from "@/composer/draft/import-pill";
 import { COMPOSER_PILL_CLEARANCE } from "@/composer/pill-styles";
@@ -227,6 +229,11 @@ export function WorkspaceDraftComposer({
         draftId,
       }),
     [draftId, serverId, tabId],
+  );
+  const returnToTab = useReturnToPaneTab();
+  const dictationTarget = useMemo<DictationTarget>(
+    () => ({ key: draftStoreKey, sendsTo: draftStoreKey, open: returnToTab }),
+    [draftStoreKey, returnToTab],
   );
   const draftInput = useAgentInputDraft({
     draftKey: draftStoreKey,
@@ -514,6 +521,7 @@ export function WorkspaceDraftComposer({
       <Composer
         agentId={tabId}
         serverId={serverId}
+        dictationTarget={dictationTarget}
         workspaceId={workspaceId}
         isPaneFocused={isPaneFocused}
         onSubmitMessage={handleCreateFromInput}

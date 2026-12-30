@@ -66,7 +66,7 @@ vi.mock("lucide-react-native", () => {
 });
 
 vi.mock("react-native", () => ({
-  Platform: { OS: "web" },
+  Platform: { OS: "web", select: (map: Record<string, unknown>) => map.web ?? map.default },
   View: ({ children, testID }: { children?: React.ReactNode; testID?: string }) =>
     React.createElement("div", { "data-testid": testID }, children),
   ScrollView: ({ children, testID }: { children?: React.ReactNode; testID?: string }) =>
@@ -117,6 +117,9 @@ vi.mock("@/styles/settings", () => ({
 }));
 
 vi.mock("@/components/settings", () => ({
+  SettingsIconButtons: ({ children }: { children?: React.ReactNode }) => children,
+  SettingsIconButton: ({ onPress, testID }: { onPress: () => void; testID?: string }) =>
+    React.createElement("button", { type: "button", onClick: onPress, "data-testid": testID }),
   SettingsRow: ({ children }: { children?: React.ReactNode }) =>
     React.createElement("div", null, children),
   SettingsSection: ({
@@ -206,7 +209,8 @@ vi.mock("@/runtime/host-runtime", () => ({
   isHostRuntimeConnected: () => false,
 }));
 
-vi.mock("react-i18next", () => ({
+vi.mock("react-i18next", async (original) => ({
+  ...(await original<Record<string, unknown>>()),
   useTranslation: () => ({
     t: (key: string, opts?: Record<string, unknown>) => {
       if (opts?.name) return `${key}:${opts.name}`;

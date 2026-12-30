@@ -1,9 +1,8 @@
 import { useCallback, useMemo, type MutableRefObject, type ReactElement } from "react";
 import type { GestureType } from "react-native-gesture-handler";
 import { usePathname } from "expo-router";
-import { DraggableList, type DraggableRenderItemInfo } from "@/components/draggable-list";
+import { SortableList, type SortableListRenderItemInfo } from "@/dnd";
 import { useSidebarDisplayModel } from "@/components/sidebar/workspaces";
-import { isNative as platformIsNative } from "@/constants/platform";
 import type { LifecycleRow } from "@/mission-control/lifecycle";
 import { useAgentGridStore } from "@/screens/mission-control/agent-grid/store";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
@@ -93,30 +92,27 @@ export function SidebarPinnedAgentRows({
     [pinnedAgentOrder, setPinnedAgentOrder],
   );
   const renderRow = useCallback(
-    ({ item, isActive }: DraggableRenderItemInfo<LifecycleRow>) => (
+    ({ item, isDragging }: SortableListRenderItemInfo<LifecycleRow>) => (
       <SidebarAgentViewRow
         row={item}
         projectViewKey={resolveProjectViewKey(item)}
         selected={agentKey(item) === selectedKey}
         onAgentPress={onAgentPress}
         draggable
-        isDragging={isActive}
+        isDragging={isDragging}
       />
     ),
     [onAgentPress, resolveProjectViewKey, selectedKey],
   );
 
   return (
-    <DraggableList
+    <SortableList
       testID={testID}
       data={rows}
       keyExtractor={agentKey}
       renderItem={renderRow}
-      onDragEnd={handleDragEnd}
-      extraData={selectedKey}
-      scrollEnabled={false}
-      useDragHandle
-      nestable={platformIsNative}
+      onReorder={handleDragEnd}
+      handleOnly
       simultaneousGestureRef={parentGestureRef}
       retainedGestureHost
     />

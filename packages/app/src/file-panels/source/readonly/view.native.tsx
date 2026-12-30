@@ -7,7 +7,6 @@ import { rangeOf } from "@/file-threads/lines";
 import type { FileComments } from "@/file-threads/use-file-comments";
 import { syntaxTokenStyleFor } from "@/styles/syntax-token-styles";
 import type { WorkspaceFileLocation } from "@/workspace/file-open";
-import type { EditorVisualTheme } from "../editor/extensions.web";
 import { FilePanelLoading } from "../../loading";
 import type { SourcePresentation } from "./presentation";
 import { buildSourceLines } from "./source-lines";
@@ -18,7 +17,6 @@ interface FileSourceViewProps {
   location: WorkspaceFileLocation;
   navigationRevision: number;
   presentation: Exclude<SourcePresentation, "unsupported">;
-  theme: EditorVisualTheme;
   comments: FileComments | null;
 }
 

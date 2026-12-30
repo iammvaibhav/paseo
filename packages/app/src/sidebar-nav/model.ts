@@ -1,6 +1,4 @@
-import type { LucideIcon } from "lucide-react-native";
-import Plus from "lucide-react-native/icons/plus";
-import Search from "lucide-react-native/icons/search";
+import type { IconName } from "@/components/ui/icon";
 import type { PluginFooterSidebarGroup, PluginSidebarGroup } from "@/plugins/sidebar-groups";
 import type { PluginSidebarSection } from "@/plugins/types";
 
@@ -62,12 +60,12 @@ export function builtinSidebarNavLabelKey(id: BuiltinSidebarItemId): string {
 }
 
 /** Each built-in's icon, wherever the item is drawn or named: the sidebar, More, and Settings. */
-const BUILTIN_ICONS: Record<BuiltinSidebarItemId, LucideIcon> = {
-  "new-workspace": Plus,
-  search: Search,
-};
+const BUILTIN_ICONS = {
+  "new-workspace": "plus",
+  search: "search",
+} as const satisfies Record<BuiltinSidebarItemId, IconName>;
 
-export function builtinSidebarNavIcon(id: BuiltinSidebarItemId): LucideIcon {
+export function builtinSidebarNavIcon(id: BuiltinSidebarItemId): IconName {
   return BUILTIN_ICONS[id];
 }
 
@@ -77,8 +75,8 @@ export function builtinSidebarNavIcon(id: BuiltinSidebarItemId): LucideIcon {
  * two never disagree about which shortcut belongs to which item.
  */
 const BUILTIN_SHORTCUT_ACTIONS: Record<BuiltinSidebarItemId, string | null> = {
-  "new-workspace": "paseo/workspace.new",
-  search: "paseo/command-center.toggle",
+  "new-workspace": "paseo.workspace.new",
+  search: "paseo.command-center.toggle",
 };
 
 export function builtinSidebarNavShortcutAction(id: BuiltinSidebarItemId): string | null {

@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ActionRegistryProvider } from "@/actions";
@@ -49,6 +50,16 @@ export function CoreRegistriesProvider({
         {children}
       </KeybindingRegistryProvider>
     </ActionRegistryProvider>
+  );
+}
+
+/** Real menu and sheet surfaces also read the user's glass treatment from app settings. */
+export function OverlayTestProvider({ children }: { children: ReactNode }) {
+  const [client] = useState(() => new QueryClient());
+  return (
+    <QueryClientProvider client={client}>
+      <CoreRegistriesProvider>{children}</CoreRegistriesProvider>
+    </QueryClientProvider>
   );
 }
 

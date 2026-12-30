@@ -100,7 +100,7 @@ function createCatalog(
 ) {
   return createPaseoToolCatalog({
     agentManager: { listAgents: async () => [] } as unknown as AgentManager,
-    agentStorage: { listAll: async () => [] } as unknown as AgentStorage,
+    agentStorage: { readFleetInventory: async () => [] } as unknown as AgentStorage,
     providerSnapshotManager: createProviderSnapshotManagerStub()
       .manager as unknown as ProviderSnapshotManager,
     workspaceRegistry: registries.workspaceRegistry as never,

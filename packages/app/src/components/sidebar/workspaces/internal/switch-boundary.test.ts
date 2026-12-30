@@ -13,6 +13,7 @@ const RENDERER_FILES = [
 
 function walkSourceFiles(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir)) {
+    if (entry === "node_modules" || entry === "dist" || entry === ".expo") continue;
     const full = join(dir, entry);
     const stat = statSync(full);
     if (stat.isDirectory()) {
@@ -105,9 +106,7 @@ describe("sidebar workspaces module boundaries", () => {
     expect(pressHighlight).toMatch(/overflow:\s*"hidden"/);
 
     const row = readFileSync(new URL("./sidebar-workspace-row.tsx", import.meta.url), "utf8");
-    expect(row).toMatch(
-      /highlightStyle=\{isEditingTitle \? undefined : styles\.workspaceRowPressed\}/,
-    );
+    expect(row).toMatch(/highlightStyle=\{isEditingTitle \? undefined : surfaceStyles\.selected\}/);
     expect(row).toMatch(/useWorkspaceRowPress/);
   });
 });

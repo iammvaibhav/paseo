@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useLocalQuery } from "@/data/query";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   DEFAULT_FORM_PREFERENCES,
   buildFavoriteModelKey,
@@ -77,10 +78,12 @@ export function useFormPreferences(serverId?: string | null): UseFormPreferences
   const client = useHostRuntimeClient(serverId ?? "");
   const isConnected = useHostRuntimeIsConnected(serverId ?? "");
   const daemonConfigQuery = useDaemonConfig(serverId ?? null);
-  const { data, isPending } = useQuery({
+  const { data, isPending } = useLocalQuery({
     queryKey: FORM_PREFERENCES_QUERY_KEY,
     queryFn: loadFormPreferences,
-    staleTime: Infinity,
+    dataShape: "value",
+    staleTimeMs: "untilInvalidated",
+    refetchOnMount: false,
     gcTime: Infinity,
   });
 

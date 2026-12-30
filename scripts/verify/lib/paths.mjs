@@ -108,6 +108,8 @@ export function getVerifyProofsBaseDir() {
  * Fallback: omp/google-antigravity/gemini-3.8-flash.
  */
 export function resolveCommanderModel() {
+  const override = process.env.PASEO_VERIFY_MODEL?.trim();
+  if (override) return override.startsWith("omp/") ? override : `omp/${override}`;
   const fallback = "omp/google-antigravity/gemini-3.8-flash";
   const configPath = path.join(os.homedir(), ".omp", "agent", "config.yml");
   if (!existsSync(configPath)) {

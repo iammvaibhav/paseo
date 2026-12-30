@@ -53,3 +53,4 @@ export const ArchivedAgentHead = defineSyncCollection<
   itemId: (item) => item.id,
   compare: newestArchiveFirst((item) => item.id),
 });
+

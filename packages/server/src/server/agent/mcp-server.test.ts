@@ -1,4 +1,5 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { readAllAgentTimelineItems } from "./timeline/testing.js";
 import { AgentRunState, ForegroundPromptStart } from "./agent-run-state.js";
 import {
   createAgentSubscriptions,
@@ -30,7 +31,11 @@ import { ensureAgentLoaded } from "./agent-loading.js";
 import { createTestEnsureAgentInitialized } from "./test-utils/agent-loading.js";
 import { AgentManager, type ManagedAgent } from "./agent-manager.js";
 import { AgentProjector } from "./agent-projections.js";
-import { type StoredAgentRecord } from "./agent-storage.js";
+import {
+  type AgentQueryFilter,
+  type AgentRowQuery,
+  type StoredAgentRecord,
+} from "./agent-storage.js";
 import { TestAgentStorage as AgentStorage } from "../test-utils/agent-storage.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { OmpAgentClient } from "./providers/omp/agent.js";
@@ -48,7 +53,7 @@ import {
   type ProviderSnapshotEntry,
 } from "./agent-sdk-types.js";
 import type { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
-import { createProviderSnapshotManagerStub } from "../test-utils/session-stubs.js";
+import { createProviderSnapshotManagerStub, queryStubAgents } from "../test-utils/session-stubs.js";
 import {
   AgentPermissionRequestPayloadSchema,
   AgentSnapshotPayloadSchema,
@@ -274,7 +279,17 @@ function buildAgentManagerSpies() {
     getAgentLocalWaitingOn: vi.fn().mockReturnValue(0),
     getLastAssistantMessage: vi.fn().mockResolvedValue(null),
     listAgents: vi.fn().mockReturnValue([]),
-    getTimeline: vi.fn().mockReturnValue([]),
+    listBusyAgentIds: vi.fn().mockReturnValue([]),
+    describeTimeline: vi.fn().mockResolvedValue({
+      epoch: "epoch-test",
+      seq: 0,
+      size: 0,
+      retirementCount: 0,
+      activeSegmentStartSeq: 0,
+      rewind: null,
+      providerSwitch: null,
+    }),
+    walkTimelineBack: vi.fn(async function* () {}),
     loadAgentFromRecord: vi.fn(),
     hasStoredHistory: vi.fn().mockResolvedValue(false),
     appendTimelineItem: vi.fn().mockResolvedValue(undefined),
@@ -319,15 +334,35 @@ function buildAgentManagerSpies() {
 }
 
 function buildAgentStorageSpies() {
+  const listActive = vi.fn<() => Promise<StoredAgentRecord[]>>().mockResolvedValue([]);
   return {
     get: vi.fn().mockResolvedValue(null),
     setTitle: vi.fn().mockResolvedValue(undefined),
     upsert: vi.fn().mockResolvedValue(undefined),
     applySnapshot: vi.fn(),
-    listActive: vi.fn().mockResolvedValue([]),
+    listActive,
     listByWorkspaces: vi.fn().mockResolvedValue([]),
+    queryRows: vi.fn(async (query: AgentRowQuery) =>
+      queryStubAgents(
+        () => listActive(),
+        (table) => table.queryRows(query),
+      ),
+    ),
+    countByWorkspace: vi.fn(async (filter: AgentQueryFilter) =>
+      queryStubAgents(
+        () => listActive(),
+        (table) => table.countByWorkspace(filter),
+      ),
+    ),
+    getMany: vi.fn(async (agentIds: readonly string[]) =>
+      queryStubAgents(
+        () => listActive(),
+        (table) => table.getMany(agentIds),
+      ),
+    ),
     listIdsByPrefix: async () => [],
     listIdsByTitle: async () => [],
+    archivedAgentUpdates: async () => [],
     lastUserMessageAtByWorkspace: async () => new Map<string, string>(),
     remove: vi.fn(),
   };
@@ -541,6 +576,7 @@ function createStoredRecord(overrides: Partial<StoredAgentRecord> = {}): StoredA
     id: "stored-agent",
     provider: "claude",
     cwd: "/tmp/stored-project",
+    workspaceId: "wks_stored",
     createdAt: now,
     updatedAt: now,
     lastActivityAt: now,
@@ -693,6 +729,10 @@ class BoundaryAgentManagerFake {
   public getRegisteredProviderIds(): AgentProvider[] {
     return [];
   }
+
+  public listBusyAgentIds(): string[] {
+    return [];
+  }
 }
 
 class BoundaryAgentStorageFake {
@@ -702,14 +742,23 @@ class BoundaryAgentStorageFake {
   async listByWorkspaces() {
     return [];
   }
+  async queryRows() {
+    return { rows: [], endPosition: null };
+  }
+  async countByWorkspace() {
+    return new Map<string, number>();
+  }
+  async getMany() {
+    return new Map<string, StoredAgentRecord>();
+  }
   async listIdsByPrefix() {
+    return [];
+  }
+  async archivedAgentUpdates() {
     return [];
   }
   async lastUserMessageAtByWorkspace() {
     return new Map<string, string>();
-  }
-  async listAll() {
-    return [];
   }
 }
 
@@ -969,13 +1018,32 @@ async function createAgentMcpServer(
       );
     }
   }
+  const baseWorkspaceRegistry =
+    options.workspaceRegistry ?? createHarnessWorkspaceRegistry(options);
+  const workspaceRegistry = baseWorkspaceRegistry
+    ? {
+        ...workspaceReadsFromListAll,
+        listAll: async () =>
+          typeof baseWorkspaceRegistry.listActive === "function"
+            ? await baseWorkspaceRegistry.listActive()
+            : [],
+        ...baseWorkspaceRegistry,
+      }
+    : {
+        get: async () => null,
+        listActive: async () => [],
+        listAll: async () => [],
+        ...workspaceReadsFromListAll,
+        upsert: async () => {},
+        update: async () => null,
+      };
   const server = await createAgentMcpServerWithDependencies({
     agentMessages: () => messages,
     agentSubscriptions: () => subscriptions,
     projectConfigStore: createTestProjectConfigStore(),
-    workspaceRegistry: createHarnessWorkspaceRegistry(options),
     ...options,
     ...wrapEnsureWorkspaceForCreate(options),
+    workspaceRegistry,
   });
   serverSubscriptionStores.set(server, store);
   serverSubscriptions.set(server, subscriptions);
@@ -1027,6 +1095,8 @@ function createHarnessWorkspaceRegistry(
     return cwd ? { cwd, kind: "directory" } : undefined;
   };
   return {
+    ...workspaceReadsFromListAll,
+    update: async () => null,
     get: async (workspaceId) => {
       const workspace = await findWorkspace(workspaceId);
       if (!workspace) return null;
@@ -6031,7 +6101,7 @@ describe("message order for one recipient", () => {
 
       expect(recipient.session.prompts).toHaveLength(2);
       expect(recipient.session.prompts[1]).toBe("Pause the release");
-      const rows = await recipient.agentManager.getTimeline(recipient.recipientId);
+      const rows = await readAllAgentTimelineItems(recipient.agentManager, recipient.recipientId);
       expect(rows.flatMap((row) => (row.type === "user_message" ? [row.text] : []))).toEqual([
         "Pause the release",
       ]);
@@ -8606,6 +8676,41 @@ describe("agent snapshot MCP serialization", () => {
     ]);
   });
 
+  function stubActivityTimeline(
+    spies: ReturnType<typeof buildAgentManagerSpies>,
+    items: readonly Record<string, unknown>[],
+  ): { batchSizes: Array<number | undefined>; getYieldedCount: () => number } {
+    const rows = items.map((item, index) => ({
+      seq: index + 1,
+      seqStart: index + 1,
+      seqEnd: index + 1,
+      timestamp: "2026-04-11T00:00:00.000Z",
+      item,
+    }));
+    const batchSizes: Array<number | undefined> = [];
+    let yielded = 0;
+    spies.describeTimeline.mockResolvedValue({
+      epoch: "epoch-test",
+      seq: rows.length,
+      size: rows.length,
+      retirementCount: 0,
+      activeSegmentStartSeq: 0,
+      rewind: null,
+      providerSwitch: null,
+    });
+    spies.walkTimelineBack.mockImplementation(async function* (
+      _id: string,
+      options?: { batchSize?: number },
+    ) {
+      batchSizes.push(options?.batchSize);
+      for (let index = rows.length - 1; index >= 0; index -= 1) {
+        yielded += 1;
+        yield rows[index]!;
+      }
+    });
+    return { batchSizes, getYieldedCount: () => yielded };
+  }
+
   it("loads archived agents before reading get_agent_activity", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
     const record = createStoredRecord({ id: "archived-activity-agent" });
@@ -8620,7 +8725,7 @@ describe("agent snapshot MCP serialization", () => {
       resumed = true;
       return snapshot;
     });
-    spies.agentManager.getTimeline.mockReturnValue([
+    stubActivityTimeline(spies.agentManager, [
       {
         kind: "status",
         timestamp: "2026-04-11T00:00:00.000Z",
@@ -8653,9 +8758,7 @@ describe("agent snapshot MCP serialization", () => {
     spies.agentManager.getAgent.mockReturnValue(null);
     spies.agentStorage.get.mockResolvedValue(record);
     spies.agentManager.hasStoredHistory.mockResolvedValue(true);
-    spies.agentManager.getTimeline.mockReturnValue([
-      { type: "assistant_message", text: "Stored reply" },
-    ]);
+    stubActivityTimeline(spies.agentManager, [{ type: "assistant_message", text: "Stored reply" }]);
 
     const server = await createAgentMcpServer({
       agentManager,
@@ -8680,14 +8783,9 @@ describe("agent snapshot MCP serialization", () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
     const snapshot = createManagedAgent({ id: "live-activity-agent", currentModeId: "default" });
     spies.agentManager.getAgent.mockReturnValue(snapshot);
-    spies.agentManager.getTimeline.mockReturnValue([
+    stubActivityTimeline(spies.agentManager, [
       { type: "user_message", text: "Say hi" },
-      { type: "assistant_message", text: "Hello " },
-      { type: "assistant_message", text: "world" },
-      { type: "assistant_message", text: "." },
-      { type: "assistant_message", text: " How" },
-      { type: "assistant_message", text: " are" },
-      { type: "assistant_message", text: " you?" },
+      { type: "assistant_message", text: "Hello world. How are you?" },
     ]);
 
     const server = await createAgentMcpServer({
@@ -8707,16 +8805,13 @@ describe("agent snapshot MCP serialization", () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
     const snapshot = createManagedAgent({ id: "live-activity-agent-2", currentModeId: "default" });
     spies.agentManager.getAgent.mockReturnValue(snapshot);
-    spies.agentManager.getTimeline.mockReturnValue([
+    stubActivityTimeline(spies.agentManager, [
       { type: "user_message", text: "u1" },
-      { type: "assistant_message", text: "first " },
-      { type: "assistant_message", text: "answer" },
+      { type: "assistant_message", text: "first answer" },
       { type: "user_message", text: "u2" },
-      { type: "assistant_message", text: "second " },
-      { type: "assistant_message", text: "answer" },
+      { type: "assistant_message", text: "second answer" },
       { type: "user_message", text: "u3" },
-      { type: "assistant_message", text: "third " },
-      { type: "assistant_message", text: "answer" },
+      { type: "assistant_message", text: "third answer" },
     ]);
 
     const server = await createAgentMcpServer({
@@ -8734,6 +8829,63 @@ describe("agent snapshot MCP serialization", () => {
     expect(content).not.toContain("[User] u2");
     expect(content).not.toContain("second answer");
     expect(content).not.toContain("first answer");
+  });
+
+  it.each([
+    {
+      name: "get_agent_activity defaults to the newest 200 entries with Showing 200 of N via bounded backward batches",
+      agentId: "activity-default-200",
+      total: 250,
+      limit: undefined,
+      expectedCount: 200,
+    },
+    {
+      name: "get_agent_activity honors explicit limit > 200 via bounded backward batches",
+      agentId: "activity-explicit-250",
+      total: 350,
+      limit: 250,
+      expectedCount: 250,
+    },
+  ])("$name", async ({ agentId, total, limit, expectedCount }) => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    const snapshot = createManagedAgent({ id: agentId, currentModeId: "default" });
+    spies.agentManager.getAgent.mockReturnValue(snapshot);
+
+    const { batchSizes, getYieldedCount } = stubActivityTimeline(
+      spies.agentManager,
+      Array.from({ length: total }, (_, index) => ({
+        type: "user_message" as const,
+        text: `entry-${index + 1}`,
+      })),
+    );
+
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      logger: createTestLogger(),
+      providerSnapshotManager: createClaudeOnlyManager(),
+    });
+    const tool = registeredTool(server, "get_agent_activity");
+    const response = await tool.handler(limit === undefined ? { agentId } : { agentId, limit });
+
+    expect(spies.agentManager.describeTimeline).toHaveBeenCalledWith(agentId);
+    expect(spies.agentManager.walkTimelineBack).toHaveBeenCalledTimes(1);
+    expect(batchSizes[0]).toBeLessThanOrEqual(200);
+    expect(getYieldedCount()).toBe(expectedCount);
+    expect(response.structuredContent.updateCount).toBe(total);
+
+    const firstIncluded = total - expectedCount + 1;
+    const content = String(response.structuredContent.content);
+    const lines = content.split("\n");
+    expect(lines[0]).toBe(
+      `Showing ${expectedCount} of ${total} activities (limited to ${expectedCount})`,
+    );
+    expect(lines.slice(2)).toEqual(
+      Array.from(
+        { length: expectedCount },
+        (_, offset) => `[User] entry-${firstIncluded + offset}`,
+      ),
+    );
   });
 });
 

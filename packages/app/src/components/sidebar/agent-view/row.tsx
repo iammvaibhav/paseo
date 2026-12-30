@@ -7,7 +7,7 @@ import CircleAlert from "lucide-react-native/icons/circle-alert";
 import GripVertical from "lucide-react-native/icons/grip-vertical";
 import { usePathname } from "expo-router";
 import { StatusRing } from "@/components/status-ring";
-import { DraggableListHandle } from "@/components/draggable-list";
+import { DragHandle } from "@/dnd";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { isNative, isWeb } from "@/constants/platform";
 import { useCompactTimeAgo } from "@/hooks/use-time-ago";
@@ -222,7 +222,7 @@ export const SidebarAgentViewRow = memo(function SidebarAgentViewRow({
 
   const statusIndicator = <AgentStatusIndicator bucket={stateBucket} />;
   const leading = draggable ? (
-    <DraggableListHandle
+    <DragHandle
       accessibilityLabel={t("sidebar.agentView.menu.reorder", { title })}
       testID={`sidebar-agent-view-drag-handle-${agent.serverId}-${agent.id}`}
     >
@@ -233,7 +233,7 @@ export const SidebarAgentViewRow = memo(function SidebarAgentViewRow({
       ) : (
         statusIndicator
       )}
-    </DraggableListHandle>
+    </DragHandle>
   ) : (
     statusIndicator
   );

@@ -1,6 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
-import { useTranslation } from "react-i18next";
-import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { useHostQuery } from "@/data/host-query";
 import { checkoutStatusQueryKey } from "@/git/query-keys";
 import { fetchCheckoutStatus } from "./checkout-status-cache";
 
@@ -13,35 +11,18 @@ interface UseCheckoutStatusQueryOptions {
   cwd: string;
 }
 
-export function useCheckoutStatusQuery({
-  serverId,
-  cwd,
-  pollMs,
-}: UseCheckoutStatusQueryOptions & {
-  /** For a checkout the host may not be observing, so no push reports its changes. */
-  pollMs?: number;
-}) {
-  const { t } = useTranslation();
-  const client = useHostRuntimeClient(serverId);
-  const isConnected = useHostRuntimeIsConnected(serverId);
-
-  const query = useQuery({
+export function useCheckoutStatusQuery({ serverId, cwd }: UseCheckoutStatusQueryOptions) {
+  const query = useHostQuery({
+    serverId,
     queryKey: checkoutStatusQueryKey(serverId, cwd),
-    queryFn: async () => {
-      if (!client) {
-        throw new Error(t("common.errors.daemonClientUnavailable"));
-      }
-      return await fetchCheckoutStatus({ client, serverId, cwd });
-    },
-    enabled: !!client && isConnected && !!cwd,
-    refetchInterval: pollMs ?? false,
-    staleTime: Infinity,
+    read: async (hostClient) => await fetchCheckoutStatus({ client: hostClient, serverId, cwd }),
+    enabled: Boolean(cwd),
+    dataShape: "value",
+    staleTimeMs: "untilInvalidated",
     // Freshness is push-driven (checkout_status_update applied globally); with
     // staleTime: Infinity, refetchOnMount only fires after an explicit invalidation
     // (e.g. reconnect), which is exactly when the push stream may have been missed.
     refetchOnMount: true,
-    refetchOnReconnect: false,
-    refetchOnWindowFocus: false,
   });
 
   return {
@@ -59,18 +40,13 @@ export function useCheckoutStatusQuery({
  * only the visible agents.
  */
 export function useCheckoutStatusCacheOnly({ serverId, cwd }: UseCheckoutStatusQueryOptions) {
-  const { t } = useTranslation();
-  const client = useHostRuntimeClient(serverId);
-
-  return useQuery({
+  return useHostQuery({
+    serverId,
     queryKey: checkoutStatusQueryKey(serverId, cwd),
-    queryFn: async () => {
-      if (!client) {
-        throw new Error(t("common.errors.daemonClientUnavailable"));
-      }
-      return await fetchCheckoutStatus({ client, serverId, cwd });
-    },
+    read: async (hostClient) => await fetchCheckoutStatus({ client: hostClient, serverId, cwd }),
     enabled: false,
-    staleTime: CHECKOUT_STATUS_STALE_TIME,
+    dataShape: "value",
+    staleTimeMs: CHECKOUT_STATUS_STALE_TIME,
+    refetchOnMount: false,
   });
 }

@@ -50,7 +50,6 @@ const ANSWERED: DocThread = {
   updatedAt: "2026-12-24T00:01:00.000Z",
 };
 const LOCATION = { path: "a.txt" };
-const THEME = {} as React.ComponentProps<typeof FileSourceView>["theme"];
 
 describe("the native source view", () => {
   it("opens a line's thread, or a new one that goes to the agent", async () => {
@@ -89,7 +88,6 @@ describe("the native source view", () => {
           location={LOCATION}
           navigationRevision={0}
           presentation="plain"
-          theme={THEME}
           comments={comments}
         />
       );

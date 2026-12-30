@@ -1,8 +1,7 @@
-import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
-
 import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
 import { i18n } from "@/i18n/i18next";
 import type { MessageDispatchMode } from "@/composer/types";
+import { isDaemonConnectionLostError } from "@/utils/daemon-connection-error";
 
 export type AgentInputSubmitResult = "noop" | "queued" | "submitted" | "failed";
 
@@ -153,7 +152,7 @@ export async function submitAgentInput<TAttachment>(
 export class SubmitErrorShownByCaller extends Error {}
 
 function describeSendError(error: unknown, fallback?: string): string {
-  if (error instanceof DaemonConnectionError && error.code === "DAEMON_CONNECTION_LOST") {
+  if (isDaemonConnectionLostError(error)) {
     return i18n.t("composer.errors.sendConnectionLost");
   }
   return error instanceof Error

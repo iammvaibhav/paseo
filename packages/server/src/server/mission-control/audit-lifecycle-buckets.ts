@@ -18,6 +18,7 @@ import { access, readFile, readdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { scanAgentRecordsForAudit } from "../agent/agent-storage-table.js";
 import {
   deriveAgentStateBucket,
   deriveLifecycleBucket,
@@ -233,7 +234,7 @@ async function loadDatabaseAgentRecords(databasePath: string): Promise<StoredAge
       return null;
     }
     const records: StoredAgentRecord[] = [];
-    for (const row of database.prepare("SELECT id, record_json FROM agents").all()) {
+    for (const row of scanAgentRecordsForAudit(database)) {
       const record = parseAgentRecord(String(row.record_json), `paseo.db:${String(row.id)}`);
       if (record) {
         records.push(record);

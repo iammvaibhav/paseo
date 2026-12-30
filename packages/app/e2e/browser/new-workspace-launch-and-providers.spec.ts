@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { FormPreferences } from "@/create-agent-preferences/preferences";
 import { expect, type Page } from "../support/fixtures";
@@ -62,6 +63,20 @@ import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
 
 // What the New workspace form launches (chat or a terminal profile), which provider, model and
 // mode it starts from, and what the workspace looks like once the daemon answers.
+
+test.use({
+  e2eDaemonConfig: {
+    version: 1,
+    agents: {
+      providers: {
+        codex: {
+          enabled: true,
+          command: [process.execPath, path.resolve("e2e/fixtures/catalog-codex.mjs")],
+        },
+      },
+    },
+  },
+});
 
 const PREFERENCES_KEY = "@paseo:create-agent-preferences";
 
@@ -416,9 +431,10 @@ test.describe("New workspace launch targets", () => {
         await expectTerminalOutputContains(page, "captured: fix the flaky test");
       });
 
-      await test.step("the next New workspace preselects that profile", async () => {
+      await test.step("the next New workspace preselects that profile, without the launched prompt", async () => {
         await openNewWorkspace();
         await expectTerminalLaunchSelected(page, PROMPT_PROFILE.name);
+        await expectComposerText(terminalPromptInput(page), "");
       });
 
       await test.step("a profile without the sentinel shows its command and launches bare", async () => {

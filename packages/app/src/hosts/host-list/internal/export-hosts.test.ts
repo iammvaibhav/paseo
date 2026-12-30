@@ -53,11 +53,11 @@ function run(hosts: HostProfile[], clients: Record<string, InviteClient> = {}) {
 }
 
 describe("exporting hosts", () => {
-  it("hands on a saved password, or an invite where the host keeps none", async () => {
+  it("prefers single-use invites even when an account host also has a saved password", async () => {
     const exported = await run(
       [
         host("old", [direct("10.0.0.1:6767")], { password: "p&w" }),
-        host("new", [direct("10.0.0.2:6767")]),
+        host("new", [direct("10.0.0.2:6767")], { password: "must-not-travel" }),
         host("relayed", [relay]),
       ],
       {
@@ -77,7 +77,10 @@ describe("exporting hosts", () => {
 
   it("says when a host is offline or its account may not invite", async () => {
     const exported = await run(
-      [host("offline", [direct("10.0.0.1:6767")]), host("guest", [direct("10.0.0.2:6767")])],
+      [
+        host("offline", [direct("10.0.0.1:6767")]),
+        host("guest", [direct("10.0.0.2:6767")], { password: "not-exportable" }),
+      ],
       { guest: accountClient(() => Promise.reject(new Error("permission_denied"))) },
     );
     expect(exported.hosts.map(({ login }) => login)).toEqual(["none", "none"]);

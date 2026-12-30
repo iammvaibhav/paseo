@@ -31,21 +31,15 @@ let orphanDir = null;
 let orphanWorkspaceId = null;
 let stranded = null;
 
-function commanderProviderModel(ctx) {
-  const raw = String(ctx.stack.commanderModel);
-  return { provider: raw.split("/")[0], model: raw.replace(/^[^/]+\//, "") };
-}
-
 /** No initial prompt: the agent never runs, so the board files it as idle (Dormant). */
 async function createIdleAgent(ctx, title, inWorkspaceId = workspaceId, cwd = ctx.host().home) {
-  const { provider, model } = commanderProviderModel(ctx);
   return ctx.host().client.createAgent({
     cwd,
     workspaceId: inWorkspaceId,
     title,
-    provider,
-    model,
-    modeId: "full",
+    // OMP does not write a resumable session until the first prompt.
+    provider: "mock",
+    model: "e2e-fast-stream",
     labels: { [CHECK_LABEL_KEY]: CHECK_LABEL_VALUE },
   });
 }
@@ -207,9 +201,9 @@ export const steps = [
     },
   },
   {
-    id: "dormant-hidden-while-browsing",
-    label: "The idle agent is not listed while browsing the Agents view",
-    narrate: "Without a search the dormant agent stays out of the Agents view.",
+    id: "dormant-visible-while-browsing",
+    label: "The Agents view includes idle agents but excludes archived ones",
+    narrate: "All unarchived agents are listed before searching.",
     async run(ctx) {
       const page = ctx.page;
       await page.locator('[data-testid="sidebar-view-toggle-agents"]').click();
@@ -217,10 +211,10 @@ export const steps = [
         '[data-testid="sidebar-agent-view-list"], [data-testid="sidebar-agent-view-empty-state"]',
         { timeout: 10_000 },
       );
-      await page.waitForTimeout(1_500);
+      await page.locator(rowSelector(closed.id)).first().waitFor({ state: "visible" });
       ctx.expect(
-        !(await visible(page, rowSelector(closed.id))),
-        "dormant row hidden while browsing",
+        !(await visible(page, rowSelector(archived.id))),
+        "archived row hidden while browsing",
       );
       await ctx.shot("before");
       await page.locator('[data-testid="sidebar-view-toggle-workspaces"]').click();
@@ -229,7 +223,7 @@ export const steps = [
         null,
         { timeout: 10_000 },
       );
-      return "dormant row hidden; back on Workspaces";
+      return "idle row visible, archived row hidden; back on Workspaces";
     },
   },
   {
@@ -416,7 +410,9 @@ export const steps = [
       const project = await pollFor(
         async () =>
           (await client.listProjects()).projects.find(
-            (candidate) => candidate.projectRootPath === strandedDir,
+            (candidate) =>
+              candidate.projectRootPath === strandedDir &&
+              candidate.baseWorkspaceId === strandedWorkspaceId,
           ) ?? null,
         "project recreated for the stranded workspace",
       );

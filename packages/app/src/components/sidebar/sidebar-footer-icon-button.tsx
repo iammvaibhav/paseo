@@ -1,15 +1,19 @@
-import { useMemo, type ComponentProps, type ReactNode, type RefObject } from "react";
+import { useMemo, type ReactNode, type RefObject } from "react";
 // oxlint-disable-next-line paseo/no-raw-pressable -- Sidebar footer buttons draw their own interaction highlight.
 import { Pressable, Text, View } from "react-native";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { SyncedLoader } from "@/components/synced-loader";
-import { DensityIcon } from "@/components/ui/density-icon";
+import type { Theme } from "@/styles/theme";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { Icon, type IconSource } from "@/components/ui/icon";
+import { iconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
 import { Shortcut } from "@/components/ui/shortcut";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { useShortcutKeys } from "@/keyboard";
 import { density, densityIconSize } from "@/styles/density";
-import type { Theme } from "@/styles/theme";
-import { SidebarFooterIconHighlight } from "./sidebar-footer-icon-highlight";
+import {
+  SidebarFooterIconHighlight,
+  useSidebarFooterIconChrome,
+} from "./sidebar-footer-icon-highlight";
 
 const ThemedSyncedLoader = withUnistyles(SyncedLoader);
 const busyLoaderMapping = (theme: Theme, rt: { breakpoint?: string }) => ({
@@ -33,24 +37,26 @@ export function FooterIconButton({
   onPress: () => void;
   testID: string;
   label: string;
-  icon: ComponentProps<typeof DensityIcon>["icon"];
+  icon: IconSource;
   active?: boolean;
   badge?: ReactNode;
   accessibilityLabel?: string;
-  /** Only for a glyph that reads larger than the others at the same size. */
+  /** Only for a glyph that reads larger than the others at the same size. Pills ignore it. */
   iconSizeAdjustment?: number;
   shortcutKeys?: ReturnType<typeof useShortcutKeys>;
   buttonRef?: RefObject<View | null>;
   /** Swaps the icon for a spinner and swallows presses while an action runs. */
   isBusy?: boolean;
 }) {
+  const chrome = useSidebarFooterIconChrome({ bareStyle: styles.footerIconButton, active });
   const accessibilityState = useMemo(() => ({ selected: active }), [active]);
   return (
     <Tooltip delayDuration={300}>
       <TooltipTrigger asChild>
         <Pressable
           ref={buttonRef}
-          style={styles.footerIconButton}
+          style={chrome.style}
+          hitSlop={chrome.hitSlop}
           testID={testID}
           nativeID={testID}
           collapsable={false}
@@ -62,22 +68,23 @@ export function FooterIconButton({
           onPress={onPress}
           disabled={isBusy}
         >
-          {({ hovered, pressed }) =>
-            isBusy ? (
-              <ThemedSyncedLoader uniProps={busyLoaderMapping} />
-            ) : (
-              <>
+          {({ hovered, pressed }) => (
+            <>
+              {chrome.showBareHighlight ? (
                 <SidebarFooterIconHighlight visible={pressed || Boolean(active)} />
-                <DensityIcon
-                  icon={icon}
-                  size="md"
-                  sizeAdjustment={iconSizeAdjustment}
-                  color={hovered || active ? "foreground" : "foregroundMuted"}
+              ) : null}
+              {isBusy ? (
+                <ThemedSyncedLoader uniProps={busyLoaderMapping} />
+              ) : (
+                <Icon
+                  source={icon}
+                  bareSize={iconButtonChromeGlyphSize("large") + iconSizeAdjustment}
+                  tone={hovered || active ? "foreground" : undefined}
                 />
-                {badge}
-              </>
-            )
-          }
+              )}
+              {badge}
+            </>
+          )}
         </Pressable>
       </TooltipTrigger>
       <TooltipContent side="top" align="center" offset={8} testID={`${testID}-tooltip`}>

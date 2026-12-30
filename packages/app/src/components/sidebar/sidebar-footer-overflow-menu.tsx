@@ -5,7 +5,6 @@ import type { PluginSidebarNavItem } from "@/sidebar-nav";
 import { useTranslation } from "react-i18next";
 import Archive from "lucide-react-native/icons/archive";
 import Blocks from "lucide-react-native/icons/blocks";
-import ChevronUp from "lucide-react-native/icons/chevron-up";
 import CircleGauge from "lucide-react-native/icons/circle-gauge";
 import CircleHelp from "lucide-react-native/icons/circle-question-mark";
 import FolderPlus from "lucide-react-native/icons/folder-plus";
@@ -104,8 +103,8 @@ export function SidebarFooterOverflowMenu({
     onBeforePluginNavigate?.();
   }, [onBeforePluginNavigate]);
   const openUsage = useOpenSidebarUsage();
-  const newAgentKeys = useShortcutKeys("paseo/project.open");
-  const settingsKeys = useShortcutKeys("paseo/settings.toggle");
+  const newAgentKeys = useShortcutKeys("paseo.project.open");
+  const settingsKeys = useShortcutKeys("paseo.settings.toggle");
   const helpLabel = t("sidebar.help.trigger");
   const addProjectTrailing = useMemo(
     () => (newAgentKeys ? <Shortcut chord={newAgentKeys} /> : null),
@@ -225,7 +224,7 @@ export function SidebarFooterOverflowMenu({
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <SidebarFooterMenuTrigger
         buttonRef={triggerRef}
-        icon={ChevronUp}
+        icon="chevron-up"
         label={t("sidebar.actions.moreActions")}
         menuOpen={open}
         testID="sidebar-footer-overflow"

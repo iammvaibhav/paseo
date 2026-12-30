@@ -3,6 +3,7 @@ import {
   isThreadQuestion,
   isThreadReplyTool,
 } from "@getpaseo/protocol/doc-threads/closing";
+import { continuesAssistantReply } from "@getpaseo/protocol/timeline-turn";
 import type { AgentTimelineItem } from "./agent-sdk-types.js";
 import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
 import { isVoiceMirrorItem } from "./voice-mirror.js";
@@ -10,15 +11,17 @@ import { isVoiceMirrorItem } from "./voice-mirror.js";
 type MessageRow = Pick<AgentTimelineRow, "item" | "turnId">;
 type AssistantMessage = Extract<AgentTimelineItem, { type: "assistant_message" }>;
 
-/** A turn or message ID change starts a new reply, including in replayed history. */
+/** Applies to replayed history as well. */
 export function continuesAssistantMessage(previous: MessageRow, next: MessageRow): boolean {
   return (
     previous.item.type === "assistant_message" &&
     next.item.type === "assistant_message" &&
     // A live voice reply never merges with the agent's own chunks, nor the reverse.
     isVoiceMirrorItem(previous.item) === isVoiceMirrorItem(next.item) &&
-    previous.turnId === next.turnId &&
-    (next.item.messageId === undefined || next.item.messageId === previous.item.messageId)
+    continuesAssistantReply(
+      { turnId: previous.turnId, messageId: previous.item.messageId },
+      { turnId: next.turnId, messageId: next.item.messageId },
+    )
   );
 }
 

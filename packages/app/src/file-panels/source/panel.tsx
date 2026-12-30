@@ -16,7 +16,6 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { RetainedPanel } from "@/components/retained-panel";
 import { Button } from "@/components/ui/button";
-import { isWeb } from "@/constants/platform";
 import { useFileComments, type FileComments } from "@/file-threads/use-file-comments";
 import { useAppSettings } from "@/hooks/use-settings";
 import { confirmDialog } from "@/utils/confirm-dialog";
@@ -24,6 +23,8 @@ import { formatFileSize } from "@/utils/format-file-size";
 import type { Theme } from "@/styles/theme";
 import { FilePanelLoading } from "../loading";
 import type { FileConflictAlertState } from "./conflict-alert";
+import { supportsSourceEditing, supportsVimKeybindings } from "./editor/capabilities";
+import { editorVisualThemeFrom } from "./editor/contract";
 import { FileEditorModel, getFileConflictCallout } from "./editor/model";
 import { FileEditorView } from "./editor/view";
 import { selectSourcePresentation } from "./readonly/presentation";
@@ -33,23 +34,9 @@ import { TextFileToolbar, type TextFileView } from "./toolbar";
 // CodeMirror and native source rendering consume appearance as props. Subscribe at the
 // rendering leaf so theme updates reconfigure it without replacing the editor/model.
 const sourceAppearance = (theme: Theme) => ({
-  theme: {
-    colorScheme: theme.colorScheme,
-    background: theme.colors.surface0,
-    foreground: theme.colors.foreground,
-    cursor: theme.colors.terminal.cursor,
-    foregroundMuted: theme.colors.foregroundMuted,
-    border: theme.colors.border,
-    accent: theme.colors.accent,
-    accentForeground: theme.colors.accentForeground,
-    selection: theme.colors.terminal.selectionBackground,
-    monoFont: theme.fontFamily.mono,
-    codeFontSize: theme.fontSize.code,
-    syntax: theme.colors.syntax,
-  },
+  theme: editorVisualThemeFrom(theme),
 });
 const ThemedFileEditorView = withUnistyles(FileEditorView, sourceAppearance);
-const ThemedFileSourceView = withUnistyles(FileSourceView, sourceAppearance);
 
 /** The daemon refuses to write larger files. */
 const MAX_EDITABLE_BYTES = 1024 * 1024;
@@ -82,7 +69,7 @@ export function TextFilePanel(props: TextFilePanelProps) {
   const size = props.file.size;
   const presentation = selectSourcePresentation({ size });
   if (presentation === "unsupported") return <TooLargeTextFile size={size} />;
-  if (isWeb && size <= MAX_EDITABLE_BYTES) return <EditableTextFile {...props} />;
+  if (supportsSourceEditing && size <= MAX_EDITABLE_BYTES) return <EditableTextFile {...props} />;
   return <ReadonlyTextFile {...props} presentation={presentation} />;
 }
 
@@ -199,7 +186,7 @@ function ReadonlyTextFile({
         />
       ) : null}
       <RetainedView active={!showPreview}>
-        <ThemedFileSourceView
+        <FileSourceView
           content={text.text}
           filename={params.path}
           location={sourceLocation}
@@ -226,9 +213,10 @@ function EditableTextFile({
   const { t } = useTranslation();
   const [model] = useState(() => new FileEditorModel({ file }));
   const [view, setView] = useTextFileView(params, revision);
+  const vimEnabled = supportsVimKeybindings && settings.vimKeybindings;
   const showSource = useCallback(() => setView("source"), [setView]);
   const [cursor, setCursor] = useState({ line: 1, column: 1 });
-  const [vimMode, setVimMode] = useState<string | null>(settings.vimKeybindings ? "NORMAL" : null);
+  const [vimMode, setVimMode] = useState<string | null>(vimEnabled ? "NORMAL" : null);
   const snapshot = useSyncExternalStore(model.subscribe, model.getSnapshot, model.getSnapshot);
   const readable = snapshot.status !== "loading" && snapshot.status !== "failed";
   const { comments, showThread } = usePanelComments({
@@ -324,7 +312,7 @@ function EditableTextFile({
           filename={params.path}
           location={editorLocation}
           navigationRevision={revision}
-          vimEnabled={settings.vimKeybindings}
+          vimEnabled={vimEnabled}
           onCursorChange={setCursor}
           onVimModeChange={setVimMode}
           comments={comments}

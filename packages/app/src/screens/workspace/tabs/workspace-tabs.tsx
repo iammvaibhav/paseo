@@ -17,6 +17,7 @@ import {
   type WorkspaceTabPresentation,
 } from "@/screens/workspace/workspace-tab-presentation";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
+import { useSidebarSurface } from "@/components/sidebar-surface";
 import { useCenterChromeLayout } from "@/shell-layout/provider";
 import { usePanelStore } from "@/stores/panel-store";
 import { useClosingWorkspaceTabIds } from "@/workspace-tabs/close";
@@ -28,9 +29,6 @@ export interface WorkspaceTabsProps extends Pick<
   TabStripProps,
   | "paneId"
   | "isFocused"
-  | "externalDndContext"
-  | "activeDragTabId"
-  | "tabDropPreviewIndex"
   | "showPaneSplitActions"
   | "showPaneMaximizeAction"
   | "paneMaximized"
@@ -61,6 +59,7 @@ export function WorkspaceTabs({
   const { t } = useTranslation();
   const workspace = useWorkspaceRef();
   const centerChrome = useCenterChromeLayout();
+  const sidebarSurface = useSidebarSurface();
   const { commands } = useWorkspaceScreenModel();
   const closingTabIds = useClosingWorkspaceTabIds(workspace.key);
   const toggleFocusMode = usePanelStore((state) => state.toggleFocusMode);
@@ -154,7 +153,7 @@ export function WorkspaceTabs({
       resolvePresentation={resolvePresentation}
       paneId={paneId}
       availableWidth={availableWidth ?? centerChrome.tabRailWidth}
-      rail={host === "explorer" ? "sidebar" : "surface"}
+      rail={host === "explorer" && sidebarSurface === "surfaceSidebar" ? "sidebar" : "surface"}
       onSelect={handleSelect}
       onClose={commands.tabs.close}
       onExitFocusMode={toggleFocusMode}

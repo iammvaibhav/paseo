@@ -10,7 +10,7 @@ import { connect } from "node:net";
 import { homedir } from "node:os";
 import path from "node:path";
 
-import { spawnProcess } from "@getpaseo/server";
+import { spawnProcess } from "@getpaseo/server/process";
 import { shell } from "electron";
 import log from "electron-log/main";
 
