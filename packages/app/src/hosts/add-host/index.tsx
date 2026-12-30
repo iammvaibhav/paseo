@@ -12,10 +12,12 @@ import { useStore } from "zustand";
 import { AddHostMethodModal } from "./internal/add-host-method-modal";
 import { AddHostModal } from "./internal/add-host-modal";
 import { AddRemoteSshHostModal } from "./internal/add-remote-ssh-host-modal";
+import { ImportHostsModal } from "./internal/import-hosts-modal";
 import { PairLinkModal } from "./internal/pair-link-modal";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { PairScanContent } from "./internal/scan";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
+import { useWaitingHostRetries } from "@/hosts/host-list";
 import { createAddHostFlow, type AddHostOptions, type AddHostSession } from "./internal/model";
 
 export { getAddHostCapabilities } from "./internal/capabilities";
@@ -31,6 +33,7 @@ export function AddHostProvider({ children }: { children: ReactNode }) {
   );
   // A browser fragment navigation remounts the app, and an attempt must not outlive its sheet.
   useEffect(() => flow.dispose, [flow]);
+  useWaitingHostRetries();
   return <Context.Provider value={flow}>{children}</Context.Provider>;
 }
 
@@ -69,6 +72,7 @@ function AddHostSessionView({ session }: { session: AddHostSession }) {
     () => ({ title: t("pairing.scan.title"), back: { onPress: session.back } }),
     [t, session],
   );
+  const scan = useCallback(() => session.choose("scan"), [session]);
   return (
     <>
       <AddHostMethodModal
@@ -92,6 +96,15 @@ function AddHostSessionView({ session }: { session: AddHostSession }) {
       />
       {step.method === "link" ? (
         <PairLinkModal pairLink={step.pairLink} onClose={session.close} onCancel={session.back} />
+      ) : null}
+      {step.method === "import" ? (
+        <ImportHostsModal
+          scannedText={step.scannedText}
+          attempt={session.attempt}
+          onScan={scan}
+          onCancel={session.back}
+          onClose={session.close}
+        />
       ) : null}
       {method === "scan" ? (
         <AdaptiveModalSheet

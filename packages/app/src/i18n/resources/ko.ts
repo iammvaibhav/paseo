@@ -2689,6 +2689,41 @@ export const ko: TranslationResources = {
   },
   pairing: {
     unknownHost: "이 호스트",
+    hostList: {
+      title: "여러 호스트 추가",
+      description: "목록을 붙여넣거나 QR 코드를 스캔하세요.",
+      label: "호스트, 한 줄에 하나씩",
+      hint: "# 뒤의 이름은 선택 사항입니다",
+      paste: "붙여넣기",
+      review: "계속",
+      add: "모두 추가",
+      adding: "추가 중...",
+      correct: "수정",
+      waiting: "아직 연결되지 않음, 계속 시도 중",
+      errors: {
+        noHosts: "호스트를 찾을 수 없습니다",
+        unreadable: "{{lines}}번째 줄에 호스트 주소가 없습니다",
+      },
+      results: {
+        connected: "연결됨",
+        kept: "지금은 연결할 수 없지만 저장했습니다",
+        unreachable: "연결할 수 없어 추가하지 않았습니다",
+        notAdded: "추가하지 않았습니다",
+      },
+    },
+    hostExport: {
+      title: "다른 기기로 호스트 복사",
+      warning: "이 목록이 있으면 누구나 호스트에 로그인할 수 있습니다.",
+      show: "목록 표시",
+      copy: "모든 호스트 복사",
+      tooLongForQr: "QR 코드로 만들기에는 너무 깁니다. 목록을 복사하세요.",
+      leftOut: "다른 기기용 주소가 없어 제외됨: {{hosts}}",
+      login: {
+        password: "비밀번호 포함",
+        invite: "초대 포함",
+        none: "주소만 포함, 로그인 필요",
+      },
+    },
     hostPassword: {
       title: "{{host}}의 비밀번호",
       label: "호스트 비밀번호",

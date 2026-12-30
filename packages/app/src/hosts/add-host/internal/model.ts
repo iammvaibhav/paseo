@@ -1,9 +1,10 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { isImportableConnectionLink } from "@/components/direct-connection-host";
+import { parseHostList } from "@/hosts/host-list";
 import type { LinkPairing } from "@/runtime/host-runtime";
 import { openPairLink, type PairLink } from "./pair-link-model";
 
-export type AddHostMethod = "direct" | "ssh" | "link" | "scan";
+export type AddHostMethod = "direct" | "ssh" | "link" | "scan" | "import";
 
 /**
  * Which methods the list offers. `"manual"` is the ones the user types or pastes, for a surface
@@ -25,6 +26,7 @@ export function addHostMenuMethods(
   if (menu === "all" && capabilities.ssh) methods.push("ssh");
   if (menu === "all" && capabilities.scan) methods.push("scan");
   methods.push("link");
+  if (menu === "all") methods.push("import");
   return methods;
 }
 
@@ -42,7 +44,9 @@ export interface AddHostOptions {
 /** Where the session is: the method list, or one method's sheet. */
 export type AddHostStep =
   | { method: "link"; pairLink: PairLink }
-  | { method: Exclude<AddHostMethod, "link"> | null };
+  /** `scannedText` is the list a QR code held. Without one the user pastes it. */
+  | { method: "import"; scannedText?: string }
+  | { method: Exclude<AddHostMethod, "link" | "import"> | null };
 
 export interface AddHostSession {
   id: number;
@@ -50,8 +54,9 @@ export interface AddHostSession {
   step: StoreApi<AddHostStep>;
   choose(method: AddHostMethod | null): void;
   /**
-   * Takes what the camera read. A pairing link moves a scanning session to the pairing sheet;
-   * any other code, or a later frame of the same one, does nothing.
+   * Takes what the camera read. A pairing link moves a scanning session to the pairing sheet and
+   * a list of hosts to the import sheet; any other code, or a later frame of the same one, does
+   * nothing.
    */
   scan(data: string): void;
   /** Leaves a method for the list. An opened link came from no list, so this closes. */
@@ -63,6 +68,16 @@ export interface AddHostSession {
    * completes or is replaced. A session that is over hands out an aborted signal.
    */
   attempt<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T>;
+}
+
+/**
+ * Whether a QR code holds a list of hosts to import. The list names its hosts, which tells it from
+ * a lone address or any web page.
+ */
+function isHostListCode(data: string): boolean {
+  if (!/^(?:tcp|relay):\/\//i.test(data)) return false;
+  const { hosts, unreadableLines } = parseHostList(data);
+  return unreadableLines.length === 0 && (hosts.length > 1 || Boolean(hosts[0]?.name));
 }
 
 export function createAddHostFlow(deps: { beginLinkPairing: () => LinkPairing }) {
@@ -83,8 +98,12 @@ export function createAddHostFlow(deps: { beginLinkPairing: () => LinkPairing })
       scan(data) {
         if (step.getState().method !== "scan") return;
         const link = data.trim();
-        if (!isImportableConnectionLink(link)) return;
-        step.setState(pairingSheet(link), true);
+        if (isImportableConnectionLink(link)) {
+          step.setState(pairingSheet(link), true);
+          return;
+        }
+        if (!isHostListCode(link)) return;
+        step.setState({ method: "import", scannedText: link }, true);
       },
       back() {
         if (openedLink !== undefined) session.close();

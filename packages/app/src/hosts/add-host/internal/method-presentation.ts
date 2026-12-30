@@ -1,5 +1,6 @@
 import type { ComponentType } from "react";
 import ClipboardPaste from "lucide-react-native/icons/clipboard-paste";
+import ListPlus from "lucide-react-native/icons/list-plus";
 import Link2 from "lucide-react-native/icons/link-2";
 import QrCode from "lucide-react-native/icons/qr-code";
 import Terminal from "lucide-react-native/icons/terminal";
@@ -32,5 +33,10 @@ export const ADD_HOST_METHOD_PRESENTATION: Record<AddHostMethod, AddHostMethodPr
     icon: ClipboardPaste,
     titleKey: "pairing.connectionMethods.pasteLink.title",
     descriptionKey: "pairing.connectionMethods.pasteLink.description",
+  },
+  import: {
+    icon: ListPlus,
+    titleKey: "pairing.hostList.title",
+    descriptionKey: "pairing.hostList.description",
   },
 };

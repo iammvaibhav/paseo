@@ -2688,6 +2688,41 @@ export const ja: TranslationResources = {
   },
   pairing: {
     unknownHost: "このホスト",
+    hostList: {
+      title: "複数のホストを追加",
+      description: "リストを貼り付けるか、QRコードをスキャンします。",
+      label: "ホスト（1行に1つ）",
+      hint: "# の後の名前は省略できます",
+      paste: "貼り付け",
+      review: "続ける",
+      add: "すべて追加",
+      adding: "追加中...",
+      correct: "修正",
+      waiting: "未接続、再試行中",
+      errors: {
+        noHosts: "ホストが見つかりません",
+        unreadable: "{{lines}} 行目にホストのアドレスがありません",
+      },
+      results: {
+        connected: "接続済み",
+        kept: "現在接続できませんが、保存しました",
+        unreachable: "接続できないため追加していません",
+        notAdded: "追加していません",
+      },
+    },
+    hostExport: {
+      title: "ホストを別のデバイスにコピー",
+      warning: "このリストを持つ人は誰でもホストにサインインできます。",
+      show: "リストを表示",
+      copy: "すべてのホストをコピー",
+      tooLongForQr: "QRコードには長すぎます。リストをコピーしてください。",
+      leftOut: "他のデバイス用のアドレスがないため含まれません: {{hosts}}",
+      login: {
+        password: "パスワードを含む",
+        invite: "招待を含む",
+        none: "アドレスのみ、サインインが必要",
+      },
+    },
     hostPassword: {
       title: "{{host}} のパスワード",
       label: "ホストのパスワード",

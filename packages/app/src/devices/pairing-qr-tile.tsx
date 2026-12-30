@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { Text, View } from "react-native";
 import * as QRCode from "qrcode";
 import { SvgXml } from "react-native-svg";
@@ -12,16 +13,26 @@ const foregroundMutedColorMapping = (theme: Theme) => ({
   color: theme.colors.foregroundMuted,
 });
 
-/** A white tile holding the QR code for `value`, the same wherever a device is paired. */
-export function PairingQrTile({ value }: { value: string }) {
+/**
+ * A white tile holding the QR code for `value`, the same wherever a device is paired. `dense` keeps
+ * the dots of a long value readable: a larger tile, and less of it spent on error correction.
+ */
+export function PairingQrTile({ value, dense = false }: { value: string; dense?: boolean }) {
   const { t } = useTranslation();
   const qr = useFetchQuery({
-    queryKey: ["daemon-pairing-offer-qr", value],
-    queryFn: () => QRCode.toString(value, { type: "svg", errorCorrectionLevel: "M", margin: 1 }),
+    queryKey: ["daemon-pairing-offer-qr", value, dense],
+    queryFn: () =>
+      QRCode.toString(value, {
+        type: "svg",
+        errorCorrectionLevel: dense ? "L" : "M",
+        margin: 1,
+      }),
     enabled: value.length > 0,
     dataShape: "value",
     staleTimeMs: 5 * 60 * 1000,
   });
+
+  const tileStyle = useMemo(() => [styles.tile, dense ? styles.tileDense : null], [dense]);
 
   let content: React.ReactNode;
   if (qr.data) {
@@ -39,7 +50,7 @@ export function PairingQrTile({ value }: { value: string }) {
   } else {
     content = <ThemedLoadingSpinner size="small" uniProps={foregroundMutedColorMapping} />;
   }
-  return <View style={styles.tile}>{content}</View>;
+  return <View style={tileStyle}>{content}</View>;
 }
 
 const styles = StyleSheet.create((theme) => ({
@@ -55,6 +66,9 @@ const styles = StyleSheet.create((theme) => ({
     borderWidth: 1,
     borderColor: theme.colors.border,
     backgroundColor: theme.colors.palette.white,
+  },
+  tileDense: {
+    width: 320,
   },
   hint: {
     color: theme.colors.foregroundMuted,

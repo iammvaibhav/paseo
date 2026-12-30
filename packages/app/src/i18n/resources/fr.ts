@@ -2749,6 +2749,41 @@ export const fr: TranslationResources = {
   },
   pairing: {
     unknownHost: "cet hôte",
+    hostList: {
+      title: "Ajouter plusieurs hôtes",
+      description: "Collez une liste ou scannez son code QR.",
+      label: "Hôtes, un par ligne",
+      hint: "Le nom après # est facultatif",
+      paste: "Coller",
+      review: "Continuer",
+      add: "Tout ajouter",
+      adding: "Ajout...",
+      correct: "Corriger",
+      waiting: "Pas encore joint, nouvelles tentatives en cours",
+      errors: {
+        noHosts: "Aucun hôte trouvé",
+        unreadable: "Aucune adresse d’hôte à la ligne {{lines}}",
+      },
+      results: {
+        connected: "Connecté",
+        kept: "Injoignable pour l’instant, enregistré quand même",
+        unreachable: "Injoignable, non ajouté",
+        notAdded: "Non ajouté",
+      },
+    },
+    hostExport: {
+      title: "Copier les hôtes vers un autre appareil",
+      warning: "Toute personne ayant cette liste peut se connecter à vos hôtes.",
+      show: "Afficher la liste",
+      copy: "Copier tous les hôtes",
+      tooLongForQr: "Trop longue pour un code QR. Copiez la liste.",
+      leftOut: "Non inclus, sans adresse pour d’autres appareils : {{hosts}}",
+      login: {
+        password: "Mot de passe inclus",
+        invite: "Invitation incluse",
+        none: "Adresse seule, connexion à faire",
+      },
+    },
     hostPassword: {
       title: "Mot de passe pour {{host}}",
       label: "Mot de passe de l’hôte",

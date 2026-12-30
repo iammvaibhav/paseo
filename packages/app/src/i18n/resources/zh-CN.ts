@@ -2643,6 +2643,41 @@ export const zhCN: TranslationResources = {
   },
   pairing: {
     unknownHost: "此主机",
+    hostList: {
+      title: "添加多台主机",
+      description: "粘贴列表或扫描其二维码。",
+      label: "主机，每行一台",
+      hint: "# 后的名称可省略",
+      paste: "粘贴",
+      review: "继续",
+      add: "全部添加",
+      adding: "正在添加...",
+      correct: "修改",
+      waiting: "尚未连上，仍在重试",
+      errors: {
+        noHosts: "未找到主机",
+        unreadable: "第 {{lines}} 行没有主机地址",
+      },
+      results: {
+        connected: "已连接",
+        kept: "暂时无法连接，已保存",
+        unreachable: "无法连接，未添加",
+        notAdded: "未添加",
+      },
+    },
+    hostExport: {
+      title: "将主机复制到其他设备",
+      warning: "任何拿到此列表的人都能登录你的主机。",
+      show: "显示列表",
+      copy: "复制所有主机",
+      tooLongForQr: "列表过长，无法生成二维码。请复制列表。",
+      leftOut: "未包含，没有可供其他设备使用的地址：{{hosts}}",
+      login: {
+        password: "包含密码",
+        invite: "包含邀请",
+        none: "仅地址，需要登录",
+      },
+    },
     hostPassword: {
       title: "{{host}} 的密码",
       label: "主机密码",

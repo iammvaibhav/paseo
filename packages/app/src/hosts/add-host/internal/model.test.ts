@@ -129,6 +129,19 @@ describe("add host flow", () => {
     expect(flow.store.getState().session).toBeNull();
   });
 
+  it("opens a scanned host list for import and ignores codes that are neither", () => {
+    const flow = createAddHostFlow();
+    flow.open({ method: "scan" });
+    const session = flow.store.getState().session!;
+    session.scan("https://example.com");
+    expect(session.step.getState()).toEqual({ method: "scan" });
+    const list = "tcp://10.0.0.1:6767?password=a#A\ntcp://10.0.0.2:6767?invite=b#B";
+    session.scan(list);
+    session.scan("tcp://10.0.0.3:6767");
+    expect(session.step.getState()).toEqual({ method: "import", scannedText: list });
+    expect(flow.attempts).toEqual([]);
+  });
+
   it("returns to method selection within the same request", () => {
     const flow = createAddHostFlow();
     flow.open();
@@ -379,16 +392,22 @@ describe("add host flow", () => {
 
 describe("add host menu", () => {
   it("lists what the app can do", () => {
-    expect(addHostMenuMethods("all", { scan: false, ssh: false })).toEqual(["direct", "link"]);
+    expect(addHostMenuMethods("all", { scan: false, ssh: false })).toEqual([
+      "direct",
+      "link",
+      "import",
+    ]);
     expect(addHostMenuMethods("all", { scan: false, ssh: true })).toEqual([
       "direct",
       "ssh",
       "link",
+      "import",
     ]);
     expect(addHostMenuMethods("all", { scan: true, ssh: false })).toEqual([
       "direct",
       "scan",
       "link",
+      "import",
     ]);
   });
 

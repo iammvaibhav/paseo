@@ -34,6 +34,7 @@ describe("connect buttons", () => {
     expect(connectButtonRows({ scan: true, ssh: false })).toEqual([
       [{ action: "scan", variant: "default" }],
       [{ action: "manual", variant: "ghost" }],
+      [{ action: "import", variant: "ghost" }],
     ]);
   });
 
@@ -43,6 +44,7 @@ describe("connect buttons", () => {
         { action: "link", variant: "default" },
         { action: "direct", variant: "secondary" },
       ],
+      [{ action: "import", variant: "ghost" }],
     ]);
   });
 
@@ -53,6 +55,7 @@ describe("connect buttons", () => {
         { action: "direct", variant: "secondary" },
         { action: "ssh", variant: "secondary" },
       ],
+      [{ action: "import", variant: "ghost" }],
     ]);
   });
 });

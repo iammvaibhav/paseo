@@ -64,6 +64,8 @@ const forkKeyPrefixes = [
   "message.voice",
   "missionControl",
   "notes",
+  "pairing.hostExport",
+  "pairing.hostList",
   "panels.file.notFoundOnHost",
   "panels.file.openInVsCodeFailed",
   "panels.fleetBrowser",

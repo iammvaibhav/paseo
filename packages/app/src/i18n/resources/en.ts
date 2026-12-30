@@ -2701,6 +2701,41 @@ export const en = {
   },
   pairing: {
     unknownHost: "this host",
+    hostList: {
+      title: "Add several hosts",
+      description: "Paste a list or scan its QR code.",
+      label: "Hosts, one per line",
+      hint: "The name after # is optional",
+      paste: "Paste",
+      review: "Continue",
+      add: "Add all",
+      adding: "Adding...",
+      correct: "Fix and retry",
+      waiting: "Not reached yet, still trying",
+      errors: {
+        noHosts: "No hosts found",
+        unreadable: "No host address in line {{lines}}",
+      },
+      results: {
+        connected: "Connected",
+        kept: "Not reachable now, saved anyway",
+        unreachable: "Not reachable, not added",
+        notAdded: "Not added",
+      },
+    },
+    hostExport: {
+      title: "Copy hosts to another device",
+      warning: "Anyone with this list can sign in to your hosts.",
+      show: "Show list",
+      copy: "Copy all hosts",
+      tooLongForQr: "Too long for a QR code. Copy the list instead.",
+      leftOut: "Not included, no address for other devices: {{hosts}}",
+      login: {
+        password: "Password included",
+        invite: "Invite included",
+        none: "Address only, needs a sign-in",
+      },
+    },
     hostPassword: {
       title: "Password for {{host}}",
       label: "Host password",

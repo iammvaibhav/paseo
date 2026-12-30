@@ -19,6 +19,7 @@ const METHOD_TEST_IDS: Record<AddHostMethod, string> = {
   ssh: "add-host-method-remote-ssh",
   scan: "add-host-method-scan-qr",
   link: "add-host-method-pair-link",
+  import: "add-host-method-import",
 };
 
 const METHOD_ICONS = {
@@ -26,6 +27,7 @@ const METHOD_ICONS = {
   ssh: withUnistyles(ADD_HOST_METHOD_PRESENTATION.ssh.icon, mutedIconColorMapping),
   scan: withUnistyles(ADD_HOST_METHOD_PRESENTATION.scan.icon, mutedIconColorMapping),
   link: withUnistyles(ADD_HOST_METHOD_PRESENTATION.link.icon, mutedIconColorMapping),
+  import: withUnistyles(ADD_HOST_METHOD_PRESENTATION.import.icon, mutedIconColorMapping),
 };
 
 export interface AddHostMethodModalProps {

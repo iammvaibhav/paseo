@@ -14,7 +14,11 @@ export interface ConnectButton {
  */
 export function connectButtonRows({ scan, ssh }: AddHostCapabilities): ConnectButton[][] {
   if (scan) {
-    return [[{ action: "scan", variant: "default" }], [{ action: "manual", variant: "ghost" }]];
+    return [
+      [{ action: "scan", variant: "default" }],
+      [{ action: "manual", variant: "ghost" }],
+      [{ action: "import", variant: "ghost" }],
+    ];
   }
   if (ssh) {
     return [
@@ -23,6 +27,7 @@ export function connectButtonRows({ scan, ssh }: AddHostCapabilities): ConnectBu
         { action: "direct", variant: "secondary" },
         { action: "ssh", variant: "secondary" },
       ],
+      [{ action: "import", variant: "ghost" }],
     ];
   }
   return [
@@ -30,6 +35,7 @@ export function connectButtonRows({ scan, ssh }: AddHostCapabilities): ConnectBu
       { action: "link", variant: "default" },
       { action: "direct", variant: "secondary" },
     ],
+    [{ action: "import", variant: "ghost" }],
   ];
 }
 

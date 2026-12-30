@@ -10,6 +10,7 @@ const TEST_IDS: Record<ConnectAction, string> = {
   ssh: "welcome-remote-ssh",
   scan: "welcome-scan-qr",
   link: "welcome-paste-pairing-link",
+  import: "welcome-import-hosts",
   manual: "welcome-connect-manually",
 };
 

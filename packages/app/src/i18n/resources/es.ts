@@ -2730,6 +2730,41 @@ export const es: TranslationResources = {
   },
   pairing: {
     unknownHost: "este host",
+    hostList: {
+      title: "Agregar varios hosts",
+      description: "Pega una lista o escanea su código QR.",
+      label: "Hosts, uno por línea",
+      hint: "El nombre después de # es opcional",
+      paste: "Pegar",
+      review: "Continuar",
+      add: "Agregar todos",
+      adding: "Agregando...",
+      correct: "Corregir",
+      waiting: "Aún sin respuesta, se sigue intentando",
+      errors: {
+        noHosts: "No se encontraron hosts",
+        unreadable: "No hay ninguna dirección de host en la línea {{lines}}",
+      },
+      results: {
+        connected: "Conectado",
+        kept: "No disponible ahora, guardado de todos modos",
+        unreachable: "No disponible, no se agregó",
+        notAdded: "No se agregó",
+      },
+    },
+    hostExport: {
+      title: "Copiar hosts a otro dispositivo",
+      warning: "Cualquiera que tenga esta lista puede iniciar sesión en tus hosts.",
+      show: "Mostrar lista",
+      copy: "Copiar todos los hosts",
+      tooLongForQr: "Demasiado larga para un código QR. Copia la lista.",
+      leftOut: "No incluidos, sin dirección para otros dispositivos: {{hosts}}",
+      login: {
+        password: "Contraseña incluida",
+        invite: "Invitación incluida",
+        none: "Solo la dirección, hay que iniciar sesión",
+      },
+    },
     hostPassword: {
       title: "Contraseña de {{host}}",
       label: "Contraseña del host",

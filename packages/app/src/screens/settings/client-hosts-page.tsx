@@ -1,4 +1,6 @@
+import ListPlus from "lucide-react-native/icons/list-plus";
 import Plus from "lucide-react-native/icons/plus";
+import QrCode from "lucide-react-native/icons/qr-code";
 import Server from "lucide-react-native/icons/server";
 import Trash2 from "lucide-react-native/icons/trash";
 import { useCallback, useMemo, useState } from "react";
@@ -30,6 +32,8 @@ import {
 } from "@/hooks/use-is-local-daemon";
 import { resolveHostIcon } from "@/hosts/appearance";
 import { describeDisplayedConnection, describeHostConnection } from "@/hosts/connection-display";
+import { useAddHost } from "@/hosts/add-host";
+import { ExportHostsSheet, useWaitingHosts, waitingHosts } from "@/hosts/host-list";
 import { HostIconGlyph } from "@/hosts/host-icon-glyph";
 import { resolveHostRefusal } from "@/hosts/host-refusal";
 import {
@@ -57,6 +61,8 @@ import {
 import { formatLatency } from "@/utils/latency";
 
 const ThemedPlus = withUnistyles(Plus);
+const ThemedListPlus = withUnistyles(ListPlus);
+const ThemedQrCode = withUnistyles(QrCode);
 const ThemedServer = withUnistyles(Server);
 const ThemedTrash2 = withUnistyles(Trash2);
 
@@ -65,6 +71,8 @@ const destructiveColorMapping = (theme: Theme) => ({ color: theme.colors.destruc
 
 const addRouteIcon = <ThemedPlus size={ICON_SIZE.sm} uniProps={mutedColorMapping} />;
 const enableDaemonIcon = <ThemedServer size={ICON_SIZE.md} uniProps={mutedColorMapping} />;
+const importHostsIcon = <ThemedListPlus size={ICON_SIZE.md} uniProps={mutedColorMapping} />;
+const exportHostsIcon = <ThemedQrCode size={ICON_SIZE.md} uniProps={mutedColorMapping} />;
 const removeHostIcon = <ThemedTrash2 size={ICON_SIZE.sm} uniProps={destructiveColorMapping} />;
 
 function formatDaemonVersion(version: string | null): string | undefined {
@@ -158,6 +166,34 @@ function ClientHostListRow({
   );
 }
 
+/** An imported host that has not answered yet, so it has no page of its own. */
+function WaitingHostRow({ waiting }: { waiting: ReturnType<typeof useWaitingHosts>[number] }) {
+  const { t } = useTranslation();
+  const { host, rejection } = waiting;
+  const { address } = host;
+  const name = host.name ?? address;
+  const status = rejection
+    ? resolveHostRefusal({ rejection, hostName: name, t }).title
+    : t("pairing.hostList.waiting");
+  const remove = useCallback(() => {
+    void waitingHosts.remove(address).catch((error) => {
+      console.error("[ClientHosts] Failed to remove a waiting host", error);
+    });
+  }, [address]);
+  return (
+    <SettingsRow
+      label={name}
+      hint={host.name ? `${address} · ${status}` : status}
+      hintStatus={rejection ? "error" : undefined}
+      testID={`waiting-host-${address}`}
+    >
+      <Button variant="ghost" textStyle={styles.destructiveText} onPress={remove}>
+        {t("settings.host.connections.removeAction")}
+      </Button>
+    </SettingsRow>
+  );
+}
+
 export function ClientHostsSection({
   onSelectHost,
   onAddHost,
@@ -174,6 +210,12 @@ export function ClientHostsSection({
     () => orderHostsLocalFirst(hosts, localServerId),
     [hosts, localServerId],
   );
+  const waiting = useWaitingHosts();
+  const importHosts = useAddHost({ method: "import" });
+  const [isExporting, setIsExporting] = useState(false);
+  const openExport = useCallback(() => setIsExporting(true), []);
+  const closeExport = useCallback(() => setIsExporting(false), []);
+  const exportedWaiting = useMemo(() => waiting.map(({ host }) => host), [waiting]);
 
   return (
     <SettingsSection
@@ -191,11 +233,28 @@ export function ClientHostsSection({
             onSelectHost={onSelectHost}
           />
         ))}
+        {waiting.map((entry) => (
+          <WaitingHostRow key={entry.host.address} waiting={entry} />
+        ))}
         <SettingsAddRow
           label={t("settings.addHost")}
           onPress={onAddHost}
           testID="client-hosts-add-row"
         />
+        <SettingsDetailRow
+          label={t("pairing.hostList.title")}
+          leading={importHostsIcon}
+          onPress={importHosts}
+          testID="client-hosts-import"
+        />
+        {hosts.length + waiting.length > 0 ? (
+          <SettingsDetailRow
+            label={t("pairing.hostExport.title")}
+            leading={exportHostsIcon}
+            onPress={openExport}
+            testID="client-hosts-export"
+          />
+        ) : null}
         {enableBuiltInDaemonOption.visible ? (
           <SettingsDetailRow
             label={t("settings.enableBuiltInDaemon")}
@@ -205,6 +264,7 @@ export function ClientHostsSection({
           />
         ) : null}
       </SettingsCard>
+      {isExporting ? <ExportHostsSheet waiting={exportedWaiting} onClose={closeExport} /> : null}
     </SettingsSection>
   );
 }

@@ -2711,6 +2711,41 @@ export const ptBR: TranslationResources = {
   },
   pairing: {
     unknownHost: "este host",
+    hostList: {
+      title: "Adicionar vários hosts",
+      description: "Cole uma lista ou escaneie o código QR dela.",
+      label: "Hosts, um por linha",
+      hint: "O nome depois de # é opcional",
+      paste: "Colar",
+      review: "Continuar",
+      add: "Adicionar todos",
+      adding: "Adicionando...",
+      correct: "Corrigir",
+      waiting: "Ainda sem resposta, tentando novamente",
+      errors: {
+        noHosts: "Nenhum host encontrado",
+        unreadable: "Nenhum endereço de host na linha {{lines}}",
+      },
+      results: {
+        connected: "Conectado",
+        kept: "Indisponível agora, salvo mesmo assim",
+        unreachable: "Indisponível, não adicionado",
+        notAdded: "Não adicionado",
+      },
+    },
+    hostExport: {
+      title: "Copiar hosts para outro dispositivo",
+      warning: "Qualquer pessoa com esta lista pode entrar nos seus hosts.",
+      show: "Mostrar lista",
+      copy: "Copiar todos os hosts",
+      tooLongForQr: "Longa demais para um código QR. Copie a lista.",
+      leftOut: "Não incluídos, sem endereço para outros dispositivos: {{hosts}}",
+      login: {
+        password: "Senha incluída",
+        invite: "Convite incluído",
+        none: "Só o endereço, é preciso entrar",
+      },
+    },
     hostPassword: {
       title: "Senha de {{host}}",
       label: "Senha do host",

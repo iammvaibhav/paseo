@@ -738,6 +738,16 @@ password, so never remove it. Read each host and connection on its own, skip the
 can't read, and write them back on every save. A value that isn't a JSON array is copied to
 `@paseo:daemon-registry:unreadable` before the next save overwrites it.
 
+### Waiting hosts
+
+**AsyncStorage key:** `@paseo:waiting-hosts`, an array of host list lines
+(`packages/app/src/hosts/host-list/internal/format.ts`).
+
+A host in the registry is known by the id its daemon reports, so an imported host that never answered
+cannot be there. It waits here with its login, is tried every 15 seconds while the app is open, and
+moves to the registry when it first answers. Do not add placeholder ids to the registry for this: the
+app drops them at launch.
+
 ### Draft Store
 
 **AsyncStorage key:** `paseo-drafts` (version 2)
