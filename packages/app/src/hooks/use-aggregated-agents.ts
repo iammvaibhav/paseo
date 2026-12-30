@@ -2,6 +2,7 @@ import { useMemo, useCallback, useRef, useSyncExternalStore } from "react";
 import equal from "fast-deep-equal";
 import { useShallow } from "zustand/shallow";
 import { isCommanderOrMachineryLabels } from "@getpaseo/protocol/mission-control/system-owned";
+import { getAgentPinnedAt } from "@getpaseo/protocol/agent-labels";
 import { useSessionStore } from "@/stores/session-store";
 import type { AgentDirectoryEntry } from "@/types/agent-directory";
 import type { Agent } from "@/stores/session-store";
@@ -28,6 +29,23 @@ export interface AggregatedAgentsResult {
 
 const NO_AGENT_MAPS: Record<string, Map<string, Agent> | undefined> = Object.freeze({});
 const NO_AGENTS: AggregatedAgent[] = [];
+
+// The workspace sidebar needs only pins, even when other devices change them. Filter
+// before projecting lifecycle rows and keep the empty selection stable across snapshots.
+const pinsBySnapshot = new WeakMap<Map<string, Agent>, Map<string, Agent>>();
+const NO_PINS = new Map<string, Agent>();
+
+function pinnedAgents(agents: Map<string, Agent>): Map<string, Agent> {
+  const cached = pinsBySnapshot.get(agents);
+  if (cached) return cached;
+  let pins: Map<string, Agent> | undefined;
+  for (const agent of agents.values()) {
+    if (getAgentPinnedAt(agent.labels)) (pins ??= new Map()).set(agent.id, agent);
+  }
+  const result = pins ?? NO_PINS;
+  pinsBySnapshot.set(agents, result);
+  return result;
+}
 
 function toAggregatedAgent(agent: Agent, serverId: string, serverLabel: string): AggregatedAgent {
   return {
@@ -68,6 +86,7 @@ function toAggregatedAgent(agent: Agent, serverId: string, serverLabel: string):
 
 export function useAggregatedAgents(options?: {
   includeArchived?: boolean;
+  pinnedOnly?: boolean;
   demand?: boolean;
 }): AggregatedAgentsResult {
   const daemons = useHosts();
@@ -99,7 +118,7 @@ export function useAggregatedAgents(options?: {
       }
       const result: Record<string, Map<string, Agent> | undefined> = {};
       for (const [serverId, session] of Object.entries(state.sessions)) {
-        result[serverId] = session.agents;
+        result[serverId] = options?.pinnedOnly ? pinnedAgents(session.agents) : session.agents;
       }
       return result;
     }),

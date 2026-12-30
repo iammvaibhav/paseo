@@ -21,6 +21,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const EMPTY_EVENTS: readonly MissionControlEvent[] = [];
 
 export interface MissionControlLifecycleOptions {
+  pinnedOnly?: boolean;
   /** "All unarchived" toggle: reveal dormant + out-of-window rows. */
   showAll?: boolean;
   /** Central-config retention window; defaults to the spec's 30 days. */
@@ -52,9 +53,11 @@ export function useMissionControlLifecycle(
   const showAll = options?.showAll ?? false;
   const retentionDays = options?.retentionDays ?? DEFAULT_RETENTION_DAYS;
   const enabled = options?.enabled ?? true;
-  const agentsResult = useAggregatedAgents();
+  const agentsResult = useAggregatedAgents({ pinnedOnly: options?.pinnedOnly });
   const { agents } = agentsResult;
-  const eventsResult = useAggregatedMissionControlEvents({ enabled });
+  const eventsResult = useAggregatedMissionControlEvents({
+    enabled: enabled && (!options?.pinnedOnly || agents.length > 0),
+  });
   const hosts = useHosts();
   const serverIds = useMemo(() => hosts.map((host) => host.serverId), [hosts]);
   const connectionStatuses = useHostRuntimeConnectionStatuses(serverIds);

@@ -27,12 +27,14 @@ export interface SidebarAgentViewInput {
   search: SidebarSearch;
 }
 
-export function useSidebarAgentView(options: SidebarAgentViewInput): SidebarAgentViewModel {
+export function useSidebarAgentView(
+  options: SidebarAgentViewInput & { pinnedOnly?: boolean },
+): SidebarAgentViewModel {
   const { enabled, allHostProjects, search } = options;
 
-  // Every unarchived agent lists, whatever its bucket or age.
   const { groups, isInitialLoad } = useMissionControlLifecycle({
     enabled,
+    pinnedOnly: options.pinnedOnly,
     showAll: true,
   });
 
@@ -114,6 +116,6 @@ const NO_PINNED_ROWS: LifecycleRow[] = [];
 
 /** The agent view's Pinned rows, for views that show pinned agents above their own list. */
 export function useSidebarPinnedAgentRows(options: SidebarAgentViewInput): LifecycleRow[] {
-  const { sections } = useSidebarAgentView(options);
+  const { sections } = useSidebarAgentView({ ...options, pinnedOnly: true });
   return sections.find((section) => section.key === "pinned")?.rows ?? NO_PINNED_ROWS;
 }

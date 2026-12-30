@@ -24,6 +24,32 @@ export interface SidebarAgentEntry {
 
 const EMPTY_SIDEBAR_AGENTS: readonly SidebarAgentEntry[] = [];
 
+function isListedAgent(agent: Agent, agents: ReadonlyMap<string, Agent>): boolean {
+  if (agent.archivedAt || isHistoryAskAgent(agent.labels)) return false;
+  return isWorkspaceRootAgent(
+    agent,
+    agent.parentAgentId ? agents.get(agent.parentAgentId) : undefined,
+  );
+}
+
+// Collapsed rows only need the disclosure affordance. Share one pass per host snapshot
+// instead of scanning, projecting and sorting the host for every row on each usage update.
+const workspacesWithAgents = new WeakMap<ReadonlyMap<string, Agent>, Set<string>>();
+
+function hasWorkspaceAgents(agents: ReadonlyMap<string, Agent>, workspaceId: string): boolean {
+  let ids = workspacesWithAgents.get(agents);
+  if (!ids) {
+    ids = new Set();
+    for (const agent of agents.values()) {
+      if (agent.workspaceId && !ids.has(agent.workspaceId) && isListedAgent(agent, agents)) {
+        ids.add(agent.workspaceId);
+      }
+    }
+    workspacesWithAgents.set(agents, ids);
+  }
+  return ids.has(workspaceId);
+}
+
 /**
  * The root agents living in a workspace, as sidebar rows. Mirrors the workspace tab strip:
  * root agents only (subagents nest inside their parent), History Ask machinery excluded,
@@ -38,19 +64,7 @@ export function buildSidebarWorkspaceAgents(
   }
   const entries: SidebarAgentEntry[] = [];
   for (const agent of agents.values()) {
-    if (agent.archivedAt) {
-      continue;
-    }
-    if (agent.workspaceId !== workspaceId) {
-      continue;
-    }
-    const parentAgent = agent.parentAgentId ? agents.get(agent.parentAgentId) : undefined;
-    if (!isWorkspaceRootAgent(agent, parentAgent)) {
-      continue;
-    }
-    if (isHistoryAskAgent(agent.labels)) {
-      continue;
-    }
+    if (agent.workspaceId !== workspaceId || !isListedAgent(agent, agents)) continue;
     entries.push({
       agentId: agent.id,
       title: agent.title ?? null,
@@ -104,24 +118,27 @@ export function useSidebarWorkspaceAgents(input: {
   setAgentsSort: (sort: SidebarAgentsSort) => void;
 } {
   const { serverId, workspaceId, workspaceKey } = input;
-  // Subscribing to the agents Map reference (not a derivation) keeps a row out of the
-  // session store's churn: it only re-renders when its server's agent set actually
-  // changes, and the per-workspace derivation is memoized on that reference.
-  const agents = useStoreWithEqualityFn(
+  const expanded = useSidebarWorkspaceAgentsStore((s) => s.expandedWorkspaceKeys.has(workspaceKey));
+  const selection = useStoreWithEqualityFn(
     useSessionStore,
-    (state) => state.sessions[serverId]?.agents,
+    (state) => {
+      const agents = state.sessions[serverId]?.agents;
+      if (!agents) return false;
+      return expanded ? agents : hasWorkspaceAgents(agents, workspaceId);
+    },
     Object.is,
-  );
-  const workspaceAgents = useMemo(
-    () => buildSidebarWorkspaceAgents(agents, workspaceId),
-    [agents, workspaceId],
   );
   const agentsSort = useSidebarWorkspaceAgentsStore((s) => s.agentsSort);
   const sortedAgents = useMemo(
-    () => sortSidebarWorkspaceAgents(workspaceAgents, agentsSort),
-    [workspaceAgents, agentsSort],
+    () =>
+      typeof selection === "boolean"
+        ? EMPTY_SIDEBAR_AGENTS
+        : sortSidebarWorkspaceAgents(
+            buildSidebarWorkspaceAgents(selection, workspaceId),
+            agentsSort,
+          ),
+    [selection, workspaceId, agentsSort],
   );
-  const expanded = useSidebarWorkspaceAgentsStore((s) => s.expandedWorkspaceKeys.has(workspaceKey));
   const toggleWorkspaceExpanded = useSidebarWorkspaceAgentsStore((s) => s.toggleWorkspaceExpanded);
   const toggleExpanded = useCallback(
     () => toggleWorkspaceExpanded(workspaceKey),
@@ -130,8 +147,8 @@ export function useSidebarWorkspaceAgents(input: {
   const setAgentsSort = useSidebarWorkspaceAgentsStore((s) => s.setAgentsSort);
 
   return {
-    sortedAgents: workspaceAgents.length > 0 ? sortedAgents : EMPTY_SIDEBAR_AGENTS,
-    hasAgents: workspaceAgents.length > 0,
+    sortedAgents,
+    hasAgents: typeof selection === "boolean" ? selection : sortedAgents.length > 0,
     expanded,
     toggleExpanded,
     agentsSort,
