@@ -503,6 +503,7 @@ export const en = {
     },
   },
   message: {
+    loadMedia: "Load media",
     diagram: {
       diagram: "Diagram",
       zoomIn: "Zoom in",
@@ -4429,6 +4430,12 @@ export const en = {
         label: "Terminal scrollback",
         description: "Lines kept in the built-in terminal buffer",
         accessibilityLabel: "Terminal scrollback lines",
+      },
+      resourceSaver: {
+        label: "Resource Saver",
+        description:
+          "On this device, stream plain text in larger chunks, pause activity animations, load media on demand and keep less history in memory.",
+        tip: "To use less memory on this device, turn on Resource Saver in Settings → General.",
       },
       itsaplanOrigin: {
         label: "itsaplan URL",

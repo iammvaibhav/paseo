@@ -32,6 +32,7 @@ import { useTranslation } from "react-i18next";
 import type { StreamItem } from "@/types/stream";
 import type { Theme } from "@/styles/theme";
 import { useStableEvent } from "@/hooks/use-stable-event";
+import { useResourceSaver } from "@/hooks/use-resource-saver";
 import { afterPaintScheduler, type AfterPaintScheduler } from "@/utils/after-paint-scheduler";
 import { useIsMobilePanelActive } from "@/mobile-panels/provider";
 import { useCenterRegionLayout, type CenterRegionGeometry } from "@/shell-layout";
@@ -86,6 +87,7 @@ const HISTORY_START_SETTLE_FRAMES = 2;
 // then expand to the full scroll reserve once onReady fires.
 const INITIAL_NATIVE_STREAM_DRAW_DISTANCE = 100;
 const NATIVE_STREAM_DRAW_DISTANCE = 2000;
+const RESOURCE_SAVER_DRAW_DISTANCE = 450;
 // Match the average rendered stream row height so doInitialAllocateContainers avoids allocating
 // 2-3x too many containers before layout measurements arrive.
 const ESTIMATED_NATIVE_STREAM_ITEM_SIZE = 220;
@@ -219,14 +221,17 @@ function NativeStreamViewport(
     () => computeEstimatedNativeListSize(centerLayout),
     [centerLayout],
   );
-  const [drawDistance, setDrawDistance] = useState(INITIAL_NATIVE_STREAM_DRAW_DISTANCE);
+  const resourceSaver = useResourceSaver();
+  const [expanded, setExpanded] = useState(false);
+  const reserve = resourceSaver ? RESOURCE_SAVER_DRAW_DISTANCE : NATIVE_STREAM_DRAW_DISTANCE;
+  const drawDistance = expanded ? reserve : INITIAL_NATIVE_STREAM_DRAW_DISTANCE;
   const [drawDistanceExpansion] = useState(() =>
     createInitialDrawDistanceExpansion(
       {
         requestFrame: (callback) => requestAnimationFrame(callback),
         cancelFrame: (id) => cancelAnimationFrame(id),
       },
-      () => setDrawDistance(NATIVE_STREAM_DRAW_DISTANCE),
+      () => setExpanded(true),
     ),
   );
   const { t } = useTranslation();
@@ -401,6 +406,7 @@ function NativeStreamViewport(
       (list?.getNativeScrollRef() as ScrollView | undefined)?.scrollToEnd({
         animated:
           animated &&
+          !resourceSaver &&
           shouldAnimateNativeScrollToBottom({
             distanceFromEnd: distanceFromEnd(metrics),
             viewportHeight: metrics.viewportHeight,
@@ -411,7 +417,7 @@ function NativeStreamViewport(
       streamViewportMetricsRef.current = { ...metrics, offsetY: endOffsetY };
       onNearBottomChange(true);
     },
-    [onNearBottomChange],
+    [onNearBottomChange, resourceSaver],
   );
 
   const bottomAnchorController = useBottomAnchorController({
@@ -538,6 +544,16 @@ function NativeStreamViewport(
   // - Detached: the visible rows. LegendList keeps the first visible row in place, so history loading
   //   above or rows growing below leave what the user is reading where it is.
   const isFollowingEnd = bottomAnchorController.mode === "sticky-bottom";
+  // LegendList keeps its high-water pool of mounted rows when drawDistance shrinks.
+  // Reset that pool on entry only when following the end: remounting a detached list
+  // would jump away from the reader's place. It gets the smaller pool on next open.
+  const [pool, setPool] = useState({ saver: resourceSaver, generation: 0 });
+  if (pool.saver !== resourceSaver) {
+    setPool({
+      saver: resourceSaver,
+      generation: pool.generation + Number(resourceSaver && isFollowingEnd),
+    });
+  }
   // An end hold pins the end only while its row's bottom is the end. A reply landing below the row
   // drops the pin in the commit that mounts the reply, so the reply grows below the held row.
   const isEndHeld =
@@ -1050,11 +1066,11 @@ function NativeStreamViewport(
   // The launch splash stays up until the visible conversation has placed its rows. A hidden first
   // fill means the cache had no history, so it waits on the host and shows its own loading state.
   useNativeSplashHold(isActive && !isListPlaced);
-  const canExpandDrawDistance =
-    drawDistance < NATIVE_STREAM_DRAW_DISTANCE && isActive && isListPlaced && historyStartVisible;
+  const canExpandDrawDistance = !expanded && isActive && isListPlaced && historyStartVisible;
   return (
     <View style={viewportStyle}>
       <LegendList<StreamItem>
+        key={pool.generation}
         ref={listRef}
         data={rows}
         renderItem={renderItem}

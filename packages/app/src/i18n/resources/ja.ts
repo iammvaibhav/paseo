@@ -510,6 +510,7 @@ export const ja: TranslationResources = {
     },
   },
   message: {
+    loadMedia: "メディアを読み込む",
     diagram: {
       diagram: "図",
       zoomIn: "拡大",
@@ -3771,6 +3772,12 @@ export const ja: TranslationResources = {
         label: "ターミナルスクロールバック",
         description: "組み込みターミナルバッファに保持する行数",
         accessibilityLabel: "ターミナルスクロールバック行数",
+      },
+      resourceSaver: {
+        label: "省リソースモード",
+        description:
+          "この端末では返信中はプレーンテキストでまとめて表示し、処理中のアニメーションを停止します。メディアは必要なときだけ読み込み、メモリに保持する履歴を減らします。",
+        tip: "この端末のメモリ使用量を減らすには、設定 → 一般で省リソースモードをオンにしてください。",
       },
       itsaplanOrigin: {
         label: "itsaplan URL",

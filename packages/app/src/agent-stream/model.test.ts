@@ -28,6 +28,29 @@ function assistantMessage(id: string, seed: number): StreamItem {
 }
 
 describe("buildAgentStreamRenderModel", () => {
+  it("changes the mounted window without dropping history when Resource Saver is toggled", () => {
+    const tail = Array.from({ length: 40 }, (_, i) => userMessage(`u${i}`, i));
+    const input = {
+      tail,
+      head: [],
+      platform: "web" as const,
+      isMobileBreakpoint: false,
+      isTurnActive: false,
+      activeTurnStartedAt: null,
+    };
+    const normal = buildAgentStreamRenderModel(input);
+    const { historyVirtualized, historyMounted } = buildAgentStreamRenderModel({
+      ...input,
+      resourceSaver: true,
+    }).segments;
+    expect(historyVirtualized.length).toBeGreaterThan(0);
+    expect(historyMounted.at(-1)).toBe(tail.at(-1));
+    expect([...historyVirtualized, ...historyMounted]).toEqual(tail);
+    expect(buildAgentStreamRenderModel(input).segments.historyMounted).toBe(
+      normal.segments.historyMounted,
+    );
+  });
+
   it("projects a bounded recent turn-aligned history window on every platform", () => {
     const tail = [
       userMessage("u1", 1),

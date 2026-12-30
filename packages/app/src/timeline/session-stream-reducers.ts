@@ -1,6 +1,7 @@
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
 import { selectAgentTimelineState, useSessionStore } from "@/stores/session-store";
+import { isResourceSaverEnabled } from "@/hooks/use-settings/resource-saver";
 import {
   advanceTimelinePosition,
   type AssistantMessageItem,
@@ -27,6 +28,8 @@ import {
 // Ceiling for a pending commit. A frame callback normally gets there first; this
 // is the fallback for when nothing is painting.
 const AGENT_STREAM_REDUCER_FLUSH_DELAY_MS = 16 * 3;
+// Batch several 60 ms daemon deltas. Turn boundaries and handoffs still flush synchronously.
+const RESOURCE_SAVER_FLUSH_DELAY_MS = 650;
 
 // ---------------------------------------------------------------------------
 // Shared cursor type
@@ -2240,8 +2243,13 @@ function scheduleAgentStreamReducerFlush(callback: () => void): number {
     callback();
   };
 
-  const timerId = setTimeout(run, AGENT_STREAM_REDUCER_FLUSH_DELAY_MS);
-  const frameId = typeof requestAnimationFrame === "function" ? requestAnimationFrame(run) : null;
+  const batch = isResourceSaverEnabled();
+  const timerId = setTimeout(
+    run,
+    batch ? RESOURCE_SAVER_FLUSH_DELAY_MS : AGENT_STREAM_REDUCER_FLUSH_DELAY_MS,
+  );
+  const frameId =
+    !batch && typeof requestAnimationFrame === "function" ? requestAnimationFrame(run) : null;
   scheduledReducerFlushes.set(id, { frameId, timerId });
   return id;
 }

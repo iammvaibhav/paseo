@@ -20,6 +20,7 @@ import { withUnistyles } from "react-native-unistyles";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useStableEvent } from "@/hooks/use-stable-event";
+import { useResourceSaver } from "@/hooks/use-resource-saver";
 import { useTranslation } from "react-i18next";
 import type { Theme } from "@/styles/theme";
 import { WEB_SCROLLBAR_SIZE_PX } from "@/styles/web-scrollbar";
@@ -502,6 +503,10 @@ function isPluginRow(item: unknown): boolean {
   return typeof item === "object" && item !== null && "kind" in item && item.kind === "plugin";
 }
 
+function useHistoryOverscan(): number {
+  return useResourceSaver() ? 3 : 8;
+}
+
 function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint: boolean }) {
   const {
     segments: inputSegments,
@@ -542,6 +547,7 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
     [historyMounted, historyVirtualized, inputSegments],
   );
   const isActive = useRetainedPanelActive();
+  const overscan = useHistoryOverscan();
   const { t } = useTranslation();
   const rowsHostRef = useRef<HTMLDivElement | null>(null);
   const virtualSpacerRef = useRef<HTMLDivElement | null>(null);
@@ -771,7 +777,7 @@ function WebStreamViewport<T>(props: StreamRenderInput<T> & { isMobileBreakpoint
     observeElementOffset: observeVirtualOffset,
     rangeExtractor,
     scrollMargin: VIRTUALIZER_SCROLL_MARGIN_PX,
-    overscan: 8,
+    overscan,
   });
   rowVirtualizerRef.current = rowVirtualizer;
   useLayoutEffect(() => {

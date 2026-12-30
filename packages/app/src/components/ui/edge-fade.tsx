@@ -1,8 +1,9 @@
 import { useId } from "react";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 import Svg, { Defs, LinearGradient as SvgLinearGradient, Rect, Stop } from "react-native-svg";
-import { withUnistyles } from "react-native-unistyles";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
+import { useResourceSaver } from "@/hooks/use-resource-saver";
 
 export type EdgeFadeBackdrop =
   | "surface0"
@@ -26,8 +27,24 @@ interface EdgeFadeSvgProps {
   solidFraction: number;
 }
 
+const styles = StyleSheet.create({
+  solid: (color: string, edge: "top" | "bottom", fraction: number) => ({
+    position: "absolute",
+    top: edge === "top" ? 0 : undefined,
+    bottom: edge === "bottom" ? 0 : undefined,
+    width: "100%",
+    height: `${fraction * 100}%` as const,
+    backgroundColor: color,
+  }),
+});
+
 function EdgeFadeSvg({ gradientId, color, edge, solidFraction }: EdgeFadeSvgProps) {
   const fromTop = edge === "top";
+  const resourceSaver = useResourceSaver();
+  if (resourceSaver) {
+    if (!solidFraction) return null;
+    return <View style={styles.solid(color, edge, solidFraction)} />;
+  }
   return (
     <Svg width="100%" height="100%" preserveAspectRatio="none">
       <Defs>

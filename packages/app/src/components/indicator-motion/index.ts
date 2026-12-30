@@ -3,6 +3,7 @@ import { AccessibilityInfo } from "react-native";
 import { useReducedMotion as useReducedMotionAtLaunch } from "react-native-reanimated";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useAppVisible } from "@/hooks/use-app-visible";
+import { useResourceSaver } from "@/hooks/use-resource-saver";
 
 // Reanimated knows the setting synchronously but only as it was at launch; React Native reports
 // every later change but answers the first question asynchronously. Together they are right from
@@ -50,6 +51,7 @@ export function useIndicatorMotion(): IndicatorMotion {
   const panelActive = useRetainedPanelActive();
   const appVisible = useAppVisible();
   const reducedMotion = useReducedMotion();
-  if (reducedMotion) return "resting";
+  const resourceSaver = useResourceSaver();
+  if (resourceSaver || reducedMotion) return "resting";
   return panelActive && appVisible ? "moving" : "held";
 }

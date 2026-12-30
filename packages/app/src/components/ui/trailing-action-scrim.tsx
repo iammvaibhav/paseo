@@ -5,6 +5,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { type LayoutValue, mapLayout } from "@/components/ui/control-geometry";
 import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
 import type { Theme } from "@/styles/theme";
+import { useResourceSaver } from "@/hooks/use-resource-saver";
 
 export const SCRIM_WIDTH = 48;
 // The fade is a fixed length so a wider scrim only adds solid surface under its actions.
@@ -25,6 +26,10 @@ export function trailingActionFadeMask(width: number, inset = 0): (ViewStyle & T
 }
 
 function TrailingActionScrimSvg({ gradientId, color }: { gradientId: string; color: string }) {
+  const resourceSaver = useResourceSaver();
+  if (resourceSaver) {
+    return <View style={styles.solid(color)} />;
+  }
   return (
     <Svg width="100%" height="100%" preserveAspectRatio="none">
       <Defs>
@@ -101,6 +106,7 @@ export function TrailingActionScrim({
 const NO_OVERHANG: LayoutValue = 0;
 
 const styles = StyleSheet.create({
+  solid: (color: string) => ({ flex: 1, backgroundColor: color }),
   scrim: (width: number, overhang: LayoutValue) => ({
     position: "absolute",
     top: 0,

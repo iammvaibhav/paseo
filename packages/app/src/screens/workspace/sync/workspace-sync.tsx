@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { useResourceSaver } from "@/hooks/use-resource-saver";
 import { isWeb } from "@/constants/platform";
 import { useDesktopBrowserNewTabRequests } from "@/desktop/browser/new-tab-requests";
 import { useFleetBrowserExplorerTab } from "@/fleet-browser/use-fleet-browser-explorer-tab";
@@ -85,6 +86,7 @@ export function WorkspaceSync({
   const workspace = useWorkspaceRef();
   const { commands } = useWorkspaceScreenModel();
   const isCompact = useIsCompactFormFactor();
+  const resourceSaver = useResourceSaver();
   const activeTab = focusedPane.activeTab?.descriptor ?? null;
   const { workspaceLayout, uiTabs } = layoutTabs;
   const allTabs = useMemo(() => getWorkspacePaneDescriptors({ tabs: uiTabs }), [uiTabs]);
@@ -92,7 +94,7 @@ export function WorkspaceSync({
   useActiveRefusalHost(workspace.serverId, isFocused);
   usePrepareWorkspaceRoute(workspace);
   useScriptStatusDemand(workspace, isFocused);
-  usePrefetchWorkspaceProviders(workspace, isFocused, showsChat(focusedPane));
+  usePrefetchWorkspaceProviders(workspace, isFocused && !resourceSaver, showsChat(focusedPane));
   useOpenPendingWorkspaceTab(workspace);
   useObserveTerminalCreateConditions(workspace, terminals.canCreateNow);
   useObserveWorkspaceScripts(workspace, terminals);
@@ -129,7 +131,7 @@ export function WorkspaceSync({
     workspaceKey: workspace.key,
     isCompact,
   });
-  usePreloadWorkspaceBrowserEditor(isFocused);
+  usePreloadWorkspaceBrowserEditor(isFocused && !resourceSaver);
   useDesktopBrowserNewTabRequests({
     enabled: true,
     workspaceLayout,

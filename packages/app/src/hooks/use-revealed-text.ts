@@ -1,14 +1,13 @@
 import { useEffect, useRef, useState } from "react";
+import { useResourceSaver } from "@/hooks/use-resource-saver";
 
 import {
   advanceTextReveal,
   beginTextReveal,
-  completeTextReveal,
   isTextRevealPacingSupported,
   isTextRevealSettled,
   nextTextRevealFrame,
   retargetTextReveal,
-  type TextRevealState,
   visibleRevealedText,
   withholdPartialClosingFence,
 } from "@/agent-stream/text-reveal";
@@ -22,34 +21,25 @@ export type MarkdownPhase = "streaming" | "complete";
  * wiring.
  */
 export function useRevealedText(text: string, phase: MarkdownPhase): string {
-  const pacingSupported = isTextRevealPacingSupported();
-  const stateRef = useRef<TextRevealState>(beginTextReveal(text));
+  const resourceSaver = useResourceSaver();
+  const pace =
+    !resourceSaver &&
+    phase === "streaming" &&
+    isTextRevealPacingSupported() &&
+    typeof requestAnimationFrame === "function";
+  const initial = beginTextReveal(text);
+  const stateRef = useRef(initial);
   const [, forceRender] = useState(0);
   const frameRef = useRef<number | null>(null);
   const lastFrameAtRef = useRef<number | null>(null);
 
-  stateRef.current = retargetTextReveal(stateRef.current, text);
+  // An unpaced arrival is already painted in full. Settling it in an effect used to
+  // schedule a second render of the same text on runtimes without Intl.Segmenter.
+  stateRef.current = pace ? retargetTextReveal(stateRef.current, text) : initial;
 
   useEffect(() => {
-    const settle = () => {
+    if (!pace || isTextRevealSettled(stateRef.current)) {
       lastFrameAtRef.current = null;
-      const next = completeTextReveal(stateRef.current);
-      if (next !== stateRef.current) {
-        stateRef.current = next;
-        forceRender((tick) => tick + 1);
-      }
-    };
-
-    if (!pacingSupported || phase !== "streaming") {
-      settle();
-      return;
-    }
-    if (isTextRevealSettled(stateRef.current)) {
-      lastFrameAtRef.current = null;
-      return;
-    }
-    if (typeof requestAnimationFrame !== "function") {
-      settle();
       return;
     }
 
@@ -79,15 +69,9 @@ export function useRevealedText(text: string, phase: MarkdownPhase): string {
         frameRef.current = null;
       }
     };
-  }, [text, pacingSupported, phase]);
+  }, [text, pace]);
 
-  if (pacingSupported) {
-    if (phase !== "streaming") {
-      stateRef.current = completeTextReveal(stateRef.current);
-      return text;
-    }
-    return visibleRevealedText(stateRef.current, { streaming: true });
-  }
-  // Painted whole as it arrives, an arrival can still end inside a closing fence.
-  return phase === "streaming" ? withholdPartialClosingFence(text) : text;
+  if (phase !== "streaming") return text;
+  if (!resourceSaver && !isTextRevealPacingSupported()) return withholdPartialClosingFence(text);
+  return visibleRevealedText(stateRef.current, { streaming: true });
 }

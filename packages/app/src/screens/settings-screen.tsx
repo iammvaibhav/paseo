@@ -321,6 +321,7 @@ function getActiveLocale(language: string | undefined): SupportedLocale {
 interface GeneralSectionProps {
   settings: AppSettings;
   handleLanguageChange: (language: AppLanguage) => void;
+  handleResourceSaverChange: (enabled: boolean) => void;
   handleItsaplanOriginChange: (origin: string) => void;
 }
 
@@ -351,6 +352,7 @@ function LanguageMenuItem({ value, activeLocale, selected, onChange }: LanguageM
 function GeneralSection({
   settings,
   handleLanguageChange,
+  handleResourceSaverChange,
   handleItsaplanOriginChange,
 }: GeneralSectionProps) {
   const { t, i18n } = useTranslation();
@@ -402,6 +404,12 @@ function GeneralSection({
             </DropdownMenuContent>
           </DropdownMenu>
         </SettingsRow>
+        <SettingsSwitch
+          label={t("settings.general.resourceSaver.label")}
+          hint={t("settings.general.resourceSaver.description")}
+          value={settings.resourceSaver}
+          onValueChange={handleResourceSaverChange}
+        />
         <SettingsRow
           label={t("settings.general.itsaplanOrigin.label")}
           hint={t("settings.general.itsaplanOrigin.description")}
@@ -1566,6 +1574,10 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
     [settings.language, updateSettings],
   );
 
+  const handleResourceSaverChange = useCallback(
+    (resourceSaver: boolean) => void updateSettings({ resourceSaver }),
+    [updateSettings],
+  );
   const handleItsaplanOriginChange = useCallback(
     (itsaplanOrigin: string) => {
       void updateSettings({ itsaplanOrigin });
@@ -1804,6 +1816,7 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
               <GeneralSection
                 settings={settings}
                 handleLanguageChange={handleLanguageChange}
+                handleResourceSaverChange={handleResourceSaverChange}
                 handleItsaplanOriginChange={handleItsaplanOriginChange}
               />
               {isDesktopApp ? <IntegrationsSection /> : null}

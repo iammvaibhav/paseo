@@ -3,6 +3,7 @@ import { Text } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { useAppSettings } from "@/hooks/use-settings";
+import { useResourceSaver } from "@/hooks/use-resource-saver";
 import type { SidebarWorkspaceTrailing } from "@/hooks/use-settings";
 import { useCompactTimeAgo } from "@/hooks/use-time-ago";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
@@ -19,7 +20,8 @@ export function useSidebarWorkspaceTrailing(): SidebarWorkspaceTrailing {
   const {
     settings: { sidebarWorkspaceTrailing },
   } = useAppSettings();
-  return sidebarWorkspaceTrailing;
+  const resourceSaver = useResourceSaver();
+  return resourceSaver ? "none" : sidebarWorkspaceTrailing;
 }
 
 /** Whether the slot has anything to draw for this workspace under the current preference. */

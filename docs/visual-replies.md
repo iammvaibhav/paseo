@@ -57,7 +57,7 @@ The client renders from the `show_page` call in the transcript: `html` and `url`
 
 A `path` page can be up to 25 MB, so a film can carry its voice as a data URL. The number only guards against the wrong file. `html` stops at 512,000 characters, because the model writes those out. The client asks for a stored page in 512 KB parts (`offset` and `nextOffset` of `page.content.get`): messages to a client go out one after another, and a 20 MB page in one message stopped the daemon for up to half a second and held up everything else on a phone's connection for 17 seconds, past the request's own timeout. A client from before the parts still gets the whole page in one message.
 
-The app keeps pages it has read in memory, up to 60 million characters together (`stored-pages.ts`), so a row that scrolls back in does not fetch its page again. Its document does load again.
+The app keeps pages it has read in memory, up to 60 million characters together, so a row that scrolls back in does not fetch its page again. Its document does load again. [Resource Saver](agent-stream-performance.md#resource-saver) waits for a tap and keeps up to 6 million characters. Both keep the most recent page even if it exceeds the limit.
 
 `show_page` rejects `html` or a file with no tag (`$(cat page.html)` passed as text), and the card shows a note instead of rendering a rejected call.
 

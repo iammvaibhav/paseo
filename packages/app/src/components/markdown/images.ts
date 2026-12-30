@@ -65,7 +65,7 @@ export function useMarkdownSource(
   } = {},
   /** Identity of this occurrence's image acquisitions. Defaults to context or one per call site. */
   occurrence?: string,
-  options?: { ephemeral?: boolean; streaming?: boolean },
+  options?: { ephemeral?: boolean; streaming?: boolean; deferImages?: boolean },
 ) {
   const ownOccurrence = useId();
   const occurrenceContext = useMarkdownOccurrenceContext();
@@ -97,7 +97,8 @@ export function useMarkdownSource(
       }),
     [text, workspaceRoot, commandNames, forgeReferencePattern, destinations, streaming],
   );
-  const sources = [...new Set(prepared.images.map((image) => image.source))];
+  const deferred = options?.deferImages === true && prepared.images.length > 0;
+  const sources = deferred ? [] : [...new Set(prepared.images.map((image) => image.source))];
   const acquisitions = sources.map((source) => {
     if (httpsOnly) return null;
     const resolved = resolveMarkdownPreviewImageSource({
@@ -209,11 +210,15 @@ export function useMarkdownSource(
       decoded: preDecodedFlags[index] || decoded[index].data === true,
     }),
   );
+  // Render alt text for remote and local images alike, without starting reads or decodes.
   const unavailableImages = new Set(
-    sources.filter((_source, index) => statuses[index] === "unavailable"),
+    deferred
+      ? prepared.images.map((image) => image.source)
+      : sources.filter((_source, index) => statuses[index] === "unavailable"),
   );
   const pendingImages = new Set(sources.filter((_source, index) => statuses[index] === "pending"));
   return {
+    deferred,
     markdown: prepared.render(resolved, unavailableImages, pendingImages),
     linkRecognition: prepared.linkRecognition,
     linkSource: prepared.linkSource,

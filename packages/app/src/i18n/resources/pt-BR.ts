@@ -509,6 +509,7 @@ export const ptBR: TranslationResources = {
     },
   },
   message: {
+    loadMedia: "Carregar mídia",
     diagram: {
       diagram: "Diagrama",
       zoomIn: "Aproximar",
@@ -3799,6 +3800,12 @@ export const ptBR: TranslationResources = {
         label: "Scrollback do terminal",
         description: "Linhas mantidas no buffer do terminal integrado",
         accessibilityLabel: "Linhas do scrollback do terminal",
+      },
+      resourceSaver: {
+        label: "Economia de recursos",
+        description:
+          "Neste dispositivo, mostre texto simples em blocos maiores, pause as animações de atividade, carregue mídia sob demanda e mantenha menos histórico na memória.",
+        tip: "Para usar menos memória neste dispositivo, ative Economia de recursos em Configurações → Geral.",
       },
       itsaplanOrigin: {
         label: "itsaplan URL",

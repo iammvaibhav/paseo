@@ -510,6 +510,7 @@ export const fr: TranslationResources = {
     },
   },
   message: {
+    loadMedia: "Charger les médias",
     diagram: {
       diagram: "Diagramme",
       zoomIn: "Zoomer",
@@ -3885,6 +3886,12 @@ export const fr: TranslationResources = {
         label: "Historique du terminal",
         description: "Lignes conservées dans le tampon du terminal intégré",
         accessibilityLabel: "Lignes d’historique du terminal",
+      },
+      resourceSaver: {
+        label: "Économie de ressources",
+        description:
+          "Sur cet appareil, afficher le texte brut par blocs plus grands, suspendre les animations d’activité, charger les médias à la demande et garder moins d’historique en mémoire.",
+        tip: "Pour réduire la mémoire utilisée sur cet appareil, activez Économie de ressources dans Paramètres → Général.",
       },
       itsaplanOrigin: {
         label: "itsaplan URL",

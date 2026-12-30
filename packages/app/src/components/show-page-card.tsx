@@ -20,6 +20,8 @@ import { buildStandalonePage } from "@getpaseo/protocol/page/standalone";
 import type { PageThemeTokens } from "@getpaseo/protocol/page/theme";
 import type { PluginPage } from "@getpaseo/plugin/client";
 import { PageFrame } from "@/components/page-frame/page-frame";
+import { DeferredMedia } from "@/components/deferred-media";
+import { useResourceSaver } from "@/hooks/use-resource-saver";
 import { pageStateStore } from "@/components/page-frame/page-state-store";
 import { storedPages } from "@/components/page-frame/stored-pages";
 import { buildPageThemeTokens } from "@/components/page-frame/page-theme";
@@ -274,7 +276,19 @@ interface ShowPageCardProps {
  * a quiet title row. It reads as part of the answer, not as a tool step.
  */
 export function ShowPageCard(props: ShowPageCardProps) {
-  return <ThemedShowPageCard {...props} uniProps={mapPageTokens} />;
+  const resourceSaver = useResourceSaver();
+  const card = <ThemedShowPageCard {...props} uniProps={mapPageTokens} />;
+  if (!resourceSaver || props.status !== "completed") return card;
+  const input = props.detail.type === "unknown" ? props.detail.input : null;
+  const title =
+    input && typeof input === "object" && "title" in input && typeof input.title === "string"
+      ? input.title
+      : undefined;
+  return (
+    <DeferredMedia key={props.stateKey} title={title}>
+      {card}
+    </DeferredMedia>
+  );
 }
 
 // JSON so the page sees a new theme only when a color changes, not on every recompute.

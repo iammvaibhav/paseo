@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef } from "react";
 import { RetainedPanel } from "@/components/retained-panel";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { mountedTabsPerPane } from "@/constants/resource-budget";
+import { useResourceSaver } from "@/hooks/use-resource-saver";
 import { useModifiedPanelTabIds } from "@/panels/panel-instance-attributes";
 import {
   useTabPanelRevision,
@@ -111,12 +112,13 @@ export function useMountedPaneTabs({
     tabIds,
   });
   const stableTabs = useStableTabs(tabs);
+  const resourceSaver = useResourceSaver();
   const { mountedTabs } = useWorkspaceScreenModel();
   const mountedTabIds = useMountedTabs(mountedTabs, {
     activeTabId,
     tabIds,
     retainedTabIds,
-    cap: mountedTabsPerPane,
+    cap: resourceSaver ? 1 : mountedTabsPerPane,
   });
   return mountedTabIds.flatMap((tabId) => stableTabs.get(tabId) ?? []);
 }

@@ -1,4 +1,5 @@
 import { useContext } from "react";
+import { DeferredMedia } from "@/components/deferred-media";
 import { withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
 import { MarkdownStreamingContext } from "../../streaming-context";
@@ -15,5 +16,9 @@ const styles = (theme: Theme) => ({
 });
 export function MermaidFence({ code }: { code: string }) {
   const streaming = useContext(MarkdownStreamingContext);
-  return <ThemedHost code={code} phase={streaming ? "streaming" : "complete"} uniProps={styles} />;
+  return (
+    <DeferredMedia title="Mermaid">
+      <ThemedHost code={code} phase={streaming ? "streaming" : "complete"} uniProps={styles} />
+    </DeferredMedia>
+  );
 }

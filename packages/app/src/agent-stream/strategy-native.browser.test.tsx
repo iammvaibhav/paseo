@@ -4,6 +4,7 @@ import { Platform, View } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { RetainedPanelActivity } from "@/components/retained-panel";
+import { ResourceSaverContext } from "@/hooks/use-resource-saver";
 import { KeyboardShiftProvider } from "@/keyboard/shift";
 import { MobilePanelsProvider } from "@/mobile-panels/provider";
 import { ShellLayoutProvider, solveShellLayout, type ShellIntent } from "@/shell-layout";
@@ -79,13 +80,21 @@ function countRenderedRows(): number {
   return host.querySelectorAll('[data-testid^="native-row-"]').length;
 }
 
-function Shell({ children }: { children: ReactNode }) {
+function Shell({
+  children,
+  resourceSaver = false,
+}: {
+  children: ReactNode;
+  resourceSaver?: boolean;
+}) {
   return (
     <ViewportProvider>
       <ShellLayoutProvider intent={INTENT} reconcileOverlayStore={false}>
         <KeyboardShiftProvider>
           <MobilePanelsProvider>
-            <RetainedPanelActivity active>{children}</RetainedPanelActivity>
+            <ResourceSaverContext.Provider value={resourceSaver}>
+              <RetainedPanelActivity active>{children}</RetainedPanelActivity>
+            </ResourceSaverContext.Provider>
           </MobilePanelsProvider>
         </KeyboardShiftProvider>
       </ShellLayoutProvider>
@@ -178,6 +187,8 @@ describe("computeEstimatedNativeListSize", () => {
 
 describe("NativeStreamViewport", () => {
   function renderMountedHistory(options: {
+    resourceSaver?: boolean;
+    viewportRef?: React.RefObject<StreamViewportHandle | null>;
     strategy: ReturnType<typeof createNativeStreamStrategy>;
     agentId: string;
     rows: StreamItem[];
@@ -185,10 +196,10 @@ describe("NativeStreamViewport", () => {
     onNearBottomChange?: (nearBottom: boolean) => void;
     onRenderRow?: (item: StreamItem) => void;
   }) {
-    const viewportRef = createRef<StreamViewportHandle | null>();
+    const viewportRef = options.viewportRef ?? createRef<StreamViewportHandle | null>();
     return act(async () => {
       root.render(
-        <Shell>
+        <Shell resourceSaver={options.resourceSaver}>
           <Profiler id="timeline" onRender={countCommit}>
             <View style={FILL}>
               {options.strategy.render({
@@ -262,6 +273,27 @@ describe("NativeStreamViewport", () => {
     await expect.poll(countRenderedRows).toBeGreaterThan((rowsAtFirstVisibility ?? 0) + 4);
     // Check the full event sequence after expansion finishes so late duplicates fail.
     expect(visibilityEvents).toEqual([false, true]);
+  });
+
+  it("shrinks the scroll reserve without losing the last message when following the end", async () => {
+    const input = {
+      strategy: createNativeStreamStrategy(),
+      viewportRef: createRef<StreamViewportHandle | null>(),
+      agentId: "reserve",
+      rows: makeRows(ROW_COUNT),
+    };
+    await renderMountedHistory(input);
+    await waitForCommitsToStop();
+    act(() => input.viewportRef.current?.scrollToBottom());
+    await waitForCommitsToStop();
+    const normal = countRenderedRows();
+    await renderMountedHistory({ ...input, resourceSaver: true });
+    await waitForCommitsToStop();
+    expect(countRenderedRows()).toBeLessThan(normal);
+    expect(host.querySelector(`[data-testid="native-row-msg-${ROW_COUNT - 1}"]`)).not.toBeNull();
+    await renderMountedHistory(input);
+    await waitForCommitsToStop();
+    expect(countRenderedRows()).toBe(normal);
   });
 
   it("renders fewer distinct rows on a revisit and mounts the last row by placement", async () => {

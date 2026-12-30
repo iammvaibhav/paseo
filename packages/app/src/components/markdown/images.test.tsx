@@ -87,6 +87,32 @@ function renderMarkdownSource(
   return { ...rendered, queryClient };
 }
 
+it("keeps local and remote images as alt text without reading files until requested", async () => {
+  const files = createHostFiles();
+  const queryClient = new QueryClient();
+  const { result, rerender } = renderHook(
+    (deferImages: boolean) =>
+      useMarkdownSource(
+        "![Plot](plot.png) and ![Map](https://example.com/map.png)",
+        { serverId: "srv_deferred", workspaceRoot: "/repo", client: files },
+        {},
+        "deferred",
+        { deferImages },
+      ),
+    {
+      initialProps: true,
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      ),
+    },
+  );
+  expect(result.current.markdown).toBe("Plot and Map");
+  expect(files.reads).toEqual([]);
+  rerender(false);
+  await waitFor(() => expect(result.current.imageSources).toEqual({ "blob:chart": "plot.png" }));
+  expect(files.reads).toEqual([{ cwd: "/repo", path: "plot.png" }]);
+});
+
 it("waits for the host's client before reading a workspace image", async () => {
   const context = { serverId: "srv_test", workspaceRoot: "/repo" };
   const { result, rerender, queryClient } = renderMarkdownSource("![Chart](chart.png)", {

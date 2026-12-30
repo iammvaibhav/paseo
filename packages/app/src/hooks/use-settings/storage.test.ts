@@ -22,6 +22,7 @@ import {
   type SettingsDeps,
 } from "./storage";
 import { createFakeDesktopBridge, createInMemoryKeyValueStorage } from "./fakes";
+import { claimResourceSaverTip } from "./resource-saver";
 import {
   DEFAULT_SIDEBAR_ROW_ITEMS,
   SIDEBAR_ROW_ITEMS,
@@ -229,6 +230,27 @@ describe("loadAppSettingsFromStorage", () => {
     const result = await loadAppSettingsFromStorage(deps);
 
     expect(result.workspaceTitleSource).toBe("title");
+  });
+
+  it("keeps Resource Saver opt-in and local to the device that enabled it", async () => {
+    const device = makeDeps();
+    const second = makeDeps();
+    expect((await loadAppSettingsFromStorage(device)).resourceSaver).toBe(false);
+    await saveAppSettings({
+      queryClient: new QueryClient(),
+      updates: { resourceSaver: true },
+      deps: device,
+    });
+    expect((await loadAppSettingsFromStorage(device)).resourceSaver).toBe(true);
+    expect((await loadAppSettingsFromStorage(second)).resourceSaver).toBe(false);
+  });
+
+  it("suggests Resource Saver once on a 2 GiB device, never for unknown or larger memory", async () => {
+    const storage = createInMemoryKeyValueStorage();
+    expect(await claimResourceSaverTip(storage, null)).toBe(false);
+    expect(await claimResourceSaverTip(storage, 4 * 1024 ** 3)).toBe(false);
+    expect(await claimResourceSaverTip(storage, 2 * 1024 ** 3)).toBe(true);
+    expect(await claimResourceSaverTip(storage, 2 * 1024 ** 3)).toBe(false);
   });
 
   it("enables the chat outline by default", async () => {

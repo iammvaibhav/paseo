@@ -20,6 +20,8 @@ import {
   type AssistantFileLinkSource,
 } from "@/assistant-file-links";
 import { useStableEvent } from "@/hooks/use-stable-event";
+import { useResourceSaver } from "@/hooks/use-resource-saver";
+import { LoadMediaButton } from "@/components/deferred-media";
 import { matchCommandLink, useAgentCommandHints, type CommandHints } from "@/agent-commands";
 import { useForgeShorthand } from "@/git/forge-shorthand";
 import { classifyLink } from "@getpaseo/protocol/link-classification";
@@ -373,7 +375,10 @@ const MarkdownPart = memo(function MarkdownPart({
     if (!streaming || preStabilized) return text;
     return (stabilizerRef.current ??= createStreamingMarkdownStabilizer()).stabilize(text);
   }, [streaming, preStabilized, text]);
-  const { markdown, imageSources, linkRecognition, linkSource } = useMarkdownSource(
+  const resourceSaver = useResourceSaver();
+  const [requestedImages, setRequestedImages] = useState<string | null>(null);
+  const loadImages = useCallback(() => setRequestedImages(imageOccurrence), [imageOccurrence]);
+  const { markdown, imageSources, linkRecognition, linkSource, deferred } = useMarkdownSource(
     stabilizedText,
     resolveHostImageContext(destinations, imageContext, environment),
     {
@@ -382,7 +387,11 @@ const MarkdownPart = memo(function MarkdownPart({
       destinations,
     },
     imageOccurrence,
-    { ephemeral: ephemeralOccurrence, streaming },
+    {
+      ephemeral: ephemeralOccurrence,
+      streaming,
+      deferImages: resourceSaver && requestedImages !== imageOccurrence,
+    },
   );
   const { t } = useTranslation();
   const toast = useOptionalToast();
@@ -477,6 +486,7 @@ const MarkdownPart = memo(function MarkdownPart({
           )}
         </MarkdownBlockStack>
       </LinkMenu>
+      {deferred ? <LoadMediaButton onPress={loadImages} /> : null}
       {image ? <AttachmentLightbox source={image} onClose={closeImage} /> : null}
     </MarkdownStreamingContext.Provider>
   );

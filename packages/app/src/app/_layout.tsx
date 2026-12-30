@@ -139,6 +139,8 @@ import {
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { useOpenProject } from "@/hooks/use-open-project";
 import { useAppSettings } from "@/hooks/use-settings";
+import { ResourceSaverContext } from "@/hooks/use-resource-saver";
+import { ResourceSaverTip } from "@/components/resource-saver-tip";
 import { useOpenAgentListGesture } from "@/mobile-panels/gestures";
 import { MobilePanelsProvider, useIsMobilePanelActive } from "@/mobile-panels/provider";
 import { CoreActionsProvider, useAppShellActions, useCoreKeyboardShortcuts } from "@/core-actions";
@@ -896,6 +898,7 @@ function AppShell() {
           <AgentNavigationListener />
           <EditCommandListener />
           <AppContainer chromeEnabled={shouldShowAppChrome}>
+            {shouldShowAppChrome ? <ResourceSaverTip /> : null}
             <WorkspaceRouteNavigationBridge />
             <RootStack />
             <MissionControlPersistent />
@@ -929,16 +932,19 @@ function RuntimeProviders({ children }: { children: ReactNode }) {
 // BottomSheetModalProvider is the exception: Gorhom modals consume portal
 // context and need one shared provider for sibling sheets to stack.
 function RootOverlayProviders({ children }: { children: ReactNode }) {
+  const { settings } = useAppSettings();
   return (
-    <ToastProvider>
-      <PortalProvider>
-        <BottomSheetModalProvider>
-          {children}
-          <WindowLayoutActionsHost />
-          <WorkspaceTabCloseErrorToasts />
-        </BottomSheetModalProvider>
-      </PortalProvider>
-    </ToastProvider>
+    <ResourceSaverContext.Provider value={settings.resourceSaver}>
+      <ToastProvider>
+        <PortalProvider>
+          <BottomSheetModalProvider>
+            {children}
+            <WindowLayoutActionsHost />
+            <WorkspaceTabCloseErrorToasts />
+          </BottomSheetModalProvider>
+        </PortalProvider>
+      </ToastProvider>
+    </ResourceSaverContext.Provider>
   );
 }
 

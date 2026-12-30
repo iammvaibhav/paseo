@@ -19,7 +19,7 @@ value.
   - `moving`: it runs.
   - `held`: nobody can see it, in a retained panel that is not showing or in an app in the
     background. It runs nothing and keeps its place.
-  - `resting`: the system asks for reduced motion. It draws its resting frame and runs nothing.
+  - `resting`: the system asks for reduced motion or [Resource Saver](agent-stream-performance.md#resource-saver) is on. It draws its resting frame and runs nothing.
 - The driver: `loop.web.ts` on web, `clock.ts` on native.
 
 Animate only `transform` and `opacity`. Anything else is painted on the main thread every frame.

@@ -62,6 +62,7 @@ import { buildAbsoluteExplorerPath } from "@/utils/explorer-paths";
 import type { WorkspaceRef } from "@/workspace/ref";
 import { useLoadOlderAgentHistory } from "@/hooks/use-load-older-agent-history";
 import { resolveContentMaxWidth, useSettings } from "@/hooks/use-settings";
+import { useResourceSaver } from "@/hooks/use-resource-saver";
 import type { ToastApi } from "@/components/toast-host";
 import { isPromptInActiveSegment } from "@/components/rewind/use-rewind-capabilities";
 import { returnToTimelineTail } from "./timeline-tail-navigation";
@@ -495,6 +496,7 @@ function ScrollToBottomButton({
 }) {
   const { t } = useTranslation();
   const isNearBottom = useIsNearBottom(nearBottom);
+  const resourceSaver = useResourceSaver();
   const containerStyle = useMemo(
     () => [stylesheet.scrollToBottomContainer, { bottom: bottomOffset }],
     [bottomOffset],
@@ -502,9 +504,15 @@ function ScrollToBottomButton({
   if (isNearBottom && !isTimelineDetached) return null;
   return (
     <View style={containerStyle} dataSet={CHAT_COLUMN_RAIL_DATASET} pointerEvents="box-none">
-      <Animated.View entering={scrollIndicatorFadeIn} exiting={scrollIndicatorFadeOut}>
+      <Animated.View
+        entering={resourceSaver ? undefined : scrollIndicatorFadeIn}
+        exiting={resourceSaver ? undefined : scrollIndicatorFadeOut}
+      >
         <Pressable
-          style={stylesheet.scrollToBottomButton}
+          style={[
+            stylesheet.scrollToBottomButton,
+            !resourceSaver && stylesheet.scrollToBottomShadow,
+          ]}
           onPress={onPress}
           accessibilityRole="button"
           accessibilityLabel={t("agentStream.scrollToBottom")}
@@ -582,6 +590,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const turnChrome = resolveStreamTurnChrome({ chrome, readOnly });
     const turnFooterBottomSpacing = resolveTurnFooterBottomSpacing(turnChrome.density);
     const { t } = useTranslation();
+    const resourceSaver = useResourceSaver();
     const autoExpandReasoning = useSettings((settings) => settings.autoExpandReasoning);
     const chatDisplay = useSettings((settings) => settings.chatDisplay);
     const contentMaxWidth = useSettings(resolveContentMaxWidth);
@@ -891,8 +900,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         platform: isWeb ? "web" : "native",
         isMobileBreakpoint: isMobile,
         historyStart: historyWindowStart,
+        resourceSaver,
       });
     }, [
+      resourceSaver,
       isMobile,
       isTurnActive,
       presentation.head,
@@ -2454,9 +2465,9 @@ const stylesheet = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface2,
     alignItems: "center",
     justifyContent: "center",
-    ...theme.shadow.sm,
     ...glassOverlayStyle(theme),
   },
+  scrollToBottomShadow: theme.shadow.sm,
   scrollToBottomIcon: {
     color: theme.colors.foreground,
   },

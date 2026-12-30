@@ -510,6 +510,7 @@ export const es: TranslationResources = {
     },
   },
   message: {
+    loadMedia: "Cargar contenido multimedia",
     diagram: {
       diagram: "Diagrama",
       zoomIn: "Acercar",
@@ -3819,6 +3820,12 @@ export const es: TranslationResources = {
         label: "Historial de terminal",
         description: "Líneas mantenidas en el búfer de terminal incorporado",
         accessibilityLabel: "Líneas del historial de terminal",
+      },
+      resourceSaver: {
+        label: "Ahorro de recursos",
+        description:
+          "En este dispositivo, muestra texto sin formato en bloques más grandes, pausa las animaciones de actividad, carga contenido multimedia bajo demanda y conserva menos historial en memoria.",
+        tip: "Para usar menos memoria en este dispositivo, activa Ahorro de recursos en Ajustes → General.",
       },
       itsaplanOrigin: {
         label: "itsaplan URL",

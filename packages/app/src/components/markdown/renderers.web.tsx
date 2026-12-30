@@ -29,6 +29,7 @@ import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip
 import { HighlightedCodeBlock } from "@/components/highlighted-code-block";
 import type { Theme } from "@/styles/theme";
 import { InteractiveChart } from "@/components/interactive-chart.web";
+import { DeferredMedia } from "@/components/deferred-media";
 import { resolveChartFenceLanguage } from "@/components/interactive-chart-fence";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useOpenLinkMenu } from "./link-menu";
@@ -50,7 +51,12 @@ const codeStyle = (theme: Theme) => ({
 function WebCodeBlock({ code, language }: CodeBlockRendererProps) {
   if (language?.toLowerCase() === "mermaid") return <MermaidFence code={code} />;
   const chartLanguage = resolveChartFenceLanguage(language);
-  if (chartLanguage) return <InteractiveChart code={code} language={chartLanguage} />;
+  if (chartLanguage)
+    return (
+      <DeferredMedia title={chartLanguage}>
+        <InteractiveChart code={code} language={chartLanguage} />
+      </DeferredMedia>
+    );
   return <ThemedCodeBlock code={code} language={language} uniProps={codeStyle} />;
 }
 

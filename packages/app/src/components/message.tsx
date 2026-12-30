@@ -9,6 +9,8 @@ import { AssistantForkMenu, type AssistantForkTarget } from "@/components/assist
 import { TurnMetricsButton } from "@/components/turn-metrics";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { CompactMessageAttachments } from "@/components/message-attachments";
+import { DeferredMedia } from "@/components/deferred-media";
+import { useResourceSaver } from "@/hooks/use-resource-saver";
 import { MarkdownRenderer, type MarkdownRendererProps } from "@/components/markdown/renderer";
 import {
   isRewindableMessage,
@@ -393,13 +395,15 @@ function UserMessageAttachments({
   }
   return (
     <View style={style}>
-      <CompactMessageAttachments
-        images={images}
-        attachments={attachments}
-        client={client}
-        serverId={serverId}
-        room={room}
-      />
+      <DeferredMedia>
+        <CompactMessageAttachments
+          images={images}
+          attachments={attachments}
+          client={client}
+          serverId={serverId}
+          room={room}
+        />
+      </DeferredMedia>
     </View>
   );
 }
@@ -735,21 +739,21 @@ export const LiveElapsed = memo(function LiveElapsed({
   style,
   testID,
 }: LiveElapsedProps) {
+  const resourceSaver = useResourceSaver();
   const startedAtMs = startedAt.getTime();
   const [elapsedMs, setElapsedMs] = useState(() => Math.max(0, Date.now() - startedAtMs));
   const visibleElapsedMs = active ? Math.max(0, Date.now() - startedAtMs) : elapsedMs;
 
   useEffect(() => {
-    if (!active) {
-      return;
-    }
+    if (!active || resourceSaver) return;
     setElapsedMs(Math.max(0, Date.now() - startedAtMs));
     const handle = setInterval(() => {
       setElapsedMs(Math.max(0, Date.now() - startedAtMs));
     }, 1000);
     return () => clearInterval(handle);
-  }, [active, startedAtMs]);
+  }, [active, resourceSaver, startedAtMs]);
 
+  if (resourceSaver) return null;
   return (
     <Text style={style} testID={testID}>
       {formatDuration(visibleElapsedMs)}
@@ -780,6 +784,12 @@ export const assistantMessageStylesheet = StyleSheet.create((theme) => ({
   },
   containerCompactBottom: {
     paddingBottom: 0,
+  },
+  streamingText: {
+    fontFamily: theme.fontFamily.ui,
+    fontSize: theme.fontSize.content,
+    lineHeight: Math.round(theme.fontSize.content * 1.4),
+    color: theme.colors.foreground,
   },
   cappedNotice: {
     marginTop: theme.spacing[3],
@@ -997,6 +1007,7 @@ export const AssistantMessage = memo(function AssistantMessage({
       renderFullContent ? { text: message, capped: false } : capAssistantMessageForRender(message),
     [message, renderFullContent],
   );
+  const resourceSaver = useResourceSaver();
   const revealedText = useRevealedText(renderedMessage.text, phase);
   const revealedMessage = renderFullContent ? renderedMessage.text : revealedText;
   const fullMessageByteLength = useMemo(
@@ -1036,17 +1047,23 @@ export const AssistantMessage = memo(function AssistantMessage({
       style={assistantContainerStyle}
       onLayout={measureMessage}
     >
-      <MarkdownRenderer
-        text={revealedMessage}
-        agentCommands
-        streaming={phase !== "complete" || revealedMessage.length < renderedMessage.text.length}
-        client={client}
-        workspaceRoot={workspaceRoot}
-        serverId={serverId}
-        occurrenceKey={occurrenceKey}
-        itemTimestampMs={phase === "complete" ? timestamp : undefined}
-        selectionActions={selectionActions}
-      />
+      {resourceSaver && phase === "streaming" ? (
+        <Text selectable style={assistantMessageStylesheet.streamingText}>
+          {revealedMessage}
+        </Text>
+      ) : (
+        <MarkdownRenderer
+          text={revealedMessage}
+          agentCommands
+          streaming={phase !== "complete" || revealedMessage.length < renderedMessage.text.length}
+          client={client}
+          workspaceRoot={workspaceRoot}
+          serverId={serverId}
+          occurrenceKey={occurrenceKey}
+          itemTimestampMs={phase === "complete" ? timestamp : undefined}
+          selectionActions={selectionActions}
+        />
+      )}
       {fullMessageByteLength !== null ? (
         <Text
           testID="assistant-message-capped-notice"

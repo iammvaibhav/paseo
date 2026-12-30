@@ -10,6 +10,7 @@ import { scheduleOnRN } from "react-native-worklets";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
+import { useResourceSaver } from "@/hooks/use-resource-saver";
 
 const EDGE_EPSILON = 1;
 const SHADE_WIDTH = 24;
@@ -105,7 +106,8 @@ export function HorizontalScrollBoundaryShades({
   /** Set to 0 when the scrolled content's own border reaches the bottom edge and must fade too. */
   bottomInset?: number;
 }) {
-  if (!visible) return null;
+  const resourceSaver = useResourceSaver();
+  if (!visible || resourceSaver) return null;
   const colorMapping = backdrop === "sidebar" ? sidebarColorMapping : surfaceColorMapping;
   return (
     <>

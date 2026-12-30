@@ -99,6 +99,7 @@ import { getIsElectron, isNative, isWeb } from "@/constants/platform";
 import { composerMinInputHeight } from "@/constants/presentation";
 import { supportsTouchHaptics } from "@/constants/touch-timing";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { useResourceSaver } from "@/hooks/use-resource-saver";
 import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
 import { RenderProfile } from "@/utils/render-profiler";
 import { ComposerInputPresentation } from "./presentation";
@@ -1473,6 +1474,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const mode = resolveComposerInputMode(inputMode);
     const { t } = useTranslation();
     const isCompact = useIsCompactFormFactor();
+    const showCompactShadow = !useResourceSaver() && isCompact;
     const { height: windowHeight } = useWindowDimensions();
     const editingSession = useComposerEditingSession(inputMode, props.editingSession);
     const isFullscreen = useComposerFullscreen(editingSession);
@@ -2307,7 +2309,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const inputWrapperCombinedStyle = useMemo(
       () => [
         styles.inputWrapper,
-        Platform.OS !== "ios" && isCompact && !isFullscreen && styles.inputWrapperCompact,
+        Platform.OS !== "ios" && showCompactShadow && !isFullscreen && styles.inputWrapperCompact,
         readOnly && styles.inputWrapperReadOnly,
         showFocusBorder && styles.inputWrapperFocused,
         inputWrapperStyle,
@@ -2316,7 +2318,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       ],
       [
         inputWrapperStyle,
-        isCompact,
+        showCompactShadow,
         isFullscreen,
         readOnly,
         showFocusBorder,
@@ -2658,7 +2660,10 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         style={
           isFullscreen
             ? styles.fullscreenContainer
-            : [styles.container, Platform.OS === "ios" && isCompact && styles.inputWrapperCompact]
+            : [
+                styles.container,
+                Platform.OS === "ios" && showCompactShadow && styles.inputWrapperCompact,
+              ]
         }
         testID="message-input-root"
         // The editor's native parent is its nearest stacking-context ancestor. Inline

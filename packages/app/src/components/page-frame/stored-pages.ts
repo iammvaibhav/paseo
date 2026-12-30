@@ -1,3 +1,5 @@
+import { isResourceSaverEnabled } from "@/hooks/use-settings/resource-saver";
+
 /** A page can hold a whole film, so the pages kept in memory are counted by size, not number. */
 const MAX_CACHED_CHARS = 60_000_000;
 
@@ -11,7 +13,7 @@ export class StoredPages {
   private readonly loading = new Map<string, Promise<string>>();
   private chars = 0;
 
-  constructor(private readonly maxChars: number = MAX_CACHED_CHARS) {}
+  constructor(private readonly maxChars?: number) {}
 
   get(key: string): string | undefined {
     const html = this.pages.get(key);
@@ -38,8 +40,9 @@ export class StoredPages {
   private add(key: string, html: string): void {
     this.pages.set(key, html);
     this.chars += html.length;
+    const limit = this.maxChars ?? (isResourceSaverEnabled() ? 6_000_000 : MAX_CACHED_CHARS);
     for (const [oldest, { length }] of this.pages) {
-      if (this.chars <= this.maxChars || oldest === key) return;
+      if (this.chars <= limit || oldest === key) return;
       this.pages.delete(oldest);
       this.chars -= length;
     }

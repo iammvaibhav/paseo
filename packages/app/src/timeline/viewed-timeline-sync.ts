@@ -22,6 +22,7 @@ import {
   hasActiveMessageSubmission,
 } from "@/composer/submission/model";
 import { hiddenTimelineRetentionLimit } from "@/constants/resource-budget";
+import { isResourceSaverEnabled } from "@/hooks/use-settings/resource-saver";
 import {
   getInitDeferred,
   getInitKey,
@@ -726,7 +727,9 @@ export function createViewedTimelineOwner(input: {
         hasActiveMessageSubmission(session.messageSubmissions.get(agentId))
       );
     },
-    hiddenTimelineLimit: hiddenTimelineRetentionLimit,
+    get hiddenTimelineLimit() {
+      return isResourceSaverEnabled() ? 0 : hiddenTimelineRetentionLimit;
+    },
     residentAgentIds: initialSession ? selectInheritedTimelineAgentIds(initialSession) : [],
     onMembershipPublished: () => releaseHiddenTimelines(),
     fetchLatestTail: async (agentId) => {
@@ -783,6 +786,12 @@ export function createViewedTimelineOwner(input: {
       useSessionStore.getState().releaseAgentTimeline(input.serverId, agentId);
     }
   };
+  // Visibility can change before the previous panel unmounts or its send is acknowledged.
+  // Release its subscription then, without waiting for another directory update.
+  const usageChanged = (session: SessionState | undefined, previous: SessionState | undefined) =>
+    (session?.mountedAgentTimelines !== previous?.mountedAgentTimelines ||
+      session?.messageSubmissions !== previous?.messageSubmissions) &&
+    isResourceSaverEnabled();
   // Archiving an agent or its workspace reaches this host as the agent leaving the active list.
   let observedSession = useSessionStore.getState().sessions[input.serverId];
   const stopObservingArchive = useSessionStore.subscribe((state) => {
@@ -792,7 +801,8 @@ export function createViewedTimelineOwner(input: {
       session?.agentDetails !== observedSession?.agentDetails ||
       session?.hasHydratedAgents !== observedSession?.hasHydratedAgents ||
       session?.workspaces !== observedSession?.workspaces ||
-      session?.hasHydratedWorkspaces !== observedSession?.hasHydratedWorkspaces;
+      session?.hasHydratedWorkspaces !== observedSession?.hasHydratedWorkspaces ||
+      usageChanged(session, observedSession);
     observedSession = session;
     if (changed) sync.archiveChanged();
   });

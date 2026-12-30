@@ -503,6 +503,7 @@ export const zhCN: TranslationResources = {
     },
   },
   message: {
+    loadMedia: "加载媒体",
     diagram: {
       diagram: "图表",
       zoomIn: "放大",
@@ -3737,6 +3738,12 @@ export const zhCN: TranslationResources = {
         label: "终端回滚",
         description: "内置终端缓冲区保留的行数",
         accessibilityLabel: "终端回滚行数",
+      },
+      resourceSaver: {
+        label: "节省资源",
+        description:
+          "在此设备上分批显示大段纯文本回复，暂停活动指示动画，按需加载媒体，并减少内存中保留的历史记录。",
+        tip: "如需减少此设备的内存占用，请在「设置 → 通用」中开启「节省资源」。",
       },
       itsaplanOrigin: {
         label: "itsaplan URL",

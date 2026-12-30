@@ -13,7 +13,7 @@ import {
   type ReplicaSqliteConnection,
   type SqliteValue,
 } from "@/runtime/replica-cache/row-store-sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished as afterTest } from "vitest";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import type {
   AgentSnapshotPayload,
@@ -53,6 +53,8 @@ import {
   type ViewedTimelineOwnerPorts,
 } from "./viewed-timeline-sync";
 import { hiddenTimelineRetentionLimit } from "@/constants/resource-budget";
+import { queryClient } from "@/data/query-client";
+import { APP_SETTINGS_QUERY_KEY } from "@/hooks/use-settings/storage";
 
 const SERVER_ID = "timeline-replica-host";
 const AGENT_ID = "agent-1";
@@ -1066,79 +1068,88 @@ describe("conversation rewind through the owner", () => {
   });
 });
 
+function setResourceSaver(resourceSaver: boolean) {
+  queryClient.setQueryData(APP_SETTINGS_QUERY_KEY, { resourceSaver });
+  afterTest(() => queryClient.removeQueries({ queryKey: APP_SETTINGS_QUERY_KEY }));
+}
+
 describe("turn boundaries", () => {
-  it("commits a turn's final reply before the turn stops running", () => {
-    useSessionStore.getState().initializeSession(SERVER_ID, null);
-    applySynced(AGENT_ID, 8);
-    const committedKinds = () => {
-      const session = useSessionStore.getState().sessions[SERVER_ID];
-      return [
-        ...(session?.agentStreamTail.get(AGENT_ID) ?? []),
-        ...(session?.agentStreamHead.get(AGENT_ID) ?? []),
-      ]
-        .filter((entry) => entry.id !== `network-${AGENT_ID}`)
-        .map((entry) => entry.kind);
-    };
-    const livenessChanges: { type: string; committed: string[] }[] = [];
-    const owner = createOwner(
-      { readTimeline: async () => undefined, commitTimeline: () => undefined },
-      (_agentId, transitions) => {
-        for (const transition of transitions) {
-          livenessChanges.push({ type: transition.type, committed: committedKinds() });
-        }
-      },
-    );
-    const at = (second: number) => new Date(`2026-08-26T10:00:0${second}.000Z`);
-
-    // One frame's worth of live events: the frame flush that would commit them never runs.
-    owner.applyStreamEvent(AGENT_ID, {
-      event: { type: "turn_started", provider: "codex", turnId: "turn-1" },
-      seq: undefined,
-      epoch: undefined,
-      timestamp: at(1),
-    });
-    owner.applyStreamEvent(AGENT_ID, {
-      event: {
-        type: "timeline",
-        provider: "codex",
-        turnId: "turn-1",
-        item: {
-          type: "tool_call",
-          callId: "call-1",
-          name: "Bash",
-          status: "completed",
-          error: null,
-          detail: { type: "shell", command: "ls" },
+  it.each([false, true])(
+    "commits a turn's final reply before the turn stops running (Resource Saver: %s)",
+    (resourceSaver) => {
+      setResourceSaver(resourceSaver);
+      useSessionStore.getState().initializeSession(SERVER_ID, null);
+      applySynced(AGENT_ID, 8);
+      const committedKinds = () => {
+        const session = useSessionStore.getState().sessions[SERVER_ID];
+        return [
+          ...(session?.agentStreamTail.get(AGENT_ID) ?? []),
+          ...(session?.agentStreamHead.get(AGENT_ID) ?? []),
+        ]
+          .filter((entry) => entry.id !== `network-${AGENT_ID}`)
+          .map((entry) => entry.kind);
+      };
+      const livenessChanges: { type: string; committed: string[] }[] = [];
+      const owner = createOwner(
+        { readTimeline: async () => undefined, commitTimeline: () => undefined },
+        (_agentId, transitions) => {
+          for (const transition of transitions) {
+            livenessChanges.push({ type: transition.type, committed: committedKinds() });
+          }
         },
-      } as AgentStreamEventPayload,
-      seq: 9,
-      epoch: "epoch-1",
-      timestamp: at(2),
-    });
-    owner.applyStreamEvent(AGENT_ID, {
-      event: {
-        type: "timeline",
-        provider: "codex",
-        turnId: "turn-1",
-        item: { type: "assistant_message", text: "Done.", messageId: "reply-1" },
-      } as AgentStreamEventPayload,
-      seq: 10,
-      epoch: "epoch-1",
-      timestamp: at(3),
-    });
-    owner.applyStreamEvent(AGENT_ID, {
-      event: { type: "turn_completed", provider: "codex", turnId: "turn-1" },
-      seq: undefined,
-      epoch: undefined,
-      timestamp: at(4),
-    });
+      );
+      const at = (second: number) => new Date(`2026-08-26T10:00:0${second}.000Z`);
 
-    expect(livenessChanges.at(-1)).toEqual({
-      type: "stream_close",
-      committed: ["tool_call", "assistant_message"],
-    });
-    owner.dispose();
-  });
+      // One frame's worth of live events: the frame flush that would commit them never runs.
+      owner.applyStreamEvent(AGENT_ID, {
+        event: { type: "turn_started", provider: "codex", turnId: "turn-1" },
+        seq: undefined,
+        epoch: undefined,
+        timestamp: at(1),
+      });
+      owner.applyStreamEvent(AGENT_ID, {
+        event: {
+          type: "timeline",
+          provider: "codex",
+          turnId: "turn-1",
+          item: {
+            type: "tool_call",
+            callId: "call-1",
+            name: "Bash",
+            status: "completed",
+            error: null,
+            detail: { type: "shell", command: "ls" },
+          },
+        } as AgentStreamEventPayload,
+        seq: 9,
+        epoch: "epoch-1",
+        timestamp: at(2),
+      });
+      owner.applyStreamEvent(AGENT_ID, {
+        event: {
+          type: "timeline",
+          provider: "codex",
+          turnId: "turn-1",
+          item: { type: "assistant_message", text: "Done.", messageId: "reply-1" },
+        } as AgentStreamEventPayload,
+        seq: 10,
+        epoch: "epoch-1",
+        timestamp: at(3),
+      });
+      owner.applyStreamEvent(AGENT_ID, {
+        event: { type: "turn_completed", provider: "codex", turnId: "turn-1" },
+        seq: undefined,
+        epoch: undefined,
+        timestamp: at(4),
+      });
+
+      expect(livenessChanges.at(-1)).toEqual({
+        type: "stream_close",
+        committed: ["tool_call", "assistant_message"],
+      });
+      owner.dispose();
+    },
+  );
 
   it("commits timeline user_message and provider_switch synchronously without waiting for rAF", () => {
     useSessionStore.getState().initializeSession(SERVER_ID, null);
@@ -3122,6 +3133,17 @@ describe("timeline memory lifetime", () => {
     async function visitAll(host: ReturnType<typeof openHost>) {
       for (const agentId of CHATS) await visit(host, agentId);
     }
+
+    it("drops unused transcripts on an already connected host when Resource Saver is enabled", async () => {
+      const host = openHost(CHATS);
+      await visit(host, CHATS[0]);
+      await visit(host, CHATS[1]);
+      setResourceSaver(true);
+      await visit(host, CHATS[2]);
+      expect(residentAgentIds()).toEqual([CHATS[2]]);
+      await visit(host, CHATS[0]);
+      expect(residentAgentIds()).toEqual([CHATS[0]]);
+    });
 
     it("releases the least recently shown chat and keeps the rest", async () => {
       const host = openHost(CHATS);

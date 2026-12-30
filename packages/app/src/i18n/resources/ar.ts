@@ -511,6 +511,7 @@ export const ar: TranslationResources = {
     },
   },
   message: {
+    loadMedia: "تحميل الوسائط",
     diagram: {
       diagram: "مخطط",
       zoomIn: "تكبير",
@@ -3823,6 +3824,12 @@ export const ar: TranslationResources = {
         label: "التمرير Terminal",
         description: "يتم الاحتفاظ بالخطوط في المخزن المؤقت الطرفي المدمج",
         accessibilityLabel: "خطوط التمرير Terminal",
+      },
+      resourceSaver: {
+        label: "توفير الموارد",
+        description:
+          "على هذا الجهاز، اعرض الردود كنص بسيط على دفعات أكبر وأوقف حركة مؤشرات النشاط وحمّل الوسائط عند الطلب واحتفظ بسجل أقل في الذاكرة.",
+        tip: "لتقليل استهلاك الذاكرة على هذا الجهاز، فعّل توفير الموارد في الإعدادات ← عام.",
       },
       itsaplanOrigin: {
         label: "itsaplan URL",

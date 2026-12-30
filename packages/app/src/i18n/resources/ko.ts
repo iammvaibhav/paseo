@@ -505,6 +505,7 @@ export const ko: TranslationResources = {
     },
   },
   message: {
+    loadMedia: "미디어 불러오기",
     diagram: {
       diagram: "다이어그램",
       zoomIn: "확대",
@@ -3815,6 +3816,12 @@ export const ko: TranslationResources = {
         label: "터미널 스크롤백",
         description: "내장 터미널 버퍼에 보관되는 줄 수",
         accessibilityLabel: "터미널 스크롤백 줄 수",
+      },
+      resourceSaver: {
+        label: "리소스 절약",
+        description:
+          "이 기기에서 답변을 일반 텍스트로 모아서 표시하고 활동 애니메이션을 멈춥니다. 미디어는 요청할 때만 불러오고 메모리에 보관하는 기록을 줄입니다.",
+        tip: "이 기기의 메모리 사용량을 줄이려면 설정 → 일반에서 리소스 절약을 켜세요.",
       },
       itsaplanOrigin: {
         label: "itsaplan URL",

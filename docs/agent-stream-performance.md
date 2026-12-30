@@ -18,6 +18,21 @@ provider deltas (every provider streams incrementally)
 
 Every provider delivers incremental text, so there is no provider that needs special handling: Claude via `includePartialMessages`, Codex via `agent_message_delta`, ACP agents via `agent_message_chunk`, Pi and OMP via `text_delta`.
 
+## Resource Saver
+
+Settings → General → Resource Saver applies only to this device. It starts off. Devices reporting
+2 GiB of memory or less get one suggestion, not an automatic change.
+
+While a reply streams, you see plain text in batches up to 650 ms apart instead of a paced
+Markdown preview. The finished reply renders normally. Activity indicators stand still, live
+elapsed counters and workspace timestamps disappear, and you tap **Load media** to load
+attachments, images, diagrams, charts and inline pages. Scrolling quickly can outrun the
+smaller reserve of rendered rows.
+
+Only the active tab in each pane and tabs with unsaved changes stay mounted. Reopening a chat
+can take longer: [timeline sync](timeline-sync.md#client-replica-lifetime) releases unused
+transcripts. Host connections and the directory stay live for permissions, errors and notifications.
+
 ## Why the reveal is paced
 
 Arrival is lumpy and there is no fixing that at the source. A 60ms coalescing window carries however many characters the model produced in those 60ms, which swings by an order of magnitude within a single turn. Painting each delta as it lands makes the size of those lumps visible, and that is what reads as jagged.
@@ -33,7 +48,7 @@ So arrival sets a _target_ and the reveal rate is derived from the backlog inste
 - **Message identity survives completion.** Assistant row ids are source message ids. Plugin rows can replace a source, so find, scroll-to-message and history reveal still use `getStreamItemMessageId`. Width-specific measurements describe whole rendered messages.
 - **First sight of a text is revealed whole.** Only growth is paced. This is what makes history hydration, timeline replay, a virtualized row remounting on scroll, and an already-finished message all render complete on first paint without a special case for each.
 - **Leaving `phase: "streaming"` snaps the reveal.** A completed turn must never be left holding characters. `layoutStream` sets the phase, so anything outside the live head with an active turn is already complete.
-- **The reducer queue commits on a frame, with a timer as the ceiling.** A frame callback never fires in a hidden tab, so a timer races it and wins when nothing is painting — the store has to keep advancing either way.
+- **The normal reducer queue commits on a frame, with a timer as the ceiling.** A frame callback never fires in a hidden tab, so a timer races it and wins when nothing is painting. Resource Saver uses only the batch timer.
 - **A turn boundary commits the queue before turn liveness changes.** The final reply arrives a few milliseconds before `turn_completed`, so it is still queued when the turn ends. `applyStreamEvent` in `viewed-timeline-sync.ts` flushes the agent's queue first; otherwise the chat paints a finished turn with no reply, drops the footer, and jumps twice.
 - **A history row re-renders only when its item or layout item identity changes.** Every
   coalesced tick hands the list a new layout. Without a memo boundary each tick re-rendered every

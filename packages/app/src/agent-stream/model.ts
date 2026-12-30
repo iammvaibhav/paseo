@@ -37,6 +37,7 @@ export interface BuildAgentStreamRenderModelInput {
   platform: "web" | "native";
   isMobileBreakpoint: boolean;
   historyStart?: number;
+  resourceSaver?: boolean;
 }
 
 const EMPTY_STREAM_ITEMS: StreamItem[] = [];
@@ -99,13 +100,15 @@ function splitOrderedTail(params: {
   orderedTail: StreamItem[];
   platform: "web" | "native";
   isMobileBreakpoint: boolean;
+  resourceSaver: boolean;
 }): Pick<AgentStreamRenderModel, "history" | "segments"> {
-  const { orderedTail, platform, isMobileBreakpoint } = params;
+  const { orderedTail, platform, isMobileBreakpoint, resourceSaver } = params;
+  const minMountedCount = resourceSaver ? 10 : getMountedRecentStreamItems();
   const shouldSplitHistory =
     platform === "web" &&
     !isMobileBreakpoint &&
-    orderedTail.length > getWebPartialVirtualizationThreshold();
-  const cacheKey = `${platform}:${isMobileBreakpoint}:${getMountedRecentStreamItems()}:${shouldSplitHistory}`;
+    orderedTail.length > (resourceSaver ? 24 : getWebPartialVirtualizationThreshold());
+  const cacheKey = `${platform}:${isMobileBreakpoint}:${minMountedCount}:${shouldSplitHistory}:${resourceSaver}`;
   let cachedByKey = splitHistoryCache.get(orderedTail);
   if (!cachedByKey) {
     cachedByKey = new Map();
@@ -131,8 +134,8 @@ function splitOrderedTail(params: {
 
   const mountedWindowStart = findMountedWindowStart({
     items: orderedTail,
-    minMountedCount: getMountedRecentStreamItems(),
-    maxMountedCount: MAX_MOUNTED_WEB_WINDOW_ITEMS,
+    minMountedCount,
+    maxMountedCount: resourceSaver ? 24 : MAX_MOUNTED_WEB_WINDOW_ITEMS,
   });
   const split = {
     history: orderedTail,
@@ -177,6 +180,7 @@ export function buildAgentStreamRenderModel(
   });
   const splitHistory = splitOrderedTail({
     orderedTail,
+    resourceSaver: input.resourceSaver ?? false,
     platform: input.platform,
     isMobileBreakpoint: input.isMobileBreakpoint,
   });
