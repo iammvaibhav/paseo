@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createProjectViewKey } from "@/projects/workspace-structure";
+import { createTestIdleAgent } from "@/test/agent";
 
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import {
@@ -361,6 +362,33 @@ describe("selectWorkspaceFields", () => {
 });
 
 describe("workspace structure composition", () => {
+  it("ignores activity but updates hidden workspaces when agents are relabelled or moved", () => {
+    const workspace = createWorkspace({ id: "workspace-a" });
+    const workspaces = new Map([[workspace.id, workspace]]);
+    const projects = new Map([
+      [workspace.projectId, projectDescriptorFromTestWorkspace(workspace)],
+    ]);
+    const agent = createTestIdleAgent({
+      serverId: SERVER_ID,
+      id: "writer",
+      workspaceId: workspace.id,
+      title: "Writer",
+    });
+    const select = createWorkspaceStructureSelector([SERVER_ID]);
+    const read = (row: typeof agent) =>
+      select({
+        sessions: { [SERVER_ID]: { workspaces, projects, agents: new Map([[row.id, row]]) } },
+      });
+    const visible = read(agent);
+    expect(visible.projects[0].workspaceKeys).toEqual([`${SERVER_ID}:workspace-a`]);
+    expect(read({ ...agent, lastActivityAt: new Date(1) })).toBe(visible);
+    const hidden = { ...agent, labels: { "paseo.history-ask": "1" } };
+    expect(read(hidden).projects[0].workspaceKeys).toEqual([]);
+    expect(read({ ...hidden, workspaceId: "other" }).projects[0].workspaceKeys).toEqual(
+      visible.projects[0].workspaceKeys,
+    );
+  });
+
   it("reuses structure when unrelated session state changes", () => {
     const workspace = createWorkspace({ id: "workspace-a" });
     const workspaces = new Map([[workspace.id, workspace]]);

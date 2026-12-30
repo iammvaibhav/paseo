@@ -203,6 +203,25 @@ export function selectWorkspaceStructure(
   return buildWorkspaceStructure({ sessions, workspaceSort, hideSystemOwnedWorkspaces });
 }
 
+// Only placement and labels affect workspace visibility. Agent usage, liveness and
+// timestamps change frequently but cannot reorder workspaces on any host.
+function sameSidebarMembership(
+  previous: ReadonlyMap<string, Agent> | undefined,
+  current: ReadonlyMap<string, Agent> | undefined,
+): boolean {
+  if (previous === current) return true;
+  if (!previous || !current || previous.size !== current.size) return false;
+  for (const agent of current.values()) {
+    const prior = previous.get(agent.id);
+    if (
+      prior !== agent &&
+      (!prior || prior.workspaceId !== agent.workspaceId || prior.labels !== agent.labels)
+    )
+      return false;
+  }
+  return true;
+}
+
 export function createWorkspaceStructureSelector(
   serverIds: readonly string[],
   workspaceSort?: WorkspaceSort,
@@ -216,25 +235,32 @@ export function createWorkspaceStructureSelector(
   let previousStructure: WorkspaceStructure | null = null;
 
   return (state) => {
-    const inputs = serverIds.map((serverId) => ({
+    const priorInputs = previousInputs;
+    if (
+      priorInputs &&
+      previousStructure &&
+      serverIds.every((serverId, index) => {
+        const session = state.sessions[serverId];
+        const prior = priorInputs[index];
+        if (
+          !prior ||
+          session?.workspaces !== prior.workspaces ||
+          session?.projects !== prior.projects ||
+          !sameSidebarMembership(prior.agents, session?.agents)
+        )
+          return false;
+        prior.agents = session?.agents;
+        return true;
+      })
+    ) {
+      return previousStructure;
+    }
+
+    previousInputs = serverIds.map((serverId) => ({
       workspaces: state.sessions[serverId]?.workspaces,
       projects: state.sessions[serverId]?.projects,
       agents: state.sessions[serverId]?.agents,
     }));
-    const priorInputs = previousInputs;
-    const unchanged =
-      priorInputs !== null &&
-      inputs.every(
-        (input, index) =>
-          input.workspaces === priorInputs[index]?.workspaces &&
-          input.projects === priorInputs[index]?.projects &&
-          input.agents === priorInputs[index]?.agents,
-      );
-    if (unchanged && previousStructure) {
-      return previousStructure;
-    }
-
-    previousInputs = inputs;
     const next = selectWorkspaceStructure(state, serverIds, workspaceSort, options);
     const previousByKey = new Map(
       previousStructure?.projects.map((project) => [project.viewKey, project]),
