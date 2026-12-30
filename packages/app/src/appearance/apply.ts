@@ -55,6 +55,24 @@ function scaleFontSize(
   };
 }
 
+export function applyAppearanceToTheme<T extends Theme>(theme: T, input: AppearanceInput): T {
+  const ui = input.uiFontFamily.trim() || DEFAULT_UI_FONT_STACK;
+  const mono = input.monoFontFamily.trim() || DEFAULT_MONO_FONT_STACK;
+  const diffLineHeight = Math.round(input.codeFontSize * 1.5); // couple to code size
+  const contentMaxWidth = themeContentMaxWidth(input.contentMaxWidth);
+  return {
+    ...theme,
+    fontFamily: { ui, mono },
+    fontSize: scaleFontSize(input.uiBaseFontSize, input.contentFontSize, input.codeFontSize),
+    lineHeight: { ...theme.lineHeight, diff: diffLineHeight },
+    contentMaxWidth,
+    colors: {
+      ...theme.colors,
+      syntax: resolveSyntaxColors(input.syntaxTheme, theme.colorScheme),
+    },
+  };
+}
+
 /**
  * Patch every registered Unistyles theme with the user's appearance choices.
  * All keys in `ALL_THEME_KEYS` are patched because the active theme can change
@@ -68,10 +86,6 @@ function scaleFontSize(
  */
 export function applyAppearance(input: AppearanceInput): void {
   const ui = input.uiFontFamily.trim() || DEFAULT_UI_FONT_STACK;
-  const mono = input.monoFontFamily.trim() || DEFAULT_MONO_FONT_STACK;
-  const diffLineHeight = Math.round(input.codeFontSize * 1.5); // couple to code size
-  const glass = resolveGlassColors(input.glassTuning);
-  const contentMaxWidth = themeContentMaxWidth(input.contentMaxWidth);
   const activeTheme = UnistylesRuntime.themeName;
   // Unistyles web emits after each registry patch. Updating the mounted theme
   // first ensures subscribers receive its new numeric tokens in this render;
@@ -82,45 +96,10 @@ export function applyAppearance(input: AppearanceInput): void {
 
   for (const key of themeKeys) {
     UnistylesRuntime.updateTheme(key, (t) => {
-      const fontFamily = { ui, mono };
-      const fontSize = scaleFontSize(
-        input.uiBaseFontSize,
-        input.contentFontSize,
-        input.codeFontSize,
-      );
-      const lineHeight = { ...t.lineHeight, diff: diffLineHeight };
-      if (t.colorScheme === "light") {
-        return {
-          ...t,
-          fontFamily,
-          fontSize,
-          lineHeight,
-          contentMaxWidth,
-          colors: { ...t.colors, syntax: resolveSyntaxColors(input.syntaxTheme, t.colorScheme) },
-        };
-      }
-      const syntax = resolveSyntaxColors(input.syntaxTheme, t.colorScheme);
-      // The glass tuning only replaces values derived from the defaults, so repeated applies
-      // never compound.
-      if (key === GLASS_THEME_NAME) {
-        return {
-          ...t,
-          fontFamily,
-          fontSize,
-          lineHeight,
-          contentMaxWidth,
-          colors: { ...t.colors, ...glass.colors, syntax },
-          glass: glass.glass,
-        };
-      }
-      return {
-        ...t,
-        fontFamily,
-        fontSize,
-        lineHeight,
-        contentMaxWidth,
-        colors: { ...t.colors, syntax },
-      };
+      const next = applyAppearanceToTheme(t, input);
+      if (key !== GLASS_THEME_NAME || next.colorScheme === "light") return next;
+      const glass = resolveGlassColors(input.glassTuning);
+      return { ...next, colors: { ...next.colors, ...glass.colors }, glass: glass.glass };
     });
   }
 

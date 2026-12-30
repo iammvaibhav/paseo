@@ -183,14 +183,13 @@ async function tryNativeSessionFork(params: {
     return null;
   }
 
-  const timeline = await input.agentManager.fetchTimeline(input.sourceAgentId, {
-    direction: "tail",
-    limit: 0,
-  });
+  const timeline = await input.agentManager.describeTimeline(input.sourceAgentId);
+  const rows = [];
+  for await (const row of input.agentManager.walkTimelineBack(input.sourceAgentId, { expected: timeline })) rows.push(row);
   const { projectedRows, boundaryIndex } = selectForkContextRows({
-    rows: timeline.rows,
+    rows: rows.toReversed(),
     cursorBoundary: input.boundary?.cursor
-      ? { timelineEpoch: timeline.epoch, cursor: input.boundary.cursor }
+      ? { timelineEpoch: timeline.epoch, cursor: input.boundary.cursor, head: timeline }
       : null,
     boundaryMessageId: input.boundary?.messageId,
   });
@@ -209,8 +208,13 @@ async function tryNativeSessionFork(params: {
   });
   const attachments = [...(input.attachments ?? [])];
   if (cut.unwritten.length > 0) {
-    const unwritten = buildAgentForkContextAttachment({
-      rows: cut.unwritten.map(({ seqEnd: seq, timestamp, item }) => ({ seq, timestamp, item })),
+    const unwritten = await buildAgentForkContextAttachment({
+      async *walkBack() {
+        for (let i = cut.unwritten.length - 1; i >= 0; i--) {
+          const row = cut.unwritten[i]!;
+          yield { ...row, seq: row.seqEnd };
+        }
+      },
       intro:
         "The end of the conversation above. It was still being written when this copy was made, so it is not among the messages above.",
     });
@@ -283,9 +287,8 @@ export async function openThreadFork(input: ThreadForkInput): Promise<ThreadFork
     );
     return { agentId: agent.id, attachments: [] };
   }
-  const timeline = await agentManager.fetchTimeline(source.id, { direction: "tail", limit: 0 });
-  const history = buildAgentForkContextAttachment({
-    rows: timeline.rows,
+  const history = await buildAgentForkContextAttachment({
+    walkBack: (walkOptions) => agentManager.walkTimelineBack(source.id, walkOptions),
     cursorBoundary: null,
     boundaryMessageId: null,
     agentTitle: source.config.title ?? null,
@@ -395,15 +398,12 @@ async function createSnapshotFork(params: {
   provisionalTitle: string | null;
 }): Promise<{ agentId: string; attachments: AgentAttachment[] }> {
   const { input, source, provisionalTitle } = params;
-  const timeline = await input.agentManager.fetchTimeline(input.sourceAgentId, {
-    direction: "tail",
-    limit: 0,
-  });
-  const forkContext = buildAgentForkContextAttachment({
-    rows: timeline.rows,
+  const timeline = await input.agentManager.describeTimeline(input.sourceAgentId);
+  const forkContext = await buildAgentForkContextAttachment({
+    walkBack: (options) => input.agentManager.walkTimelineBack(input.sourceAgentId, options),
     // No boundary => everything up to now.
     cursorBoundary: input.boundary?.cursor
-      ? { timelineEpoch: timeline.epoch, cursor: input.boundary.cursor }
+      ? { timelineEpoch: timeline.epoch, cursor: input.boundary.cursor, head: timeline }
       : null,
     boundaryMessageId: input.boundary?.messageId ?? null,
     agentTitle: source.config.title ?? null,

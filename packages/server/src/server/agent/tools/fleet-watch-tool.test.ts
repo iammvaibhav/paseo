@@ -71,7 +71,7 @@ describe("fleet_watch", () => {
       } as unknown as AgentManager,
       agentStorage: {
         get: async (id: string) => (id === ME ? { id, title: "Worker" } : null),
-        listAll: async () => [],
+        readFleetInventory: async () => [],
       } as unknown as AgentStorage,
       providerSnapshotManager: createProviderSnapshotManagerStub()
         .manager as unknown as ProviderSnapshotManager,

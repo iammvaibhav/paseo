@@ -1,3 +1,4 @@
+import { usePromptLanguage } from "@/agent-commands";
 import { AppearanceText } from "@/appearance/text";
 import { useDisclosureHold } from "@/agent-stream/disclosure";
 import { MessageAuthor, MessagePreview, MessageSender } from "@/components/user-message";
@@ -13,34 +14,38 @@ import { DeferredMedia } from "@/components/deferred-media";
 import { useResourceSaver } from "@/hooks/use-resource-saver";
 import { MarkdownRenderer, type MarkdownRendererProps } from "@/components/markdown/renderer";
 import {
+  hasRewindCapabilities,
   isRewindableMessage,
-  RewindMenu,
-  useRewindAgentMutation,
-  type RewindMode,
+  UserMessageRewindMenu,
 } from "@/components/rewind";
 import { TaskListRow } from "@/components/task-list-row";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { MESSAGE_TEXT_DATASET } from "@/constants/message-text";
 import { isNative, isWeb } from "@/constants/platform";
-import { useMeasuredWidth, type MeasuredWidthReader } from "@/hooks/use-measured-width";
+import {
+  useMeasuredWidth,
+  type MeasuredWidth,
+  type MeasuredWidthReader,
+} from "@/hooks/use-measured-width";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { useCalendarDay } from "@/hooks/use-calendar-day";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { useRevealedText, type MarkdownPhase } from "@/hooks/use-revealed-text";
+import { PromptText } from "@/rich-text";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { LabelShimmer, useLabelMeasurements } from "@/components/label-shimmer";
-import { buildToolCallPresentation } from "@/tool-calls/presentation";
+import type { QualifierPaint, RenderQualifier } from "@/components/row-qualifier";
 import type { ResolvedAuthor, TaskActivity, TodoEntry, UserMessageImage } from "@/types/stream";
 import { setAssistantMessageHeight } from "@/utils/assistant-message-height-estimate";
 import { isRenderProfileEnabled } from "@/utils/render-profiler";
 import { writeMarkdownToRichClipboard } from "@/utils/rich-clipboard";
 import { getDefaultMarkdownClipboardEnvironment } from "@/utils/rich-clipboard-default-environment";
 import { formatDuration, formatMessageTimestamp } from "@/utils/time";
-import { resolveToolCallIcon } from "@/utils/tool-call-icon";
 import { useToolCallExpanded } from "@/tool-calls/expansion-context";
-import { useTargetAgentTitle } from "@/tool-calls/use-target-agent-title";
+import { useToolCallPresentation } from "@/tool-calls/use-tool-call-presentation";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
 import type {
@@ -369,8 +374,6 @@ const userMessageStylesheet = StyleSheet.create((theme) => ({
   },
 }));
 
-const MESSAGE_TEXT_DATASET = { messageText: "true" };
-
 interface UserMessageAttachmentsProps {
   images: UserMessageImage[];
   attachments: AgentAttachment[];
@@ -418,70 +421,104 @@ function useAttachmentPreviewStyle(hasText: boolean) {
   );
 }
 
-export const UserMessage = memo(function UserMessage({
+/** A prompt as it was written, with the chat's file, command and skill pills. */
+function PromptBody({ source }: { source: string }) {
+  const prompt = usePromptLanguage();
+  return <PromptText source={source} prompt={prompt} style={userMessageStylesheet.text} />;
+}
+
+/** A person's prompt shows pills. A notification from another agent shows as plain text. */
+function UserMessageText({ text, isFromAgent }: { text: string; isFromAgent: boolean }) {
+  if (!isFromAgent) {
+    return <PromptBody source={text} />;
+  }
+  return (
+    <AppearanceText selectable style={userMessageStylesheet.text} dataSet={MESSAGE_TEXT_DATASET}>
+      {text}
+    </AppearanceText>
+  );
+}
+
+const EMPTY_USER_IMAGES: UserMessageImage[] = [];
+const EMPTY_USER_ATTACHMENTS: AgentAttachment[] = [];
+
+function getUserMessageContainerStyle(
+  disableOuterSpacing: boolean,
+  isFirstInGroup: boolean,
+  isLastInGroup: boolean,
+): StyleProp<ViewStyle> {
+  if (disableOuterSpacing) {
+    return userMessageStylesheet.container;
+  }
+  return [
+    userMessageStylesheet.container,
+    isFirstInGroup ? userMessageStylesheet.containerFirstInGroup : null,
+    isLastInGroup ? userMessageStylesheet.containerLastInGroup : null,
+    !isFirstInGroup || !isLastInGroup ? userMessageStylesheet.containerSpacing : null,
+  ];
+}
+
+function canRewindUserMessage(
+  capabilities: AgentCapabilityFlags | undefined,
+  messageId: string | undefined,
+  hasContent: boolean,
+): capabilities is AgentCapabilityFlags {
+  return hasRewindCapabilities(capabilities) && isRewindableMessage(messageId, hasContent);
+}
+
+function UserMessageBody({
   itemId,
   isWhole,
   sender,
-  author = null,
+  author,
   serverId,
   agentId,
   messageId,
   message,
-  images = [],
-  attachments = [],
+  images,
+  attachments,
   timestamp,
   capabilities,
   client,
-  isFirstInGroup = true,
-  isLastInGroup = true,
-  isPending = false,
+  isFirstInGroup,
+  isLastInGroup,
+  isPending,
   disableOuterSpacing,
-}: UserMessageProps) {
+  attachmentRoom,
+  attachmentRulerRef,
+}: Omit<
+  UserMessageProps,
+  "author" | "images" | "attachments" | "isFirstInGroup" | "isLastInGroup" | "isPending"
+> & {
+  author: ResolvedAuthor | null;
+  images: UserMessageImage[];
+  attachments: AgentAttachment[];
+  isFirstInGroup: boolean;
+  isLastInGroup: boolean;
+  isPending: boolean;
+  attachmentRoom: MeasuredWidth | null;
+  attachmentRulerRef: React.RefObject<View | null> | null;
+}) {
   const revealsWithoutHover = useRevealsWithoutHover();
   const { t } = useTranslation();
   const [isHovered, setIsHovered] = useState(false);
   const resolvedDisableOuterSpacing = useDisableOuterSpacing(disableOuterSpacing);
   const hasText = message.trim().length > 0;
-  const hasAttachments = images.length > 0 || attachments.length > 0;
-  const attachmentRoom = useMeasuredWidth();
-  const handleColumnLayout = useCallback(
-    (event: LayoutChangeEvent) => attachmentRoom.set(event.nativeEvent.layout.width),
-    [attachmentRoom],
-  );
+  const hasAttachments = attachmentRoom !== null;
   const hasContent = hasText || hasAttachments;
   const showTrailingRow = !isPending && hasContent && (revealsWithoutHover || isHovered);
+  const showRewind = canRewindUserMessage(capabilities, messageId, hasContent);
   const formattedTimestamp = useMemo(
     () => formatMessageTimestamp(new Date(timestamp)),
     [timestamp],
   );
-  const rewindMutation = useRewindAgentMutation({
-    serverId,
-    agentId,
-    client,
-    messageId,
-    images,
-    attachments,
-  });
 
   const handlePointerEnter = useCallback(() => setIsHovered(true), []);
   const handlePointerLeave = useCallback(() => setIsHovered(false), []);
   const getMessageContent = useCallback(() => message, [message]);
-  const handleRewind = useCallback(
-    (input: { mode: RewindMode; rewoundText: string }) => {
-      return rewindMutation.rewindAgent(input);
-    },
-    [rewindMutation],
-  );
 
   const containerStyle = useMemo(
-    () => [
-      userMessageStylesheet.container,
-      !resolvedDisableOuterSpacing && [
-        isFirstInGroup ? userMessageStylesheet.containerFirstInGroup : null,
-        isLastInGroup ? userMessageStylesheet.containerLastInGroup : null,
-        !isFirstInGroup || !isLastInGroup ? userMessageStylesheet.containerSpacing : null,
-      ],
-    ],
+    () => getUserMessageContainerStyle(resolvedDisableOuterSpacing, isFirstInGroup, isLastInGroup),
     [resolvedDisableOuterSpacing, isFirstInGroup, isLastInGroup],
   );
   const trailingRowStyle = useMemo(
@@ -505,24 +542,23 @@ export const UserMessage = memo(function UserMessage({
         <MessageAuthor serverId={serverId} author={author} />
         <View style={userMessageStylesheet.bubbleRow}>
           <View style={userMessageStylesheet.bubble}>
-            <MessagePreview itemId={itemId} isWhole={isWhole}>
-              <UserMessageAttachments
-                images={images}
-                attachments={attachments}
-                hasText={hasText}
-                client={client}
-                serverId={serverId}
-                room={attachmentRoom}
-              />
-              {hasText ? (
-                <AppearanceText
-                  selectable
-                  style={userMessageStylesheet.text}
-                  dataSet={MESSAGE_TEXT_DATASET}
-                >
-                  {message}
-                </AppearanceText>
+            <MessagePreview
+              itemId={itemId}
+              isWhole={isWhole}
+              text={message}
+              hasAttachments={hasAttachments}
+            >
+              {attachmentRoom ? (
+                <UserMessageAttachments
+                  images={images}
+                  attachments={attachments}
+                  hasText={hasText}
+                  client={client}
+                  serverId={serverId}
+                  room={attachmentRoom}
+                />
               ) : null}
+              {hasText ? <UserMessageText text={message} isFromAgent={Boolean(sender)} /> : null}
             </MessagePreview>
           </View>
         </View>
@@ -534,12 +570,16 @@ export const UserMessage = memo(function UserMessage({
           <Text style={userMessageStylesheet.timestampText} testID="user-message-timestamp">
             {formattedTimestamp}
           </Text>
-          {capabilities && isRewindableMessage(messageId, hasContent) ? (
-            <RewindMenu
+          {showRewind ? (
+            <UserMessageRewindMenu
+              serverId={serverId}
+              agentId={agentId}
+              messageId={messageId}
+              client={client}
+              images={images}
+              attachments={attachments}
               capabilities={capabilities}
-              isPending={rewindMutation.isPending}
               rewoundText={message}
-              onRewind={handleRewind}
             />
           ) : null}
           {hasText ? (
@@ -551,14 +591,79 @@ export const UserMessage = memo(function UserMessage({
           ) : null}
         </View>
       </View>
-      {hasAttachments ? (
+      {attachmentRoom && attachmentRulerRef ? (
         <View
+          ref={attachmentRulerRef}
+          testID="user-message-attachment-ruler"
           style={userMessageStylesheet.attachmentLineRuler}
-          onLayout={handleColumnLayout}
+          onLayout={attachmentRoom.onLayout}
           pointerEvents="none"
         />
       ) : null}
     </View>
+  );
+}
+
+type ResolvedUserMessageProps = Omit<
+  UserMessageProps,
+  "author" | "images" | "attachments" | "isFirstInGroup" | "isLastInGroup" | "isPending"
+> & {
+  author: ResolvedAuthor | null;
+  images: UserMessageImage[];
+  attachments: AgentAttachment[];
+  isFirstInGroup: boolean;
+  isLastInGroup: boolean;
+  isPending: boolean;
+};
+
+/** Measures the message row width only when the user message carries images or attachments. */
+function UserMessageWithAttachments(props: ResolvedUserMessageProps) {
+  const attachmentRulerRef = useRef<View>(null);
+  const attachmentRoom = useMeasuredWidth(attachmentRulerRef);
+  return (
+    <UserMessageBody
+      {...props}
+      attachmentRoom={attachmentRoom}
+      attachmentRulerRef={attachmentRulerRef}
+    />
+  );
+}
+
+export const UserMessage = memo(function UserMessage({
+  author = null,
+  images = EMPTY_USER_IMAGES,
+  attachments = EMPTY_USER_ATTACHMENTS,
+  isFirstInGroup = true,
+  isLastInGroup = true,
+  isPending = false,
+  ...rest
+}: UserMessageProps) {
+  const hasAttachments = images.length > 0 || attachments.length > 0;
+  if (hasAttachments) {
+    return (
+      <UserMessageWithAttachments
+        {...rest}
+        author={author}
+        images={images}
+        attachments={attachments}
+        isFirstInGroup={isFirstInGroup}
+        isLastInGroup={isLastInGroup}
+        isPending={isPending}
+      />
+    );
+  }
+  return (
+    <UserMessageBody
+      {...rest}
+      author={author}
+      images={images}
+      attachments={attachments}
+      isFirstInGroup={isFirstInGroup}
+      isLastInGroup={isLastInGroup}
+      isPending={isPending}
+      attachmentRoom={null}
+      attachmentRulerRef={null}
+    />
   );
 });
 
@@ -928,6 +1033,13 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
     alignItems: "center",
     overflow: "hidden",
   },
+  // The secondary label gives up its width first. The cap leaves it room beside a very long
+  // qualifier.
+  qualifier: {
+    flexShrink: 0,
+    maxWidth: "50%",
+    paddingStart: theme.spacing[2],
+  },
   iconBadge: {
     width: EXPANDABLE_BADGE_ICON_SLOT - 4,
     height: EXPANDABLE_BADGE_ICON_SLOT - 4,
@@ -943,6 +1055,10 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
     fontWeight: theme.fontWeight.normal,
     flexShrink: 0,
   },
+  labelShrinkable: {
+    flexShrink: 1,
+    minWidth: 0,
+  },
   labelActive: {
     color: theme.colors.foreground,
   },
@@ -950,15 +1066,18 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
     color: theme.colors.foreground,
     opacity: 0.72,
   },
-  secondaryLabel: {
+  // Shared by the secondary label and the qualifier.
+  secondaryText: {
     flexShrink: 1,
     minWidth: 0,
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.normal,
+  },
+  secondaryLabel: {
     marginLeft: theme.spacing[2],
   },
-  secondaryLabelActive: {
+  secondaryTextActive: {
     color: theme.colors.foreground,
   },
   openFileButton: {
@@ -1119,6 +1238,7 @@ const speakMessageStylesheet = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.content,
     lineHeight: Math.round(theme.fontSize.content * 1.4),
     color: theme.colors.foreground,
+    ...(isWeb ? { userSelect: "text" as const } : {}),
   },
 }));
 
@@ -1143,7 +1263,9 @@ export const SpeakMessage = memo(function SpeakMessage({
         <ThemedMicVocal size={12} uniProps={foregroundMutedColorMapping} />
         <Text style={speakMessageStylesheet.headerLabel}>{t("message.speak.header")}</Text>
       </View>
-      <Text style={speakMessageStylesheet.text}>{message}</Text>
+      <Text selectable style={speakMessageStylesheet.text}>
+        {message}
+      </Text>
     </View>
   );
 });
@@ -1650,6 +1772,8 @@ export const TodoListCard = memo(function TodoListCard({
 interface ExpandableBadgeProps {
   label: string;
   secondaryLabel?: string;
+  /** Sits between the labels and keeps its width while the secondary label truncates. Memoize it. */
+  renderQualifier?: RenderQualifier;
   icon?: ComponentType<{ size?: number; color?: string }>;
   isExpanded: boolean;
   style?: StyleProp<ViewStyle>;
@@ -1691,6 +1815,8 @@ interface ExpandableBadgeLabelRowProps {
   labelStyle: StyleProp<TextStyle>;
   secondaryLabel?: string;
   secondaryLabelStyle: StyleProp<TextStyle>;
+  renderQualifier?: RenderQualifier;
+  qualifierPaint: QualifierPaint;
   isLoading: boolean;
 }
 
@@ -1699,14 +1825,23 @@ function ExpandableBadgeLabelRow({
   labelStyle,
   secondaryLabel,
   secondaryLabelStyle,
+  renderQualifier,
+  qualifierPaint,
   isLoading,
 }: ExpandableBadgeLabelRowProps) {
   const measuring = useLabelMeasurements(isLoading);
+  const restingSecondaryLabelStyle = useMemo(
+    () => [expandableBadgeStylesheet.secondaryText, expandableBadgeStylesheet.secondaryLabel],
+    [],
+  );
   return (
     <View style={expandableBadgeStylesheet.labelRow} onLayout={measuring.onRowLayout}>
       <Text style={labelStyle} numberOfLines={1} onLayout={measuring.onLabelLayout}>
         {label}
       </Text>
+      {renderQualifier ? (
+        <View style={expandableBadgeStylesheet.qualifier}>{renderQualifier(qualifierPaint)}</View>
+      ) : null}
       <ExpandableBadgeSecondaryLabel
         secondaryLabel={secondaryLabel}
         secondaryLabelStyle={secondaryLabelStyle}
@@ -1717,7 +1852,10 @@ function ExpandableBadgeLabelRow({
           label={label}
           secondaryLabel={secondaryLabel}
           labelStyle={expandableBadgeStylesheet.label}
-          secondaryLabelStyle={expandableBadgeStylesheet.secondaryLabel}
+          secondaryLabelStyle={restingSecondaryLabelStyle}
+          renderQualifier={renderQualifier}
+          qualifierStyle={expandableBadgeStylesheet.qualifier}
+          qualifierTextStyle={expandableBadgeStylesheet.secondaryText}
           measurements={measuring.measurements}
         />
       ) : null}
@@ -1827,6 +1965,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   label,
   style,
   secondaryLabel,
+  renderQualifier,
   icon,
   isExpanded,
   onToggle,
@@ -1910,18 +2049,33 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   const labelStyle = useMemo(
     () => [
       expandableBadgeStylesheet.label,
+      !secondaryLabel && expandableBadgeStylesheet.labelShrinkable,
       isActive && expandableBadgeStylesheet.labelActive,
       isLoading && expandableBadgeStylesheet.labelLoading,
     ],
-    [isActive, isLoading],
+    [isActive, isLoading, secondaryLabel],
+  );
+
+  // The title and the qualifier share this; the title only adds its margin.
+  const secondaryTextStyle = useMemo(
+    () => [
+      expandableBadgeStylesheet.secondaryText,
+      isActive && expandableBadgeStylesheet.secondaryTextActive,
+    ],
+    [isActive],
   );
 
   const secondaryLabelStyle = useMemo(
-    () => [
-      expandableBadgeStylesheet.secondaryLabel,
-      isActive && expandableBadgeStylesheet.secondaryLabelActive,
-    ],
-    [isActive],
+    () => [...secondaryTextStyle, expandableBadgeStylesheet.secondaryLabel],
+    [secondaryTextStyle],
+  );
+
+  const qualifierPaint = useMemo<QualifierPaint>(
+    () => ({
+      textStyle: secondaryTextStyle,
+      iconColorMapping: isActive ? foregroundColorMapping : foregroundMutedColorMapping,
+    }),
+    [isActive, secondaryTextStyle],
   );
 
   const ThemedIcon = useMemo(() => (icon ? withUnistyles(icon) : null), [icon]);
@@ -1963,6 +2117,8 @@ export const ExpandableBadge = memo(function ExpandableBadge({
             labelStyle={labelStyle}
             secondaryLabel={secondaryLabel}
             secondaryLabelStyle={secondaryLabelStyle}
+            renderQualifier={renderQualifier}
+            qualifierPaint={qualifierPaint}
             isLoading={isLoading}
           />
         </Pressable>
@@ -1996,6 +2152,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
 function areExpandableBadgePropsEqual(previous: ExpandableBadgeProps, next: ExpandableBadgeProps) {
   if (previous.label !== next.label) return false;
   if (previous.secondaryLabel !== next.secondaryLabel) return false;
+  if (previous.renderQualifier !== next.renderQualifier) return false;
   if (previous.icon !== next.icon) return false;
   if (previous.isExpanded !== next.isExpanded) return false;
   if (previous.style !== next.style) return false;
@@ -2094,40 +2251,18 @@ export const ToolCall = memo(function ToolCall({
     return undefined;
   }, [detail, args, result]);
 
-  const targetAgentTitle = useTargetAgentTitle({
+  const presentation = useToolCallPresentation({
     serverId,
     toolName,
     mcp,
+    status,
+    error: error ?? null,
     detail: effectiveDetail,
+    agentNames,
+    resolveHost,
+    metadata,
+    cwd,
   });
-  const presentation = useMemo(
-    () =>
-      buildToolCallPresentation({
-        toolName,
-        mcp,
-        status,
-        error: error ?? null,
-        detail: effectiveDetail,
-        metadata,
-        cwd,
-        targetAgentTitle,
-        agentNames,
-        resolveHost,
-        resolveIcon: resolveToolCallIcon,
-      }),
-    [
-      toolName,
-      mcp,
-      status,
-      error,
-      effectiveDetail,
-      metadata,
-      cwd,
-      targetAgentTitle,
-      agentNames,
-      resolveHost,
-    ],
-  );
   const handleOpenFile = useMemo(() => {
     const openFilePath = presentation.openFilePath;
     if (!openFilePath || !onOpenFilePath) {
@@ -2230,6 +2365,7 @@ export const ToolCall = memo(function ToolCall({
       testID="tool-call-badge"
       label={presentation.displayName}
       secondaryLabel={presentation.summary}
+      renderQualifier={presentation.renderQualifier}
       icon={presentation.icon}
       isExpanded={shouldRenderInline && isExpanded}
       onToggle={presentation.canOpenDetails ? handleToggle : undefined}

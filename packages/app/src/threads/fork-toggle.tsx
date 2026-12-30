@@ -24,7 +24,7 @@ export function ForkToggle({
 }) {
   const { t } = useTranslation();
   const toggle = useCallback(() => onChange(!value), [onChange, value]);
-  const sendKeys = useShortcutKeys("paseo/thread.message-to-fork");
+  const sendKeys = useShortcutKeys("paseo.thread.message-to-fork");
   const accessibilityState = useMemo(() => ({ checked: value }), [value]);
   return (
     <Tooltip delayDuration={500} enabledOnDesktop enabledOnMobile={false}>

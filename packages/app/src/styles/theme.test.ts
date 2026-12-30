@@ -13,6 +13,7 @@ import {
 describe("Typography scale", () => {
   it("names 14px as the default interface tier", () => {
     expect(FONT_SIZE).toEqual({
+      xs: 12,
       code: 12,
       content: 15,
       sm: 12,
@@ -39,7 +40,7 @@ describe("Theme catalog", () => {
     expect(THEME_OPTIONS.map((option) => option.name)).toEqual([
       "light",
       "dark",
-      "auto",
+      "system",
       "mono",
       "zinc",
       "midnight",
@@ -48,8 +49,17 @@ describe("Theme catalog", () => {
       "nikus",
       "pureBlack",
     ]);
-    expect(getNextThemePreference("dark")).toBe("auto");
+    expect(getNextThemePreference("dark")).toBe("system");
+    expect(getNextThemePreference("system")).toBe("mono");
     expect(getNextThemePreference("pureBlack")).toBe("light");
+  });
+
+  it("cycles on from the older System look as it does from System", () => {
+    expect(getNextThemePreference("auto")).toBe("mono");
+  });
+
+  it("defaults registered dark theme to pure black for initial paint", () => {
+    expect(REGISTERED_THEMES.dark.colors.surface0).toBe("#000000");
   });
 });
 

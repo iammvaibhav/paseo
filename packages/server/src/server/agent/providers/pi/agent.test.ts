@@ -4154,6 +4154,7 @@ describe("PiRpcAgentClient", () => {
     const { pi, session } = await createSession();
     const fakeSession = pi.latestSession();
     const handler = (session as AgentSession).tryHandleOutOfBand?.("/compact focus on tests");
+    expect(handler?.settlesOnReturn).toBe(true);
     const events: AgentStreamEvent[] = [];
 
     expect(handler).not.toBeNull();

@@ -172,7 +172,7 @@ export const steps = [
         waitUntil: "domcontentloaded",
         timeout: 15_000,
       });
-      await visible(ctx.page, "page-title")
+      await visible(ctx.page, "settings-detail-header-title")
         .first()
         .waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
       const usageRow = await visible(ctx.page, "sidebar-nav-item-usage").count();

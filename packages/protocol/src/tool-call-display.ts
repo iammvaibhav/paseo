@@ -156,8 +156,18 @@ function buildFleetCreateAgentDisplay(
   // collapse instead of doubling ("Spawned subagent subagent" never happens).
   const typeWord = leaf === "create_agent" ? "subagent" : "agent";
   const label = name && name.toLowerCase() !== typeWord ? name : typeWord;
+  const summary =
+    leaf === "create_agent"
+      ? buildPaseoToolDisplay({
+          toolName: input.name,
+          mcp: input.mcp,
+          detail: input.detail,
+          targetAgentTitle: input.targetAgentTitle,
+        })?.summary
+      : undefined;
   return {
     displayName: host ? `Spawned ${label} on ${host}` : `Spawned ${label}`,
+    ...(summary && summary !== label ? { summary } : {}),
   };
 }
 
@@ -541,8 +551,7 @@ function buildToolName(name: string, mcp: McpToolIdentity | undefined): string {
 }
 
 function buildSharedPaseoDisplay(input: ToolCallDisplayInput, fleetLeaf: string | null) {
-  // Fleet dispatch tools keep their Mission Control badges, matching their detail body; the
-  // shared Paseo catalog has no entry for them beyond a humanized name.
+  // Fleet dispatch tools keep the Mission Control badge alongside any shared context.
   if (fleetLeaf) return null;
   return buildPaseoToolDisplay({
     toolName: input.name,

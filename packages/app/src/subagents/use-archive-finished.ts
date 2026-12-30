@@ -11,7 +11,7 @@ import {
   type ArchiveFinishedState,
   type ArchiveFinishedSubagents,
 } from "./archive-finished";
-import type { SubagentRow } from "./select";
+import { hasBusyDescendant, type SubagentRow } from "./select";
 
 export type { ArchiveFinishedStatus } from "./archive-finished";
 
@@ -39,13 +39,16 @@ export function useArchiveFinishedSubagents({
       createArchiveFinishedSubagents([], {
         parentAgentId,
         getManagedSubagent: (address) => {
-          const agent = useSessionStore
-            .getState()
-            .sessions[address.serverId]?.agents.get(address.agentId);
+          const state = useSessionStore.getState();
+          const agent = state.sessions[address.serverId]?.agents.get(address.agentId);
           if (!agent) return undefined;
           const parent = getParentAddressFromLabels(agent.labels, address.serverId);
           if (parent?.serverId !== serverId || parent.agentId !== parentAgentId) return undefined;
-          return { ...agent, parentAgentId: parent.agentId };
+          return {
+            ...agent,
+            parentAgentId: parent.agentId,
+            hasBusyDescendant: hasBusyDescendant(state, agent),
+          };
         },
         archiveManagedSubagentsBatch: (items) => {
           runtime.setAgentArchiveDesiredBatch(

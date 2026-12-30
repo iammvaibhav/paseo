@@ -175,10 +175,10 @@ describe.skipIf(!sqliteAvailable)("TranscriptSearchService sweep", () => {
     let listCalls = 0;
     const listGate = Promise.withResolvers<void>();
     class SlowListingStorage extends TestAgentStorage {
-      override async listAll(): Promise<StoredAgentRecord[]> {
+      override async readFleetInventory(): Promise<StoredAgentRecord[]> {
         listCalls += 1;
         if (listCalls === 1) await listGate.promise;
-        return super.listAll();
+        return super.readFleetInventory();
       }
     }
     const slowStorage = new SlowListingStorage(path.join(root, "agents"), createTestLogger());

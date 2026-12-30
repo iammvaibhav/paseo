@@ -84,7 +84,7 @@ function ActiveThreadLayer({
     return () => window.removeEventListener(START_THREAD_EVENT, start);
   }, [goToThread]);
   useActionHandler(
-    "paseo/thread.start",
+    "paseo.thread.start",
     () => {
       if (!goToThread()) return { handled: false };
     },

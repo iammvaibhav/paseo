@@ -10,6 +10,7 @@ import type {
   AgentPromptInput,
   AgentTimelineItem,
 } from "../agent-sdk-types.js";
+import type { DeliveryKeys } from "../timeline/index.js";
 
 const agentIdSchema = z.string().min(1);
 const changeRequestSourceSchema = z.object({
@@ -433,17 +434,32 @@ export function projectAgentMessages(item: AgentTimelineItem): AgentTimelineItem
   return messages.map((message) => projectAgentMessage(item, message));
 }
 
-const AGENT_MESSAGE_CALL = "paseo-agent-message:";
-const CHANGE_REQUEST_CALL = "paseo-change-request:";
+/**
+ * Tool-call id prefixes of delivered messages. The projection below writes them and crash
+ * recovery looks them up.
+ */
+const DELIVERY_CALL_PREFIX = {
+  agentMessage: "paseo-agent-message:",
+  changeRequest: "paseo-change-request:",
+} as const;
+const DELIVERY_CALL_PREFIXES = Object.values(DELIVERY_CALL_PREFIX);
+
+/** What a history could have recorded these messages under. */
+export function deliveryKeys(messageIds: readonly string[]): DeliveryKeys {
+  return {
+    messageIds,
+    callIds: messageIds.flatMap((id) => DELIVERY_CALL_PREFIXES.map((prefix) => `${prefix}${id}`)),
+  };
+}
 
 /** The delivery ids a timeline item stands for, as the projection below names them. */
 export function projectedMessageIds(item: AgentTimelineItem): string[] {
   if (item.type === "user_message")
     return [item.clientMessageId, item.messageId].filter((id) => id !== undefined);
   if (item.type !== "tool_call") return [];
-  return [AGENT_MESSAGE_CALL, CHANGE_REQUEST_CALL]
-    .filter((prefix) => item.callId.startsWith(prefix))
-    .map((prefix) => item.callId.slice(prefix.length));
+  return DELIVERY_CALL_PREFIXES.filter((prefix) => item.callId.startsWith(prefix)).map((prefix) =>
+    item.callId.slice(prefix.length),
+  );
 }
 
 /**
@@ -471,7 +487,7 @@ function projectAgentMessage(
     case "change-request-update":
       return {
         type: "tool_call",
-        callId: `${CHANGE_REQUEST_CALL}${message.id}`,
+        callId: `${DELIVERY_CALL_PREFIX.changeRequest}${message.id}`,
         name: "change_request_update",
         status: "completed",
         error: null,
@@ -480,7 +496,7 @@ function projectAgentMessage(
     case "file-comment":
       return {
         type: "tool_call",
-        callId: `${AGENT_MESSAGE_CALL}${message.id}`,
+        callId: `${DELIVERY_CALL_PREFIX.agentMessage}${message.id}`,
         name: "answered_in_thread",
         status: "completed",
         error: null,
@@ -490,7 +506,7 @@ function projectAgentMessage(
       // The prompt itself is for the agent; the user reads the thread.
       return {
         type: "tool_call",
-        callId: `${AGENT_MESSAGE_CALL}${message.id}`,
+        callId: `${DELIVERY_CALL_PREFIX.agentMessage}${message.id}`,
         name: "answered_in_thread",
         status: "completed",
         error: null,
@@ -503,7 +519,7 @@ function projectAgentMessage(
     case "thread-summary":
       return {
         type: "tool_call",
-        callId: `${AGENT_MESSAGE_CALL}${message.id}`,
+        callId: `${DELIVERY_CALL_PREFIX.agentMessage}${message.id}`,
         name: "summary_from_thread",
         status: "completed",
         error: null,
@@ -517,7 +533,7 @@ function projectAgentMessage(
     case "agent-notification":
       return {
         type: "tool_call",
-        callId: `${AGENT_MESSAGE_CALL}${message.id}`,
+        callId: `${DELIVERY_CALL_PREFIX.agentMessage}${message.id}`,
         name: NOTIFICATION_TOOL_NAMES[source.event],
         status: "completed",
         error: null,
@@ -532,7 +548,7 @@ function projectAgentMessage(
       const display = displayByMessageId.get(message.id);
       return {
         type: "tool_call",
-        callId: `${AGENT_MESSAGE_CALL}${message.id}`,
+        callId: `${DELIVERY_CALL_PREFIX.agentMessage}${message.id}`,
         // The name doubles as the title, so a client that predates `kind` still reads it.
         agentMessage: {
           event: "message",
@@ -553,7 +569,7 @@ function projectAgentMessage(
     case "agent-message":
       return {
         type: "tool_call",
-        callId: `${AGENT_MESSAGE_CALL}${message.id}`,
+        callId: `${DELIVERY_CALL_PREFIX.agentMessage}${message.id}`,
         // The wire has no sender on a user message, so clients render this as a "Sent by"
         // bubble. Older clients that predate the bubble expand the plain-text body.
         agentMessage: {

@@ -236,7 +236,7 @@ export class TranscriptSearchService {
 
   private async sweep(): Promise<void> {
     if (this.stopped) return;
-    const records = await this.agentStorage.listAll();
+    const records = await this.agentStorage.readFleetInventory();
     const live = new Set(records.map((record) => record.id));
     for (const record of records) {
       if (this.stopped) return;

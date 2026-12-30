@@ -1,7 +1,7 @@
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
-import { basename, delimiter, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, delimiter, dirname, join, resolve, sep } from "node:path";
 import { runGitCommand } from "../../utils/run-git-command.js";
-import { discoverRepositories, readGitDir, type RepositoryLocation } from "./discovery.js";
+import { repositoriesAtRisk, readGitDir, type RepositoryLocation } from "./discovery.js";
 
 export const LOSS_CHECK_GIT_ENV = {
   GIT_OPTIONAL_LOCKS: "0",
@@ -55,50 +55,31 @@ interface Refs {
  * stashes. The worktree's own commits stay in the main repository.
  */
 export async function findWorktreeLosses(worktreePath: string): Promise<RepositoryLoss[]> {
-  const locations = await discoverRepositories(worktreePath);
+  const locations: RepositoryLocation[] = [];
+  for await (const location of repositoriesAtRisk(resolve(worktreePath))) locations.push(location);
   const root = locations.find((location) => location.path === "");
   if (!root || root.absolutePath !== resolve(worktreePath)) {
     throw new Error("Git could not check the worktree for uncommitted changes.");
   }
   const check = new CommitCheck(root, await realpath(worktreePath), await realpath(root.gitDir));
-  const known = new Set(locations.map((location) => location.absolutePath));
-
-  const inspected: RepositoryLocation[] = [];
-  const inspect = async (location: RepositoryLocation): Promise<RepositoryLoss[]> => {
-    inspected.push(location);
-    const [status, commits] = await Promise.all([readStatus(location), check.inspect(location)]);
-    // Git reports a repository it does not track as a directory. Discovery walks a few levels
-    // down; this finds the ones below that.
-    const deeper = status.repositories.filter((path) => !known.has(path));
-    for (const path of deeper) known.add(path);
-    const nested = await Promise.all(
-      deeper.map(async (path) => {
-        const prefix = toPosix(relative(worktreePath, path));
-        const found = (await discoverRepositories(path)).filter(
-          (entry) => entry.path === "" || !known.has(entry.absolutePath),
-        );
-        for (const entry of found) known.add(entry.absolutePath);
-        return Promise.all(
-          found.map((entry) =>
-            inspect({ ...entry, path: entry.path ? `${prefix}/${entry.path}` : prefix }),
-          ),
-        );
-      }),
-    );
-    const loss: RepositoryLoss = {
-      path: location.path,
-      absolutePath: location.absolutePath,
-      files: status.files,
-      untrackedFiles: status.untrackedFiles,
-      ...commits,
-      isNestedWorktree: location !== root && location.gitDir !== location.commonDir,
-    };
-    return [loss, ...nested.flat(2)];
-  };
-
-  const checkedOut = await Promise.all(locations.map(inspect));
+  const checkedOut = await Promise.all(
+    locations.map(async (location): Promise<RepositoryLoss> => {
+      const [status, commits] = await Promise.all([readStatus(location), check.inspect(location)]);
+      return {
+        path: location.path,
+        absolutePath: location.absolutePath,
+        ...status,
+        ...commits,
+        // Branches of a clean nested checkout of this same repository survive in its common dir.
+        isNestedWorktree:
+          location !== root &&
+          location.gitDir !== location.commonDir &&
+          location.commonDir !== root.commonDir,
+      };
+    }),
+  );
   const leftovers = await Promise.all(
-    (await findLeftoverRepositories(inspected, root)).map(async (directory) => {
+    (await findLeftoverRepositories(locations, root)).map(async (directory) => {
       const { commits, stashes } = await check.inspect(directory);
       return {
         path: directory.path,
@@ -111,7 +92,7 @@ export async function findWorktreeLosses(worktreePath: string): Promise<Reposito
       };
     }),
   );
-  return [...checkedOut.flat(), ...leftovers]
+  return [...checkedOut, ...leftovers]
     .filter((loss) => loss.files + loss.commits + loss.stashes > 0 || loss.isNestedWorktree)
     .sort((left, right) => (left.path < right.path ? -1 : 1));
 }
@@ -141,6 +122,22 @@ class CommitCheck {
     const tips = isLinkedWorktree
       ? await readDetachedHeads([repository.gitDir])
       : [...own.heads, ...own.detachedHeads];
+    // Detached submodule commits can become unreachable after a checkout. Include commits
+    // made here, but not reflog entries that only visited an existing remote commit.
+    if (!isLinkedWorktree) {
+      const log = await readOptional(join(repository.gitDir, "logs", "HEAD"));
+      for (const entry of log.split("\n")) {
+        const [record, action] = entry.split("\t");
+        const id = record?.split(" ")[1];
+        if (
+          id &&
+          OBJECT_ID.test(id) &&
+          action &&
+          !/^(?:branch|checkout|clone|fetch|reset):/i.test(action)
+        )
+          tips.push(id);
+      }
+    }
     const stashes = own.hasStash && !isLinkedWorktree ? await countStashes(repository) : 0;
 
     const kept = new Set([...(isLinkedWorktree ? own.all : own.remotes), ...own.fetched]);
@@ -227,7 +224,7 @@ class CommitCheck {
 
 async function readStatus(
   location: RepositoryLocation,
-): Promise<{ files: number; untrackedFiles: string[]; repositories: string[] }> {
+): Promise<{ files: number; untrackedFiles: string[] }> {
   const { stdout } = await runGitCommand(
     // Every nested repository gets its own status. `all` keeps a submodule that sits on another
     // commit from counting as a changed file of its parent.
@@ -241,14 +238,12 @@ async function readStatus(
   const tokens = stdout.split("\0");
   let files = 0;
   const untrackedFiles: string[] = [];
-  const repositories: string[] = [];
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index]!;
     if (token.length < 4) continue;
     const code = token.slice(0, 2);
     const path = token.slice(3);
     if (code === "??" && path.endsWith("/")) {
-      repositories.push(join(location.absolutePath, path.slice(0, -1)));
       continue;
     }
     files += 1;
@@ -256,7 +251,7 @@ async function readStatus(
     // The original path of a rename or copy follows as its own token.
     if (/[RC]/.test(code)) index += 1;
   }
-  return { files, untrackedFiles, repositories };
+  return { files, untrackedFiles };
 }
 
 /** Submodule repositories Git kept after the submodule was removed from the working tree. */
@@ -312,7 +307,7 @@ async function readRefs(commonDir: string): Promise<Refs> {
   const under = (prefix: string) =>
     named.filter(([name]) => name.startsWith(prefix)).map(([, id]) => id);
   return {
-    heads: under("refs/heads/"),
+    heads: [...under("refs/heads/"), ...under("refs/tags/")],
     remotes: under("refs/remotes/"),
     all: named.map(([, id]) => id),
     detachedHeads,
@@ -325,36 +320,18 @@ async function readRefs(commonDir: string): Promise<Refs> {
 }
 
 async function readNamedRefs(commonDir: string): Promise<Array<[name: string, id: string]>> {
-  if (await exists(join(commonDir, "reftable"))) {
-    const { stdout } = await runGitCommand(["for-each-ref", "--format=%(refname) %(objectname)"], {
-      cwd: commonDir,
-      envOverlay: { ...LOSS_CHECK_GIT_ENV, GIT_DIR: commonDir, GIT_WORK_TREE: commonDir },
-    });
-    return stdout
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => line.split(" ") as [string, string]);
-  }
-  const refs = new Map<string, string>();
-  for (const line of (await readOptional(join(commonDir, "packed-refs"))).split("\n")) {
-    const [id, name] = line.split(" ");
-    if (name && OBJECT_ID.test(id!)) refs.set(name, id!);
-  }
-  const files = await readdir(join(commonDir, "refs"), {
-    recursive: true,
-    withFileTypes: true,
-  }).catch(() => []);
-  await Promise.all(
-    files
-      .filter((entry) => entry.isFile())
-      .map(async (entry) => {
-        const path = join(entry.parentPath, entry.name);
-        const id = (await readOptional(path)).trim();
-        // A loose ref replaces the packed one of the same name.
-        if (OBJECT_ID.test(id)) refs.set(toPosix(relative(commonDir, path)), id);
-      }),
-  );
-  return [...refs];
+  // Ask Git even with loose refs. A malformed config must stop deletion, including when the
+  // checkout is gone and only its stored submodule repository remains.
+  const { stdout } = await runGitCommand(["for-each-ref", "--format=%(refname) %(objectname)"], {
+    cwd: commonDir,
+    envOverlay: { ...LOSS_CHECK_GIT_ENV, GIT_DIR: commonDir, GIT_WORK_TREE: commonDir },
+  }).catch(() => {
+    throw new Error(`Git could not check ${commonDir} for local references.`);
+  });
+  return stdout
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => line.split(" ") as [string, string]);
 }
 
 async function readDetachedHeads(gitDirs: string[]): Promise<string[]> {
@@ -382,8 +359,4 @@ async function exists(path: string): Promise<boolean> {
 
 function isInside(root: string, path: string): boolean {
   return path === root || path.startsWith(root + sep);
-}
-
-function toPosix(path: string): string {
-  return sep === "/" ? path : path.split(sep).join("/");
 }

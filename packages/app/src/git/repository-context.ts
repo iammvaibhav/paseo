@@ -83,7 +83,7 @@ export function useRepositoryContext({
     [serverId, workspaceRoot],
   );
   const { refetch } = changes;
-  const refresh = useCallback(() => void refetch(), [refetch]);
+  const refresh = useCallback(() => void refetch?.(), [refetch]);
   return useMemo(
     () => ({
       repositories,

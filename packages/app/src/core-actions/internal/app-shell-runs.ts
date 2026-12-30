@@ -16,24 +16,24 @@ const DECLINED: ActionDeclined = { handled: false };
 
 /** The core actions the app shell runs. Every other core action runs only in a mounted surface. */
 export const APP_SHELL_ACTION_IDS = [
-  "paseo/project.open",
-  "paseo/settings.toggle",
-  "paseo/command-center.toggle",
-  "paseo/command-center.files",
-  "paseo/command-center.archived",
-  "paseo/shortcuts-dialog.toggle",
-  "paseo/theme.cycle",
-  "paseo/sidebar.toggle.left",
-  "paseo/sidebar.toggle.both",
-  "paseo/workspace.navigate.index",
-  "paseo/workspace.previous",
-  "paseo/workspace.next",
-  "paseo/workspace.switcher.next",
-  "paseo/workspace.switcher.previous",
-  "paseo/tab.history.back",
-  "paseo/tab.history.forward",
-  "paseo/tab.recent.next",
-  "paseo/tab.recent.previous",
+  "paseo.project.open",
+  "paseo.settings.toggle",
+  "paseo.command-center.toggle",
+  "paseo.command-center.files",
+  "paseo.command-center.archived",
+  "paseo.shortcuts-dialog.toggle",
+  "paseo.theme.cycle",
+  "paseo.sidebar.toggle.left",
+  "paseo.sidebar.toggle.both",
+  "paseo.workspace.navigate.index",
+  "paseo.workspace.previous",
+  "paseo.workspace.next",
+  "paseo.workspace.switcher.next",
+  "paseo.workspace.switcher.previous",
+  "paseo.tab.history.back",
+  "paseo.tab.history.forward",
+  "paseo.tab.recent.next",
+  "paseo.tab.recent.previous",
 ] as const;
 
 export type AppShellActionId = (typeof APP_SHELL_ACTION_IDS)[number];
@@ -107,17 +107,17 @@ export function createAppShellRuns(shell: AppShell): AppShellRuns {
   }
 
   return {
-    "paseo/project.open": () => {
+    "paseo.project.open": () => {
       // A host with VS Code Web takes Open project into VS Code's Open File.
       if (
         parseHostWorkspaceRouteFromPathname(shell.pathname()) &&
-        shell.dispatch("paseo/workspace.editor.open-file")
+        shell.dispatch("paseo.workspace.editor.open-file")
       ) {
         return;
       }
       shell.openProjectPicker();
     },
-    "paseo/settings.toggle": () => {
+    "paseo.settings.toggle": () => {
       if (!shell.pathname().startsWith("/settings")) {
         shell.router.push(buildSettingsRoute());
       } else if (!shell.isMobile()) {
@@ -126,43 +126,43 @@ export function createAppShellRuns(shell: AppShell): AppShellRuns {
         shell.router.back();
       }
     },
-    "paseo/command-center.toggle": () => {
+    "paseo.command-center.toggle": () => {
       const store = useKeyboardShortcutsStore.getState();
       store.setCommandCenterOpen(!store.commandCenterOpen);
     },
-    "paseo/command-center.files": () => {
+    "paseo.command-center.files": () => {
       if (!parseHostWorkspaceRouteFromPathname(shell.pathname())) {
-        return shell.dispatch("paseo/workspace.project.pick") ? undefined : DECLINED;
+        return shell.dispatch("paseo.workspace.project.pick") ? undefined : DECLINED;
       }
       // A host with VS Code Web takes Search files into VS Code's Quick Open.
-      if (shell.dispatch("paseo/workspace.editor.quick-open")) return;
+      if (shell.dispatch("paseo.workspace.editor.quick-open")) return;
       useKeyboardShortcutsStore
         .getState()
         .setCommandCenterOpen(true, { sublistId: COMMAND_CENTER_FILES_SUBLIST_ID });
     },
-    "paseo/command-center.archived": () => {
+    "paseo.command-center.archived": () => {
       useKeyboardShortcutsStore.getState().showCommandCenterTab("archived");
     },
-    "paseo/shortcuts-dialog.toggle": () => {
+    "paseo.shortcuts-dialog.toggle": () => {
       const store = useKeyboardShortcutsStore.getState();
       store.setShortcutsDialogOpen(!store.shortcutsDialogOpen);
     },
-    "paseo/theme.cycle": () => shell.cycleTheme(),
+    "paseo.theme.cycle": () => shell.cycleTheme(),
     // A focused workspace takes both sidebars first; elsewhere only the agent list exists.
-    "paseo/sidebar.toggle.left": () => shell.toggleAgentList(),
-    "paseo/sidebar.toggle.both": () => shell.toggleAgentList(),
-    "paseo/workspace.navigate.index": ({ index }) => {
+    "paseo.sidebar.toggle.left": () => shell.toggleAgentList(),
+    "paseo.sidebar.toggle.both": () => shell.toggleAgentList(),
+    "paseo.workspace.navigate.index": ({ index }) => {
       if (index === undefined) return DECLINED;
       return jumpTo(sidebarTargets()[index - 1] ?? null);
     },
-    "paseo/workspace.previous": () => jumpRelative(-1),
-    "paseo/workspace.next": () => jumpRelative(1),
-    "paseo/workspace.switcher.next": () => cycleSwitcher(1),
-    "paseo/workspace.switcher.previous": () => cycleSwitcher(-1),
-    "paseo/tab.history.back": () => showTab("history", -1),
-    "paseo/tab.history.forward": () => showTab("history", 1),
-    "paseo/tab.recent.next": () => showTab("recent", 1),
-    "paseo/tab.recent.previous": () => showTab("recent", -1),
+    "paseo.workspace.previous": () => jumpRelative(-1),
+    "paseo.workspace.next": () => jumpRelative(1),
+    "paseo.workspace.switcher.next": () => cycleSwitcher(1),
+    "paseo.workspace.switcher.previous": () => cycleSwitcher(-1),
+    "paseo.tab.history.back": () => showTab("history", -1),
+    "paseo.tab.history.forward": () => showTab("history", 1),
+    "paseo.tab.recent.next": () => showTab("recent", 1),
+    "paseo.tab.recent.previous": () => showTab("recent", -1),
   };
 }
 

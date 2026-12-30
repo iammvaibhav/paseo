@@ -123,7 +123,7 @@ function buildLookup(
     },
     agentStorage: {
       get: async (agentId: string) => agents.get(agentId) ?? null,
-      listAll: async () => [...agents.values()],
+      readFleetInventory: async () => [...agents.values()],
     },
     workspaceRegistry: {
       get: async (workspaceId: string) =>
@@ -457,7 +457,7 @@ describe("metaPlan payload per action", () => {
 function createSchemaTestCatalog() {
   return createPaseoToolCatalog({
     agentManager: { getPluginTools: () => [] } as unknown as AgentManager,
-    agentStorage: { get: async () => null, listAll: async () => [] } as unknown as AgentStorage,
+    agentStorage: { get: async () => null, readFleetInventory: async () => [] } as unknown as AgentStorage,
     providerSnapshotManager: createProviderSnapshotManagerStub().manager as unknown as never,
     peerManager: {} as unknown as PeerManager,
     callerAgentId: "commander-1",

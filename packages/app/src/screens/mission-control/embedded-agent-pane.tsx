@@ -98,6 +98,7 @@ export function EmbeddedAgentPane({
   const streamHead = useSessionStore(
     (state) => state.sessions[serverId]?.agentStreamHead.get(agentId) ?? EMPTY_STREAM_ITEMS,
   );
+  const dictationTarget = useMemo(() => { const key = buildDraftStoreKey({serverId, agentId}); return {key, sendsTo:key, open:null}; }, [serverId, agentId]);
   const visibleStreamItems = useMemo(
     () => filterMissionControlInspectorStream(streamItems, verbose),
     [streamItems, verbose],
@@ -265,6 +266,7 @@ export function EmbeddedAgentPane({
       ) : (
         <Composer
           agentId={agentId}
+          dictationTarget={dictationTarget}
           serverId={serverId}
           isPaneFocused={isFocused}
           textSource={agentDraft.textSource}

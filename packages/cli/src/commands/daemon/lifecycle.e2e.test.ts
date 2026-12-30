@@ -189,8 +189,18 @@ describe.concurrent("daemon lifecycle", () => {
       const repoB = path.join(f.root, "project-b");
       await mkdir(repoB);
       await f.ok(["project", "create", repoB, "--home", b], poisoned);
-      expect(await f.ok(["project", "ls", "--home", a])).toEqual([]);
-      expect((await f.ok(["project", "ls", "--home", b], poisoned)).length).toBe(1);
+      // Both isolated daemons register their scratch project at boot.
+      expect(await f.ok(["project", "ls", "--home", a])).toEqual([
+        expect.objectContaining({ path: path.join(f.root, "experiments") }),
+      ]);
+      const bProjects = await f.ok(["project", "ls", "--home", b], poisoned);
+      expect(bProjects).toHaveLength(2);
+      expect(bProjects).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ path: path.join(f.root, "experiments") }),
+          expect.objectContaining({ path: repoB }),
+        ]),
+      );
       const stream = await f.run(["logs", "missing-agent", "--follow", "--home", b], poisoned);
       expect(stream.stderr).toContain("No agent found matching: missing-agent");
       const restart = await f.ok(["restart", "--home", b, "--timeout", "30"], poisoned);
@@ -212,7 +222,9 @@ describe.concurrent("daemon lifecycle", () => {
       const afterA = await f.liveStatus(a);
       expect(afterA.workerPid).toBe(beforeA.workerPid);
       expect(afterA.pid).toBe(beforeA.pid);
-      expect(await f.ok(["project", "ls", "--home", a])).toEqual([]);
+      expect(await f.ok(["project", "ls", "--home", a])).toEqual([
+        expect.objectContaining({ path: path.join(f.root, "experiments") }),
+      ]);
     } finally {
       await f.close();
     }
@@ -608,7 +620,9 @@ runSupervisor({
       await f.configure(home, endpoint);
       const launch = await f.ok(["start", "--home", home, "--timeout", "30"]);
       expect(launch.listen).toBe(endpoint);
-      expect(await f.ok(["project", "ls", "--home", home])).toEqual([]);
+      expect(await f.ok(["project", "ls", "--home", home])).toEqual([
+        expect.objectContaining({ path: path.join(f.root, "experiments") }),
+      ]);
       const restarted = await f.ok(["restart", "--home", home, "--timeout", "30"]);
       expect(restarted.supervisorPid).toBe(launch.pid);
       expect(restarted.workerPid).not.toBe(restarted.previousWorkerPid);

@@ -2,7 +2,7 @@ import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import type { MissionControlCentralConfig } from "@getpaseo/protocol/mission-control/types";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { useHostRuntimeClient, useHostRuntimeIsConnected, useHosts } from "@/runtime/host-runtime";
 // Pure resolution (types + defaults + resolver) lives apart from the hooks so
@@ -54,16 +54,17 @@ export function useMissionControlCentralConfig(): MissionControlCentralConfigSta
   const { t } = useTranslation();
   const queryKey = useMemo(() => missionControlCentralConfigQueryKey(serverId), [serverId]);
 
-  const configQuery = useFetchQuery({
+  const configQuery = useHostQuery({
+    serverId,
     queryKey,
     enabled: Boolean(serverId && client && isConnected && !resolving),
     dataShape: "value",
     staleTimeMs: 30_000,
-    queryFn: async () => {
-      if (!client) {
-        throw new Error(t("common.errors.hostDisconnected"));
+    read: async (hostClient) => {
+      if (!hostClient) {
+        throw new Error(t("workspace.terminal.hostDisconnected"));
       }
-      const result = await client.missionControlConfigGet();
+      const result = await hostClient.missionControlConfigGet();
       return result.config;
     },
   });
@@ -71,7 +72,7 @@ export function useMissionControlCentralConfig(): MissionControlCentralConfigSta
   const patchConfig = useCallback(
     async (patch: Partial<MissionControlCentralConfig>) => {
       if (!client) {
-        throw new Error(t("common.errors.hostDisconnected"));
+        throw new Error(t("workspace.terminal.hostDisconnected"));
       }
       const result = await client.missionControlConfigPatch(patch);
       if (!result.ok) {

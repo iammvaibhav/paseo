@@ -48,7 +48,6 @@ import type {
   AgentRunOptions,
   AgentProvider,
   AgentSessionConfig,
-  AgentTimelineItem,
   AgentTimelineUserMessageClassification,
 } from "../agent-sdk-types.js";
 import type { AgentManager, ManagedAgent } from "../agent-manager.js";
@@ -65,12 +64,7 @@ import {
 import { slugify } from "@getpaseo/protocol/branch-slug";
 import type { DaemonConfigStore } from "../../daemon-config-store.js";
 import { normalizeDaemonToolGroups, type ResolvedDaemonToolsConfig } from "../../tools-config.js";
-import {
-  BUILTIN_TOOL_METADATA,
-  isBuiltInToolGroup,
-  isToolAllowedInScope,
-  type BuiltInToolName,
-} from "./tool-metadata.js";
+import { BUILTIN_TOOL_METADATA, type BuiltInToolName } from "./tool-metadata.js";
 import { featuresFromControls } from "@getpaseo/protocol/option-controls";
 import {
   AgentFeatureSchema,
@@ -98,7 +92,11 @@ import {
   WorkspaceDiscoveryItemSchema,
   WorkspaceInspectPayloadSchema,
 } from "../discovery-projections.js";
-import { summarizeAgentActivity } from "../activity-curator.js";
+import {
+  summarizeRecentAgentActivity,
+  formatRecentAgentActivity,
+  normalizeAgentActivityLimit,
+} from "../activity-curator.js";
 import type { AgentStorage, StoredAgentRecord } from "../agent-storage.js";
 import { AgentNotFoundError, loadAgentHistory } from "../agent-loading.js";
 import { peekAgentHistory, registerFleetTranscriptTool } from "./fleet-transcript.js";
@@ -138,6 +136,8 @@ import {
   AgentModelSchema,
   AgentProviderEnum,
   AgentStatusEnum,
+  CreateAgentSettingsInputSchema,
+  normalizeSystemPrompt,
   ProviderModeSchema,
   ProviderSummarySchema,
   resolveRequiredProviderModel,
@@ -262,7 +262,7 @@ import { registerSecretCardTools } from "../../secret-card/secret-card-tools.js"
 import type { SecretCardService } from "../../secret-card/secret-card-service.js";
 import { getItsaplanIssueIdFromLabels } from "../../itsaplan/bridge.js";
 import { fillPlacement } from "./placement-fill.js";
-import { isPaseoToolEnabled } from "../paseo-tool-policy.js";
+import { offersBuiltinTool } from "../paseo-tool-policy.js";
 import { createAgentCallerPolicy } from "../agent-caller-policy.js";
 
 export interface PaseoToolHostDependencies {
@@ -318,7 +318,13 @@ export interface PaseoToolHostDependencies {
   persistentNotify?: PersistentNotify | null;
   workspaceRegistry?: Pick<
     WorkspaceRegistry,
-    "get" | "listAll" | "listActive" | "upsert" | "update"
+    | "get"
+    | "listActive"
+    | "listAll"
+    | "listMetadataByIds"
+    | "listWorkspaceIdsByFilter"
+    | "upsert"
+    | "update"
   >;
   projectRegistry?: Pick<ProjectRegistry, "get" | "list">;
   workspaceRuntimeStore?: WorkspaceRuntimeStore;
@@ -750,17 +756,6 @@ function resolveTerminalKeyToken({ key, literal, preamble }: TerminalKeyTokenInp
  * and stored agents answer from the timeline. An agent whose history was never
  * stored has no activity to read.
  */
-async function peekAgentActivity(input: {
-  agentId: string;
-  agentManager: AgentManager;
-  agentStorage: AgentStorage;
-}): Promise<{ timeline: AgentTimelineItem[]; currentModeId: string | null }> {
-  const { currentModeId, hasHistory } = await peekAgentHistory(input);
-  return {
-    timeline: hasHistory ? await input.agentManager.getTimeline(input.agentId) : [],
-    currentModeId,
-  };
-}
 
 /**
  * Last report_status headlines per agent (cap 5, oldest -> newest). Only
@@ -1316,6 +1311,14 @@ export function createPaseoAgentToolManifest(
   return { tools: createToolCatalog(options, "agent").tools };
 }
 
+function catalogHostLabel(options: PaseoToolHostDependencies): string {
+  // The display label for THIS daemon in fleet tool results: the Mission
+  // Control host alias when configured, else "local" (the daemon-side host
+  // identifier the UI still resolves). Never the raw hostname — results and
+  // the model's echo of them must read as fleet aliases, not machine names.
+  return options.hostAlias?.trim() || "local";
+}
+
 function createToolCatalog(
   options: PaseoToolHostDependencies,
   scope: "agent" | "top-level",
@@ -1336,11 +1339,7 @@ function createToolCatalog(
     serverId,
     logger,
   } = options;
-  // The display label for THIS daemon in fleet tool results: the Mission
-  // Control host alias when configured, else "local" (the daemon-side host
-  // identifier the UI still resolves). Never the raw hostname — results and
-  // the model's echo of them must read as fleet aliases, not machine names.
-  const hostLabel = options.hostAlias?.trim() || "local";
+  const hostLabel = catalogHostLabel(options);
   // Every host argument resolves here (peers/fleet-hosts.ts), the same way the
   // meta executor resolves it: any name this daemon or a peer answers to.
   // Unknown and ambiguous names are refused with the fleet's host names.
@@ -1821,20 +1820,10 @@ function createToolCatalog(
   ) => {
     builtinNames.add(name);
     const metadata = BUILTIN_TOOL_METADATA[name];
-    if (!isToolAllowedInScope(metadata.scope, scope)) {
-      return;
-    }
-    // Voice mode delivers `speak` on its own, whether or not agent tools are enabled.
-    if (scope === "agent" && !toolsConfig.enabled && metadata.group !== "voice") {
-      return;
-    }
-    if (isBuiltInToolGroup(metadata.group) && !toolsConfig.groups[metadata.group]) {
+    if (!offersBuiltinTool(name, { scope, toolsConfig, policy: options.paseoToolPolicy })) {
       return;
     }
     if (options.allowedPermissions && !options.allowedPermissions.has(metadata.permission)) {
-      return;
-    }
-    if (!isPaseoToolEnabled(options.paseoToolPolicy, name)) {
       return;
     }
     const operation = hostTools.get(name as Parameters<typeof hostTools.get>[0]);
@@ -2036,7 +2025,7 @@ function createToolCatalog(
     rawSystemPrompt?: string,
   ): Partial<AgentSessionConfig> | undefined => {
     const inheritedConfig = resolveInheritedProviderConfig(selectedProvider);
-    const systemPrompt = rawSystemPrompt?.trim();
+    const systemPrompt = normalizeSystemPrompt(rawSystemPrompt);
     if (!inheritedConfig && !systemPrompt) {
       return undefined;
     }
@@ -2148,20 +2137,6 @@ function createToolCatalog(
       },
       { message: "provider must be a provider ID or use the <provider>/<model> format" },
     );
-  const CreateAgentSettingsInputSchema = z
-    .object({
-      modeId: z.string().optional().describe("Session mode to configure before the first run."),
-      thinkingOptionId: z.string().optional().describe("Thinking option ID."),
-      features: z
-        .record(z.string(), z.unknown())
-        .optional()
-        .describe("Provider-specific feature values, for example { fast_mode: true } for Codex."),
-      systemPrompt: z
-        .string()
-        .optional()
-        .describe("Optional system prompt applied to the new agent."),
-    })
-    .strict();
   const UpdateAgentSettingsInputSchema = z
     .object({
       modeId: z.string().optional().describe("Session mode ID."),
@@ -2286,7 +2261,9 @@ function createToolCatalog(
       .min(1)
       .optional()
       .describe(
-        "Existing workspace id. Agent-scoped calls default to the caller workspace; top-level calls create a new local workspace when omitted.",
+        scope === "agent"
+          ? "Existing workspace id. Defaults to your workspace."
+          : "Existing workspace id. Creates a new local workspace when omitted.",
       ),
   };
   const agentToAgentInputSchema = {
@@ -2742,6 +2719,7 @@ function createToolCatalog(
           includeBackground: true,
           includeAncestors: true,
         }),
+      archivedAgentUpdates: (ids) => agentStorage.archivedAgentUpdates(ids),
       workspaceLastUserMessageTimes: (workspaceIds) =>
         agentDirectory.workspaceLastUserMessageTimes(workspaceIds),
       listProviderSubagentActivity: async () =>
@@ -2961,7 +2939,10 @@ function createToolCatalog(
     {
       title: "Create agent",
       description:
-        "Create an agent. Agent-scoped creation defaults to your workspace, attaches it as your subagent, and creates a durable subscription so you hear when it settles (idle with no active work or PR watches), errors, needs input, or closes while active. Pass detached=true to create an independent agent with no parent link or archive cascade (defaults subscribe to false). Top-level creation without workspaceId creates a new local workspace. Requires a <provider>/<model> pair and an initial prompt. For a different provider, set settings.modeId from inspect_provider; omission is accepted for targets with no modes and for unattended execution supported by the target. Do not guess; call list_providers and list_models first if uncertain.",
+        (scope === "agent"
+          ? "Create an agent. Agent-scoped creation defaults to your workspace, attaches it as your subagent, and creates a durable subscription so you hear when it settles (idle with no active work or PR watches), errors, needs input, or closes while active. Pass detached=true to create an independent agent with no parent link or archive cascade (defaults subscribe to false)."
+          : "Create an agent. Top-level creation without workspaceId creates a new local workspace.") +
+        " Requires a <provider>/<model> pair and an initial prompt. For a different provider, set settings.modeId from inspect_provider; omission is accepted for targets with no modes and for unattended execution supported by the target. Do not guess; call list_providers and list_models first if uncertain.",
       inputSchema: createAgentInputSchema,
       outputSchema: {
         agentId: z.string(),
@@ -3764,7 +3745,11 @@ function createToolCatalog(
     const directory = new AgentDirectory({
       manager: agentManager,
       storage: agentStorage,
-      workspaces: options.workspaceRegistry ?? { get: async () => null },
+      workspaces: options.workspaceRegistry ?? {
+        get: async () => null,
+        listMetadataByIds: async () => new Map(),
+        listWorkspaceIdsByFilter: async () => [],
+      },
       projectLive: projectLiveAgent,
       projectStored: (record, registeredProviders) =>
         agentProjector.projectStored(record, { registeredProviders }),
@@ -3772,11 +3757,20 @@ function createToolCatalog(
       // Availability means "this daemon can spawn the provider" (a materialized client).
       registeredProviders: () => agentManager.getRegisteredProviderIds(),
     });
-    const agents = await directory.list({
-      includeArchived,
-      includeBackground,
-      includeUnavailablePersisted: includeArchived,
-    });
+    const agents = [];
+    let cursor: string | undefined;
+    do {
+      const page = await directory.queryAgents({
+        includeArchived,
+        includeBackground,
+        includeUnavailablePersisted: includeArchived,
+        includeProjectless: true,
+        limit: 200,
+        cursor,
+      });
+      for (const entry of page.entries) agents.push(entry.agent);
+      cursor = page.nextCursor ?? undefined;
+    } while (cursor);
     return agents
       .map(toAgentListItemPayload)
       .filter((agent) => !cwd || isSameOrDescendantPath(cwd, agent.cwd))
@@ -4651,13 +4645,16 @@ function createToolCatalog(
     "get_agent_activity",
     {
       title: "Get agent activity",
-      description: "Return recent agent timeline entries as a curated summary.",
+      description:
+        "Return recent agent timeline entries as a curated summary. Defaults to the newest 200 entries when limit is omitted.",
       inputSchema: {
         agentId: AGENT_ID_INPUT_SCHEMA,
         limit: z
           .number()
           .optional()
-          .describe("Optional limit for number of activities to include (most recent first)."),
+          .describe(
+            "Maximum number of most recent activities to include. Defaults to 200 when omitted; pass a larger positive number to include more.",
+          ),
         peek: z
           .boolean()
           .optional()
@@ -4667,7 +4664,7 @@ function createToolCatalog(
       },
       outputSchema: {
         agentId: z.string(),
-        updateCount: z.number(),
+        updateCount: z.number().optional(),
         currentModeId: z.string().nullable(),
         content: z.string(),
       },
@@ -4675,8 +4672,19 @@ function createToolCatalog(
     async ({ agentId: requestedAgentId, limit, peek }) => {
       const agentId = await resolveToolAgentId(requestedAgentId);
       if (peek) {
-        const activity = await peekAgentActivity({ agentId, agentManager, agentStorage });
-        const summary = summarizeAgentActivity(activity.timeline, limit);
+        const activity = await peekAgentHistory({ agentId, agentManager, agentStorage });
+        const summary = activity.hasHistory
+          ? await summarizeRecentAgentActivity({
+              head: await agentManager.describeTimeline(agentId),
+              limit,
+              walkBack: (walkOptions) => agentManager.walkTimelineBack(agentId, walkOptions),
+            })
+          : formatRecentAgentActivity({
+              items: [],
+              limit: normalizeAgentActivityLimit(limit),
+              hasOlder: false,
+              totalProjected: 0,
+            });
         return {
           content: [],
           structuredContent: ensureValidJson({
@@ -4697,7 +4705,12 @@ function createToolCatalog(
         }
         throw error;
       });
-      const timeline = await agentManager.getTimeline(agentId);
+      const head = await agentManager.describeTimeline(agentId);
+      const activity = await summarizeRecentAgentActivity({
+        head,
+        limit,
+        walkBack: (walkOptions) => agentManager.walkTimelineBack(agentId, walkOptions),
+      });
       const currentModeId =
         source.kind === "live"
           ? (agentManager.getAgent(agentId) ?? source.agent).currentModeId
@@ -4707,7 +4720,7 @@ function createToolCatalog(
         content: [],
         structuredContent: ensureValidJson({
           agentId,
-          ...summarizeAgentActivity(timeline, limit),
+          ...activity,
           currentModeId: currentModeId ?? null,
         }),
       };
@@ -5191,7 +5204,7 @@ function createToolCatalog(
     }
     if (candidates.length < 3) {
       try {
-        const records = await agentStorage.listAll();
+        const records = await agentStorage.readFleetInventory();
         for (const record of records) {
           if (record.internal || record.id === agentId || candidates.length >= 3) {
             continue;
@@ -6201,7 +6214,12 @@ function createToolCatalog(
         throw new Error(payload.error);
       }
       const timeline = payload.entries.map((entry) => entry.item);
-      const summary = summarizeAgentActivity(timeline, limit);
+      const summary = formatRecentAgentActivity({
+        items: timeline,
+        limit: normalizeAgentActivityLimit(limit),
+        hasOlder: payload.hasOlder,
+        totalProjected: payload.totalCount,
+      });
       return {
         content: [],
         structuredContent: ensureValidJson({

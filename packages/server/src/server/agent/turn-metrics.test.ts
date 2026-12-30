@@ -6,6 +6,7 @@ import {
 } from "./agent-manager.js";
 import { toStoredAgentRecord, type ManagedAgent } from "./agent-projections.js";
 import { parseStoredAgentRecord } from "./agent-storage.js";
+import { readAllTimelineRows } from "./timeline/testing.js";
 import { AgentTimeline } from "./timeline/index.js";
 import { projectTimelineRows } from "./timeline-projection.js";
 import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
@@ -71,7 +72,7 @@ describe("stampRowMetrics", () => {
     await seedTurn(timeline, "agent-1", "turn-1");
     const updated = await timeline.stampRowMetrics({ agentId: "agent-1" }, "turn-1", METRICS);
     expect(updated).toMatchObject({ turnId: "turn-1", metrics: METRICS });
-    const rows = await timeline.readRows({ agentId: "agent-1" });
+    const rows = await readAllTimelineRows(timeline, { agentId: "agent-1" });
     expect(rows.find((row) => row.item.type === "assistant_message")).toMatchObject({
       metrics: METRICS,
     });
@@ -91,7 +92,7 @@ describe("stampRowMetrics", () => {
     await timeline.append({ agentId: "agent-3" }, [
       { item: { type: "assistant_message", text: " more" }, turnId: "turn-1" },
     ]);
-    const rows = await timeline.readRows({ agentId: "agent-3" });
+    const rows = await readAllTimelineRows(timeline, { agentId: "agent-3" });
     expect(rows.find((row) => row.item.type === "assistant_message")).toMatchObject({
       metrics: METRICS,
     });
@@ -209,7 +210,7 @@ describe("reAttachRowMetrics after a rebuild", () => {
     );
     expect(result.attachedCount).toBe(1);
     expect(result.droppedKeys).toEqual(["msg-orphaned-turn"]);
-    const rows = await timeline.readRows(scope);
+    const rows = await readAllTimelineRows(timeline, scope);
     expect(rows.find((r) => r.item.type === "assistant_message")?.metrics).toEqual({
       inputTokens: 10,
       outputTokens: 2,

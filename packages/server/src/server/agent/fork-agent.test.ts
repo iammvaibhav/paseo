@@ -268,20 +268,28 @@ function createForkScenario(options?: {
   );
   Reflect.set(agentManager, "resumeAgentFromPersistence", resumeAgentFromPersistence);
   Reflect.set(agentManager, "createAgent", createAgent);
+  const timelineRows = options?.timelineRows ?? [
+    timelineRow(1, { type: "user_message", text: "first prompt", messageId: "user-1" }),
+    timelineRow(2, {
+      type: "assistant_message",
+      messageId: "assistant-1",
+      text: "first answer",
+    }),
+  ];
+  Reflect.set(agentManager, "describeTimeline", async () => ({
+    epoch: "epoch-1",
+    size: timelineRows.length,
+    retirementCount: 0,
+  }));
   Reflect.set(
     agentManager,
-    "fetchTimeline",
-    vi.fn(() => ({
-      epoch: "epoch-1",
-      rows: options?.timelineRows ?? [
-        timelineRow(1, { type: "user_message", text: "first prompt", messageId: "user-1" }),
-        timelineRow(2, {
-          type: "assistant_message",
-          messageId: "assistant-1",
-          text: "first answer",
-        }),
-      ],
-    })),
+    "walkTimelineBack",
+    async function* (_id: string, walk?: { beforeSeq?: number }) {
+      for (const row of timelineRows.toReversed()) {
+        if (walk?.beforeSeq === undefined || row.seq < walk.beforeSeq)
+          yield { ...row, seqStart: row.seq, seqEnd: row.seq };
+      }
+    },
   );
   Reflect.set(agentManager, "tryRunOutOfBand", vi.fn().mockReturnValue(false));
   Reflect.set(agentManager, "hasInFlightRun", vi.fn().mockReturnValue(false));

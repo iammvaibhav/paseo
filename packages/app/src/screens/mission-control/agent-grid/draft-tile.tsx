@@ -231,6 +231,7 @@ export const AgentGridDraftTile = memo(function AgentGridDraftTile({
     [draftId, selectedServerId],
   );
 
+  const dictationTarget = useMemo(() => ({key: draftKey, sendsTo: `${selectedServerId}:${selectedWorkspaceId}`, open: null}), [draftKey, selectedServerId, selectedWorkspaceId]);
   const chatDraft = useAgentInputDraft({
     draftKey,
     composer: {
@@ -530,6 +531,7 @@ export const AgentGridDraftTile = memo(function AgentGridDraftTile({
         <Composer
           key={`draft-composer-${draftId}`}
           agentId="__new_agent__"
+          dictationTarget={dictationTarget}
           serverId={selectedServerId ?? ""}
           workspaceId={selectedWorkspaceId}
           isPaneFocused={true}

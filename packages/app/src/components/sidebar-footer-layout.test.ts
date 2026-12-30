@@ -1,37 +1,61 @@
 import { describe, expect, it } from "vitest";
 import {
   resolveSidebarFooterLayout,
+  resolveSidebarFooterPadding,
   SIDEBAR_FOOTER_ACTIONS,
 } from "@/components/sidebar-footer-layout";
+import {
+  iconSizeFor,
+  TOOLBAR_CONTROL_SIZES,
+  type ControlSizing,
+} from "@/components/ui/control-geometry";
+import {
+  SIDEBAR_CONTENT_END_INSET,
+  TRAILING_GLYPH_INSET,
+} from "@/components/sidebar/sidebar-metrics";
 import { DEFAULT_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from "@/stores/panel-store";
+import { SPACING } from "@/styles/theme";
 
-const TOUCH = 44;
-const POINTER = 28;
-const ROW_PADDING = 8;
+const TOUCH = TOOLBAR_CONTROL_SIZES.touch;
+const LEADING_GLYPH_START = SPACING[4];
+const TRAILING_GLYPH_CENTER_INSET = SPACING[2] + SIDEBAR_CONTENT_END_INSET + TRAILING_GLYPH_INSET;
 
-function layout(rowWidth: number, controlSize: number) {
+function footerPadding(sizing: ControlSizing) {
+  return resolveSidebarFooterPadding({
+    leadingGlyphStart: LEADING_GLYPH_START,
+    trailingGlyphCenterInset: TRAILING_GLYPH_CENTER_INSET,
+    glyphSize: iconSizeFor("md")[sizing],
+    buttonSize: TOOLBAR_CONTROL_SIZES[sizing],
+  });
+}
+
+const TOUCH_PADDING = footerPadding("touch").rowPadding;
+const POINTER_PADDING = footerPadding("pointer").rowPadding;
+const ARBITRARY_PADDING = 8;
+
+function layout(rowWidth: number, sizing: ControlSizing) {
   return resolveSidebarFooterLayout({
     rowWidth,
-    controlSize,
-    rowPadding: ROW_PADDING,
+    controlSize: TOOLBAR_CONTROL_SIZES[sizing],
+    rowPadding: sizing === "touch" ? TOUCH_PADDING : POINTER_PADDING,
     actions: SIDEBAR_FOOTER_ACTIONS,
   });
 }
 
 describe("sidebar footer layout", () => {
-  it("keeps every action inline at the default width with pointer sizing, and moves Usage and Help on touch", () => {
-    expect(layout(DEFAULT_SIDEBAR_WIDTH, POINTER)).toEqual({
+  it("keeps all seven actions inline at the default width in both sizes", () => {
+    expect(layout(DEFAULT_SIDEBAR_WIDTH - 1, "pointer")).toEqual({
       inline: ["add-project", "usage", "hosts", "archived", "plugins", "help", "settings"],
       overflow: [],
     });
-    expect(layout(DEFAULT_SIDEBAR_WIDTH, TOUCH)).toEqual({
-      inline: ["add-project", "hosts", "archived", "plugins", "settings"],
-      overflow: ["usage", "help"],
+    expect(layout(DEFAULT_SIDEBAR_WIDTH - 1, "touch")).toEqual({
+      inline: ["add-project", "usage", "hosts", "archived", "plugins", "help", "settings"],
+      overflow: [],
     });
   });
 
   it("moves Usage and Help behind the caret at the minimum width with pointer sizing", () => {
-    expect(layout(MIN_SIDEBAR_WIDTH, POINTER)).toEqual({
+    expect(layout(MIN_SIDEBAR_WIDTH - 1, "pointer")).toEqual({
       inline: ["add-project", "hosts", "archived", "plugins", "settings"],
       overflow: ["usage", "help"],
     });
@@ -40,20 +64,41 @@ describe("sidebar footer layout", () => {
   // The iPhone Duo report: the folded sidebar column is about the minimum width, and touch
   // sizing makes seven 44pt buttons plus padding exceed 200pt (only 4 slots fit: 3 inline + caret).
   it("moves Usage, Archived, Plugins, and Help behind the caret at the minimum width with touch sizing", () => {
-    expect(layout(MIN_SIDEBAR_WIDTH, TOUCH)).toEqual({
+    expect(layout(MIN_SIDEBAR_WIDTH - 1, "touch")).toEqual({
       inline: ["add-project", "hosts", "settings"],
       overflow: ["usage", "archived", "plugins", "help"],
     });
+    // 268pt unfolded portrait (267pt inner) on touch keeps 4 core inline actions plus caret.
+    expect(layout(267, "touch").inline).toEqual(["add-project", "hosts", "archived", "settings"]);
+    expect(layout(317.67, "touch").overflow).toEqual([]);
+    // 370pt (369pt inner) on touch fits all 7 actions inline without overflow.
+    expect(layout(369, "touch").overflow).toEqual([]);
+    // 248pt (247pt inner) on pointer (touchscreen laptop spec) fits all 7 actions inline.
+    expect(layout(247, "pointer").overflow).toEqual([]);
   });
 
   it("keeps Settings and Add project inline longest", () => {
     // Three slots: two actions and the caret.
-    expect(layout(3 * TOUCH + 2 * ROW_PADDING, TOUCH)).toEqual({
+    expect(
+      resolveSidebarFooterLayout({
+        rowWidth: 3 * TOUCH + 2 * ARBITRARY_PADDING,
+        controlSize: TOUCH,
+        rowPadding: ARBITRARY_PADDING,
+        actions: SIDEBAR_FOOTER_ACTIONS,
+      }),
+    ).toEqual({
       inline: ["add-project", "settings"],
       overflow: ["usage", "hosts", "archived", "plugins", "help"],
     });
     // Two slots: Settings and the caret.
-    expect(layout(2 * TOUCH + 2 * ROW_PADDING, TOUCH)).toEqual({
+    expect(
+      resolveSidebarFooterLayout({
+        rowWidth: 2 * TOUCH + 2 * ARBITRARY_PADDING,
+        controlSize: TOUCH,
+        rowPadding: ARBITRARY_PADDING,
+        actions: SIDEBAR_FOOTER_ACTIONS,
+      }),
+    ).toEqual({
       inline: ["settings"],
       overflow: ["add-project", "usage", "hosts", "archived", "plugins", "help"],
     });
@@ -65,9 +110,9 @@ describe("sidebar footer layout", () => {
     // 8 slots = 7 inline + caret: all 7 core icons stay inline while both plugin actions overflow.
     expect(
       resolveSidebarFooterLayout({
-        rowWidth: 8 * TOUCH + 2 * ROW_PADDING,
+        rowWidth: 8 * TOUCH + 2 * ARBITRARY_PADDING,
         controlSize: TOUCH,
-        rowPadding: ROW_PADDING,
+        rowPadding: ARBITRARY_PADDING,
         actions: SIDEBAR_FOOTER_ACTIONS,
         pluginActions: plugins,
       }),
@@ -80,9 +125,9 @@ describe("sidebar footer layout", () => {
     // inline before Help/Settings while the remaining plugin icons overflow right-to-left.
     expect(
       resolveSidebarFooterLayout({
-        rowWidth: 9 * TOUCH + 2 * ROW_PADDING,
+        rowWidth: 9 * TOUCH + 2 * ARBITRARY_PADDING,
         controlSize: TOUCH,
-        rowPadding: ROW_PADDING,
+        rowPadding: ARBITRARY_PADDING,
         actions: SIDEBAR_FOOTER_ACTIONS,
         pluginActions: [...plugins, "plugin:sample:logs"],
       }),
@@ -104,9 +149,9 @@ describe("sidebar footer layout", () => {
     // Help, and plugin icons overflow.
     expect(
       resolveSidebarFooterLayout({
-        rowWidth: 4 * TOUCH + 2 * ROW_PADDING,
+        rowWidth: 4 * TOUCH + 2 * ARBITRARY_PADDING,
         controlSize: TOUCH,
-        rowPadding: ROW_PADDING,
+        rowPadding: ARBITRARY_PADDING,
         actions: SIDEBAR_FOOTER_ACTIONS,
         pluginActions: plugins,
       }),
@@ -124,26 +169,34 @@ describe("sidebar footer layout", () => {
   });
 
   it("puts everything behind the caret when only the caret fits", () => {
-    expect(layout(TOUCH + 2 * ROW_PADDING - 10, TOUCH)).toEqual({
+    expect(
+      resolveSidebarFooterLayout({
+        rowWidth: TOUCH + 2 * ARBITRARY_PADDING - 10,
+        controlSize: TOUCH,
+        rowPadding: ARBITRARY_PADDING,
+        actions: SIDEBAR_FOOTER_ACTIONS,
+      }),
+    ).toEqual({
       inline: [],
       overflow: ["add-project", "usage", "hosts", "archived", "plugins", "help", "settings"],
     });
   });
 
   it("fits all seven actions exactly at their combined width", () => {
-    const exact = 7 * TOUCH + 2 * ROW_PADDING;
-    expect(layout(exact, TOUCH).overflow).toEqual([]);
+    const exact = 7 * TOUCH + 2 * TOUCH_PADDING;
+    const atWidth = (width: number) => layout(width, "touch").overflow;
+    expect(atWidth(exact)).toEqual([]);
     // Browser layout rounds a little below the exact width.
-    expect(layout(exact - 0.4, TOUCH).overflow).toEqual([]);
-    expect(layout(exact - 1, TOUCH).overflow).toEqual(["usage", "help"]);
+    expect(atWidth(exact - 0.4)).toEqual([]);
+    expect(atWidth(exact - 1)).toEqual(["usage", "help"]);
   });
 
   it("only places the actions it is given", () => {
     expect(
       resolveSidebarFooterLayout({
-        rowWidth: 3 * TOUCH + 2 * ROW_PADDING,
+        rowWidth: 3 * TOUCH + 2 * ARBITRARY_PADDING,
         controlSize: TOUCH,
-        rowPadding: ROW_PADDING,
+        rowPadding: ARBITRARY_PADDING,
         actions: ["add-project", "hosts", "settings"],
       }),
     ).toEqual({ inline: ["add-project", "hosts", "settings"], overflow: [] });
@@ -151,8 +204,8 @@ describe("sidebar footer layout", () => {
 
   // Laying out against a guessed width would paint a clipped row for a frame on narrow sidebars.
   it("places nothing before the row has been measured", () => {
-    for (const controlSize of [TOUCH, POINTER]) {
-      expect(layout(0, controlSize)).toEqual({ inline: [], overflow: [] });
+    for (const sizing of ["touch", "pointer"] as const) {
+      expect(layout(0, sizing)).toEqual({ inline: [], overflow: [] });
     }
   });
 });

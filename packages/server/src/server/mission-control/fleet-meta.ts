@@ -86,7 +86,7 @@ export { isDestructiveMetaAction, resolveExperimentsProject, resolveMetaTargetHo
  *  buildFleetMetaProposalInput. */
 export interface SplitMetaLookupDependencies {
   agentManager: Pick<AgentManager, "getAgent">;
-  agentStorage: Pick<AgentStorage, "get" | "listAll">;
+  agentStorage: Pick<AgentStorage, "get" | "readFleetInventory">;
   workspaceRegistry: Pick<WorkspaceRegistry, "get" | "listAll">;
   projectRegistry: Pick<ProjectRegistry, "get" | "list">;
 }
@@ -152,7 +152,7 @@ async function metaTargetCandidatesError(
 ): Promise<string> {
   const short = formatShortId(id);
   if (kind === "agent") {
-    const records = await deps.lookup.agentStorage.listAll();
+    const records = await deps.lookup.agentStorage.readFleetInventory();
     const nearest = records
       .filter((record) => !record.archivedAt)
       .slice(0, 3)

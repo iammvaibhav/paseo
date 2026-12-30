@@ -43,7 +43,7 @@ export function StartButton({
   isInteractive: boolean;
 }) {
   const { t } = useTranslation();
-  const keys = useShortcutKeys("paseo/thread.start");
+  const keys = useShortcutKeys("paseo.thread.start");
   const frameRef = useRef<HTMLDivElement>(null);
   // Counts the offers: a selection that was extended is placed anew.
   const [offer, setOffer] = useState<number | null>(null);
@@ -144,7 +144,7 @@ export function StartButton({
     if (onStart()) setOffer(null);
   }, [onStart]);
   useActionHandler(
-    "paseo/thread.start-offered",
+    "paseo.thread.start-offered",
     () => {
       // The button can still be on its way.
       if (!onShortcut()) return { handled: false };

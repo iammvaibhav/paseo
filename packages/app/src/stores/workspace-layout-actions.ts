@@ -291,6 +291,9 @@ export interface WorkspaceTabSnapshot {
   foreignAgentIds?: { has(agentId: string): boolean };
   knownTerminalIds?: Iterable<string>;
   standaloneTerminalIds: Iterable<string>;
+  /** Terminals being created that the list may not show yet. Their tabs are left as they are. */
+  pendingTerminalIds?: Iterable<string>;
+  /** A terminal whose id only the host knows is being created, so no terminal tab is added. */
   hasActivePendingTerminalCreate?: boolean;
   hasActivePendingDraftCreate?: boolean;
 }
@@ -439,7 +442,9 @@ function normalizeSizes(input: NormalizeSizesInput): number[] {
   if (total <= 0) {
     return Array.from({ length: input.count }, () => 1 / input.count);
   }
-  return sanitized.map((value) => value / total);
+  const sizes = sanitized.map((value) => value / total);
+  // Division can underflow. Give zero ratios the same weight as invalid saved sizes.
+  return sizes.includes(0) ? normalizeSizes({ sizes, count: input.count }) : sizes;
 }
 
 export function clampNormalizedSizes(sizes: number[]): number[] {
@@ -1396,23 +1401,26 @@ function restoreEmptyPanesInNode(
           hidden: node.pane.hidden,
         });
   }
-  return createGroupNode({
-    id: node.group.id,
-    direction: node.group.direction,
-    children: node.group.children.map((child) =>
-      restoreEmptyPanesInNode(child, explorerSidebarPaneId),
-    ),
-    sizes: node.group.sizes,
-  });
+  const children = node.group.children.map((child) =>
+    restoreEmptyPanesInNode(child, explorerSidebarPaneId),
+  );
+  return children.every((child, index) => child === node.group.children[index])
+    ? node
+    : { ...node, group: { ...node.group, children } };
 }
 
 function findOrdinaryPane(
   root: SplitNodeInternal,
   explorerSidebarPaneId: string | null,
+  visibleOnly: boolean,
 ): SplitPaneInternal | null {
-  if (root.kind === "pane") return root.pane.id === explorerSidebarPaneId ? null : root.pane;
+  if (root.kind === "pane") {
+    return root.pane.id === explorerSidebarPaneId || (visibleOnly && root.pane.hidden === true)
+      ? null
+      : root.pane;
+  }
   for (const child of root.group.children) {
-    const pane = findOrdinaryPane(child, explorerSidebarPaneId);
+    const pane = findOrdinaryPane(child, explorerSidebarPaneId, visibleOnly);
     if (pane) return pane;
   }
   return null;
@@ -1427,11 +1435,9 @@ export function restoreWorkspaceLayout(
   const normalized = normalizeLayout(layout);
   let root = asInternalNode(normalized.root);
   let focusedPaneId = normalized.focusedPaneId;
-  const visibleOrdinaryPane = collectAllPanes(root).find(
-    (pane) => pane.id !== explorerSidebarPaneId,
-  );
+  const visibleOrdinaryPane = findOrdinaryPane(root, explorerSidebarPaneId, true);
   if (!visibleOrdinaryPane) {
-    const ordinaryPane = findOrdinaryPane(root, explorerSidebarPaneId);
+    const ordinaryPane = findOrdinaryPane(root, explorerSidebarPaneId, false);
     if (ordinaryPane) {
       root = updatePaneInTree(root, {
         paneId: ordinaryPane.id,
@@ -2576,9 +2582,10 @@ function collapseStaleEntityTabs(input: {
   snapshot: WorkspaceTabSnapshot;
   visibleAgentIds: Set<string>;
   knownTerminalIds: Set<string>;
+  pendingTerminalIds: Set<string>;
   explorerSidebarPaneId: string | null;
 }): WorkspaceLayout {
-  const { snapshot, visibleAgentIds, knownTerminalIds } = input;
+  const { snapshot, visibleAgentIds, knownTerminalIds, pendingTerminalIds } = input;
   let nextLayout = input.layout;
   for (const tab of collectAllTabs(nextLayout.root)) {
     if (isAgentTab(tab) && snapshot.agentsHydrated && !visibleAgentIds.has(tab.target.agentId)) {
@@ -2592,7 +2599,8 @@ function collapseStaleEntityTabs(input: {
     if (
       isTerminalTab(tab) &&
       snapshot.terminalsHydrated &&
-      !knownTerminalIds.has(tab.target.terminalId)
+      !knownTerminalIds.has(tab.target.terminalId) &&
+      !pendingTerminalIds.has(tab.target.terminalId)
     ) {
       nextLayout =
         closeTabInLayout({
@@ -2610,6 +2618,7 @@ function addMissingEntityTabs(input: {
   autoOpenAgentIds: Set<string>;
   representedAgentIds: Set<string>;
   standaloneTerminalIds: Set<string>;
+  pendingTerminalIds: Set<string>;
   hasActivePendingTerminalCreate: boolean;
   hasActivePendingDraftCreate: boolean;
   explorerSidebarPaneId: string | null;
@@ -2619,6 +2628,7 @@ function addMissingEntityTabs(input: {
     autoOpenAgentIds,
     representedAgentIds,
     standaloneTerminalIds,
+    pendingTerminalIds,
     hasActivePendingTerminalCreate,
     hasActivePendingDraftCreate,
     explorerSidebarPaneId,
@@ -2652,7 +2662,7 @@ function addMissingEntityTabs(input: {
   const sortedTerminalIds = [...standaloneTerminalIds].sort();
   if (!hasActivePendingTerminalCreate) {
     for (const terminalId of sortedTerminalIds) {
-      if (currentTerminalIds.has(terminalId)) {
+      if (currentTerminalIds.has(terminalId) || pendingTerminalIds.has(terminalId)) {
         continue;
       }
       nextLayout = openEntityTabWithoutFocusing({
@@ -2692,6 +2702,7 @@ export function reconcileWorkspaceTabs(
   const knownTerminalIds = snapshot.knownTerminalIds
     ? normalizeStringSet(snapshot.knownTerminalIds)
     : standaloneTerminalIds;
+  const pendingTerminalIds = normalizeStringSet(snapshot.pendingTerminalIds ?? []);
   const visibleAgentIds = applyPinnedAndHidden({
     baseAgentIds: activeAgentIds,
     pinnedAgentIds,
@@ -2747,6 +2758,7 @@ export function reconcileWorkspaceTabs(
     snapshot,
     visibleAgentIds,
     knownTerminalIds,
+    pendingTerminalIds,
     explorerSidebarPaneId: state.explorerSidebarPaneId,
   });
 
@@ -2755,6 +2767,7 @@ export function reconcileWorkspaceTabs(
     autoOpenAgentIds: autoOpenSet,
     representedAgentIds,
     standaloneTerminalIds,
+    pendingTerminalIds,
     hasActivePendingTerminalCreate: snapshot.hasActivePendingTerminalCreate ?? false,
     hasActivePendingDraftCreate: snapshot.hasActivePendingDraftCreate ?? false,
     explorerSidebarPaneId: state.explorerSidebarPaneId,

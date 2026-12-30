@@ -4,7 +4,10 @@ import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import invariant from "tiny-invariant";
-import { useRetainedPanelActive } from "@/components/retained-panel";
+import {
+  useRetainedPanelActive,
+  useRetainedPanelContentMounted,
+} from "@/components/retained-panel";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { PaneContentToolbar } from "@/components/ui/pane-content-toolbar";
 import { isWeb } from "@/constants/platform";
@@ -167,7 +170,7 @@ export function ChangesPanel() {
         <ChangesSurface
           workspace={workspace}
           cwd={repository.cwd}
-          enabled={isActive}
+          tabId={tabId}
           presentation={presentation}
           repositoryPath={repository.repositoryPath}
           repositoryPicker={repositoryPicker}
@@ -191,15 +194,18 @@ export function ChangesPanel() {
 
 export function CommitDiffPanel() {
   const { t } = useTranslation();
-  const { workspace } = usePaneContext();
+  const { workspace, tabId } = usePaneContext();
   const target = usePaneTarget();
   const { serverId, workspaceId } = workspace;
-  const isActive = useRetainedPanelActive();
+  const diffMounted = useRetainedPanelContentMounted();
   const workspaceRoot = useWorkspaceDirectory(serverId, workspaceId);
   const panelPreferences = useDiffPanelPreferences();
   invariant(target.kind === "commit_diff", "CommitDiffPanel requires commit_diff target");
   const cwd = workspaceRoot && repositoryCwd(workspaceRoot, target.repositoryPath ?? null);
-  const diffScrollStateRef = useDiffScrollStateRef(`${serverId}:${cwd ?? ""}:${target.sha}`);
+  const diffScrollStateRef = useDiffScrollStateRef({
+    tabId,
+    diffKey: `${serverId}:${cwd ?? ""}:${target.sha}`,
+  });
   const { files, isLoading, error, capabilityMissing } = useCommitDiffFiles({
     serverId,
     cwd: cwd ?? "",
@@ -226,7 +232,7 @@ export function CommitDiffPanel() {
     body = <PanelState message={t("workspace.tabs.loading")} testID="commit-diff-loading" />;
   } else if (files.length === 0) {
     body = <PanelState message={t("panels.diff.empty")} testID="commit-diff-empty" />;
-  } else if (isActive) {
+  } else if (diffMounted) {
     body = (
       <DiffDocument
         files={files}

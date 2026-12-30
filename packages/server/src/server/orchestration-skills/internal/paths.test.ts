@@ -60,8 +60,11 @@ describe("orchestration skill paths", () => {
     try {
       process.env.PASEO_SKILLS_HOME = customHome;
       expect(resolveSkillTargets()).toMatchObject({
-        agentsDir: path.join(customHome, ".agents", "skills"),
-        claudeDir: path.join(customHome, ".claude", "skills"),
+        installDirs: [
+          path.join(customHome, ".agents", "skills"),
+          path.join(customHome, ".claude", "skills"),
+          path.join(customHome, ".gemini", "config", "skills"),
+        ],
         codexDir: path.join(customHome, ".codex", "skills"),
       });
     } finally {

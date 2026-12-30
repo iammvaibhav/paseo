@@ -62,7 +62,7 @@ function createHarness(completion: (prompt: string) => Promise<string | null>) {
       setAgentShortDescription,
       createAgent,
     } as unknown as AgentManager,
-    agentStorage: { listAll: async () => records },
+    agentStorage: { readFleetInventory: async () => records },
     naming: { backfillMissingNames: async () => 0 },
     workspaceRegistry: { listAll: async () => [workspace], upsert: upsertWorkspace },
     readDaemonConfig: () => ({}),

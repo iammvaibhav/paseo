@@ -136,26 +136,18 @@ export function orderHostsLocalFirst<T extends { serverId: string }>(
 }
 
 /**
- * Resolves which host a settings host section should target: the picker
- * selection, else the local daemon, else the first connected host.
+ * The first preferred host that is saved, else the first saved host.
  *
- * Only a serverId that names a currently connected host is used. Both the
- * selection and the local daemon can name a host that isn't connected (a stale
- * selection, or a local daemon whose id persists in storage while it's stopped);
- * using one would resolve the section to an unknown id and render "host not found".
+ * A preference can name a host that isn't saved (a remembered host that was removed, or a local
+ * daemon whose id outlives it); using one would open Settings on an unknown host.
  */
 export function resolveActiveHostServerId(params: {
-  selectedServerId: string | null;
-  localServerId: string | null;
+  preferred: readonly (string | null)[];
   hosts: readonly { serverId: string }[];
-  orderedHosts: readonly { serverId: string }[];
 }): string | null {
-  const { selectedServerId, localServerId, hosts, orderedHosts } = params;
-  const connected = (serverId: string | null): string | null =>
-    serverId && hosts.some((host) => host.serverId === serverId) ? serverId : null;
-  return (
-    connected(selectedServerId) ?? connected(localServerId) ?? orderedHosts[0]?.serverId ?? null
-  );
+  const { preferred, hosts } = params;
+  const saved = preferred.find((serverId) => hosts.some((host) => host.serverId === serverId));
+  return saved ?? hosts[0]?.serverId ?? null;
 }
 
 function hostConnectionEquals(left: HostConnection, right: HostConnection): boolean {
@@ -332,11 +324,9 @@ export interface UpsertHostConnectionResult {
 
 function resolveUpsertedHostPassword(input: {
   password?: string;
-  clearPassword?: boolean;
   savedPassword?: string;
   identityReplaced: boolean;
 }): string | undefined {
-  if (input.clearPassword) return undefined;
   return input.password || (input.identityReplaced ? undefined : input.savedPassword);
 }
 
@@ -347,7 +337,6 @@ export function upsertHostConnectionInProfiles(input: {
   connection: HostConnection;
   preferConnection?: boolean;
   password?: string;
-  clearPassword?: boolean;
   now?: string;
 }): UpsertHostConnectionResult {
   const serverId = input.serverId.trim();
@@ -417,7 +406,6 @@ export function upsertHostConnectionInProfiles(input: {
   const { password: savedPassword, ...prevWithoutPassword } = prev;
   const nextPassword = resolveUpsertedHostPassword({
     password,
-    clearPassword: input.clearPassword,
     savedPassword,
     identityReplaced,
   });

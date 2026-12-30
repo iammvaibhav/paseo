@@ -2071,7 +2071,7 @@ export class MissionControlService {
    * never match again.
    */
   private async reconcileRunningRecords(now: number): Promise<void> {
-    const records = await this.agentStorage.listAll();
+    const records = await this.agentStorage.readFleetInventory();
     let adopted = 0;
     for (const record of records) {
       if (record.lastStatus !== "running") {
@@ -2777,7 +2777,7 @@ export class MissionControlService {
       if (!isProvisionalWorkspaceTitle) {
         return;
       }
-      const recordsInWorkspace = (await this.agentStorage.listAll()).filter(
+      const recordsInWorkspace = (await this.agentStorage.readFleetInventory()).filter(
         (r) => r.workspaceId === workspaceId && !r.internal && !r.archivedAt,
       );
       if (recordsInWorkspace.length > 1) {

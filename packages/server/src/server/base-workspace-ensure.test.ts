@@ -54,9 +54,9 @@ describe("WorkspaceReconciliationService base workspace ensure (ADR 0001)", () =
 
     let provisioningCalls = 0;
     const countingProvisioning = {
-      findOrCreateWorkspaceForDirectory: (cwd: string) => {
+      createWorkspaceForDirectory: (cwd: string, title: null, projectId: string) => {
         provisioningCalls += 1;
-        return workspaceProvisioning.findOrCreateWorkspaceForDirectory(cwd);
+        return workspaceProvisioning.createWorkspaceForDirectory(cwd, title, projectId);
       },
     };
 
@@ -126,6 +126,42 @@ describe("WorkspaceReconciliationService base workspace ensure (ADR 0001)", () =
       (workspace) => workspace.projectId === freshProject.projectId,
     );
     expect(secondProjectWorkspaces).toHaveLength(1);
+  });
+
+  test("removing a project during base provisioning does not recreate it", async () => {
+    const { workspaceRegistry, projectRegistry, workspaceProvisioning } = await createHarness();
+    const rootPath = path.join(tmpDir, "removed");
+    mkdirSync(rootPath);
+    const started = Promise.withResolvers<void>();
+    const proceed = Promise.withResolvers<void>();
+    const service = new WorkspaceReconciliationService({
+      projectRegistry,
+      workspaceRegistry,
+      logger,
+      workspaceProvisioning: {
+        async createWorkspaceForDirectory(cwd, title, projectId) {
+          started.resolve();
+          await proceed.promise;
+          return workspaceProvisioning.createWorkspaceForDirectory(cwd, title, projectId);
+        },
+      },
+    });
+    await service.start();
+    try {
+      const project = await projectRegistry.getOrCreateActiveByRoot({
+        rootPath,
+        kind: "non_git",
+        displayName: "removed",
+        timestamp: new Date().toISOString(),
+      });
+      await started.promise;
+      await projectRegistry.remove(project.projectId);
+    } finally {
+      proceed.resolve();
+      await service.dispose();
+    }
+    expect(await projectRegistry.list()).toEqual([]);
+    expect(await workspaceRegistry.listAll()).toEqual([]);
   });
 
   test("the boot sweep adopts an existing active workspace at the project root instead of duplicating it", async () => {

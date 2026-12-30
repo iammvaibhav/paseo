@@ -1,24 +1,16 @@
-import { useContext } from "react";
 import { DeferredMedia } from "@/components/deferred-media";
 import { withUnistyles } from "react-native-unistyles";
-import type { Theme } from "@/styles/theme";
-import { MarkdownStreamingContext } from "../../streaming-context";
+import { fencedCodeStyles } from "../code-block";
+import type { CodeFenceRenderer } from "../registry";
 import { MermaidFenceHost } from "./host";
-export { splitMermaidFences } from "./segments";
+
 const ThemedHost = withUnistyles(MermaidFenceHost);
-const styles = (theme: Theme) => ({
-  inheritedStyles: {
-    color: theme.colors.foreground,
-    fontFamily: theme.fontFamily.mono,
-    fontSize: theme.fontSize.code,
-  },
-  textStyle: { backgroundColor: theme.colors.surface2, padding: 12, borderRadius: 8 },
-});
-export function MermaidFence({ code }: { code: string }) {
-  const streaming = useContext(MarkdownStreamingContext);
-  return (
+export const mermaidCodeFenceRenderer: CodeFenceRenderer = {
+  languages: ["mermaid"],
+  priority: "builtin",
+  render: ({ code, phase }) => (
     <DeferredMedia title="Mermaid">
-      <ThemedHost code={code} phase={streaming ? "streaming" : "complete"} uniProps={styles} />
+      <ThemedHost code={code} phase={phase} uniProps={fencedCodeStyles} />
     </DeferredMedia>
-  );
-}
+  ),
+};

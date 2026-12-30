@@ -1,16 +1,8 @@
-import {
-  queryOptions,
-  useQueries,
-  useQuery,
-  useQueryClient,
-  type QueryClient,
-} from "@tanstack/react-query";
-import { useTranslation } from "react-i18next";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type { QueryClient } from "@tanstack/react-query";
+import { useHostQuery, useHostQueries, type HostQueryInput } from "@/data/host-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { hasPrStatusChanged } from "@/git/checkout-status-cache";
-import {
-  usePullRequestConnection,
-  type PullRequestConnection,
-} from "@/git/pull-request-connection";
 import { checkoutPrStatusQueryKey, invalidatePrPaneTimelineForCheckout } from "@/git/query-keys";
 import { normalizeForge } from "@/git/forge";
 import { selectPrHintFromStatus, type PrHint } from "@/git/pr-hint";
@@ -29,46 +21,37 @@ function selectWorkspacePrHint(payload: CheckoutPrStatusPayload): PrHint | null 
   return selectPrHintFromStatus(payload.status, payload.forge);
 }
 
-/** One checkout's pull request, shared by every hook that reads it under the same key. */
-function checkoutPrStatusQueryOptions({
+export function getCachedCheckoutForge(queryClient: QueryClient, serverId: string, cwd: string) {
+  const cached = queryClient.getQueryData<CheckoutPrStatusPayload>(
+    checkoutPrStatusQueryKey(serverId, cwd),
+  );
+  return normalizeForge(cached?.forge);
+}
+
+export function checkoutPrStatusQueryInput({
   serverId,
   cwd,
-  client,
-  queryClient,
-  unavailableMessage,
-}: {
-  serverId: string;
-  cwd: string;
-  client: PullRequestConnection["client"];
-  queryClient: QueryClient;
-  unavailableMessage: string;
-}) {
-  const queryKey = checkoutPrStatusQueryKey(serverId, cwd);
-  return queryOptions({
-    queryKey,
-    queryFn: async () => {
-      if (!client) {
-        throw new Error(unavailableMessage);
-      }
-      const next = normalizeCheckoutPrStatusPayload(await client.checkoutPrStatus(cwd));
-      // Pushed updates mark the activity timeline stale themselves. A nested repository is
-      // polled instead, so its timeline has to follow the answer.
-      const previous = queryClient.getQueryData<CheckoutPrStatusPayload>(queryKey);
-      if (previous && hasPrStatusChanged(previous, next)) {
-        void invalidatePrPaneTimelineForCheckout(queryClient, { serverId, cwd });
-      }
-      return next;
-    },
-    staleTime: Infinity,
+  enabled = true,
+}: UseCheckoutPrStatusQueryOptions): HostQueryInput<
+  CheckoutPrStatusPayload,
+  Error,
+  CheckoutPrStatusPayload,
+  ReturnType<typeof checkoutPrStatusQueryKey>
+> {
+  return {
+    serverId,
+    queryKey: checkoutPrStatusQueryKey(serverId, cwd),
+    read: async (hostClient: DaemonClient) =>
+      normalizeCheckoutPrStatusPayload(await hostClient.checkoutPrStatus(cwd)),
+    enabled: Boolean(cwd) && enabled,
+    dataShape: "value",
+    staleTimeMs: "untilInvalidated",
     // Refetch on mount only after explicit invalidation (e.g. reconnect) — see
     // useCheckoutStatusQuery for the rationale.
     refetchOnMount: true,
-    refetchOnReconnect: false,
-    refetchOnWindowFocus: false,
-  });
+  };
 }
 
-/** Reads several checkouts at once; `refetchIntervalMs` is for one the host does not push. */
 export function useCheckoutPrStatusQueries({
   serverId,
   checkouts,
@@ -78,43 +61,42 @@ export function useCheckoutPrStatusQueries({
   checkouts: readonly { cwd: string; refetchIntervalMs?: number }[];
   enabled: boolean;
 }) {
-  const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { client, isConnected } = usePullRequestConnection(serverId);
-  return useQueries({
-    queries: checkouts.map(({ cwd, refetchIntervalMs }) => ({
-      ...checkoutPrStatusQueryOptions({
+  // Keep observing a previously opened workspace, including an in-flight fetch. A
+  // compact Explorer that has never opened must not populate the cache on every switch.
+  const observed =
+    enabled ||
+    checkouts.some(
+      ({ cwd }) => queryClient.getQueryState(checkoutPrStatusQueryKey(serverId, cwd)) !== undefined,
+    );
+  return useHostQueries<CheckoutPrStatusPayload>(
+    (observed ? checkouts : []).map(({ cwd, refetchIntervalMs }) => {
+      const queryKey = checkoutPrStatusQueryKey(serverId, cwd);
+      return {
         serverId,
-        cwd,
-        client,
-        queryClient,
-        unavailableMessage: t("common.errors.daemonClientUnavailable"),
-      }),
-      enabled: Boolean(client) && isConnected && Boolean(cwd) && enabled,
-      refetchInterval: refetchIntervalMs ?? false,
-    })),
-  });
+        queryKey,
+        enabled: Boolean(cwd) && enabled,
+        dataShape: "value" as const,
+        staleTimeMs: "untilInvalidated" as const,
+        refetchOnMount: true,
+        read: async (client: DaemonClient) => {
+          const next = normalizeCheckoutPrStatusPayload(await client.checkoutPrStatus(cwd));
+          // Pushed updates mark the activity timeline stale themselves. A nested repository is
+          // polled instead, so its timeline has to follow the answer.
+          const previous = queryClient.getQueryData<CheckoutPrStatusPayload>(queryKey);
+          if (previous && hasPrStatusChanged(previous, next)) {
+            void invalidatePrPaneTimelineForCheckout(queryClient, { serverId, cwd });
+          }
+          return next;
+        },
+        refetchInterval: refetchIntervalMs ?? false,
+      };
+    }),
+  );
 }
 
-export function useCheckoutPrStatusQuery({
-  serverId,
-  cwd,
-  enabled = true,
-}: UseCheckoutPrStatusQueryOptions) {
-  const { t } = useTranslation();
-  const queryClient = useQueryClient();
-  const { client, isConnected } = usePullRequestConnection(serverId);
-
-  const query = useQuery({
-    ...checkoutPrStatusQueryOptions({
-      serverId,
-      cwd,
-      client,
-      queryClient,
-      unavailableMessage: t("common.errors.daemonClientUnavailable"),
-    }),
-    enabled: !!client && isConnected && !!cwd && enabled,
-  });
+export function useCheckoutPrStatusQuery(options: UseCheckoutPrStatusQueryOptions) {
+  const query = useHostQuery(checkoutPrStatusQueryInput(options));
 
   return {
     status: query.data?.status ?? null,
@@ -137,19 +119,17 @@ export function useWorkspacePrHint({
   cwd,
   enabled = true,
 }: UseCheckoutPrStatusQueryOptions): PrHint | null {
-  const { t } = useTranslation();
-  const queryClient = useQueryClient();
-  const { client, isConnected } = usePullRequestConnection(serverId);
-
-  const query = useQuery({
-    ...checkoutPrStatusQueryOptions({
-      serverId,
-      cwd,
-      client,
-      queryClient,
-      unavailableMessage: t("common.errors.daemonClientUnavailable"),
-    }),
-    enabled: !!client && isConnected && !!cwd && enabled,
+  const query = useHostQuery<CheckoutPrStatusPayload, Error, PrHint | null>({
+    serverId,
+    queryKey: checkoutPrStatusQueryKey(serverId, cwd),
+    read: async (hostClient) =>
+      normalizeCheckoutPrStatusPayload(await hostClient.checkoutPrStatus(cwd)),
+    enabled: Boolean(cwd) && enabled,
+    dataShape: "value",
+    staleTimeMs: "untilInvalidated",
+    // Refetch on mount only after explicit invalidation (e.g. reconnect) — see
+    // useCheckoutStatusQuery for the rationale.
+    refetchOnMount: true,
     select: selectWorkspacePrHint,
   });
 

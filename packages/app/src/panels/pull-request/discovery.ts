@@ -1,12 +1,14 @@
 import { useEffect } from "react";
-import { useIsMobilePanelActive } from "@/mobile-panels/provider";
+import { useQueryClient } from "@tanstack/react-query";
 import { shouldDiscoverPullRequest } from "./activity";
 import { useRepositoryPullRequests } from "@/git/repository-pull-requests";
-import { useSettings } from "@/hooks/use-settings";
 import {
-  useWorkspaceLayoutStore,
-  useWorkspaceLayoutStoreHydrated,
-} from "@/stores/workspace-layout-store";
+  APP_SETTINGS_QUERY_KEY,
+  DEFAULT_APP_SETTINGS,
+  type AppSettings,
+} from "@/hooks/use-settings/storage";
+import { useIsMobilePanelActive } from "@/mobile-panels/provider";
+import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { autoOpenWorkspacePullRequest } from "@/workspace-tabs/open-supporting-view";
 /** Workspace discovery remains independent from whether an ordinary PR tab exists. */
 export function useWorkspacePullRequestDiscovery(input: {
@@ -50,13 +52,23 @@ export function usePullRequestAutoAdd(input: {
   hasPullRequest: boolean;
   enabled: boolean;
 }): void {
-  const hydrated = useWorkspaceLayoutStoreHydrated();
-  const preferredDestination = useSettings((settings) => settings.pullRequestOpenLocation);
-  const splitLayout = useWorkspaceLayoutStore((state) => state.layoutMode === "split-panes");
-  const destination = splitLayout ? preferredDestination : "explorer";
+  const queryClient = useQueryClient();
   useEffect(() => {
-    if (hydrated && input.enabled && input.hasPullRequest) {
-      autoOpenWorkspacePullRequest({ workspaceKey: input.workspaceKey, destination });
+    if (!input.enabled || !input.hasPullRequest) {
+      return;
     }
-  }, [hydrated, input.enabled, input.hasPullRequest, input.workspaceKey, destination]);
+    const openPullRequest = () => {
+      const splitLayout = useWorkspaceLayoutStore.getState().layoutMode === "split-panes";
+      const preferredDestination =
+        queryClient.getQueryData<AppSettings>(APP_SETTINGS_QUERY_KEY)?.pullRequestOpenLocation ??
+        DEFAULT_APP_SETTINGS.pullRequestOpenLocation;
+      const destination = splitLayout ? preferredDestination : "explorer";
+      autoOpenWorkspacePullRequest({ workspaceKey: input.workspaceKey, destination });
+    };
+    if (useWorkspaceLayoutStore.persist.hasHydrated()) {
+      openPullRequest();
+      return;
+    }
+    return useWorkspaceLayoutStore.persist.onFinishHydration(openPullRequest);
+  }, [input.enabled, input.hasPullRequest, input.workspaceKey, queryClient]);
 }

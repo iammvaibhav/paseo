@@ -134,6 +134,8 @@ export interface StreamRenderInput<T = StreamItem> {
   onNearHistoryStart: () => Promise<boolean>;
   isLoadingOlderHistory: boolean;
   hasOlderHistory: boolean;
+  isLocalHistoryReveal?: boolean;
+  canAutoLoadOlderHistory?: boolean;
   olderHistoryProgressKey: string | null;
   scrollEnabled: boolean;
   listStyle: StyleProp<ViewStyle>;

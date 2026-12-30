@@ -16,7 +16,7 @@ import type { CreateAgentOptions } from "./test-utils/index.js";
 import type { CreateAgentWorktreeTarget } from "./messages.js";
 import { createRealpathAwarePathMatcher } from "../utils/path.js";
 import { buildPeerCreateAgentPayload } from "./agent/tools/paseo-tools.js";
-import { withHomeAgentStorage } from "./test-utils/agent-storage.js";
+import { readAllHomeAgentRecords } from "./test-utils/agent-storage.js";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 
 let ctx: DaemonTestContext;
@@ -523,7 +523,7 @@ test("create_agent_request fails cleanly when worktree creation cannot resolve t
 
 /** Every stored agent id, whatever its cwd. */
 async function storedAgentIds(): Promise<string[]> {
-  const records = await withHomeAgentStorage(ctx.daemon.paseoHome, (storage) => storage.listAll());
+  const records = await readAllHomeAgentRecords(ctx.daemon.paseoHome);
   return records.map((record) => record.id);
 }
 

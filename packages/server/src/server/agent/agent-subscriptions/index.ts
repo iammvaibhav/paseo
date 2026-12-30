@@ -176,6 +176,8 @@ export interface AgentSubscriptions {
   awaitedCount(agentId: string): number;
   /** Number of distinct local active subscribed targets awaited by `agentId` (excludes remote hops). */
   localAwaitedCount(agentId: string): number;
+  /** Subscriber agent IDs currently awaiting at least one active target (`awaitedCount > 0`). */
+  listAwaitedAgentIds(): string[];
   /** Called with `subscriberAgentId` whenever its `awaitedCount` changes. */
   onAwaitedChange(listener: (subscriberAgentId: string) => void): () => void;
   /** True while `agentId` awaits active targets, is registering, recovering, or receiving delivery. */
@@ -205,6 +207,7 @@ interface Watch {
   /** Latest observed snapshot/turnId while waiting for `waitingOn === 0`. */
   latestSnapshot: AgentSnapshotPayload | null;
   latestTurnId: string | undefined;
+  pendingCommandId?: string;
   /** Count of in-flight notification deliveries for this watch. */
   activeDeliveries: number;
   /** True while a local target's settlement event is in flight to this watch for handoff to subscriber. */
@@ -288,7 +291,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
   function canWatchReachWork(
     watch: Watch,
     visited: Set<string>,
-    options?: { localOnly?: boolean },
+    options?: { localOnly?: boolean; outgoing?: ReadonlyMap<string, readonly Watch[]> },
   ): boolean {
     const { targetAgentId, targetServerId } = watch.record;
     if (targetServerId !== null) {
@@ -302,7 +305,10 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     if (deps.hasLocalRootWork(targetAgentId, visited)) return true;
     const nextVisited = new Set(visited);
     nextVisited.add(targetAgentId);
-    for (const childWatch of outgoingWatches(targetAgentId)) {
+    const children = options?.outgoing
+      ? (options.outgoing.get(targetAgentId) ?? [])
+      : outgoingWatches(targetAgentId);
+    for (const childWatch of children) {
       if (canWatchReachWork(childWatch, nextVisited, options)) return true;
     }
     return false;
@@ -331,6 +337,23 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       }
     }
     return activeTargets.size;
+  }
+
+  function listAwaitedAgentIds(): string[] {
+    const outgoing = new Map<string, Watch[]>();
+    for (const watch of watches.values()) {
+      const list = outgoing.get(watch.record.subscriberAgentId);
+      if (list) list.push(watch);
+      else outgoing.set(watch.record.subscriberAgentId, [watch]);
+    }
+    const busy: string[] = [];
+    for (const [subscriberId, subscriberWatches] of outgoing) {
+      const visited = new Set<string>([subscriberId]);
+      if (subscriberWatches.some((watch) => canWatchReachWork(watch, visited, { outgoing }))) {
+        busy.push(subscriberId);
+      }
+    }
+    return busy;
   }
 
   function emitAwaitedChange(subscriberAgentId: string): void {
@@ -836,8 +859,9 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         if (input.snapshot) watch.remoteSnapshot = input.snapshot;
       }
 
+      const commandId = watch.pendingCommandId;
       const token = input.turnId ?? watch.latestTurnId;
-      if (await shouldSuppressSettledIdle({ ...input, token })) {
+      if (!commandId && (await shouldSuppressSettledIdle({ ...input, token }))) {
         return;
       }
 
@@ -845,15 +869,8 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         input.snapshot?.title ?? watch.latestSnapshot?.title,
         input.localInfo,
       );
-      const deliveryToken = token ?? `settled:${Date.now()}`;
-      await notifySubscriber({
-        title,
-        reason: "finished",
-        reply: { turnId: token },
-        messageId: `idle:${deliveryToken}`,
-      });
-      signal.throwIfAborted();
-      await persistLastNotified(watch, deliveryToken);
+      await deliverFinished(title, token, commandId);
+      watch.pendingCommandId = undefined;
       watch.awaitingInitialRun = false;
       watch.latestTurnId = undefined;
       watch.wasActive = !isTargetSettledForWatch(watch);
@@ -861,6 +878,22 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         watch.remoteActive = isRemoteSnapshotActive(watch.remoteSnapshot);
       }
       refreshAwaitedCounts([watch.record.subscriberAgentId]);
+    }
+
+    async function deliverFinished(
+      title: string,
+      turnId: string | undefined,
+      commandId: string | undefined,
+    ) {
+      const deliveryToken = commandId ?? turnId ?? `settled:${Date.now()}`;
+      await notifySubscriber({
+        title,
+        reason: "finished",
+        reply: commandId ? undefined : { turnId },
+        messageId: commandId ? `command:${commandId}` : `idle:${deliveryToken}`,
+      });
+      signal.throwIfAborted();
+      if (!commandId) await persistLastNotified(watch, deliveryToken);
     }
 
     async function handleRemoteClosure(snapshot: AgentSnapshotPayload | null): Promise<boolean> {
@@ -907,6 +940,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     }
 
     function handleActivityEvent(): void {
+      watch.pendingCommandId = undefined;
       watch.awaitingInitialRun = false;
       watch.latestTurnId = undefined;
       if (
@@ -1025,6 +1059,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     async function handleOutcomeEvent(
       event: Extract<SubscriptionObservationEvent, { kind: "outcome" }>,
     ): Promise<void> {
+      watch.pendingCommandId = undefined;
       if (event.final) watch.latestSnapshot = event.final;
       if (event.turnId) {
         watch.latestTurnId = event.turnId;
@@ -1078,7 +1113,11 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         return true;
       }
 
-      if (event.kind === "activity") {
+      if (event.kind === "out_of_band_completed") {
+        watch.pendingCommandId = event.commandId;
+        watch.latestTurnId = undefined;
+        await handleSettledIdle({ snapshot: event.snapshot, turnId: undefined });
+      } else if (event.kind === "activity") {
         handleActivityEvent();
       } else if (event.kind === "state_change") {
         await handleStateChangeEvent(event);
@@ -1349,6 +1388,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
 
     awaitedCount,
     localAwaitedCount,
+    listAwaitedAgentIds,
 
     onAwaitedChange(listener) {
       awaitedListeners.add(listener);

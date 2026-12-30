@@ -15,6 +15,7 @@ const { theme } = vi.hoisted(() => ({
     fontSize: { xs: 12, sm: 12, base: 14 },
     fontWeight: { normal: "400" },
     opacity: { 50: 0.5 },
+    shadow: { sm: { shadowColor: "#000000" }, md: {} },
     colors: {
       border: "#444444",
       borderAccent: "#555555",
@@ -31,6 +32,12 @@ const { theme } = vi.hoisted(() => ({
   },
 }));
 
+vi.mock("@/appearance/glass", () => ({ useGlassTreatment: () => null }));
+
+vi.mock("@/components/toast-host", () => ({
+  ToastViewport: () => null,
+  useToastHost: () => ({}),
+}));
 vi.mock("react-native-unistyles", () => ({
   StyleSheet: {
     create: (factory: unknown) =>

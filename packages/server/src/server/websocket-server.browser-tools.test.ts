@@ -20,8 +20,11 @@ import type { DaemonConfigStore } from "./daemon-config-store.js";
 import type { DownloadTokenStore } from "./file-download/token-store.js";
 import { createStub } from "./test-utils/class-mocks.js";
 import { DaemonClient } from "./test-utils/daemon-client.js";
-import { createProviderSnapshotManagerStub } from "./test-utils/session-stubs.js";
-import { createTestServerResources } from "./test-utils/session-stubs.js";
+import {
+  createProviderSnapshotManagerStub,
+  createTestServerAuth,
+  createTestServerResources,
+} from "./test-utils/session-stubs.js";
 import { VoiceAssistantWebSocketServer } from "./websocket-server.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
 
@@ -299,6 +302,7 @@ function createVoiceAssistantWebSocketServer(params: {
     onChange: () => () => {},
   };
 
+  const serverResources = createTestServerResources();
   return new VoiceAssistantWebSocketServer(
     httpServer,
     createStub<pino.Logger>(createLogger()),
@@ -309,10 +313,13 @@ function createVoiceAssistantWebSocketServer(params: {
     "/tmp/paseo-browser-tools-websocket-test",
     createStub<DaemonConfigStore>(daemonConfigStore),
     null,
-    { allowedOrigins: new Set(["*"]), ...createTestServerResources() },
+    { allowedOrigins: new Set(["*"]), ...serverResources },
     createWorkspaceAutoNameStub(),
     createWorkspaceRuntimeStore(),
-    undefined,
+    createTestServerAuth({
+      database: serverResources.database,
+      paseoHome: "/tmp/paseo-browser-tools-websocket-test",
+    }),
     undefined,
     undefined,
     undefined,
@@ -331,7 +338,6 @@ function createVoiceAssistantWebSocketServer(params: {
       }),
       dispose: () => {},
     }),
-    undefined,
     undefined,
     undefined,
     undefined,

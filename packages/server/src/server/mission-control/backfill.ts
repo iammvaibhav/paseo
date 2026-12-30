@@ -36,7 +36,7 @@ const AgentShortDescriptionSchema = z.object({
 
 export interface IdentityBackfillOptions {
   agentManager: Pick<AgentManager, "getMetadataCompletion" | "setAgentShortDescription">;
-  agentStorage: Pick<AgentStorage, "listAll">;
+  agentStorage: Pick<AgentStorage, "readFleetInventory">;
   naming: Pick<AgentNamingService, "backfillMissingNames">;
   workspaceRegistry: Pick<WorkspaceRegistry, "listAll" | "upsert">;
   workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot">;
@@ -133,7 +133,7 @@ async function pathMissing(targetPath: string): Promise<boolean> {
 async function backfillMissingDescriptions(input: GenerationPassInput): Promise<number> {
   const { options, logger, report } = input;
   let budget = input.budget;
-  const records = await options.agentStorage.listAll();
+  const records = await options.agentStorage.readFleetInventory();
   const closedAgents = records.filter(
     (record) => record.lastStatus === "closed" && !record.shortDescription,
   );
@@ -170,7 +170,7 @@ async function backfillMissingWorkspaceTitles(input: GenerationPassInput): Promi
   const { options, logger, report } = input;
   let budget = input.budget;
   const workspaces = await options.workspaceRegistry.listAll();
-  const agentsByWorkspace = groupAgentTitlesByWorkspace(await options.agentStorage.listAll());
+  const agentsByWorkspace = groupAgentTitlesByWorkspace(await options.agentStorage.readFleetInventory());
   for (const workspace of workspaces) {
     if (budget <= 0) {
       report.generationSkipped += 1;

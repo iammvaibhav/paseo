@@ -20,7 +20,7 @@ import {
 type ReconcileAgentRecord = Pick<StoredAgentRecord, "id" | "labels" | "updatedAt" | "archivedAt">;
 
 export interface ItsaplanReconcileAgentStorage {
-  listAll(): Promise<ReconcileAgentRecord[]>;
+  readFleetInventory(): Promise<ReconcileAgentRecord[]>;
 }
 
 // Upper bound of the sweep interval after repeated rate limits.
@@ -293,7 +293,7 @@ export class ItsaplanReconcileService {
   /** False when itsaplan rate-limited the sweep or did not answer (it ends early and backs off). */
   private async reconcileLabeledIssues(config: ItsaplanCentralConfig): Promise<boolean> {
     const groups = new Map<string, ReconcileAgentRecord[]>();
-    for (const record of await this.agentStorage.listAll()) {
+    for (const record of await this.agentStorage.readFleetInventory()) {
       const issueId = getItsaplanIssueIdFromLabels(record.labels);
       if (!issueId) {
         continue;

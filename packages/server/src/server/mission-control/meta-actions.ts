@@ -434,7 +434,7 @@ export interface MetaActionsDependencies
     | "getAgentTimelineForExport"
     | "deleteAgentState"
   >;
-  agentStorage: Pick<AgentStorage, "get" | "listAll" | "remove">;
+  agentStorage: Pick<AgentStorage, "get" | "readFleetInventory" | "remove">;
   workspaceRegistry: Pick<WorkspaceRegistry, "get" | "update" | "upsert" | "listAll">;
   projectRegistry: Pick<
     ProjectRegistry,
@@ -1132,7 +1132,7 @@ async function applyPromoteWorkspace(
     projectId: project.projectId,
     updatedAt: new Date().toISOString(),
   }));
-  const agentIds = (await deps.agentStorage.listAll())
+  const agentIds = (await deps.agentStorage.readFleetInventory())
     .filter((record) => record.workspaceId === workspaceId && !record.archivedAt)
     .map((record) => record.id);
   logMetaEvent(deps, plan, "mission_control.meta.promote_workspace_applied", {

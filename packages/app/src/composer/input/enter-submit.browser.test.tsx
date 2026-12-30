@@ -1,4 +1,5 @@
 import React from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render } from "@testing-library/react";
 import { Dimensions } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -15,7 +16,10 @@ import type { SendShortcut } from "@/hooks/use-settings";
 import { HardwareKeyboardPresenceProvider, type HardwareKeyboardPresenceSource } from "@/keyboard";
 import { createHardwareKeyboardPresence } from "@/keyboard/internal/hardware-presence";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
+import { createConnectedHostClient } from "@/test/connected-host";
 import { MessageInput } from "./input";
+
+const DICTATION_TARGET = { key: "draft", sendsTo: "draft", open: null };
 
 vi.stubGlobal("React", React);
 
@@ -48,6 +52,10 @@ const EMPTY_REPLACEMENT: TextReplacement = {
 
 const EMPTY_ATTACHMENTS: [] = [];
 const EMPTY_MENU_ITEMS: [] = [];
+function getEmptyMenuItems(): [] {
+  return EMPTY_MENU_ITEMS;
+}
+const NOOP = () => {};
 
 function renderComposer(options: {
   sendShortcut?: SendShortcut;
@@ -80,10 +88,12 @@ function renderComposer(options: {
                   onSubmit={handleSubmit}
                   attachments={EMPTY_ATTACHMENTS}
                   cwd="/workspace"
-                  attachmentMenuItems={EMPTY_MENU_ITEMS}
+                  getAttachmentMenuItems={getEmptyMenuItems}
                   client={null}
                   defaultSendBehavior="interrupt"
                   sendShortcut={options.sendShortcut ?? "enter"}
+                  dictationTarget={DICTATION_TARGET}
+                  muteAudioWhileDictating={false}
                   textReplacement={EMPTY_REPLACEMENT}
                 />
               </ComposerKeyboardScopeProvider>
@@ -181,6 +191,53 @@ describe("MessageInput Enter-to-send across compact and desktop/touch capabiliti
     await userEvent.type(textbox, "second line");
     await expect.poll(composer.draft).toBe("touch draft\nsecond line");
     expect(submitted).toEqual([]);
+  });
+
+  it("builds attachment menu items lazily when opened rather than on render", async () => {
+    await page.viewport(1280, 800);
+    const onSelectItem = vi.fn();
+    const getItems = vi.fn(() => [
+      { id: "sample", label: "Sample attachment", onSelect: onSelectItem },
+    ]);
+    const connectedClient = createConnectedHostClient({ serverId: "srv-attach" });
+
+    const tree = (
+      <CoreRegistriesProvider>
+        <ViewportProvider>
+          <ToastProvider>
+            <PointerCapabilitiesProvider value={FINE_POINTER_SOURCE}>
+              <ComposerKeyboardScopeProvider isPaneFocused isActiveComposer isCommandCenterTarget>
+                <MessageInput
+                  value=""
+                  onChangeText={NOOP}
+                  onSubmit={NOOP}
+                  attachments={EMPTY_ATTACHMENTS}
+                  cwd="/workspace"
+                  getAttachmentMenuItems={getItems}
+                  client={connectedClient}
+                  defaultSendBehavior="interrupt"
+                  sendShortcut="enter"
+                  dictationTarget={DICTATION_TARGET}
+                  muteAudioWhileDictating={false}
+                  textReplacement={EMPTY_REPLACEMENT}
+                />
+              </ComposerKeyboardScopeProvider>
+            </PointerCapabilitiesProvider>
+          </ToastProvider>
+        </ViewportProvider>
+      </CoreRegistriesProvider>
+    );
+    render(<QueryClientProvider client={new QueryClient()}>{tree}</QueryClientProvider>);
+
+    expect(getItems).not.toHaveBeenCalled();
+
+    const attachButton = page.getByTestId("message-input-attach-button");
+    await attachButton.click();
+    await expect.poll(() => getItems.mock.calls.length).toBeGreaterThan(0);
+
+    const menuItem = page.getByTestId("message-input-attachment-menu-item-sample");
+    await menuItem.click();
+    expect(onSelectItem).toHaveBeenCalledTimes(1);
   });
 
   // Keep this last: getIsElectron() latches true once window.paseoDesktop is observed.

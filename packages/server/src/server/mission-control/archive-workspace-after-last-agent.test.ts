@@ -103,7 +103,7 @@ describe("MissionControlService archives a workspace after its last agent is arc
 
     const agentStorage = {
       get: vi.fn(async (agentId: string) => storedRecords.get(agentId) ?? null),
-      listAll: vi.fn(async () => Array.from(storedRecords.values())),
+      readFleetInventory: vi.fn(async () => Array.from(storedRecords.values())),
       listByWorkspace: vi.fn(async (workspaceId: string) =>
         filterRecordsByWorkspace(storedRecords.values(), workspaceId),
       ),

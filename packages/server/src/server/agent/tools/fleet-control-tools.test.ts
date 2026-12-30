@@ -53,7 +53,7 @@ function createCatalog(
     agentManager: agentManager ?? ({} as unknown as AgentManager),
     agentStorage:
       agentStorage ??
-      ({ get: async () => null, listAll: async () => [] } as unknown as AgentStorage),
+      ({ get: async () => null, readFleetInventory: async () => [] } as unknown as AgentStorage),
     providerSnapshotManager: createProviderSnapshotManagerStub()
       .manager as unknown as ProviderSnapshotManager,
     peerManager,

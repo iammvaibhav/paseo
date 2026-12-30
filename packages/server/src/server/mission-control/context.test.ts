@@ -142,7 +142,7 @@ function buildDependencies(options: TestFleetOptions = {}): FleetContextDependen
 
   return {
     agentManager: { listAgents: () => live } as unknown as Pick<AgentManager, "listAgents">,
-    agentStorage: { listAll: async () => records } as unknown as Pick<AgentStorage, "listAll">,
+    agentStorage: { readFleetInventory: async () => records } as unknown as Pick<AgentStorage, "readFleetInventory">,
     workspaceRegistry: { listAll: async () => workspaces } as unknown as Pick<
       WorkspaceRegistry,
       "listAll"

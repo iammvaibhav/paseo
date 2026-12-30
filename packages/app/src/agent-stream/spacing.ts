@@ -2,6 +2,7 @@ import type { StreamItem } from "@/types/stream";
 import { SPACING } from "@/styles/theme";
 import { clientMessageLine } from "./client-message/model";
 import { voiceTaskRequest } from "./voice-call/model";
+import { turnSource } from "./turn-membership";
 
 export function getAssistantMessageSpacing(params: {
   item: StreamItem;
@@ -17,11 +18,20 @@ const isFoldedPrompt = (item?: StreamItem | null) =>
   Boolean(item && (voiceTaskRequest(item) !== null || clientMessageLine(item)));
 const isUserMessageItem = (item?: StreamItem | null) =>
   item?.kind === "user_message" && !isFoldedPrompt(item);
-/** A one-line row: the agent's work, the summary of a folded turn, a voice call or a folded prompt. */
+/**
+ * A plugin row that replaced a tool call, thought, or todo list stays in the tool sequence.
+ * Replaced replies and prompts do not take their gaps from the source: native ones also pad
+ * themselves, and plugin rows have no padding of their own.
+ */
+export function isToolSequenceItem(item?: StreamItem | null): boolean {
+  if (!item) return false;
+  const { kind } = turnSource(item);
+  return kind === "tool_call" || kind === "thought" || kind === "todo_list";
+}
+
+/** A row of the agent's work, including the summary row that stands in for a folded turn's. */
 const isWorkItem = (item?: StreamItem | null) =>
-  item?.kind === "tool_call" ||
-  item?.kind === "thought" ||
-  item?.kind === "todo_list" ||
+  isToolSequenceItem(item) ||
   item?.kind === "turn_summary" ||
   item?.kind === "voice_call" ||
   isFoldedPrompt(item);

@@ -141,10 +141,12 @@ describe("AiReviewerSection", () => {
     cleanup();
   });
 
-  it("renders null when host is not connected", () => {
+  it("keeps the saved reviewer visible without writing while the host is offline", () => {
     state.connected = false;
     render(<AiReviewerSection serverId="host-1" />);
-    expect(screen.queryByTestId("host-page-ai-reviewer-card")).toBeNull();
+    expect(screen.getByText("codex/gpt-5.4")).toBeDefined();
+    fireEvent.click(screen.getByTestId("host-page-ai-reviewer-enabled"));
+    expect(state.patchConfig).not.toHaveBeenCalled();
   });
 
   it("renders null when aiReviewer feature is not supported", () => {

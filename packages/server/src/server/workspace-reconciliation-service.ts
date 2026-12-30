@@ -99,7 +99,11 @@ export interface ReconciliationResult {
 }
 
 export interface BaseWorkspaceProvisioning {
-  findOrCreateWorkspaceForDirectory(cwd: string): Promise<PersistedWorkspaceRecord>;
+  createWorkspaceForDirectory(
+    cwd: string,
+    title: null,
+    projectId: string,
+  ): Promise<PersistedWorkspaceRecord>;
 }
 
 export interface WorkspaceReconciliationServiceOptions {
@@ -341,9 +345,21 @@ export class WorkspaceReconciliationService {
       // one) may have already set the pointer while we were queued.
       const current = await this.projectRegistry.get(projectId);
       if (!current || current.archivedAt || current.baseWorkspaceId) return;
-      const workspace = await workspaceProvisioning.findOrCreateWorkspaceForDirectory(
-        current.rootPath,
+      // The ordinary open path restores archived agents too. Passive backfill must not
+      // reopen a user's closed work on startup or take another project's checkout.
+      const roots = (await this.workspaceRegistry.listByDirectories([current.rootPath])).filter(
+        (workspace) => workspace.projectId === projectId && !workspace.background,
       );
+      const workspace =
+        roots.find((root) => !root.archivedAt) ??
+        roots[0] ??
+        // A project can be removed while the checkout is being inspected. Creating by path
+        // alone would then register it again and race the user's explicit restore.
+        (await workspaceProvisioning.createWorkspaceForDirectory(
+          current.rootPath,
+          null,
+          projectId,
+        ));
       await this.projectRegistry.update(projectId, (record) =>
         record.baseWorkspaceId ? record : { ...record, baseWorkspaceId: workspace.workspaceId },
       );

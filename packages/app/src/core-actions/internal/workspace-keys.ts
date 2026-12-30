@@ -31,7 +31,7 @@ export function getWorkspaceIndexJumpModifierKey(
   platform: DisplayPlatform,
   bindings: readonly EffectiveKeybinding[],
 ): ModifierKey | null {
-  const binding = firstBinding(bindings, "paseo/workspace.navigate.index", platform);
+  const binding = firstBinding(bindings, "paseo.workspace.navigate.index", platform);
   if (!binding || binding.parsedChord.length !== 1) {
     return null;
   }
@@ -51,7 +51,7 @@ export function getWorkspaceIndexJumpModifierKey(
 }
 
 function switcherActionId(delta: 1 | -1): string {
-  return delta === 1 ? "paseo/workspace.switcher.next" : "paseo/workspace.switcher.previous";
+  return delta === 1 ? "paseo.workspace.switcher.next" : "paseo.workspace.switcher.previous";
 }
 
 /**

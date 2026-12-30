@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useRef, useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import type { WorkspaceTerminals } from "@/screens/workspace/terminals/use-workspace-terminals";
 import { shouldSeedEmptyWorkspaceDraft } from "@/screens/workspace/workspace-empty-draft-seed";
@@ -18,6 +18,7 @@ import {
 } from "@/stores/workspace-setup-store";
 import { useOpenAgentTabLabels } from "@/subagents/use-open-agent-tab-labels";
 import { getOrCreateClientId } from "@/utils/client-id";
+import { applyOrDeferLayoutUpdate, useLayoutCommitDeferral } from "@/utils/layout-commit-deferral";
 import {
   buildWorkspaceTabSnapshot,
   type WorkspaceAgentVisibility,
@@ -64,23 +65,28 @@ export function useReconcileWorkspaceTabs(
     isFocused: boolean;
     uiTabs: WorkspaceTab[];
     terminals: WorkspaceTerminals;
-    isTerminalCreateActive: boolean;
     agentVisibility: WorkspaceAgentVisibility;
     agentsHydrated: boolean;
   },
 ): void {
   const { serverId, key } = workspace;
-  const { isFocused, uiTabs, terminals, isTerminalCreateActive } = input;
+  const { isFocused, uiTabs, terminals } = input;
   const { agentVisibility, agentsHydrated } = input;
   const {
     hasSettled,
     isListed: terminalsHydrated,
-    knownTerminalIds,
+    liveTerminalIds,
     standaloneTerminalIds,
   } = terminals;
+  const { pendingCreations } = useWorkspaceScreenModel();
+  const { pendingTerminalIds, hasActivePendingTerminalCreate } = useSyncExternalStore(
+    pendingCreations.subscribe,
+    pendingCreations.getSnapshot,
+  );
   const hasHydratedLayoutStore = useWorkspaceLayoutStoreHydrated();
   const pendingByDraftId = useCreateFlowStore((state) => state.pendingByDraftId);
   const reconcileTabs = useWorkspaceLayoutStore((state) => state.reconcileTabs);
+  const layoutDeferral = useLayoutCommitDeferral();
 
   useLayoutEffect(() => {
     if (!isFocused) {
@@ -98,30 +104,34 @@ export function useReconcileWorkspaceTabs(
       return pending?.serverId === serverId && pending.lifecycle === "active";
     });
 
-    reconcileTabs(
-      key,
-      buildWorkspaceTabSnapshot({
-        agentVisibility,
-        agentsHydrated,
-        terminalsHydrated,
-        terminalsSettled: hasSettled,
-        knownTerminalIds,
-        standaloneTerminalIds,
-        hasActivePendingTerminalCreate: isTerminalCreateActive,
-        hasActivePendingDraftCreate,
-      }),
-    );
+    const snapshot = buildWorkspaceTabSnapshot({
+      agentVisibility,
+      agentsHydrated,
+      terminalsHydrated,
+      terminalsSettled: hasSettled,
+      knownTerminalIds: liveTerminalIds,
+      standaloneTerminalIds,
+      pendingTerminalIds,
+      hasActivePendingTerminalCreate,
+      hasActivePendingDraftCreate,
+    });
+
+    return applyOrDeferLayoutUpdate(layoutDeferral, () => {
+      reconcileTabs(key, snapshot);
+    });
   }, [
     agentsHydrated,
     hasHydratedLayoutStore,
-    isTerminalCreateActive,
+    hasActivePendingTerminalCreate,
     isFocused,
+    layoutDeferral,
     serverId,
     pendingByDraftId,
     key,
     reconcileTabs,
-    knownTerminalIds,
+    liveTerminalIds,
     standaloneTerminalIds,
+    pendingTerminalIds,
     terminalsHydrated,
     hasSettled,
     uiTabs,

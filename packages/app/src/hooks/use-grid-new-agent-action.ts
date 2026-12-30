@@ -5,13 +5,13 @@ import { useAgentGridStore } from "@/screens/mission-control/agent-grid/store";
 import { useMissionControlActive } from "@/screens/mission-control/focus-context";
 
 /** New workspace (Cmd+N on Mac, Ctrl+N elsewhere), which the grid turns into a draft tile. */
-export const GRID_NEW_AGENT_ACTION_ID = "paseo/workspace.new";
+export const GRID_NEW_AGENT_ACTION_ID = "paseo.workspace.new";
 
 /**
  * The grid's action scope. A scoped handler runs before the app's unscoped New workspace
  * handler, so the grid takes the shortcut while its view is open.
  */
-export const GRID_NEW_AGENT_SCOPE = "paseo/mission-control.grid";
+export const GRID_NEW_AGENT_SCOPE = "paseo.mission-control.grid";
 
 export interface UseGridNewAgentActionOptions {
   /**

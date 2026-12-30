@@ -13,6 +13,7 @@ import {
 } from "./content.web";
 import { getDefaultMarkdownClipboardEnvironment } from "@/utils/rich-clipboard-default-environment";
 import { type MarkdownClipboardContent, writeClipboardContent } from "@/utils/rich-clipboard";
+import { createPromptSelectionText } from "./prompt-selection.web";
 
 interface AssistantSelectionCopySurfaceProps {
   children: ReactNode;
@@ -87,8 +88,16 @@ export function AssistantSelectionCopySurface({
       return;
     }
 
+    const selection = window.getSelection();
+    const promptText = createPromptSelectionText(selection);
+    if (promptText !== null) {
+      event.preventDefault();
+      event.clipboardData.setData("text/plain", promptText);
+      return;
+    }
+
     // Cmd/Ctrl+C: the rendered text only, with no Markdown syntax and no rich half.
-    const plainText = createAssistantSelectionPlainText(window.getSelection());
+    const plainText = createAssistantSelectionPlainText(selection);
     if (plainText === null) {
       return;
     }

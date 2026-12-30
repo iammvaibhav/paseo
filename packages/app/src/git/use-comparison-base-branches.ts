@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 
 interface UseComparisonBaseBranchesInput {
@@ -26,14 +26,15 @@ export function useComparisonBaseBranches({
   const { t } = useTranslation();
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
-  const query = useFetchQuery({
+  const query = useHostQuery({
+    serverId,
     dataShape: "list",
     queryKey: ["comparisonBaseBranches", serverId, cwd],
-    queryFn: async () => {
-      if (!client) {
+    read: async (hostClient) => {
+      if (!hostClient) {
         throw new Error(t("common.errors.daemonClientUnavailable"));
       }
-      const payload = await client.getBranchSuggestions({ cwd, limit: 200 });
+      const payload = await hostClient.getBranchSuggestions({ cwd, limit: 200 });
       if (payload.error) {
         throw new Error(payload.error);
       }

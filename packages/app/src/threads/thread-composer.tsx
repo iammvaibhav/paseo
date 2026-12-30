@@ -72,7 +72,7 @@ export function ThreadComposer({
     [change, forkRefusal, onSend, toast],
   );
   // Several threads can be open, and the chat's own field is beside them.
-  useActionHandler("paseo/thread.message-to-fork", () => void send({ toFork: true }), {
+  useActionHandler("paseo.thread.message-to-fork", () => void send({ toFork: true }), {
     enabled: () => inputRef.current?.isFocused() ?? false,
   });
   const handleKeyPress = useCallback(

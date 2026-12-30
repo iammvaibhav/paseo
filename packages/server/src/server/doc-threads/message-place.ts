@@ -1,9 +1,10 @@
-import MarkdownIt from "markdown-it";
+import { createRequire } from "node:module";
+import type { MarkdownIt, Token } from "markdown-it";
 import { z } from "zod";
 import { ExcerptText, keepStart, markSelected, type SelectedPassage } from "./excerpt.js";
 
-const markdown = new MarkdownIt({ html: false });
-type Token = ReturnType<typeof markdown.parse>[number];
+const require = createRequire(import.meta.url);
+let markdown: MarkdownIt | undefined;
 /** A selection this short says little without the lines around it. */
 const SHORT_SELECTION_CHARS = 80;
 const MAX_NAME_CHARS = 100;
@@ -82,6 +83,10 @@ interface Line {
 /** What the message shows: a line per paragraph, list item, table row and line of code. */
 function readMessage(source: string): { shown: ExcerptText; lines: Line[] } {
   const reader = new MessageReader();
+  if (!markdown) {
+    const Parser = require("markdown-it") as typeof MarkdownIt;
+    markdown = new Parser({ html: false });
+  }
   for (const token of markdown.parse(source, {})) reader.read(token);
   return reader;
 }

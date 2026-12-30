@@ -2,6 +2,7 @@ import type { PluginText } from "@getpaseo/plugin/client";
 import type { PaseoApi } from "@getpaseo/client";
 import type { QueryClient } from "@tanstack/react-query";
 import type { PluginRequirements } from "@getpaseo/protocol/messages";
+import type { PluginMarkdownMatcher } from "./markdown-matchers/contribution";
 import type {
   PluginAttachmentSourceContribution as SDKPluginAttachmentSourceContribution,
   PluginCleanup,
@@ -26,6 +27,7 @@ import type {
   PluginSettingsScreenContribution as SDKPluginSettingsScreenContribution,
   PluginChatFooterItemContribution,
   PluginPageItemContribution,
+  PluginCodeBlockRendererContribution,
   PluginTimelineRendererContribution,
   PluginTimelineTransformerContribution,
   PluginNotificationOpenHandler,
@@ -121,6 +123,8 @@ export interface EvaluatedPlugin {
   themes: PluginThemeContribution[];
   chatFooterItems: PluginChatFooterItemContribution[];
   pageItems: PluginPageItemContribution[];
+  codeBlockRenderers: PluginCodeBlockRendererContribution[];
+  markdownMatchers: PluginMarkdownMatcher[];
   timelineTransformers: PluginTimelineTransformerContribution[];
   timelineRenderers: PluginTimelineRendererContribution[];
   notificationOpenHandlers: PluginNotificationOpenHandler[];

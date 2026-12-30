@@ -24,6 +24,7 @@ export const DEFAULT_FISH_TTS_SPEED = 1.35;
 export const DEFAULT_FISH_TTS_BASE_URL = "https://api.fish.audio";
 
 export class FishTTS implements TextToSpeechProvider {
+  readonly id = "fish" as const;
   private readonly config: Required<
     Pick<
       FishTtsConfig,

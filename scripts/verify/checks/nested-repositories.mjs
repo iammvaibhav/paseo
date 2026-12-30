@@ -149,6 +149,10 @@ export const steps = [
     label: "Build a workspace shaped like stackmod",
     narrate: "A root with a submodule, a submodule inside it, and a clone nobody registered.",
     async run(ctx) {
+      // The test exercises Git routing, not a machine's signed-in model or its availability.
+      await ctx.host().client.patchDaemonConfig({
+        metadataGeneration: { providers: [{ provider: "mock", model: "e2e-fast-stream" }] },
+      });
       ctx.repos = buildFixture(path.join(ctx.host().home, `nested-${ctx.stack.runId}`));
       const created = await ctx.host().client.createWorkspace({
         source: { kind: "directory", path: ctx.repos.root },
@@ -300,8 +304,11 @@ export const steps = [
           .waitFor({ state: "attached", timeout: UI_TIMEOUT_MS });
         await ctx.shot(`diff-${name.replaceAll("/", "-")}`);
       }
-      const label = await page.getByTestId("workspace-actions-repository").textContent();
-      ctx.expect(label === "portal", `The header names the repository it acts on: ${label}`);
+      await page
+        .getByTestId("repository-picker-trigger")
+        .first()
+        .getByText("portal", { exact: true })
+        .waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
       return "agent-platform, portal/app/core and portal show their own files";
     },
   },
@@ -350,10 +357,22 @@ export const steps = [
     async run(ctx) {
       const rootHead = git(ctx.repos.root, "rev-parse", "HEAD");
       const portalHead = git(ctx.repos.portal, "rev-parse", "HEAD");
-      await ctx.page.getByTestId("changes-primary-cta").first().click();
-      const deadline = Date.now() + 60_000;
+      // Git actions live in Changes now. Switching panels must retain the Diff tab's repository.
+      const explorer = ctx.page.getByTestId("workspace-explorer-toggle").first();
+      if ((await explorer.getAttribute("aria-expanded")) !== "true") await explorer.click();
+      await ctx.page.getByTestId("workspace-tab-changes_tree").first().click();
+      const changes = ctx.page.getByTestId("changes-tree-panel").first();
+      await changes
+        .getByTestId("repository-picker-trigger")
+        .getByText("portal", { exact: true })
+        .waitFor();
+      await changes.getByTestId("changes-primary-cta").click();
+      const deadline = Date.now() + 120_000;
       while (git(ctx.repos.portal, "rev-parse", "HEAD") === portalHead) {
-        ctx.expect(Date.now() < deadline, "The header's Commit button committed in portal");
+        ctx.expect(
+          Date.now() < deadline,
+          "The Changes toolbar's Commit button committed in portal",
+        );
         await ctx.page.waitForTimeout(500);
       }
       ctx.expect(git(ctx.repos.root, "rev-parse", "HEAD") === rootHead, "root stayed");

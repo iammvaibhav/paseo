@@ -7,7 +7,7 @@ import type {
   SecretCardStatus,
 } from "@getpaseo/protocol/secret-card/rpc-schemas";
 import { revealSecret } from "@getpaseo/client/internal/secret-card";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { useAppVisible } from "@/hooks/use-app-visible";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
@@ -61,14 +61,15 @@ export function useSecretCard(serverId: string, card: SecretCardRow): SecretCard
   const expired = remainingMs <= 0;
   const reachable = Boolean(client && connected && supported);
 
-  const query = useFetchQuery({
+  const query = useHostQuery({
+    serverId,
     queryKey: secretCardQueryKey(serverId, ref),
     dataShape: "value",
     staleTimeMs: 0,
     enabled: reachable && !expired,
-    queryFn: async (): Promise<SecretCardStatus> => {
-      if (!client) throw new Error(t("common.errors.daemonClientUnavailable"));
-      return (await client.secretCardRequest("secret_card.get_status.request", { ref })).status;
+    read: async (hostClient): Promise<SecretCardStatus> => {
+      if (!hostClient) throw new Error(t("common.errors.daemonClientUnavailable"));
+      return (await hostClient.secretCardRequest("secret_card.get_status.request", { ref })).status;
     },
   });
   const state = query.data?.state ?? null;

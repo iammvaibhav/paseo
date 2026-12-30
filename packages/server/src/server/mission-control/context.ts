@@ -80,7 +80,7 @@ export interface LocalModelsInput {
 }
 
 export interface LocalRecentAgentsInput {
-  agentStorage: Pick<AgentStorage, "listAll">;
+  agentStorage: Pick<AgentStorage, "readFleetInventory">;
   agentManager: Pick<AgentManager, "listAgents">;
   serverId: string;
   /**
@@ -272,7 +272,7 @@ export async function buildLocalRosterData(
   input: LocalRecentAgentsInput,
 ): Promise<LocalRosterData> {
   const [records, live, reviewStates, events] = await Promise.all([
-    input.agentStorage.listAll(),
+    input.agentStorage.readFleetInventory(),
     Promise.resolve(input.agentManager.listAgents()),
     Promise.resolve(input.getReviewStates?.() ?? null),
     Promise.resolve(input.getReportEvents?.() ?? null),
@@ -486,7 +486,7 @@ export interface FleetContextData {
 
 export interface FleetContextDependencies {
   agentManager: Pick<AgentManager, "listAgents">;
-  agentStorage: Pick<AgentStorage, "listAll">;
+  agentStorage: Pick<AgentStorage, "readFleetInventory">;
   workspaceRegistry: Pick<WorkspaceRegistry, "listAll">;
   projectRegistry: Pick<ProjectRegistry, "list">;
   projectConfigStore: Pick<ProjectConfigStore, "read">;

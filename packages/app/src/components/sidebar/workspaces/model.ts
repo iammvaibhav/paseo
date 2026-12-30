@@ -6,6 +6,7 @@ export {
   useSidebarModel,
   useSidebarPinnedAgentRowsSnapshot,
   useSidebarSearchResult,
+  useSidebarModelPortalBridge,
   type SidebarDisplayModel,
   type SidebarEntriesStore,
   type SidebarListMeta,

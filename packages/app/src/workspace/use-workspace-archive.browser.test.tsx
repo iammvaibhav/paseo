@@ -504,11 +504,11 @@ describe("useWorkspaceArchive running-agent confirmations", () => {
       isReady: () => true,
       getRootState: () => rootState,
       getState: () => rootState,
+      addListener: () => () => {},
     };
     const unregisterNavRef = registerWorkspaceRouteNavigationRef({
       ...nav,
       current: nav,
-      addListener: () => () => {},
     } as never);
 
     const runtime = getHostRuntimeStore() as unknown as {
@@ -558,7 +558,6 @@ describe("useWorkspaceArchive running-agent confirmations", () => {
                 workspace={TARGET_WORKSPACE_REF}
                 scripts={NOOP_SCRIPTS}
                 showCreateBrowserTab={false}
-                createTerminalDisabled={false}
                 canReopenClosedTab={false}
                 onReopenClosedTab={NOOP}
                 onCreateTerminal={NOOP}

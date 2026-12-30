@@ -140,6 +140,7 @@ describe("tryOpenFileInBrowserEditor", () => {
       path: "/repo/src/a.ts",
       line: 4,
       column: 1,
+      threadId: null,
       diff: null,
       folder: "/repo",
     });

@@ -2,9 +2,13 @@ import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { useOpenAddHost } from "@/hosts/add-host";
 import { Modal } from "@/components/ui/modal";
 import { createElement, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Pressable, ScrollView, Text, View, type PressableStateCallbackType } from "react-native";
 import { SearchField } from "@/components/ui/search-field";
-import { scrollActiveOptionIntoView } from "@/components/ui/scroll-active-option";
+import {
+  registerActiveOptionNode,
+  scrollActiveOptionIntoView,
+} from "@/components/ui/scroll-active-option";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { create } from "zustand";
 import { StyleSheet } from "react-native-unistyles";
@@ -121,6 +125,12 @@ function HostChooserRow({
   const handlePointerEnter = useCallback(() => setHovered(true), []);
   const handlePointerLeave = useCallback(() => setHovered(false), []);
   const handlePress = useCallback(() => onChooseHost(host.serverId), [host.serverId, onChooseHost]);
+  const rowRef = useCallback(
+    (node: unknown) => {
+      registerActiveOptionNode(rowId, node);
+    },
+    [rowId],
+  );
   const rowStyle = useCallback(
     ({ pressed }: PressableStateCallbackType) => [
       styles.row,
@@ -131,6 +141,7 @@ function HostChooserRow({
 
   return (
     <View
+      ref={rowRef}
       role={isWeb ? "none" : undefined}
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
@@ -171,6 +182,7 @@ function HostChooserRow({
 }
 
 export function HostChooserModal() {
+  const { t } = useTranslation();
   const hosts = useHosts();
   const request = useHostChooserStore((state) => state.request);
   const close = useHostChooserStore((state) => state.close);
@@ -316,8 +328,8 @@ export function HostChooserModal() {
                   ref={inputRef}
                   value={query}
                   onChangeText={handleQueryChange}
-                  placeholder="Search hosts..."
-                  clearAccessibilityLabel="Clear search"
+                  placeholder={t("sidebar.host.searchPlaceholder")}
+                  clearAccessibilityLabel={t("providerCatalog.clearSearch")}
                   fullWidth
                   role={isWeb ? "combobox" : undefined}
                   aria-expanded={isWeb ? true : undefined}
@@ -335,7 +347,7 @@ export function HostChooserModal() {
               showsVerticalScrollIndicator={false}
             >
               {options.length === 0 ? (
-                <Text style={styles.emptyText}>No matching hosts</Text>
+                <Text style={styles.emptyText}>{t("pairing.hostList.errors.noHosts")}</Text>
               ) : null}
               {renderedOptionRows}
             </ScrollView>

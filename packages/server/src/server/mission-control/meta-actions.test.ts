@@ -174,7 +174,7 @@ function build(
     },
     agentStorage: {
       get: async (agentId: string) => harness.storedAgents.get(agentId) ?? null,
-      listAll: async () => Array.from(harness.storedAgents.values()),
+      readFleetInventory: async () => Array.from(harness.storedAgents.values()),
     },
     workspaceRegistry: {
       get: async (workspaceId: string) => harness.workspaces.get(workspaceId) ?? null,

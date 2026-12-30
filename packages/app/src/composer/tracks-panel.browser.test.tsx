@@ -1,7 +1,7 @@
 import React, { act, useCallback, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Pressable, Text, View } from "react-native";
-import { CoreRegistriesProvider } from "@/core-actions/testing";
+import { OverlayTestProvider } from "@/core-actions/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { MobilePanelsProvider } from "@/mobile-panels/provider";
@@ -34,7 +34,7 @@ function mount(node: ReactNode): HTMLDivElement {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  act(() => root.render(<CoreRegistriesProvider>{node}</CoreRegistriesProvider>));
+  act(() => root.render(<OverlayTestProvider>{node}</OverlayTestProvider>));
   mounted.push({ root, container });
   return container;
 }
@@ -196,6 +196,45 @@ describe("composer track panel", () => {
     });
     expect(select).toHaveBeenCalledTimes(1);
     expect(isPanelOpen()).toBe(false);
+  });
+
+  it("closes an open panel on targetKey switch while keeping the pill trigger mounted", () => {
+    function SwitchablePill() {
+      const [targetKey, setTargetKey] = useState("srv:ws:agent-1");
+      const switchTarget = useCallback(() => setTargetKey("srv:ws:agent-2"), []);
+      return (
+        <>
+          <Pressable accessibilityRole="button" testID="switch-target" onPress={switchTarget} />
+          <ComposerTrackPill
+            targetKey={targetKey}
+            testID="pill"
+            segments={SUBAGENT_SEGMENTS}
+            panelTitle="Subagents"
+          >
+            <ComposerTrackRow
+              accessibilityLabel="Row"
+              testID="row"
+              closeOnSelect={false}
+              onPress={vi.fn()}
+            >
+              <Text>{targetKey}</Text>
+            </ComposerTrackRow>
+          </ComposerTrackPill>
+        </>
+      );
+    }
+
+    mount(<SwitchablePill />);
+    const initialTrigger = pill();
+    openPanel();
+    expect(isPanelOpen()).toBe(true);
+    expect(row("row")).not.toBeNull();
+
+    click(row("switch-target") as Element);
+
+    expect(isPanelOpen()).toBe(false);
+    expect(row("row")).toBeNull();
+    expect(pill()).toBe(initialTrigger);
   });
 });
 

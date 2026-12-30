@@ -25,7 +25,11 @@ const runtime = vi.hoisted(() => ({
 
 vi.mock("@/runtime/host-runtime", () => ({
   useHostRuntimeClient: () => runtime.client,
-  useHostRuntimeIsConnected: () => runtime.connected,
+  useHostRuntimeConnectionStatus: () => (runtime.connected ? "online" : "offline"),
+  useHostRuntimeStore: () => ({
+    getClient: () => runtime.client,
+    getSnapshot: () => ({ connectionStatus: runtime.connected ? "online" : "offline" }),
+  }),
 }));
 
 vi.mock("@/components/retained-panel", () => ({
@@ -53,7 +57,8 @@ vi.mock("@/stores/session-store", () => ({
   ),
 }));
 
-vi.mock("react-i18next", () => ({
+vi.mock("react-i18next", async (original) => ({
+  ...(await original<Record<string, unknown>>()),
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 

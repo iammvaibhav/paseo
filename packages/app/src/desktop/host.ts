@@ -107,10 +107,13 @@ export interface DesktopMenuBridge {
 }
 
 export interface DesktopWindowChromeUpdate {
+  vibrancy?: boolean;
   backgroundColor?: string;
+  appearance?: "light" | "dark" | "system";
+  darkBackgroundColor?: string;
+  lightBackgroundColor?: string;
   trafficLightOffsetY?: number;
   /** macOS: show the sidebar vibrancy material behind a transparent page. */
-  vibrancy?: boolean;
 }
 
 export interface DesktopWindowBridge {

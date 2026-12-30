@@ -445,6 +445,8 @@ test.each(["restore", "undo", "reopen", "refresh", "legacy"] as const)(
     if (!a || !b || !c) throw new Error("Expected three agents");
     await ctx.daemon.daemon.agentManager.archiveAgent(c.id, "2020-01-01T00:00:00.000Z");
     const archive = await ctx.client.archiveWorkspace(workspaceId);
+    expect(archive).toMatchObject({ error: null, archivedAt: expect.any(String) });
+    expect(await isAgentArchived(a.id)).toBe(true);
     if (route === "legacy") {
       const stamp = new Date(Date.parse(archive.archivedAt!) - 1000).toISOString();
       await ctx.daemon.daemon.agentManager.archiveSnapshot(a.id, stamp);

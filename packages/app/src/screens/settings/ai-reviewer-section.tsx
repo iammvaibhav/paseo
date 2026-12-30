@@ -53,9 +53,10 @@ export function AiReviewerSection({ serverId }: { serverId: string }) {
 
   const patchReviewer = useCallback(
     (updates: { enabled?: boolean; provider?: string; model?: string; policy?: string }) => {
+      if (!isConnected) return;
       void patchConfig({ aiReviewer: { ...config?.aiReviewer, ...updates } });
     },
-    [config?.aiReviewer, patchConfig],
+    [config?.aiReviewer, isConnected, patchConfig],
   );
 
   const handleEnabledChange = useCallback(
@@ -95,7 +96,7 @@ export function AiReviewerSection({ serverId }: { serverId: string }) {
     patchReviewer({ policy: "" });
   }, [patchReviewer]);
 
-  if (!isConnected || !isSupported) return null;
+  if (!isSupported) return null;
 
   return (
     <SettingsSection title="AI reviewer">
@@ -105,6 +106,7 @@ export function AiReviewerSection({ serverId }: { serverId: string }) {
           hint="Review permission requests automatically on this host. It is off by default."
         >
           <Switch
+            disabled={!isConnected}
             value={enabled}
             onValueChange={handleEnabledChange}
             accessibilityLabel="Enable AI reviewer"
@@ -121,7 +123,7 @@ export function AiReviewerSection({ serverId }: { serverId: string }) {
                 selectedModel={selected.model}
                 onSelect={handleModel}
                 isLoading={isLoading}
-                disabled={providers.length === 0}
+                disabled={!isConnected || providers.length === 0}
                 serverId={serverId}
                 triggerFill
               />
@@ -130,6 +132,7 @@ export function AiReviewerSection({ serverId }: { serverId: string }) {
               <Button
                 variant="ghost"
                 size="sm"
+                disabled={!isConnected}
                 onPress={handleClearModel}
                 accessibilityLabel="Clear reviewer model"
                 testID="host-page-ai-reviewer-model-clear"
@@ -148,6 +151,7 @@ export function AiReviewerSection({ serverId }: { serverId: string }) {
             key={policy}
             accessibilityLabel="AI reviewer policy"
             initialValue={currentPolicyText}
+            editable={isConnected}
             onChangeText={setPolicyDraft}
             onBlur={handlePolicyBlur}
             placeholder="Escalate actions that could lose data or expose secrets."
@@ -158,7 +162,7 @@ export function AiReviewerSection({ serverId }: { serverId: string }) {
               variant="ghost"
               size="sm"
               onPress={handlePolicyClear}
-              disabled={currentPolicyText.length === 0}
+              disabled={!isConnected || currentPolicyText.length === 0}
               testID="host-page-ai-reviewer-policy-clear"
             >
               Clear policy
@@ -167,6 +171,7 @@ export function AiReviewerSection({ serverId }: { serverId: string }) {
               <Button
                 variant="default"
                 size="sm"
+                disabled={!isConnected}
                 onPress={handlePolicySave}
                 testID="host-page-ai-reviewer-policy-save"
               >

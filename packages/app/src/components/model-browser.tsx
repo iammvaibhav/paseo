@@ -39,7 +39,6 @@ import ChevronRight from "lucide-react-native/icons/chevron-right";
 import Pencil from "lucide-react-native/icons/pencil";
 import Plus from "lucide-react-native/icons/plus";
 import Search from "lucide-react-native/icons/search";
-import Settings from "lucide-react-native/icons/settings";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
 import {
   AgentProfileGlyph,
@@ -81,10 +80,8 @@ import { useVisibleModelProviders } from "@/provider-selection/use-daemon-visibl
 import { useProviderSettingsStore } from "@/stores/provider-settings-store";
 import { useCurrentOverlayLayer } from "@/lib/overlay-root";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
-import {
-  focusCameFromKeyboard,
-  focusedModelBrowserControlOwnsEnter,
-} from "@/components/model-browser-focus";
+import { focusedModelBrowserControlOwnsEnter } from "@/components/model-browser-focus";
+import { focusCameFromKeyboard } from "@/components/ui/focus-origin";
 import {
   MODEL_BROWSER_CREATE_PROFILE_KEY,
   MODEL_BROWSER_KEYBOARD_KEYS,
@@ -139,7 +136,7 @@ function ProviderSettingsAction({
 
   return (
     <SheetHeaderIconButton
-      icon={Settings}
+      icon="settings"
       label={label}
       onPress={handlePress}
       disabled={!serverId}
@@ -661,7 +658,7 @@ function ModelBrowserPressable({
   );
   const handleFocus = useCallback(
     (event: FocusEvent) => {
-      if (onFocus && focusCameFromKeyboard(event.target)) onFocus();
+      if (onFocus && focusCameFromKeyboard(event)) onFocus();
     },
     [onFocus],
   );

@@ -81,8 +81,8 @@ export function StartThreadChip({
     setPlace(null);
   };
   const isInteractive = useEnclosingPaneFocus()?.isInteractive ?? true;
-  useActionHandler("paseo/thread.start", pressKey, { enabled: isInteractive });
-  useActionHandler("paseo/thread.start-offered", pressKey, { enabled: isInteractive });
+  useActionHandler("paseo.thread.start", pressKey, { enabled: isInteractive });
+  useActionHandler("paseo.thread.start-offered", pressKey, { enabled: isInteractive });
   const style = useMemo(() => ({ ...FRAME, ...place }), [place]);
   if (!place) return null;
   return (
