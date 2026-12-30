@@ -1174,6 +1174,15 @@ test("writing projects needs workspace.manage in every plugin context", async ()
 
     // Every other permission together writes nothing, from the client SDK, ctx.paseo and a
     // narrowed server.paseo.
+    // Let the asynchronous base-workspace association settle before comparing all fields.
+    await expect
+      .poll(
+        async () =>
+          (await owner.listProjects()).projects.find((project) => project.projectId === projectId)
+            ?.baseWorkspaceId,
+        { timeout: 10_000 },
+      )
+      .toEqual(expect.any(String));
     const beforeDeniedWrites = (await owner.listProjects()).projects;
     await grant("plugin:project-guard", everyOtherPermission);
     await expect(probeProjectWrites(client, target)).resolves.toEqual(refused);
@@ -1216,7 +1225,9 @@ test("writing projects needs workspace.manage in every plugin context", async ()
     expect(projectWorkspaces).toContain(workspaceId);
     const removed = await ownerSdk.projects.remove(projectId, { force: true });
     expect(removed.status).toBe("removed");
-    expect(removed.removedWorkspaceIds.toSorted()).toEqual(projectWorkspaces.toSorted());
+    if (removed.status === "removed") {
+      expect(removed.removedWorkspaceIds.toSorted()).toEqual(projectWorkspaces.toSorted());
+    }
     heldTurn.release();
     await expect(owner.fetchAgent(busy.id)).resolves.toMatchObject({
       agent: { archivedAt: expect.any(String) },
