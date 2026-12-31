@@ -116,6 +116,7 @@ export function createHistoryStartPagination(input: {
   let fill = false;
   let manual = false;
   let autoFillPages = 0;
+  let userRequestedHistory = false;
   let generation = 0;
   let timeout: ReturnType<typeof setTimeout> | undefined;
 
@@ -214,6 +215,12 @@ export function createHistoryStartPagination(input: {
     }
     if (state.status === "failed" || !geometry.isReady) return;
     const atStart = geometry.distanceFromHistoryStart <= HISTORY_START_THRESHOLD_PX;
+    // A folded tail can be shorter than the viewport even in a very long conversation.
+    // Reveal cached rows, but wait for scroll intent or Load earlier before reading another page.
+    if (!userRequestedHistory && !geometry.isLocalHistoryReveal) {
+      publish("dormant", true);
+      return;
+    }
     if (state.status === "dormant" && !geometry.isUnderfilled) {
       publish("dormant", true);
       return;
@@ -268,6 +275,7 @@ export function createHistoryStartPagination(input: {
       return "done";
     },
     rearm() {
+      userRequestedHistory = true;
       const geometry = input.read();
       if (geometry && !geometry.isUnderfilled) autoFillPages = 0;
       if (state.status === "dormant" || state.status === "failed") publish("ready", true);
@@ -290,6 +298,7 @@ export function createHistoryStartPagination(input: {
       publish(state.status, true);
     },
     reset(visible: boolean) {
+      userRequestedHistory = false;
       clear();
       autoFillPages = 0;
       manual = false;

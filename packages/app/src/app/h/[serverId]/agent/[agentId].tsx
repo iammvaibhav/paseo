@@ -1,181 +1,270 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useLocalSearchParams, useRouter, type Href } from "expo-router";
 import { useIsFocused } from "expo-router/react-navigation";
 import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-boundary";
 import { useHostQuery } from "@/data/host-query";
-import { resolveAgentRoute, type AgentRouteLookup } from "@/navigation/agent-route-resolution";
+import {
+  resolveAgentRoute,
+  type AgentRouteLookup,
+  type AgentRouteResolution,
+} from "@/navigation/agent-route-resolution";
 import { AgentRouteResolutionView } from "@/navigation/agent-route-resolution-view";
 import { useActiveRefusalHost } from "@/hosts/host-refusal-sheet-state";
-import { useHasHydratedWorkspaces } from "@/stores/session-store-hooks";
+import { useHasHydratedWorkspaces, useWorkspaceExists } from "@/stores/session-store-hooks";
 import { useDirectoryDemand } from "@/hooks/use-directory-demand";
+import { unarchiveAgent } from "@/hooks/use-unarchive-agent";
 import { useWorkspaceLayoutStoreHydrated } from "@/stores/workspace-layout-store";
 import { useSessionStore } from "@/stores/session-store";
+import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { getHostRuntimeStore, useHostRuntimeSnapshot, useHosts } from "@/runtime/host-runtime";
+import { hostSupportsFeature } from "@/runtime/host-features";
+import { useViewedAgent } from "@/timeline/use-viewed-agent";
+import { afterPaintScheduler } from "@/utils/after-paint-scheduler";
 import { buildHostRootRoute, buildSettingsHostSectionRoute } from "@/utils/host-routes";
 import { toErrorMessage } from "@/utils/error-messages";
-import { navigateToAgent } from "@/utils/navigate-to-agent";
+import { readPendingAgentOpen, releasePendingAgentOpen } from "@/utils/navigate-to-agent";
+import {
+  resolveHistoryRestore,
+  type HistoryRestore,
+} from "@/workspace/open-agent-from-history/resolve";
 
 export default function HostAgentReadyRoute() {
+  const params = useLocalSearchParams<{ serverId?: string; agentId?: string }>();
+  const serverId = typeof params.serverId === "string" ? params.serverId : "";
+  const agentId = typeof params.agentId === "string" ? params.agentId : "";
   return (
     <HostRouteBootstrapBoundary>
-      <HostAgentReadyRouteContent />
+      <HostAgentReadyRouteContent
+        key={`${serverId}:${agentId}`}
+        serverId={serverId}
+        agentId={agentId}
+      />
     </HostRouteBootstrapBoundary>
   );
 }
 
-function HostAgentReadyRouteContent() {
-  const router = useRouter();
-  const isRouteFocused = useIsFocused();
-  const params = useLocalSearchParams<{
-    serverId?: string;
-    agentId?: string;
-  }>();
-  const handledNavigationRef = useRef<string | null>(null);
-  const serverId = readStringParam(params.serverId);
-  const agentId = readStringParam(params.agentId);
-  const hosts = useHosts();
-  const runtimeSnapshot = useHostRuntimeSnapshot(serverId);
-  const connectionStatus = runtimeSnapshot?.connectionStatus ?? "connecting";
-  const hostName = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
-  const agentWorkspaceId = useSessionStore((state) => {
-    if (!serverId || !agentId) {
-      return null;
-    }
-    return state.sessions[serverId]?.agents?.get(agentId)?.workspaceId ?? null;
-  });
-  useEffect(() => {
-    if (!serverId || !agentId || agentWorkspaceId) return;
-    void getHostRuntimeStore()
-      .prepareAgentRoute(serverId, agentId)
-      .catch(() => undefined);
-  }, [agentId, agentWorkspaceId, serverId]);
-  const shouldLookupAgent = Boolean(serverId && agentId && !agentWorkspaceId);
-  const lookupQuery = useHostQuery({
+function useAgentLookup(serverId: string, agentId: string, enabled: boolean) {
+  const query = useHostQuery({
     serverId,
     queryKey: ["agentRouteResolution", serverId, agentId],
-    read: async (client) => {
-      const result = await client.fetchAgent({ agentId });
-      return result?.agent?.workspaceId ?? null;
-    },
-    enabled: shouldLookupAgent,
+    read: (client) => client.fetchAgent({ agentId }),
+    enabled,
     retry: false,
     dataShape: "value",
     staleTimeMs: 0,
   });
-  const lookup = useMemo<AgentRouteLookup>(() => {
-    if (!shouldLookupAgent) {
-      return { kind: "idle" };
+  useEffect(() => {
+    if (enabled && query.isSuccess && !query.isFetching && query.data?.agent.workspaceId) {
+      getHostRuntimeStore().acceptFetchedAgent(serverId, query.data);
     }
-    if (lookupQuery.isFetching) {
-      return { kind: "fetching" };
+  }, [enabled, query.data, query.isFetching, query.isSuccess, serverId]);
+  let lookup: AgentRouteLookup = { kind: "fetching" };
+  if (!enabled) lookup = { kind: "idle" };
+  else if (!query.isFetching && query.isError)
+    lookup = { kind: "failed", error: toErrorMessage(query.error) };
+  else if (!query.isFetching && query.isSuccess && !query.data?.agent.workspaceId) {
+    lookup = { kind: "found", workspaceId: null };
+  }
+  return { lookup, refetch: query.refetch };
+}
+
+async function restoreHistoryTarget(serverId: string, agentId: string, kind: HistoryRestore) {
+  if (kind === "agent") {
+    // Share the archive callout's reconciliation, including an unarchive already in flight.
+    if (!(await unarchiveAgent({ serverId, agentId }))) {
+      await getHostRuntimeStore().whenAgentArchiveSettled(serverId, agentId);
     }
-    if (lookupQuery.isError) {
-      return { kind: "failed", error: toErrorMessage(lookupQuery.error) };
+    return;
+  }
+  // The reconciler already sees this agent as active. Only its workspace needs restoration.
+  const session = useSessionStore.getState().sessions[serverId];
+  if (hostSupportsFeature(session?.serverInfo, "unarchiveAgent")) {
+    await session?.client?.unarchiveAgent(agentId, { timeout: 150_000 });
+  }
+}
+
+// A retry can spend most of its time in "connecting". Keep the failure and the
+// retry action visible until the host actually reconnects.
+function useAgentConnection(serverId: string) {
+  const runtime = useHostRuntimeSnapshot(serverId);
+  const status = runtime?.connectionStatus ?? "connecting";
+  const connecting = status === "connecting" || status === "idle";
+  const [unreachable, setUnreachable] = useState(false);
+  useEffect(() => {
+    if (!connecting) {
+      setUnreachable(status !== "online");
+      return;
     }
-    if (lookupQuery.isSuccess) {
-      return { kind: "found", workspaceId: lookupQuery.data };
-    }
-    return { kind: "fetching" };
-  }, [
-    lookupQuery.data,
-    lookupQuery.error,
-    lookupQuery.isError,
-    lookupQuery.isFetching,
-    lookupQuery.isSuccess,
-    shouldLookupAgent,
-  ]);
+    const timer = setTimeout(() => setUnreachable(true), 5000);
+    return () => clearTimeout(timer);
+  }, [connecting, status]);
+  return { runtime, connectionStatus: connecting && unreachable ? ("error" as const) : status };
+}
+function useRouteTarget(serverId: string, agentId: string, focused: boolean) {
+  const [request] = useState(() => readPendingAgentOpen(serverId, agentId));
+  useLayoutEffect(() => releasePendingAgentOpen(request), [request]);
+  const { runtime, connectionStatus } = useAgentConnection(serverId);
+  const agent = useSessionStore((state) => {
+    const session = state.sessions[serverId];
+    return session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
+  });
+  const workspaceId = agent?.workspaceId ?? null;
+  const needsLookup = focused && Boolean(serverId && agentId && !workspaceId);
+  useEffect(() => {
+    if (!needsLookup) return;
+    void getHostRuntimeStore()
+      .prepareAgentRoute(serverId, agentId)
+      .catch(() => undefined);
+  }, [agentId, needsLookup, serverId]);
+  const { lookup, refetch } = useAgentLookup(serverId, agentId, needsLookup);
   const hasHydratedWorkspaces = useHasHydratedWorkspaces(serverId);
+  const hasWorkspace = useWorkspaceExists(serverId, workspaceId);
   const hasHydratedLayout = useWorkspaceLayoutStoreHydrated();
-  useDirectoryDemand(serverId);
+  useDirectoryDemand(focused ? serverId : null);
   const resolution = resolveAgentRoute({
     hasHydratedWorkspaces,
     hasHydratedLayout,
     serverId,
     agentId,
-    cachedWorkspaceId: agentWorkspaceId,
+    cachedWorkspaceId: connectionStatus === "online" ? workspaceId : null,
     connectionStatus,
     lookup,
   });
-  useActiveRefusalHost(serverId, isRouteFocused && isVisibleAgentRouteResolution(resolution));
+  const restore = resolveHistoryRestore({
+    fromHistory: Boolean(request?.fromHistory),
+    agent,
+    hasWorkspace,
+    hasHydratedWorkspaces,
+  });
+  const viewerId = useId();
+  // Start the bounded tail before workspace mounting or worktree restoration. AgentEmbed
+  // and the destination pane share this observation with the route.
+  useViewedAgent({
+    sourceId: `agent-route:${viewerId}`,
+    serverId,
+    agentId: focused && workspaceId ? agentId : null,
+  });
+  return {
+    request,
+    runtime,
+    resolution,
+    restore,
+    refetch,
+    title: agent?.title ?? agent?.name ?? request?.title,
+  };
+}
 
+function useHistoryRestore(
+  serverId: string,
+  agentId: string,
+  restore: HistoryRestore | null,
+  enabled: boolean,
+) {
+  const [restoration, setRestoration] = useState<"idle" | "running" | "done">("idle");
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+  const restoring = useRef(false);
+  const showChat = restoration === "running" || (restoration === "idle" && restore !== null);
   useEffect(() => {
-    const navigationKey = resolveAgentRouteNavigationKey(resolution);
-    if (!navigationKey || handledNavigationRef.current === navigationKey) {
+    if (!enabled || !restore || restoration !== "idle" || restoreError || restoring.current) return;
+    restoring.current = true;
+    setRestoration("running");
+    void restoreHistoryTarget(serverId, agentId, restore).then(
+      () => setRestoration("done"),
+      (error) => {
+        restoring.current = false;
+        setRestoreError(toErrorMessage(error));
+        setRestoration("idle");
+      },
+    );
+  }, [agentId, enabled, restore, restoration, restoreError, serverId]);
+  return { showChat, restoreError, setRestoreError, restoredFromHistory: restoration === "done" };
+}
+
+function visibleState(
+  resolution: Exclude<AgentRouteResolution, { kind: "invalid" }>,
+  error: string | null,
+) {
+  if (error) return { kind: "lookupError" as const, error };
+  if (resolution.kind === "resolved") return { kind: "fetchingAgent" as const };
+  return resolution;
+}
+
+function HostAgentReadyRouteContent({ serverId, agentId }: { serverId: string; agentId: string }) {
+  const router = useRouter();
+  const focused = useIsFocused();
+  const hosts = useHosts();
+  const hostName = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
+  const { request, runtime, resolution, restore, refetch, title } = useRouteTarget(
+    serverId,
+    agentId,
+    focused,
+  );
+  const { showChat, restoreError, setRestoreError, restoredFromHistory } = useHistoryRestore(
+    serverId,
+    agentId,
+    restore,
+    focused && runtime?.connectionStatus === "online",
+  );
+  const handled = useRef(false);
+  const readyWorkspace =
+    resolution.kind === "resolved" && !showChat ? resolution.workspaceId : null;
+  useEffect(() => {
+    if (!focused || handled.current) return;
+    if (resolution.kind === "invalid") {
+      router.replace("/" as Href);
       return;
     }
-    handledNavigationRef.current = navigationKey;
+    if (!readyWorkspace || restoreError) return;
+    return afterPaintScheduler.schedule(() => {
+      handled.current = true;
+      navigateToWorkspace({
+        serverId,
+        workspaceId: readyWorkspace,
+        target: { kind: "agent", agentId },
+        pin: !request || restoredFromHistory || request.pin,
+        asTab: request?.asTab,
+      });
+    });
+  }, [
+    agentId,
+    focused,
+    readyWorkspace,
+    request,
+    resolution.kind,
+    restoreError,
+    restoredFromHistory,
+    router,
+    serverId,
+  ]);
 
-    if (resolution.kind === "resolved") {
-      navigateToAgent({ serverId, agentId, workspaceId: resolution.workspaceId, pin: true });
-      return;
-    }
-    router.replace(resolution.kind === "invalid" ? ("/" as Href) : buildHostRootRoute(serverId));
-  }, [agentId, resolution, router, serverId]);
-
+  useActiveRefusalHost(serverId, focused && resolution.kind === "waitingForHost");
   const handleRetry = useCallback(() => {
-    if (resolution.kind === "lookupError") {
-      void lookupQuery.refetch();
-      return;
-    }
-    if (serverId) {
-      void getHostRuntimeStore().runProbeCycleNow(serverId, { clearRefusals: true });
-    }
-  }, [lookupQuery, resolution.kind, serverId]);
+    if (restoreError) setRestoreError(null);
+    else if (resolution.kind === "lookupError") void refetch();
+    else void getHostRuntimeStore().runProbeCycleNow(serverId, { clearRefusals: true });
+  }, [refetch, resolution.kind, restoreError, serverId, setRestoreError]);
   const handleManageHost = useCallback(() => {
-    if (serverId) {
-      router.push(buildSettingsHostSectionRoute(serverId, "connection"));
-    }
+    router.push(buildSettingsHostSectionRoute(serverId, "connection"));
   }, [router, serverId]);
   const handleBack = useCallback(() => {
-    if (router.canGoBack()) {
-      router.back();
-      return;
-    }
-    router.replace(serverId ? buildHostRootRoute(serverId) : ("/" as Href));
+    if (router.canGoBack()) router.back();
+    else router.replace(serverId ? buildHostRootRoute(serverId) : ("/" as Href));
   }, [router, serverId]);
 
-  if (isVisibleAgentRouteResolution(resolution)) {
-    // Agent URLs intentionally omit workspaceId. Keep this route mounted while the target host
-    // reconnects, then resolve the workspace from the authoritative agent record.
-    return (
-      <AgentRouteResolutionView
-        serverId={serverId}
-        resolution={resolution}
-        hostName={hostName}
-        lastHostError={runtimeSnapshot?.lastError ?? null}
-        helloRejection={runtimeSnapshot?.helloRejection ?? null}
-        onRetry={handleRetry}
-        onManageHost={handleManageHost}
-        onBack={handleBack}
-      />
-    );
-  }
-
-  return null;
-}
-
-function readStringParam(value: string | undefined): string {
-  return typeof value === "string" ? value : "";
-}
-
-function resolveAgentRouteNavigationKey(
-  resolution: ReturnType<typeof resolveAgentRoute>,
-): string | null {
-  if (resolution.kind === "invalid") return "invalid";
-  if (resolution.kind === "resolved") return `workspace:${resolution.workspaceId}`;
-  if (resolution.kind === "notFound") return "not-found";
-  return null;
-}
-
-function isVisibleAgentRouteResolution(
-  resolution: ReturnType<typeof resolveAgentRoute>,
-): resolution is Extract<
-  ReturnType<typeof resolveAgentRoute>,
-  { kind: "waitingForHost" | "fetchingAgent" | "lookupError" }
-> {
+  if (!focused || resolution.kind === "invalid") return null;
   return (
-    resolution.kind === "waitingForHost" ||
-    resolution.kind === "fetchingAgent" ||
-    resolution.kind === "lookupError"
+    <AgentRouteResolutionView
+      serverId={serverId}
+      agentId={agentId}
+      title={title}
+      showChat={showChat}
+      resolution={visibleState(resolution, restoreError)}
+      hostName={hostName}
+      lastHostError={runtime?.lastError ?? null}
+      helloRejection={runtime?.helloRejection ?? null}
+      onRetry={handleRetry}
+      onManageHost={handleManageHost}
+      onBack={handleBack}
+    />
   );
 }

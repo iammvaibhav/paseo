@@ -24,6 +24,15 @@ function createCountingPreparer(cacheSize?: number) {
   };
 }
 
+it("keeps an agent citation's title for opening without relabelling a bare URL", () => {
+  const url = "paseo://h/srv_dev/agent/agent-1";
+  const prepared = prepareMarkdownSource(`[CPU embeddings](${url}) and ${url}`);
+  expect(prepared.linkSource(url, "markdown")).toMatchObject({
+    href: url,
+    title: "CPU embeddings",
+  });
+  expect(prepared.linkSource(url, "text").title).toBeUndefined();
+});
 describe("parser fast path", () => {
   it.each([
     "a < b and c <= d",

@@ -119,6 +119,7 @@ import {
   useSettingsRouteEntry,
 } from "@/navigation/settings-presentation";
 import { AppRootStack } from "@/navigation/root-stack";
+import { AgentOpenTransition } from "@/navigation/agent-route-resolution-view";
 import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { AgentNavigationListener } from "@/desktop/agent-navigation";
 import { EditCommandListener } from "@/desktop/edit-command-listener";
@@ -593,6 +594,7 @@ function WorkspaceContentSurface({ children }: { children: ReactNode }) {
   return (
     <View style={layoutStyles.contentFill}>
       <WorkspaceSwitchDeck>{children}</WorkspaceSwitchDeck>
+      <AgentOpenTransition />
     </View>
   );
 }
