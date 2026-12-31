@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { hostname } from "node:os";
+import { localTokensMigration } from "./local-tokens.js";
 import type { ProviderUsage, ProviderUsageHistory } from "../../server/messages.js";
 import type { DaemonDatabase, SchemaModule } from "../../server/database/index.js";
 
@@ -27,6 +29,7 @@ export const planUsageSchema: SchemaModule = {
     CREATE INDEX plan_usage_expiry ON plan_usage_samples(expires)`);
       },
     },
+    localTokensMigration,
   ],
 };
 
@@ -119,11 +122,30 @@ function mergeSamples(rows: Sample[]): Limit[] {
   );
 }
 
+function localReports(
+  database: DaemonDatabase,
+  provider: string,
+  since: number,
+): ProviderUsageHistory["tokens"] {
+  return database.read((sql) =>
+    sql.all(
+      `SELECT MAX(at) AS at, ? AS host, model, SUM(input) AS input,
+    SUM(cached) AS cached, SUM(written) AS write, SUM(output) AS output,
+    CASE WHEN COUNT(usd)=COUNT(*) THEN SUM(usd) END AS usd
+    FROM plan_usage_calls WHERE provider=? AND at>=? GROUP BY model,at/300000`,
+      hostname(),
+      provider,
+      since,
+    ),
+  );
+}
+
 export function readPlanHistory(
   database: DaemonDatabase,
   path: string | null,
   card: ProviderUsage,
   now: number,
+  readerTokens: NonNullable<ProviderUsageHistory["readerTokens"]> = "unavailable",
 ): ProviderUsageHistory {
   const provider = providers[card.groupId ?? ""];
   const account = card.historyId;
@@ -139,6 +161,7 @@ export function readPlanHistory(
     ),
   );
   let tokens: ProviderUsageHistory["tokens"] = [];
+  let combinedAccounts = card.providerId !== card.groupId || !card.accountEmail;
   if (path) {
     const sqlite = process.getBuiltinModule("node:sqlite");
     if (!sqlite) throw new Error("Plan history needs SQLite.");
@@ -155,6 +178,13 @@ export function readPlanHistory(
       );
       // No account filter means no historical import, never an unscoped read.
       if (tables.has("usage_history") && card.accountEmail) {
+        // Historical reports may still include a second account no longer signed in.
+        combinedAccounts ||= Boolean(
+          db
+            .prepare(`SELECT 1 FROM usage_history WHERE provider=?
+          AND recorded_at>=? AND email IS NOT ? COLLATE NOCASE LIMIT 1`)
+            .get(provider, since, card.accountEmail),
+        );
         const result =
           db.prepare(`SELECT limit_id AS id, COALESCE(label,window_label,limit_id) AS label,
           recorded_at AS at, used_fraction*100 AS pct, resets_at AS reset, 60 AS step
@@ -169,13 +199,20 @@ export function readPlanHistory(
           u.input_tokens AS input, u.output_tokens AS output, u.cache_read_tokens AS cached,
           u.cache_write_tokens AS write, CASE WHEN u.cost_usd>0 THEN u.cost_usd END AS usd
           FROM client_usage u LEFT JOIN clients c ON c.install_id=u.install_id
-          WHERE u.provider=? AND u.recorded_at>=? AND u.input_tokens+u.output_tokens+u.cache_read_tokens+u.cache_write_tokens>0
+          WHERE u.provider=? AND u.recorded_at>=? AND c.hostname IS NOT ? COLLATE NOCASE
+          AND u.input_tokens+u.output_tokens+u.cache_read_tokens+u.cache_write_tokens>0
           ORDER BY u.recorded_at`)
-          .all(provider, since) as ProviderUsageHistory["tokens"];
+          .all(provider, since, hostname()) as ProviderUsageHistory["tokens"];
       }
     } finally {
       db.close();
     }
   }
-  return { asOf: now, limits: mergeSamples(rows), tokens };
+  // Some broker configurations also report this machine as a client. The
+  // local transcript wins for that host; client buckets cannot be de-duplicated by id.
+  if (readerTokens === "included") {
+    const local = localReports(database, provider, since);
+    if (local.length) tokens = tokens.concat(local).sort((a, b) => a.at - b.at);
+  }
+  return { asOf: now, limits: mergeSamples(rows), tokens, readerTokens, combinedAccounts };
 }

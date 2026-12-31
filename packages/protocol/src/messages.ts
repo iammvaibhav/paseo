@@ -9521,6 +9521,8 @@ export const ProviderUsageSchema = z.object({
 
 export const ProviderUsageHistorySchema = z.object({
   asOf: z.number(),
+  readerTokens: z.enum(["included", "indexing", "unavailable"]).optional(),
+  combinedAccounts: z.boolean().optional(),
   limits: z.array(
     z.object({
       id: z.string(),
