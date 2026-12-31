@@ -78,6 +78,16 @@ describe("resolveAgentRoute", () => {
     ).toEqual({ kind: "notFound" });
   });
 
+  it("shows a confirmed missing agent without waiting for unrelated directory hydration", () => {
+    expect(
+      resolveAgentRoute({
+        ...VALID_ROUTE,
+        hasHydratedWorkspaces: false,
+        connectionStatus: "online",
+        lookup: { kind: "found", workspaceId: null },
+      }),
+    ).toEqual({ kind: "notFound" });
+  });
   it("keeps lookup failures retryable", () => {
     expect(
       resolveAgentRoute({

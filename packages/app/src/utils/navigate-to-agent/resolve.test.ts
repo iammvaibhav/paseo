@@ -100,6 +100,18 @@ describe("resolveNavigateToAgent", () => {
     expect(tabNavigations[0]?.workspaceId).toBe("current");
   });
 
+  it("shows the agent route before opening a cold workspace, even with a workspace hint", () => {
+    const { deps, hostNavigations, tabNavigations } = createFakeNavigators({
+      agentWorkspaceId: WORKSPACE_ID,
+      needsAgentRoute: true,
+    });
+    resolveNavigateToAgent(
+      { serverId: SERVER_ID, agentId: AGENT_ID, workspaceId: WORKSPACE_ID },
+      deps,
+    );
+    expect(hostNavigations).toEqual([{ route: "/h/server-1/agent/agent-1" }]);
+    expect(tabNavigations).toEqual([]);
+  });
   it("falls back to the host agent route when the agent has no workspaceId", () => {
     const { deps, hostNavigations, tabNavigations } = createFakeNavigators({
       agentWorkspaceId: null,

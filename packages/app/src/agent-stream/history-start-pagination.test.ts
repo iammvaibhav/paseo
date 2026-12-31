@@ -54,13 +54,13 @@ function harness(initiallyVisible = false) {
 describe("history start pagination", () => {
   it("waits for a delayed request and its committed page before settling", async () => {
     const h = harness();
-    h.pagination.update();
+    h.pagination.rearm();
     h.set({ progressKey: "10" });
     expect(h.settles).toBe(0);
     h.requests[0](true);
     await Promise.resolve();
     expect(h.settles).toBe(1);
-    expect(h.pagination.state.visible).toBe(false);
+    expect(h.pagination.state.visible).toBe(true);
     h.set({ isUnderfilled: false });
     expect(h.pagination.settle()).toBe("done");
     expect(h.pagination.state).toEqual({ status: "dormant", visible: true });
@@ -68,7 +68,7 @@ describe("history start pagination", () => {
   });
   it("waits for the committed page after a request completes", async () => {
     const h = harness();
-    h.pagination.update();
+    h.pagination.rearm();
     h.requests[0](true);
     await Promise.resolve();
     expect(h.settles).toBe(0);
@@ -78,7 +78,7 @@ describe("history start pagination", () => {
   });
   it("continues short pages and reveals on exhaustion", async () => {
     const h = harness();
-    h.pagination.update();
+    h.pagination.rearm();
     h.set({ progressKey: "10" });
     h.requests[0](true);
     await Promise.resolve();
@@ -93,7 +93,7 @@ describe("history start pagination", () => {
   it("releases a failed or stalled request and allows retry", async () => {
     vi.useFakeTimers();
     const h = harness();
-    h.pagination.update();
+    h.pagination.rearm();
     vi.advanceTimersByTime(15_000);
     expect(h.pagination.state).toEqual({ status: "failed", visible: true });
     h.pagination.rearm();
@@ -139,7 +139,7 @@ describe("history start pagination", () => {
 it("ignores a timed-out response after the reader retries", async () => {
   vi.useFakeTimers();
   const h = harness();
-  h.pagination.update();
+  h.pagination.rearm();
   vi.advanceTimersByTime(15_000);
   h.pagination.rearm();
   h.requests[0](true);
@@ -156,7 +156,7 @@ it("ignores a timed-out response after the reader retries", async () => {
 it("does not repeat a successful page that made no progress", async () => {
   vi.useFakeTimers();
   const h = harness();
-  h.pagination.update();
+  h.pagination.rearm();
   h.requests[0](true);
   await Promise.resolve();
   h.pagination.update();
@@ -170,6 +170,7 @@ it("does not repeat a successful page that made no progress", async () => {
 it("waits until the cursor and active history are available", () => {
   const h = harness();
   h.set({ isReady: false, progressKey: null });
+  h.pagination.rearm();
   h.set({ isReady: true, isLoadingOlderHistory: true });
   h.set({ isLoadingOlderHistory: false });
   expect(h.requests).toHaveLength(0);
@@ -188,7 +189,7 @@ it("reveals immediately on exhausted history without offering retry", () => {
 
 it("keeps a settled page pending while its view is inactive", async () => {
   const h = harness();
-  h.pagination.update();
+  h.pagination.rearm();
   h.set({ progressKey: "10" });
   h.requests[0](true);
   await Promise.resolve();
@@ -205,7 +206,7 @@ it("keeps a settled page pending while its view is inactive", async () => {
 it("keeps cached history visible after synchronization and subsequent pagination", async () => {
   const h = harness();
   h.pagination.reveal();
-  h.pagination.update();
+  h.pagination.rearm();
   h.set({ progressKey: "10" });
   h.requests[0](true);
   await Promise.resolve();
@@ -215,7 +216,7 @@ it("keeps cached history visible after synchronization and subsequent pagination
   h.pagination.dispose();
 });
 
-it("shows an underfilled cached chat with older history, and fetches only once synced", () => {
+it("reveals a short cached tail without reading older messages until the reader scrolls", () => {
   const h = harness();
   // Painted from cache: history is not authoritative, so the model is not ready.
   h.set({ isReady: false, progressKey: "local:0" });
@@ -225,6 +226,8 @@ it("shows an underfilled cached chat with older history, and fetches only once s
   expect(h.pagination.state).toEqual({ status: "dormant", visible: true });
   expect(h.requests).toHaveLength(0);
   h.set({ isReady: true, progressKey: "epoch-1:20:0" });
+  expect(h.requests).toHaveLength(0);
+  h.pagination.rearm();
   expect(h.requests).toHaveLength(1);
   expect(h.pagination.state.visible).toBe(true);
   h.pagination.dispose();
@@ -251,8 +254,10 @@ it.each([true, false])(
       scheduleSettle: () => {},
     });
     pagination.update();
+    expect(requests).toBe(0);
+    expect(pagination.state.visible).toBe(true);
+    pagination.rearm();
     expect(requests).toBe(hasOlderHistory ? 1 : 0);
-    expect(pagination.state.visible).toBe(!hasOlderHistory);
     pagination.dispose();
   },
 );
@@ -306,7 +311,7 @@ it.each([null, { ...initial, isReady: false }])(
       scheduleSettle: () => {},
     });
     try {
-      pagination.update();
+      pagination.rearm();
       geometry = inactive;
       pagination.update();
       complete(true);
@@ -397,7 +402,7 @@ describe("history start pagination settling recovery", () => {
     vi.useFakeTimers();
     const h = createWebPaginationHarness();
     try {
-      h.pagination.update();
+      h.pagination.rearm();
       h.requests[0](true);
       await Promise.resolve();
       h.setGeometry({ ...initial, progressKey: "10" });
@@ -431,7 +436,7 @@ describe("history start pagination settling recovery", () => {
     vi.useFakeTimers();
     const h = createWebPaginationHarness();
     try {
-      h.pagination.update();
+      h.pagination.rearm();
       h.requests[0](true);
       await Promise.resolve();
       h.setGeometry({ ...initial, progressKey: "10" });
@@ -459,7 +464,7 @@ describe("history start pagination settling recovery", () => {
     const h = createWebPaginationHarness();
     const settleSpy = vi.spyOn(h.pagination, "settle");
     try {
-      h.pagination.update();
+      h.pagination.rearm();
       h.requests[0](true);
       await Promise.resolve();
       h.setGeometry({ ...initial, progressKey: "10" });
@@ -490,7 +495,7 @@ describe("history start pagination settling recovery", () => {
     const h = createWebPaginationHarness();
     const settleSpy = vi.spyOn(h.pagination, "settle");
     try {
-      h.pagination.update();
+      h.pagination.rearm();
       h.requests[0](true);
       await Promise.resolve();
       h.setGeometry({ ...initial, progressKey: "10" });
@@ -520,7 +525,7 @@ describe("history start pagination settling recovery", () => {
     const h = createSettlePaginationHarness();
     const settleSpy = vi.spyOn(h.pagination, "settle");
     try {
-      h.pagination.update();
+      h.pagination.rearm();
       h.requests[0](true);
       await Promise.resolve();
       h.setGeometry({ ...initial, progressKey: "10", isReady: false });
@@ -541,7 +546,7 @@ describe("history start pagination settling recovery", () => {
 
 it("reports retry when a settled view is measurable but not ready", async () => {
   const h = harness();
-  h.pagination.update();
+  h.pagination.rearm();
   h.requests[0](true);
   await Promise.resolve();
   h.set({ progressKey: "10" });
@@ -576,7 +581,7 @@ it("fails a completed settle after the progress timeout when no settle scheduler
     scheduleSettle: () => {},
   });
   try {
-    pagination.update();
+    pagination.rearm();
     complete(true);
     await Promise.resolve();
     geometry = { ...geometry, progressKey: "10" };
@@ -676,7 +681,7 @@ async function completePendingRequest(
 
 it("runs exactly MAX_AUTO_FILL_PAGES remote loads on an underfilled viewport and stops before a fourth", async () => {
   const h = harness(false);
-  h.pagination.update();
+  h.pagination.rearm();
   for (let page = 1; page <= MAX_AUTO_FILL_PAGES; page += 1) {
     expect(h.requests).toHaveLength(page);
     await completePendingRequest(h, page - 1, { progressKey: `page-${page}` });
@@ -715,6 +720,9 @@ it("does not count local history reveals toward the remote auto-fill page cap", 
   expect(h.requests).toHaveLength(1);
   await completePendingRequest(h, 0, { isLocalHistoryReveal: false, progressKey: "epoch:60:0" });
 
+  expect(h.requests).toHaveLength(1);
+  expect(h.pagination.state.visible).toBe(true);
+  h.pagination.rearm();
   // Remote page 1 -> lands with two local reveal steps
   expect(h.requests).toHaveLength(2);
   await completePendingRequest(h, 1, { isLocalHistoryReveal: true, progressKey: "epoch:40:40" });

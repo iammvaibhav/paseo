@@ -310,9 +310,9 @@ function PaseoSystemEntryRow({ entry }: { entry: PaseoSystemEntry }): ReactEleme
 function DigestEntryAgentChip({ entry }: { entry: PaseoSystemEntry }): ReactElement | null {
   const handleOpenAgent = useCallback(() => {
     if (entry.link) {
-      openHistoryAskAgentLink(entry.link);
+      openHistoryAskAgentLink(entry.link, entry.agentTitle);
     }
-  }, [entry.link]);
+  }, [entry.agentTitle, entry.link]);
   if (!entry.link && !entry.agentTitle) {
     return null;
   }
