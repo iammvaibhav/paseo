@@ -149,6 +149,7 @@ import {
   type AgentTimeline,
 } from "./agent/timeline/index.js";
 import { openDaemonDatabase, type DaemonDatabase } from "./database/index.js";
+import { planUsageSchema } from "../services/quota-fetcher/history.js";
 import { creationStoreSchema } from "./creation/index.js";
 import { messageReceiptsSchema } from "./message-receipts/index.js";
 import { AgentStorage, agentStorageSchema, type StoredAgentRecord } from "./agent/agent-storage.js";
@@ -938,6 +939,7 @@ export async function createPaseoDaemon(
         agentMessageQueueSchema,
         agentSubscriptionsSchema,
         mcpServerSchema,
+        planUsageSchema,
         accessSchema,
         workspaceRegistrySchema,
         creationStoreSchema,

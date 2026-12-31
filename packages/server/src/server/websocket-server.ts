@@ -1482,6 +1482,7 @@ export class VoiceAssistantWebSocketServer {
       readiness: this.speech?.getReadiness() ?? null,
     });
     this.providerUsageService = new ProviderUsageService({
+      database: wsConfig.database,
       logger: this.logger,
       findBrokerHostUsage: (host) => this.findPeerUsage(host),
       onUsageRefreshed: (result) => this.broadcastProviderUsageUpdated(result),
@@ -4041,6 +4042,7 @@ export class VoiceAssistantWebSocketServer {
         providerUsageList: true,
         // Daemon pushes refreshed usage via provider.usage.updated. Added in v0.4.0.
         providerUsagePush: true,
+        providerUsageHistory: true,
         // Daemon spends saved rate-limit resets via provider.usage.redeem_reset.request.
         providerUsageResetRedeem: true,
         // COMPAT(turnMetrics): added 2026-09-30, additive; optional forever.
@@ -4947,13 +4949,20 @@ export class VoiceAssistantWebSocketServer {
   private findPeerUsage(host: string): BrokerHostUsage | null {
     const name = this.peerManager?.findPeerNameByHost(host);
     if (!name) return null;
+    const reader = () => {
+      const client = this.peerManager?.getPeerClient(name);
+      if (!client || this.peerManager?.getPeerStatus(name)?.state !== "online") {
+        throw new Error(`Host "${name}", which reads plan usage, is offline`);
+      }
+      return client;
+    };
     return {
+      readHistory: async (id) => reader().getProviderUsageHistory(id),
       readUsage: async ({ fresh }) => {
-        const client = this.peerManager?.getPeerClient(name);
-        if (!client || this.peerManager?.getPeerStatus(name)?.state !== "online") {
-          throw new Error(`Host "${name}", which reads plan usage, is offline`);
-        }
-        const usage = await client.listProviderUsage({ forceRefresh: fresh, waitForRefresh: true });
+        const usage = await reader().listProviderUsage({
+          forceRefresh: fresh,
+          waitForRefresh: true,
+        });
         return usage.providers;
       },
     };

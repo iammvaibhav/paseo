@@ -4,10 +4,13 @@ import { dirname, join } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { Logger } from "pino";
+import type { DaemonDatabase } from "../../../server/database/index.js";
+import { historyId, readPlanHistory, savePlanSamples } from "../history.js";
 import { z } from "zod";
 import type {
   ProviderUsage,
   ProviderUsageBalance,
+  ProviderUsageHistory,
   ProviderUsageDetail,
   ProviderUsageResetCredits,
   ProviderUsageResetOption,
@@ -278,6 +281,7 @@ export type OmpUsageCommandRunner = (args: {
 }) => Promise<{ stdout: string; stderr: string }>;
 
 interface OmpQuotaProviderOptions {
+  database?: DaemonDatabase;
   logger: Logger;
   fetch?: ProviderApiFetch;
   /** Override agent.db path (tests). */
@@ -1507,6 +1511,7 @@ export class OmpQuotaProvider implements ProviderUsageFetcher {
 
   private readonly logger: Logger;
   private readonly fetchApi: ProviderApiFetch;
+  private readonly database?: DaemonDatabase;
   private readonly agentDbPath?: string;
   private readonly homeDir: string;
   private readonly usageCommandRunner: OmpUsageCommandRunner;
@@ -1517,6 +1522,7 @@ export class OmpQuotaProvider implements ProviderUsageFetcher {
   private lastFreshReadMs = -Infinity;
 
   constructor(options: OmpQuotaProviderOptions) {
+    this.database = options.database;
     this.logger = options.logger;
     this.fetchApi = options.fetch ?? fetch;
     this.agentDbPath = options.agentDbPath;
@@ -1542,7 +1548,34 @@ export class OmpQuotaProvider implements ProviderUsageFetcher {
     const fresh = options?.fresh === true;
     const brokerHost = await this.brokerHost();
     const source = brokerHost ? this.findBrokerHostUsage?.(brokerHost) : null;
-    return source ? this.fetchFromBrokerHost(source, fresh) : this.fetchFromOmp(fresh);
+    if (source) return this.fetchFromBrokerHost(source, fresh);
+    const result = await this.fetchFromOmp(fresh);
+    if (this.database && !brokerHost) {
+      const cards = Array.isArray(result) ? result : [result];
+      for (const card of cards) card.historyId = historyId(card);
+      try {
+        savePlanSamples(this.database, cards, Date.now());
+      } catch (err) {
+        this.logger.warn({ err }, "Could not save plan history");
+      }
+    }
+    return result;
+  }
+
+  async readHistory(card: ProviderUsage): Promise<ProviderUsageHistory> {
+    const host = await this.brokerHost();
+    if (host && card.historyId) {
+      const source = this.findBrokerHostUsage?.(host);
+      if (!source?.readHistory) throw new Error("Plan usage reader unavailable.");
+      return source.readHistory(card.historyId);
+    }
+    if (!this.database) throw new Error("Plan history unavailable.");
+    return readPlanHistory(
+      this.database,
+      resolveOmpAgentDbPath(this.homeDir, this.agentDbPath),
+      card,
+      Date.now(),
+    );
   }
 
   private async fetchFromBrokerHost(
