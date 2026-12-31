@@ -123,6 +123,7 @@ describe("the sidebar's Plan usage button", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
+    vi.unstubAllGlobals();
   });
 
   async function mountAt(width: number, height: number) {
@@ -130,6 +131,24 @@ describe("the sidebar's Plan usage button", () => {
     await expect.poll(() => Dimensions.get("window").width, { timeout: 5_000 }).toBe(width);
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     await act(async () => root.render(<SidebarHarness queryClient={queryClient} />));
+  }
+
+  it("keeps Plan usage between Settings and More on phones, without desktop Fleet stats", async () => {
+    await mountAt(390, 844);
+    expect(byTestId("sidebar-fleet-stats")).toBeNull();
+    const ids = ["sidebar-search", "sidebar-settings", "sidebar-provider-usage", "sidebar-more"];
+    const buttons = byTestId("sidebar-floating-bar")!.querySelectorAll<HTMLElement>(
+      ids.map((id) => `[data-testid="${id}"]`).join(","),
+    );
+    expect(Array.from(buttons, (button) => button.dataset.testid)).toEqual(ids);
+  });
+
+  function expectOrder(ids: string[]) {
+    const buttons = ids.map((id) => byTestId(`sidebar-${id}`)!.getBoundingClientRect());
+    for (const [i, button] of buttons.entries()) {
+      expect(button.width).toBeGreaterThan(0);
+      if (i > 0) expect(button.left).toBeGreaterThan(buttons[i - 1]!.left);
+    }
   }
 
   // Vitest stubs the phone's bottom sheet, so the button's own state says whether it opened.
@@ -143,5 +162,19 @@ describe("the sidebar's Plan usage button", () => {
     expect(button?.getAttribute("aria-label")).toBe("Plan usage");
     fireEvent.click(button!);
     expect(button?.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("ends the desktop action group with Fleet stats then Plan usage", async () => {
+    vi.stubGlobal("paseoDesktop", { platform: "darwin", events: { on: () => () => {} } });
+    await mountAt(1280, 860);
+    expectOrder([
+      "add-project",
+      "hosts-trigger",
+      "archived",
+      "plugins",
+      "fleet-stats",
+      "provider-usage",
+      "settings",
+    ]);
   });
 });

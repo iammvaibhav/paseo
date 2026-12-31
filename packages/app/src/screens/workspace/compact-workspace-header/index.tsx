@@ -25,7 +25,7 @@ interface CompactWorkspaceHeaderProps {
   /** Leads the capsule when the host has an active refusal notice, or `null`. */
   hostNotice: ReactNode;
   tabSwitcher: OverflowableHeaderAction | null;
-  /** Compact workspace overflow menu (`⋯`, always last in the phone capsule). */
+  /** On a phone, keep Explorer at the right edge next to its pane. */
   mobileMenu: ReactNode;
   /** Desktop workspace overflow menu (`⋯`, always last in the unfolded landscape capsule). */
   desktopMenu: ReactNode;
@@ -35,8 +35,8 @@ interface CompactWorkspaceHeaderProps {
 /**
  * The compact workspace header and vertical-bar action groups.
  *
- * Capsule order is locked with `⋯` last:
- * - Phone (`compact`): `[hostNotice?, tabSwitcher, explorer, WorkspaceHeaderMenuMobile]`
+ * - Phone: `[hostNotice?, tabSwitcher, WorkspaceHeaderMenuMobile, explorer]`
+ * - Vertical bars keep the menu last so it can take overflowed actions.
  * - Unfolded landscape (`full`, `barUse === "actions"`): `[hostNotice?, explorer, WorkspaceHeaderMenuDesktop]`
  */
 export function CompactWorkspaceHeader({
@@ -68,6 +68,13 @@ export function CompactWorkspaceHeader({
         overflowMenuItem: tabSwitcher.overflowMenuItem,
       });
     }
+    const menu = {
+      id: "workspace-menu",
+      overflow: "never",
+      node: isCompactHeader ? mobileMenu : desktopMenu,
+    } as const;
+    const menuBeforeExplorer = isCompactHeader && barUse === "nothing";
+    if (menuBeforeExplorer) triggers.push(menu);
     if (explorerAction) {
       triggers.push({
         id: "explorer",
@@ -76,13 +83,9 @@ export function CompactWorkspaceHeader({
         overflowMenuItem: explorerAction.overflowMenuItem,
       });
     }
-    triggers.push({
-      id: "workspace-menu",
-      overflow: "never",
-      node: isCompactHeader ? mobileMenu : desktopMenu,
-    });
+    if (!menuBeforeExplorer) triggers.push(menu);
     return [{ id: "workspace-actions", chrome: "capsule", triggers }];
-  }, [desktopMenu, explorerAction, hostNotice, isCompactHeader, mobileMenu, tabSwitcher]);
+  }, [barUse, desktopMenu, explorerAction, hostNotice, isCompactHeader, mobileMenu, tabSwitcher]);
 
   if (isCompactHeader) {
     return (

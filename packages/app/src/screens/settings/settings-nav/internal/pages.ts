@@ -61,12 +61,12 @@ interface NavPage<Id> {
 
 const APP_PAGES: readonly NavPage<SettingsSectionSlug>[] = [
   { id: "general", icon: Settings },
+  { id: "mission-control", icon: Radar },
   { id: "appearance", icon: Palette },
   { id: "sidebar", icon: lucideIcon("sidebar-left") },
   { id: "chat", icon: MessageSquare },
   { id: "shortcuts", icon: Keyboard },
   { id: "notifications", icon: Bell },
-  { id: "mission-control", icon: Radar },
   { id: "about", icon: Info },
 ];
 

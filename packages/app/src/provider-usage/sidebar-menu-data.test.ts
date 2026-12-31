@@ -4,6 +4,7 @@ import {
   groupProviderUsage,
   hostStatusText,
   mergeProviderUsageReports,
+  reconcileUsageReport,
   summarizeHostStatus,
   type HostProviderUsageReport,
 } from "./sidebar-menu-data";
@@ -73,7 +74,7 @@ describe("mergeProviderUsageReports", () => {
     const oldDaemon = usage({
       providerId: "omp-codex:a@b",
       displayName: "OMP · Codex — a@b",
-      fetchedAt: "2026-08-18T09:00:00.000Z",
+      fetchedAt: "2026-08-18T08:00:00.000Z",
     });
     const native = usage({
       providerId: "omp-codex",
@@ -131,21 +132,98 @@ describe("mergeProviderUsageReports", () => {
     expect(merged.map((entry) => entry.providerId)).toEqual(["omp-grok-build:user@example.com"]);
   });
 
-  it("keeps the bare-omp card when it reports that OMP usage could not load", () => {
+  it("never creates an OMP tab for an unreachable reader, even on a cold host", () => {
     const failed = usage({
       providerId: "omp",
       displayName: "OMP",
       status: "error",
-      error: "omp usage failed: spawn omp ENOENT",
+      error: 'Host "prod", which reads plan usage, is offline',
+      refreshing: true,
     });
 
-    const merged = mergeProviderUsageReports([
-      readyReport("host-a", "2026-08-18T08:00:00.000Z", [failed], ["omp"]),
-    ]);
+    const offline = readyReport("waking", "2026-08-18T08:00:00.000Z", [failed], ["omp"], true);
+    const plans = ["Claude", "Codex", "Cursor", "Grok Build"].map((displayName) =>
+      usage({ providerId: `omp-${displayName.toLowerCase()}`, displayName }),
+    );
+    const prod = readyReport("prod", "2026-08-18T07:00:00.000Z", plans, ["omp"]);
+    expect(mergeProviderUsageReports([offline])).toEqual([]);
+    const groups = groupProviderUsage(mergeProviderUsageReports([prod, offline]));
+    expect(groups.map((group) => group.label)).toEqual(plans.map((p) => p.displayName));
+  });
 
-    expect(merged).toEqual([
-      expect.objectContaining({ providerId: "omp", error: "omp usage failed: spawn omp ENOENT" }),
+  it("uses the newest successful account reading, not host order, richness or error time", () => {
+    const plan = usage({
+      providerId: "omp-codex",
+      displayName: "Codex",
+      groupId: "omp-codex",
+      accountEmail: "one@example.com",
+    });
+    const window = { id: "5h", label: "Five hours", usedPct: 34, remainingPct: 66 };
+    const now = "2026-12-31T07:15:00Z";
+    const reports = [
+      readyReport(
+        "older",
+        now,
+        [
+          {
+            ...plan,
+            fetchedAt: "2026-12-31T06:45:00Z",
+            windows: [window, { ...window, id: "week", label: "Week" }],
+          },
+        ],
+        ["omp"],
+      ),
+      readyReport(
+        "fresh",
+        now,
+        [{ ...plan, fetchedAt: "2026-12-31T07:00:00Z", windows: [window] }],
+        ["omp"],
+      ),
+      readyReport("failed", now, [{ ...plan, status: "error", error: "offline" }], ["omp"]),
+    ];
+    for (const order of [reports, reports.toReversed()]) {
+      expect(mergeProviderUsageReports(order)).toMatchObject([
+        { serverId: "fresh", fetchedAt: "2026-12-31T07:00:00Z", windows: [window] },
+      ]);
+    }
+  });
+
+  it("preserves numbers and original age through a failed read, not a sign-out", () => {
+    const at = "2026-12-31T05:00:00Z";
+    const card = usage({
+      providerId: "omp-codex",
+      displayName: "Codex",
+      windows: [{ id: "week", label: "Week", usedPct: 37 }],
+    });
+    const before = readyReport("mac", at, [card], ["omp"]);
+    const failed = usage({
+      providerId: "omp",
+      displayName: "OMP",
+      status: "error",
+      error: "reader offline",
+    });
+    const during = reconcileUsageReport(
+      before,
+      readyReport("mac", "2026-12-31T05:20:00Z", [failed], ["omp"], true),
+    );
+    expect(mergeProviderUsageReports([during])).toMatchObject([
+      { fetchedAt: at, windows: [{ usedPct: 37 }] },
     ]);
+    expect(hostStatusText(summarizeHostStatus(["mac"], new Map([["mac", during]])))).toBe(
+      "Can’t refresh plan usage right now.",
+    );
+    const disconnected = reconcileUsageReport(during, {
+      ...before,
+      view: { kind: "error", message: "offline" },
+    });
+    expect(mergeProviderUsageReports([disconnected])).toMatchObject([
+      { fetchedAt: at, windows: [{ usedPct: 37 }] },
+    ]);
+    const after = reconcileUsageReport(
+      disconnected,
+      readyReport("mac", "2026-12-31T05:21:00Z", [], ["omp"]),
+    );
+    expect(mergeProviderUsageReports([after])).toEqual([]);
   });
 
   it("drops a provider without a login but keeps one whose login broke", () => {
@@ -182,13 +260,13 @@ describe("mergeProviderUsageReports", () => {
     expect(merged.map((entry) => entry.providerId)).toEqual(["omp-grok:c@d"]);
   });
 
-  it("prefers a richer 4-window direct-API card over a fresher 3-window CLI-shaped card", () => {
+  it("prefers a richer 4-window direct-API card at the same reading time", () => {
     const cliShaped = usage({
       providerId: "omp-antigravity",
       groupId: "omp-antigravity",
       accountEmail: "user@example.com",
       displayName: "Antigravity",
-      fetchedAt: "2026-08-18T08:00:00.000Z",
+      fetchedAt: "2026-08-18T07:00:00.000Z",
       windows: [
         { id: "google:daily", label: "Usage (Google)", usedPct: 10, remainingPct: 90 },
         { id: "openai:daily", label: "Usage (OpenAI)", usedPct: 20, remainingPct: 80 },
@@ -222,17 +300,17 @@ describe("mergeProviderUsageReports", () => {
       "3p-5h",
       "3p-weekly",
     ]);
-    // The richer card is kept even though the CLI-shaped card was fetched later.
+    // The envelope arrived later but its reading isn't newer.
     expect(merged[0]?.fetchedAt).toBe("2026-08-18T07:00:00.000Z");
   });
 
-  it("prefers a clean 4-window direct-API card over a fresher 6-window CLI card with duplicates", () => {
+  it("breaks a timestamp tie in favor of the card without duplicate windows", () => {
     const rawCliWithDuplicates = usage({
       providerId: "omp-antigravity",
       groupId: "omp-antigravity",
       accountEmail: "user@example.com",
       displayName: "Antigravity",
-      fetchedAt: "2026-08-18T09:00:00.000Z",
+      fetchedAt: "2026-08-18T08:00:00.000Z",
       windows: [
         { id: "1", label: "Gemini", usedPct: 38, remainingPct: 62 },
         { id: "2", label: "Gemini", usedPct: 26, remainingPct: 74 },
@@ -368,9 +446,9 @@ describe("summarizeHostStatus", () => {
   });
 
   it("formats the status text", () => {
-    expect(hostStatusText({ loading: 1, refreshing: 0, failed: 0 })).toBe("1 host still loading");
+    expect(hostStatusText({ loading: 1, refreshing: 0, failed: 0 })).toBe("Refreshing…");
     expect(hostStatusText({ loading: 0, refreshing: 1, failed: 2 })).toBe(
-      "1 host refreshing · 2 hosts failed",
+      "Can’t refresh plan usage right now.",
     );
     expect(hostStatusText({ loading: 0, refreshing: 0, failed: 0 })).toBeNull();
   });

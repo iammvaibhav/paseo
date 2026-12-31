@@ -153,6 +153,8 @@ const LEADING_GLYPH_START = SPACING[4];
 const TRAILING_GLYPH_CENTER_INSET = LIST_INSET + SIDEBAR_CONTENT_END_INSET + TRAILING_GLYPH_INSET;
 
 function footerPaddingForSizing(sizing: ControlSizing) {
+  // The desktop footer shares the list's inset. Its fixed 28pt controls start at x=8.
+  if (sizing === "pointer") return { left: LIST_INSET, right: LIST_INSET, rowPadding: LIST_INSET };
   return resolveSidebarFooterPadding({
     leadingGlyphStart: LEADING_GLYPH_START,
     trailingGlyphCenterInset: TRAILING_GLYPH_CENTER_INSET,
@@ -987,14 +989,11 @@ export function SidebarFooter({
   const iconLineRef = useRef<View | null>(null);
   const isInline = (action: SidebarFooterAction) => inline.includes(action);
 
-  // One line of icons: Add project, Usage (unless the Usage item above opens it), Hosts,
-  // Archived, Plugins, then Help and Settings at the end. Actions that don't fit move
-  // behind a caret before Settings. The one whose screen is open is highlighted.
+  // Fleet stats and Plan usage finish the action group, even when plugin icons overflow.
+  // Help, the overflow menu and Settings stay on the far side of the spacer.
   const iconLineContent = (
     <>
       <SidebarFooterCluster isPill={isPill} testID="sidebar-footer-leading-capsule">
-        <SidebarFleetStatsButton />
-        <SidebarProviderUsageMenu />
         {isInline("add-project") ? (
           <FooterIconButton
             onPress={handleOpenProject}
@@ -1043,6 +1042,8 @@ export function SidebarFooter({
             />
           ) : null,
         )}
+        <SidebarFleetStatsButton />
+        <SidebarProviderUsageMenu />
       </SidebarFooterCluster>
       <View style={isPill ? styles.footerSpacerPill : styles.footerSpacer} />
       <SidebarFooterCluster isPill={isPill} testID="sidebar-footer-trailing-capsule">

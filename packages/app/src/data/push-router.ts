@@ -120,19 +120,23 @@ const EVENT_STREAMS: Record<EventStreamDomain, EventStream> = {
         // a fast provider never wipes a sibling that is still refreshing.
         queryClient.setQueryData(providerUsageQueryKey(serverId), (current) => {
           const { subscriptionId: _subscriptionId, ...snapshot } = message.payload;
-          const previous = (current as { fetchedAt?: string; providers?: unknown[] } | undefined)
-            ?.providers;
-          if (!Array.isArray(previous)) return snapshot;
+          const previous = current as typeof snapshot | undefined;
+          if (!previous) return snapshot;
           // A push without providerId is the daemon's whole list: replace, so cards it
           // dropped (a removed login) leave the popup too.
           if (!snapshot.providerId) return snapshot;
           const fresh = snapshot.providers;
           if (!Array.isArray(fresh) || fresh.length === 0) return snapshot;
           const freshKeys = new Set(fresh.map((usage) => providerUsageCardKey(usage)));
-          const merged = (previous as typeof fresh).filter(
-            (usage) => !freshKeys.has(providerUsageCardKey(usage)),
-          );
-          return { ...snapshot, providers: [...merged, ...fresh] };
+          const providers: typeof fresh = [];
+          for (const usage of previous.providers) {
+            // The reader's error expires on its next push, regardless of account keys.
+            if (snapshot.providerId === "omp" && usage.providerId === "omp") continue;
+            if (freshKeys.has(providerUsageCardKey(usage))) continue;
+            providers.push(usage.fetchedAt ? usage : { ...usage, fetchedAt: previous.fetchedAt });
+          }
+          providers.push(...fresh);
+          return { ...snapshot, providers };
         });
       }
     },

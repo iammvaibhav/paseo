@@ -7,6 +7,8 @@ export interface HostProviderUsageReport {
   enabledProviderIds: readonly string[] | null;
   /** Provider-snapshot fetch error, if the snapshot failed. */
   snapshotError: string | null;
+  /** The host is showing its previous report because the current read failed. */
+  refreshUnavailable?: boolean;
 }
 
 export interface ProviderUsageGroup<T extends ProviderUsage = ProviderUsage> {
@@ -96,9 +98,8 @@ function isRetiredProviderUsage(usage: ProviderUsage): boolean {
   const effectiveId = effectiveGroupId(usage);
   const label = usage.displayName.trim().toLowerCase();
   return (
-    // A bare `omp` card with data is a SuperGrok card from an old daemon. One with an error is
-    // the daemon saying OMP usage could not load at all, which must stay visible.
-    (effectiveId === "omp" && !usage.error) ||
+    // Bare OMP is the reader's failure notice (or a retired SuperGrok card), never a plan.
+    effectiveId === "omp" ||
     label === "supergrok" ||
     label.startsWith("supergrok ") ||
     label === "super grok"
@@ -121,12 +122,73 @@ function isBackedByEnabledProvider(
   return enabledProviderIds.has(usage.providerId);
 }
 
-/**
- * One account can be visible through more than one host. Keep a single copy so the footer
- * presents one account list instead of leaking host topology into the UI. When copies collide,
- * prefer (a) the card with native metadata (groupId/accountEmail), then (b) the card with MORE
- * usage windows — the rich direct-API card over a CLI-shaped card — then (c) the freshest.
- */
+function accountKey(usage: ProviderUsage): string {
+  return `${effectiveGroupId(usage)}::${effectiveAccountEmail(usage)?.toLowerCase() ?? ""}`;
+}
+
+function readerFailed(usage: ProviderUsage): boolean {
+  return effectiveGroupId(usage) === "omp" && Boolean(usage.error || usage.refreshError);
+}
+
+function keepPreviousReading(
+  card: ProviderUsage,
+  previousTime: string,
+  incoming: ProviderUsage | undefined,
+  incomingTime: string,
+  readerOffline: boolean,
+): boolean {
+  if (card.status !== "available" || isRetiredProviderUsage(card)) return false;
+  if (!incoming) return readerOffline && effectiveGroupId(card).startsWith("omp-");
+  if (!hasProviderLogin(incoming)) return false;
+  return (
+    incoming.status !== "available" ||
+    fetchedAtMillis(effectiveFetchedAt(incoming, incomingTime)) <
+      fetchedAtMillis(effectiveFetchedAt(card, previousTime))
+  );
+}
+
+/** Preserve the time of the last successful read, not the time of a failed retry.
+ * A successful list is authoritative: a signed-out account must disappear. */
+export function reconcileUsageReport(
+  previous: HostProviderUsageReport | undefined,
+  report: HostProviderUsageReport,
+): HostProviderUsageReport {
+  if (previous?.view.kind !== "ready" || !previous.enabledProviderIds) return report;
+  if (report.view.kind !== "ready" || report.enabledProviderIds === null) {
+    return {
+      ...previous,
+      enabledProviderIds: report.enabledProviderIds ?? previous.enabledProviderIds,
+      refreshUnavailable: true,
+    };
+  }
+  if (previous.view.payload === report.view.payload) return report;
+
+  const snapshot = report.view.payload;
+  const before = previous.view.payload;
+  const offline = snapshot.providers.some(readerFailed);
+  let providers: ProviderUsage[] | undefined;
+  const index = new Map<string, number>();
+  snapshot.providers.forEach((card, i) => index.set(accountKey(card), i));
+  for (const card of before.providers) {
+    const i = index.get(accountKey(card));
+    const incoming = i === undefined ? undefined : snapshot.providers[i];
+    if (!keepPreviousReading(card, before.fetchedAt, incoming, snapshot.fetchedAt, offline))
+      continue;
+
+    providers ??= [...snapshot.providers];
+    providers[i ?? providers.length] = {
+      ...card,
+      fetchedAt: effectiveFetchedAt(card, before.fetchedAt),
+      refreshing: false,
+      refreshError: incoming?.error ?? incoming?.refreshError,
+    };
+  }
+  return providers
+    ? { ...report, view: { ...report.view, payload: { ...snapshot, providers } } }
+    : report;
+}
+
+/** Merge the same account across hosts, keeping the winning host for reset actions. */
 export function mergeProviderUsageReports(
   reports: readonly HostProviderUsageReport[],
 ): HostedProviderUsage[] {
@@ -145,7 +207,7 @@ export function mergeProviderUsageReports(
       const { usage } = normalized;
       if (!isBackedByEnabledProvider(usage, enabledProviderIds)) continue;
 
-      const key = `${usage.groupId}::${usage.accountEmail ?? ""}`;
+      const key = accountKey(usage);
       const fetchedAt = effectiveFetchedAt(sourceUsage, report.view.payload.fetchedAt);
       const current = merged.get(key);
       if (current && !candidateBeatsCurrent(current, normalized, fetchedAt)) continue;
@@ -170,9 +232,7 @@ export function mergeProviderUsageReports(
   );
 }
 
-// Collision order: native group/email metadata first (new daemons over old), then
-// quality score (a direct-API 4-window Antigravity summary beats a raw CLI card with duplicates),
-// then freshest fetch.
+// Metadata and windows break ties only; a richer old quota must not hide a newer one.
 function providerUsageRichnessScore(usage: ProviderUsage): number {
   const windows = usage.windows;
   if (windows.length === 0) return 0;
@@ -193,15 +253,20 @@ function candidateBeatsCurrent(
   candidate: NormalizedProviderUsage,
   candidateFetchedAt: string,
 ): boolean {
+  const available = candidate.usage.status === "available";
+  if ((current.usage.status === "available") !== available) return available;
+  const currentTime = fetchedAtMillis(current.fetchedAt);
+  const candidateTime = fetchedAtMillis(candidateFetchedAt);
+  if (currentTime !== candidateTime) return candidateTime > currentTime;
+  if (Boolean(current.usage.refreshError) !== Boolean(candidate.usage.refreshError)) {
+    return !candidate.usage.refreshError;
+  }
   if (current.nativeMetadataCount !== candidate.nativeMetadataCount) {
     return candidate.nativeMetadataCount > current.nativeMetadataCount;
   }
   const currentRichness = providerUsageRichnessScore(current.usage);
   const candidateRichness = providerUsageRichnessScore(candidate.usage);
-  if (currentRichness !== candidateRichness) {
-    return candidateRichness > currentRichness;
-  }
-  return fetchedAtMillis(candidateFetchedAt) > fetchedAtMillis(current.fetchedAt);
+  return candidateRichness > currentRichness;
 }
 
 /**
@@ -257,8 +322,13 @@ export function summarizeHostStatus(
   for (const serverId of serverIds) {
     const report = reports.get(serverId);
     const view = report?.view;
-    if (!view || view.kind === "loading") loading += 1;
-    else if (view.kind === "error") failed += 1;
+    if (!report || !view || view.kind === "loading") loading += 1;
+    else if (
+      view.kind === "error" ||
+      report.refreshUnavailable ||
+      view.payload.providers.some((card) => readerFailed(card) || card.refreshError)
+    )
+      failed += 1;
     else {
       // Usage arrived but the provider snapshot failed: the host's cards stay
       // hidden (enablement unknown), so count it as failed, not loading.
@@ -274,9 +344,7 @@ export function summarizeHostStatus(
 }
 
 export function hostStatusText({ loading, refreshing, failed }: HostStatusSummary): string | null {
-  const parts: string[] = [];
-  if (loading > 0) parts.push(`${loading} ${loading === 1 ? "host" : "hosts"} still loading`);
-  if (refreshing > 0) parts.push(`${refreshing} ${refreshing === 1 ? "host" : "hosts"} refreshing`);
-  if (failed > 0) parts.push(`${failed} ${failed === 1 ? "host" : "hosts"} failed`);
-  return parts.length > 0 ? parts.join(" · ") : null;
+  if (failed) return "Can’t refresh plan usage right now.";
+  if (loading || refreshing) return "Refreshing…";
+  return null;
 }

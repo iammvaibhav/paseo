@@ -24,6 +24,7 @@ import {
   groupProviderUsage,
   hostStatusText,
   mergeProviderUsageReports,
+  reconcileUsageReport,
   summarizeHostStatus,
   type HostedProviderUsage,
   type HostProviderUsageReport,
@@ -149,6 +150,7 @@ function SelectedGroupCards({
       providers={group.providers}
       titleForUsage={cleanProviderUsageDisplayName}
       serverIdForUsage={hostOfUsage}
+      summarizeRefresh
     />
   );
   if (isCompact) return list;
@@ -198,7 +200,7 @@ export function SidebarProviderUsageMenu({
         return current;
       }
       const next = new Map(current);
-      next.set(report.serverId, report);
+      next.set(report.serverId, reconcileUsageReport(previous, report));
       return next;
     });
   }, []);
@@ -214,7 +216,7 @@ export function SidebarProviderUsageMenu({
   const mergedProviders = useMemo(() => mergeProviderUsageReports(readyReports), [readyReports]);
   const groups = useMemo(() => groupProviderUsage(mergedProviders), [mergedProviders]);
   const status = useMemo(() => summarizeHostStatus(serverIds, reports), [reports, serverIds]);
-  const statusText = hostStatusText(status);
+  const statusText = groups.length > 0 ? hostStatusText(status) : null;
 
   useEffect(() => {
     if (!open) return;
@@ -241,7 +243,7 @@ export function SidebarProviderUsageMenu({
   let emptyState: string | null = null;
   if (hosts.length === 0) emptyState = providerUsageCopy.hostUnavailable;
   else if (!selectedGroup && status.loading > 0) emptyState = providerUsageCopy.loading;
-  else if (!selectedGroup && status.failed > 0) emptyState = providerUsageCopy.errorTitle;
+  else if (!selectedGroup && status.failed > 0) emptyState = hostStatusText(status);
   else if (!selectedGroup) emptyState = providerUsageCopy.empty;
 
   return (

@@ -173,7 +173,7 @@ describe("LeftSidebar footer glyph rails", () => {
     { label: "default width", width: 320, overflowExpected: false },
     { label: "minimum width", width: 200, overflowExpected: true },
   ])(
-    "aligns first and last footer glyphs with top-bar outer rails at $label ($width pt)",
+    "keeps the desktop footer inset at $label ($width pt)",
     async ({ width, overflowExpected }) => {
       const container = await mountSidebar({
         viewport: { width: 1280, height: 800 },
@@ -191,13 +191,15 @@ describe("LeftSidebar footer glyph rails", () => {
         container.querySelector('[data-testid="sidebar-footer-overflow"]') !== null;
       expect(hasOverflow).toBe(overflowExpected);
 
-      const topLeading = glyphCenterX(container, '[data-testid="menu-button"]');
-      const topTrailing = glyphCenterX(container, '[data-testid="sidebar-global-new-workspace"]');
-      const footerLeading = glyphCenterX(container, '[data-testid="sidebar-provider-usage"]');
+      const footer = container
+        .querySelector('[data-testid="sidebar-footer-bottom-line"]')!
+        .getBoundingClientRect();
+      const inset = 8 + 28 / 2;
+      const footerLeading = glyphCenterX(container, '[data-testid="sidebar-add-project"]');
       const footerTrailing = glyphCenterX(container, '[data-testid="sidebar-settings"]');
 
-      expect(footerLeading).toBeCloseTo(topLeading, 1);
-      expect(footerTrailing).toBeCloseTo(topTrailing, 1);
+      expect(footerLeading - footer.left).toBeCloseTo(inset, 1);
+      expect(footer.right - footerTrailing).toBeCloseTo(inset, 1);
     },
   );
 
@@ -231,13 +233,15 @@ describe("LeftSidebar footer glyph rails", () => {
       .poll(() => container.querySelector('[data-testid="sidebar-footer-overflow"]'))
       .not.toBeNull();
 
-    const topLeading = glyphCenterX(container, '[data-testid="menu-button"]');
-    const topTrailing = glyphCenterX(container, '[data-testid="sidebar-global-new-workspace"]');
-    const footerLeading = glyphCenterX(container, '[data-testid="sidebar-provider-usage"]');
+    const footer = container
+      .querySelector('[data-testid="sidebar-footer-bottom-line"]')!
+      .getBoundingClientRect();
+    const inset = 8 + 28 / 2;
+    const footerLeading = glyphCenterX(container, '[data-testid="sidebar-add-project"]');
     const footerTrailing = glyphCenterX(container, '[data-testid="sidebar-settings"]');
 
-    expect(footerLeading).toBeCloseTo(topLeading, 1);
-    expect(footerTrailing).toBeCloseTo(topTrailing, 1);
+    expect(footerLeading - footer.left).toBeCloseTo(inset, 1);
+    expect(footer.right - footerTrailing).toBeCloseTo(inset, 1);
 
     // Open the overflow menu and prove all three registered plugin icons actually loaded and overflowed.
     await page.getByTestId("sidebar-footer-overflow").click();

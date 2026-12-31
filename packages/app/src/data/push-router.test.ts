@@ -787,7 +787,17 @@ describe("server data push router", () => {
       ).providers.map((usage) => usage.accountEmail);
     queryClient.setQueryData(usageKey, {
       fetchedAt: "2026-11-30T00:00:00.000Z",
-      providers: [card("kept@example.com"), card("removed@example.com")],
+      providers: [
+        card("kept@example.com"),
+        card("removed@example.com"),
+        {
+          providerId: "omp",
+          displayName: "OMP",
+          status: "error",
+          error: "Reader offline",
+          windows: [],
+        },
+      ],
     });
     const unmount = mountServerDataPushRouter({ client: fake.client, queryClient, serverId });
     const observer = new QueryObserver(queryClient, {
@@ -807,6 +817,9 @@ describe("server data push router", () => {
       },
     });
     expect(emails()).toEqual(["removed@example.com", "kept@example.com"]);
+    expect(queryClient.getQueryData(usageKey)).toMatchObject({
+      providers: [{ fetchedAt: "2026-11-30T00:00:00.000Z" }, { accountEmail: "kept@example.com" }],
+    });
 
     fake.emit({
       type: "provider.usage.updated",

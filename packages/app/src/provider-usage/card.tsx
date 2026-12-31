@@ -51,9 +51,11 @@ const STALE_USAGE_MS = 15 * 60_000;
 function UsageFooter({
   usage,
   listFetchedAt,
+  summarizeRefresh,
 }: {
   usage: ProviderUsage;
   listFetchedAt?: string | null;
+  summarizeRefresh: boolean;
 }) {
   // The card's own time wins: it is when the numbers were last fetched successfully, which
   // can be hours before the list response that carried it.
@@ -63,20 +65,26 @@ function UsageFooter({
   const stale = Number.isFinite(fetchedAtMs) && Date.now() - fetchedAtMs > STALE_USAGE_MS;
   const copy = providerUsageCopy.card;
   let state: string | null = null;
-  if (usage.refreshing) state = copy.refreshing;
-  else if (stale && !usage.refreshError) state = copy.notRefreshing;
+  if (!summarizeRefresh) {
+    if (usage.refreshing) state = copy.refreshing;
+    else if (stale && !usage.refreshError) state = copy.notRefreshing;
+  }
   const parts = [usage.sourceLabel, updated ? copy.updated(updated) : null, state].filter(
     (part): part is string => typeof part === "string" && part.length > 0,
   );
-  if (parts.length === 0) return null;
   return (
-    <Text
-      style={stale && !usage.refreshing ? styles.footerStale : styles.footer}
-      numberOfLines={1}
-      testID="provider-usage-card-footer"
-    >
-      {parts.join(" · ")}
-    </Text>
+    <>
+      {!summarizeRefresh ? <RefreshFailure usage={usage} /> : null}
+      {parts.length > 0 ? (
+        <Text
+          style={stale && !usage.refreshing ? styles.footerStale : styles.footer}
+          numberOfLines={1}
+          testID="provider-usage-card-footer"
+        >
+          {parts.join(" · ")}
+        </Text>
+      ) : null}
+    </>
   );
 }
 
@@ -99,6 +107,7 @@ export function ProviderUsageCard({
   usage,
   active = false,
   compact = false,
+  summarizeRefresh = false,
   listFetchedAt,
   title,
   serverId,
@@ -106,6 +115,7 @@ export function ProviderUsageCard({
   usage: ProviderUsage;
   active?: boolean;
   compact?: boolean;
+  summarizeRefresh?: boolean;
   listFetchedAt?: string | null;
   title?: string;
   /** Host that reported this card; enables card actions such as saved resets. */
@@ -216,8 +226,11 @@ export function ProviderUsageCard({
         </Text>
       ) : null}
 
-      <RefreshFailure usage={usage} />
-      <UsageFooter usage={usage} listFetchedAt={listFetchedAt} />
+      <UsageFooter
+        usage={usage}
+        listFetchedAt={listFetchedAt}
+        summarizeRefresh={summarizeRefresh}
+      />
     </View>
   );
 }

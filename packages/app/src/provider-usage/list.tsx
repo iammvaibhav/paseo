@@ -33,12 +33,15 @@ export function ProviderUsageList<T extends ProviderUsage>({
   listFetchedAt,
   titleForUsage,
   serverIdForUsage,
+  summarizeRefresh,
 }: {
   providers: T[];
   listFetchedAt?: string | null;
   titleForUsage?: (usage: T) => string;
   /** Host that reported each card; cards with a host get actions such as saved resets. */
   serverIdForUsage?: (usage: T) => string;
+  /** The sidebar reports refresh problems once for the whole fleet. */
+  summarizeRefresh?: boolean;
 }) {
   const groupedProviders = groupProviders(providers);
   return (
@@ -52,6 +55,7 @@ export function ProviderUsageList<T extends ProviderUsage>({
             listFetchedAt={listFetchedAt}
             title={titleForUsage?.(usage)}
             serverId={serverIdForUsage?.(usage)}
+            summarizeRefresh={summarizeRefresh}
           />
         </Fragment>
       ))}
