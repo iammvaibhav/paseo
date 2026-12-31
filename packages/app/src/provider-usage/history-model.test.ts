@@ -61,8 +61,19 @@ it("breaks gaps and scheduled resets, excludes missing periods from value per po
   expect(view.runs.map((run) => run.map((p) => p.pct))).toEqual([[0, 10], [30], [40, 50]]);
   expect(view.resets).toEqual([5 * HOUR]);
   expect(
-    perPercent(view, [report(1, "dev", 4), report(3, "dev", 999), report(6, "work", 6)]),
+    perPercent(view, [report(1, "dev", 4), report(3, "dev", 999), report(6, "work", 6)], {
+      combinedAccounts: false,
+      readerTokens: "included",
+    }),
   ).toEqual({ tokens: 13.5, usd: 0.5 });
+  const reports = [report(1, "dev", 4)];
+  expect(
+    perPercent(view, reports, { combinedAccounts: true, readerTokens: "included" }),
+  ).toBeNull();
+  expect(
+    perPercent(view, reports, { combinedAccounts: false, readerTokens: "indexing" }),
+  ).toBeNull();
+  expect(perPercent(view, reports, {})).toBeNull();
   expect(historyRange(cycles, "reset", 1, 6 * HOUR).pace).toBeNull();
 });
 

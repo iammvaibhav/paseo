@@ -33,7 +33,7 @@ export default function HistorySheet({
     retry: false,
     staleTimeMs: 0,
     gcTime: 60 * 60_000,
-    refetchInterval: 5 * 60_000,
+    refetchInterval: ({ state }) => (state.data?.readerTokens === "indexing" ? 10_000 : 5 * 60_000),
     refetchOnWindowFocus: false,
   });
   const failed = !online || query.isError;

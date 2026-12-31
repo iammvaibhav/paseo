@@ -1,4 +1,7 @@
 import { createTempDirSync } from "../../test-utils/temp-dir.js";
+import { hostname } from "node:os";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { LocalTokenIndex } from "./local-tokens.js";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
@@ -54,6 +57,7 @@ it("combines OMP and the reader without mixing Codex accounts or treating unpric
   const b = card("omp-codex", "b", "30 days", 95);
   savePlanSamples(db, [a, b], now);
   const result = readPlanHistory(db, path, a, now);
+  expect(result.combinedAccounts).toBe(true);
   expect(result.limits.map((l) => l.points.map((p) => p.pct))).toEqual([[18, 22]]);
   expect(readPlanHistory(db, path, b, now).limits[0]?.points.map((p) => p.pct)).toEqual([90, 95]);
   expect(result.tokens).toEqual([
@@ -68,6 +72,75 @@ it("combines OMP and the reader without mixing Codex accounts or treating unpric
       usd: null,
     },
   ]);
+});
+
+it("adds the reader’s local and nested replies once, resumes partial lines and skips its own broker reports", async ({
+  onTestFinished,
+}) => {
+  const db = openDaemonDatabase({ path: ":memory:", modules: [planUsageSchema], logger });
+  onTestFinished(() => db.close());
+  const dir = createTempDirSync("plan-local-");
+  const sessions = join(dir, "sessions");
+  const nested = join(sessions, "project", "parent");
+  mkdirSync(nested, { recursive: true });
+  const path = join(dir, "agent.db");
+  const source = new DatabaseSync(path);
+  const reportAt = Date.now();
+  source.exec(`CREATE TABLE clients(install_id,hostname);
+    INSERT INTO clients VALUES (2,'remote');
+    CREATE TABLE client_usage(provider,install_id,model,recorded_at,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,cost_usd);
+    INSERT INTO client_usage VALUES ('anthropic',1,'opus',${reportAt},100,0,0,0,1),('anthropic',2,'opus',${reportAt},70,0,0,0,2);`);
+  source.prepare("INSERT INTO clients VALUES (1,?)").run(hostname());
+  source.close();
+  const at = reportAt;
+  const clock = new Date(at).toISOString();
+  const reply = {
+    provider: "anthropic",
+    model: "opus",
+    usage: { input: 100, output: 2, cacheRead: 40, cacheWrite: 5, cost: { total: 1 } },
+  };
+  const line = (id: string) =>
+    JSON.stringify({
+      type: "message",
+      timestamp: clock,
+      id,
+      message: { ...reply, role: "assistant", timestamp: at, responseId: id },
+    }) + "\n";
+  const main = join(sessions, "project", "parent.jsonl");
+  writeFileSync(main, line("first") + line("second").slice(0, 45));
+  writeFileSync(
+    join(nested, "sub.jsonl"),
+    line("first") +
+      line("child") +
+      JSON.stringify({ type: "model_usage", id: "auto", timestamp: clock, ...reply }) +
+      "\n",
+  );
+  const item = card("omp-claude", "work", "Claude 5 Hour", 12);
+  const index = new LocalTokenIndex(db);
+  const coverage = await index.refresh(sessions, at);
+  const first = readPlanHistory(db, path, item, at, coverage);
+  expect(first.readerTokens).toBe("included");
+  expect(first.combinedAccounts).toBe(false);
+  expect(first.tokens).toHaveLength(2);
+  expect(first.tokens.find((r) => r.host === hostname())).toMatchObject({
+    input: 300,
+    cached: 120,
+    write: 15,
+    output: 6,
+    usd: 3,
+  });
+  expect(first.tokens.find((r) => r.host === "remote")?.input).toBe(70);
+  appendFileSync(main, line("second").slice(45));
+  const restart = new LocalTokenIndex(db);
+  const later = await restart.refresh(sessions, at + 300_000);
+  expect(
+    readPlanHistory(db, path, item, at + 300_000, later).tokens.find((r) => r.host === hostname())
+      ?.input,
+  ).toBe(400);
+  expect(readPlanHistory(db, path, item, at, "indexing").tokens.map((r) => r.host)).toEqual([
+    "remote",
+  ]);
+  expect(await index.refresh(join(dir, "missing"), at + 300_000)).toBe("unavailable");
 });
 
 it("keeps the newest fresh Grok and short-limit samples, expires them and ignores stale replays", ({

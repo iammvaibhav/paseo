@@ -92,15 +92,41 @@ function TokenGroup({ group, share }: { group: TokenTotals & { name: string }; s
   );
 }
 
-function Breakdown({ rows, view }: { rows: Report[]; view: ViewRange }) {
+function Coverage({ history }: { history: ProviderUsageHistory }) {
+  const combined = history.combinedAccounts !== false;
+  const indexing = history.readerTokens === "indexing";
+  if (!combined && history.readerTokens === "included") return null;
+  const scope = combined
+    ? "All accounts combined · OMP doesn’t identify the account for each token report."
+    : "";
+  const reader = indexing
+    ? "Without prod while its sessions are indexed."
+    : "Without prod · local token history unavailable.";
+  return (
+    <Text style={styles.small}>
+      {[scope, history.readerTokens === "included" ? "" : reader].filter(Boolean).join(" ")}
+    </Text>
+  );
+}
+
+function Breakdown({
+  rows,
+  view,
+  history,
+}: {
+  rows: Report[];
+  view: ViewRange;
+  history: ProviderUsageHistory;
+}) {
   const [by, setBy] = useState("model");
   const totals = useMemo(() => summarize(rows), [rows]);
   const groups = useMemo(() => groupTokens(rows, by === "host" ? "host" : "model"), [rows, by]);
-  const rate = useMemo(() => perPercent(view, rows), [view, rows]);
+  const rate = useMemo(() => perPercent(view, rows, history), [view, rows, history]);
   if (!rows.length)
     return (
       <View style={styles.section}>
         <Text style={styles.title}>Tokens</Text>
+        <Coverage history={history} />
         <Text style={styles.small}>
           No token reports for this period. Missing reports don’t mean zero use.
         </Text>
@@ -116,6 +142,7 @@ function Breakdown({ rows, view }: { rows: Report[]; view: ViewRange }) {
             : "API pricing unavailable"}
         </Text>
       </View>
+      <Coverage history={history} />
       <View style={styles.kinds}>
         <KindRow row={totals} />
         {rate ? (
@@ -136,8 +163,7 @@ function Breakdown({ rows, view }: { rows: Report[]; view: ViewRange }) {
         ))}
       </View>
       <Text style={styles.small}>
-        OMP clients only · All accounts and limits combined. Excludes the reader’s own agents. New
-        input includes cache writes; reasoning isn’t split out.
+        OMP reports across limits. New input includes cache writes; reasoning isn’t split out.
       </Text>
     </View>
   );
@@ -296,7 +322,7 @@ function LimitView({ limit, history }: { limit?: Limit; history: ProviderUsageHi
           </>
         ) : null}
       </View>
-      <Breakdown rows={rows} view={view} />
+      <Breakdown rows={rows} view={view} history={history} />
     </>
   );
 }

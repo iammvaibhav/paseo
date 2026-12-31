@@ -187,8 +187,19 @@ export function summarize(reports: Report[]): TokenTotals {
 
 /** Only compare tokens bracketed by readings. Never divide a month's tokens by
  * the percent left after its last reset, or charge a gap to the next reading. */
-export function perPercent(view: ViewRange, reports: Report[]) {
-  if (view.increase < 1) return null;
+export function perPercent(
+  view: ViewRange,
+  reports: Report[],
+  coverage: Pick<ProviderUsageHistory, "combinedAccounts" | "readerTokens">,
+) {
+  // An old reader has neither flag. Never price a single account against
+  // a provider-wide or still-incomplete numerator.
+  if (
+    coverage.combinedAccounts !== false ||
+    coverage.readerTokens !== "included" ||
+    view.increase < 1
+  )
+    return null;
   let run = 0;
   const totals = summarize(
     reports.filter((row) => {

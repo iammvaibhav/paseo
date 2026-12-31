@@ -6,6 +6,8 @@ import { promisify } from "node:util";
 import type { Logger } from "pino";
 import type { DaemonDatabase } from "../../../server/database/index.js";
 import { historyId, readPlanHistory, savePlanSamples } from "../history.js";
+import { LocalTokenIndex } from "../local-tokens.js";
+import { resolveOmpSessionsDir } from "../../../server/agent/providers/omp/session-descriptor.js";
 import { z } from "zod";
 import type {
   ProviderUsage,
@@ -1512,6 +1514,7 @@ export class OmpQuotaProvider implements ProviderUsageFetcher {
   private readonly logger: Logger;
   private readonly fetchApi: ProviderApiFetch;
   private readonly database?: DaemonDatabase;
+  private localTokens?: LocalTokenIndex;
   private readonly agentDbPath?: string;
   private readonly homeDir: string;
   private readonly usageCommandRunner: OmpUsageCommandRunner;
@@ -1570,12 +1573,18 @@ export class OmpQuotaProvider implements ProviderUsageFetcher {
       return source.readHistory(card.historyId);
     }
     if (!this.database) throw new Error("Plan history unavailable.");
-    return readPlanHistory(
-      this.database,
-      resolveOmpAgentDbPath(this.homeDir, this.agentDbPath),
-      card,
-      Date.now(),
-    );
+    const now = Date.now();
+    const path = resolveOmpAgentDbPath(this.homeDir, this.agentDbPath);
+    this.localTokens ??= new LocalTokenIndex(this.database);
+    const root = await resolveOmpSessionsDir({
+      homeDir: this.homeDir,
+      env: {
+        ...process.env,
+        PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR || (path ? dirname(path) : undefined),
+      },
+    });
+    const coverage = await this.localTokens.refresh(root, now);
+    return readPlanHistory(this.database, path, card, now, coverage);
   }
 
   private async fetchFromBrokerHost(
