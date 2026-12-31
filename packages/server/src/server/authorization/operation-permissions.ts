@@ -280,6 +280,7 @@ const INBOUND_PERMISSION = {
   "provider.installation.update.subscribe.request": "daemon.read",
   "provider.instance.secrets.set.request": "daemon.manage",
   "provider.usage.list.request": "daemon.read",
+  "provider.usage.get_history.request": "daemon.read",
   // Spends a saved provider rate-limit reset: irreversible and account-wide.
   "provider.usage.redeem_reset.request": "daemon.manage",
   "usage.list_reports.request": "daemon.read",
@@ -705,6 +706,7 @@ const OUTBOUND_PERMISSION = {
   "provider.installation.update.progress": "daemon.read",
   "provider.installation.update.cleared": "daemon.read",
   "provider.usage.list.response": "daemon.read",
+  "provider.usage.get_history.response": "daemon.read",
   "provider.usage.redeem_reset.response": "daemon.manage",
   "provider.usage.updated": "daemon.read",
   "usage.list_reports.update": "daemon.read",
