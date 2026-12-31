@@ -1,9 +1,25 @@
-import { Fragment } from "react";
+import { Fragment, lazy, Suspense, useCallback, useState } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { settingsStyles } from "@/styles/settings";
 import { ProviderUsageCard } from "./card";
-import type { ProviderUsage } from "./types";
+import type { HistoryTarget, ProviderUsage } from "./types";
+
+const HistorySheet = lazy(() => import("./history-sheet"));
+
+export function HistoryOverlay({
+  target,
+  onClose,
+}: {
+  target: HistoryTarget | null;
+  onClose: () => void;
+}) {
+  return target ? (
+    <Suspense fallback={null}>
+      <HistorySheet target={target} onClose={onClose} />
+    </Suspense>
+  ) : null;
+}
 
 function providerGroupKey(usage: ProviderUsage): string {
   const explicitGroup = usage.groupId?.trim();
@@ -34,7 +50,9 @@ export function ProviderUsageList<T extends ProviderUsage>({
   titleForUsage,
   serverIdForUsage,
   summarizeRefresh,
+  onHistory,
 }: {
+  onHistory?: (target: HistoryTarget) => void;
   providers: T[];
   listFetchedAt?: string | null;
   titleForUsage?: (usage: T) => string;
@@ -43,6 +61,8 @@ export function ProviderUsageList<T extends ProviderUsage>({
   /** The sidebar reports refresh problems once for the whole fleet. */
   summarizeRefresh?: boolean;
 }) {
+  const [history, setHistory] = useState<HistoryTarget | null>(null);
+  const closeHistory = useCallback(() => setHistory(null), []);
   const groupedProviders = groupProviders(providers);
   return (
     <View style={settingsStyles.card}>
@@ -51,6 +71,7 @@ export function ProviderUsageList<T extends ProviderUsage>({
           {index > 0 ? <View style={styles.divider} /> : null}
           <ProviderUsageCard
             usage={usage}
+            onHistory={onHistory ?? setHistory}
             active={usage.active === true && group.length > 1}
             listFetchedAt={listFetchedAt}
             title={titleForUsage?.(usage)}
@@ -59,6 +80,7 @@ export function ProviderUsageList<T extends ProviderUsage>({
           />
         </Fragment>
       ))}
+      <HistoryOverlay target={history} onClose={closeHistory} />
     </View>
   );
 }

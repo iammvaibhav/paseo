@@ -5,6 +5,8 @@ import RotateCw from "lucide-react-native/icons/rotate-cw";
 import Settings from "lucide-react-native/icons/settings";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { AgentEmbed } from "@/agent-embed";
+import { useOpeningAgent } from "@/utils/navigate-to-agent";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { HostRefusalEmptyState } from "@/hosts/host-refusal-alert";
@@ -14,7 +16,7 @@ import type { Theme } from "@/styles/theme";
 
 type VisibleAgentRouteResolution = Extract<
   AgentRouteResolution,
-  { kind: "waitingForHost" | "fetchingAgent" | "lookupError" }
+  { kind: "waitingForHost" | "fetchingAgent" | "lookupError" | "notFound" }
 >;
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
@@ -22,8 +24,40 @@ const foregroundMutedColorMapping = (theme: Theme) => ({
   color: theme.colors.foregroundMuted,
 });
 
+/** Occupies only the content column during the frame before the navigation dispatch. */
+export function AgentOpenTransition() {
+  const target = useOpeningAgent((state) => state.target);
+  if (!target) return null;
+  return (
+    <View testID="agent-route-opening" style={styles.transition}>
+      <LoadingHeader title={target.title} />
+    </View>
+  );
+}
+
+function LoadingHeader({ title, onBack }: { title?: string | null; onBack?: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <View style={styles.header}>
+      <Button
+        variant="ghost"
+        leftIcon={ArrowLeftToLine}
+        onPress={onBack}
+        disabled={!onBack}
+        accessibilityLabel={t("common.actions.back")}
+      />
+      <Text style={styles.chatTitle} numberOfLines={1}>
+        {title || t("agentPanel.states.loadingAgent")}
+      </Text>
+      <ThemedLoadingSpinner size="small" uniProps={foregroundMutedColorMapping} />
+    </View>
+  );
+}
 export function AgentRouteResolutionView({
   serverId,
+  agentId,
+  title: agentTitle,
+  showChat,
   resolution,
   hostName,
   lastHostError,
@@ -33,6 +67,9 @@ export function AgentRouteResolutionView({
   onBack,
 }: {
   serverId: string;
+  agentId: string;
+  title?: string | null;
+  showChat: boolean;
   resolution: VisibleAgentRouteResolution;
   hostName: string;
   lastHostError: string | null;
@@ -45,14 +82,20 @@ export function AgentRouteResolutionView({
 
   if (resolution.kind === "fetchingAgent") {
     return (
-      <View style={styles.emptyState} testID="agent-route-fetching">
-        <ThemedLoadingSpinner size="small" uniProps={foregroundMutedColorMapping} />
-        <View style={styles.textStack}>
-          <Text style={styles.title}>
-            {t("agentPanel.unavailable.preparingSession", { serverLabel: hostName })}
-          </Text>
-          <Text style={styles.description}>{t("agentPanel.unavailable.showSoon")}</Text>
-        </View>
+      <View style={styles.chat} testID="agent-route-fetching">
+        <LoadingHeader title={agentTitle} onBack={onBack} />
+        {showChat ? <AgentEmbed serverId={serverId} agentId={agentId} composer={null} /> : null}
+      </View>
+    );
+  }
+
+  if (resolution.kind === "notFound") {
+    return (
+      <View style={styles.emptyState} testID="agent-route-not-found">
+        <Text style={styles.title}>{t("agentPanel.states.notFound")}</Text>
+        <Button variant="outline" leftIcon={ArrowLeftToLine} onPress={onBack}>
+          {t("common.actions.back")}
+        </Button>
       </View>
     );
   }
@@ -115,21 +158,48 @@ export function AgentRouteResolutionView({
         </Text>
         {lastHostError ? <Text style={styles.error}>{lastHostError}</Text> : null}
       </View>
-      {!isConnecting ? (
-        <View style={styles.actions}>
-          <Button variant="default" leftIcon={RotateCw} onPress={onRetry}>
-            {t("common.actions.retry")}
-          </Button>
-          <Button variant="outline" leftIcon={Settings} onPress={onManageHost}>
-            {t("workspace.route.manageHost")}
-          </Button>
-        </View>
-      ) : null}
+      <View style={styles.actions}>
+        <Button variant="outline" leftIcon={ArrowLeftToLine} onPress={onBack}>
+          {t("common.actions.back")}
+        </Button>
+        {!isConnecting ? (
+          <>
+            <Button variant="default" leftIcon={RotateCw} onPress={onRetry}>
+              {t("common.actions.retry")}
+            </Button>
+            <Button variant="outline" leftIcon={Settings} onPress={onManageHost}>
+              {t("workspace.route.manageHost")}
+            </Button>
+          </>
+        ) : null}
+      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
+  chat: { flex: 1 },
+  transition: {
+    position: "absolute",
+    top: 0,
+    bottom: 0,
+    left: 0,
+    right: 0,
+    backgroundColor: theme.colors.surfaceContent,
+  },
+  header: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    paddingVertical: theme.spacing[2],
+    paddingHorizontal: theme.spacing[4],
+  },
+  chatTitle: {
+    flex: 1,
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.semibold,
+    color: theme.colors.foreground,
+  },
   emptyState: {
     flex: 1,
     alignItems: "center",

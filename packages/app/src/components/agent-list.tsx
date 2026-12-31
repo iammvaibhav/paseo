@@ -428,6 +428,7 @@ export function AgentList({
         serverId: agent.serverId,
         agentId: agent.id,
         workspaceId: agent.workspaceId,
+        title: agent.title,
         archived: Boolean(agent.archivedAt),
       });
     },

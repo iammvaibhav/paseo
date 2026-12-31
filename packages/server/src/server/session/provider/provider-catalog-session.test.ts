@@ -322,6 +322,26 @@ describe("ProviderCatalogSession", () => {
     });
   });
 
+  it("propagates an offline plan reader error instead of returning an empty history", async () => {
+    const { subsystem, emitted } = makeSubsystem({
+      usage: {
+        readHistory: async () => {
+          throw new Error("reader offline");
+        },
+      },
+    });
+    await subsystem.handleProviderUsageHistoryRequest({
+      type: "provider.usage.get_history.request",
+      requestId: "h1",
+      historyId: "selected",
+    });
+    expect(findByType(emitted, "rpc_error")?.payload).toMatchObject({
+      requestId: "h1",
+      error: "reader offline",
+      code: "provider_usage_history_failed",
+    });
+  });
+
   it("surfaces a usage-list failure as an rpc_error envelope", async () => {
     const { subsystem, emitted } = makeSubsystem({
       usage: {

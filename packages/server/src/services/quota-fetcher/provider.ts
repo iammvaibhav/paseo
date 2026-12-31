@@ -1,5 +1,6 @@
 import type { Logger } from "pino";
-import type { ProviderUsage } from "../../server/messages.js";
+import type { ProviderUsage, ProviderUsageHistory } from "../../server/messages.js";
+import type { DaemonDatabase } from "../../server/database/index.js";
 import type { FindBrokerHostUsage } from "./omp-broker.js";
 
 export type ProviderApiFetch = typeof fetch;
@@ -18,6 +19,7 @@ export interface ProviderUsageFetcher {
    * the provider, as far as the provider's rate limits allow.
    */
   fetchUsage(options?: { fresh?: boolean }): Promise<ProviderUsage | ProviderUsage[]>;
+  readHistory?(card: ProviderUsage): Promise<ProviderUsageHistory>;
   /**
    * True when the last fetchUsage() returned, but some of its cards are old data the upstream
    * would not refresh (a rate-limited usage endpoint). The service then backs off background
@@ -43,6 +45,7 @@ export interface ProviderUsageResetRedeemResult {
 }
 
 export interface ProviderUsageFetcherFactoryOptions {
+  database?: DaemonDatabase;
   logger: Logger;
   fetch?: ProviderApiFetch;
   findBrokerHostUsage?: FindBrokerHostUsage;
