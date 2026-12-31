@@ -3,7 +3,7 @@
 // Each host stores the commit it last received per component in
 // ~/.paseo/deploy-state.json. A component is redeployed only when a file in its
 // paths changed since that commit (or it was never deployed, or --force). So a
-// UI-only commit rebuilds the desktop app and Vercel but restarts no daemon.
+// UI-only commit rebuilds the desktop and iOS apps but restarts no daemon.
 import type { Host, Service } from "./inventory.ts";
 import type { OmpChange, WantedOmp } from "./omp.ts";
 import { describeOmpChange, ompChangeFor } from "./omp.ts";
@@ -43,7 +43,7 @@ const APP_BUNDLE_PATHS = [
 ];
 
 /**
- * Native-only parts of packages/app: the web export (Paseo.app's UI and Vercel) never bundles
+ * Native-only parts of packages/app: the web export (Paseo.app's UI) never bundles
  * them, so a change there must not rebuild the desktop app on the MacBook.
  */
 const NATIVE_ONLY_APP_PATHS = [
@@ -67,7 +67,6 @@ export const COMPONENT_PATHS = {
     ...NOT_TESTS,
     ...NATIVE_ONLY_APP_PATHS,
   ],
-  vercel: [...APP_BUNDLE_PATHS, ...NOT_TESTS, ...NATIVE_ONLY_APP_PATHS],
   // iOS app built on the MacBook and published to ios.thevm.space.
   ios: [...APP_BUNDLE_PATHS, "patches", ...NOT_TESTS],
   "code-server": ["scripts/code-server"],
@@ -102,8 +101,6 @@ export interface PlanInput {
   /** Hosts whose state could be read over ssh. */
   reachable: string[];
   states: Record<string, HostState>;
-  vercelState: string | undefined;
-  vercelEnabled: boolean;
   /** Each host's installed omp; missing = none. */
   ompVersions: Record<string, string>;
   /** null: leave omp as it is everywhere. */
@@ -120,7 +117,7 @@ export interface HostPlan {
   app: boolean;
   /** Desktop builder: build the iOS app and publish it to ios.thevm.space. */
   ios: boolean;
-  /** Builder: sync checkout + build + package (also for its targets or Vercel). */
+  /** Builder: sync checkout + build + package (also for its targets). */
   build: boolean;
   /** Tracked services whose files changed. */
   services: Service[];
@@ -133,8 +130,6 @@ export interface HostPlan {
 export interface Plan {
   hosts: HostPlan[];
   unreachable: string[];
-  /** Publish the web app export to Vercel. */
-  vercel: boolean;
   /** Write peers + web UI to every reachable daemon and reload. */
   config: boolean;
 }
@@ -182,13 +177,6 @@ function planHost(input: PlanInput, host: Host): HostPlan {
   return plan;
 }
 
-/** Vercel ships the web export a Linux builder makes; publish from that host only. */
-function publishesVercel(input: PlanInput, self: Host | undefined): boolean {
-  if (input.mode !== "all" || !input.vercelEnabled) return false;
-  if (self?.role !== "builder" || self.daemon !== "systemd") return false;
-  return input.force || input.changed("vercel", input.vercelState);
-}
-
 export function makePlan(input: PlanInput): Plan {
   const reachable = new Set(input.reachable);
   const selected = input.hosts.filter((host) =>
@@ -201,15 +189,12 @@ export function makePlan(input: PlanInput): Plan {
     if (reachable.has(host.name)) plans.set(host.name, planHost(input, host));
   }
 
-  const vercel = publishesVercel(input, plans.get(input.self)?.host);
-
-  // A Linux builder builds when it, one of its targets, or Vercel needs a build.
+  // A Linux builder builds when it or one of its targets needs a build.
   // A builder that is not selected still builds for its selected targets.
   for (const host of input.hosts) {
     if (host.role !== "builder" || host.daemon !== "systemd" || !reachable.has(host.name)) continue;
     const needed =
       plans.get(host.name)?.daemon ||
-      (vercel && host.name === input.self) ||
       input.hosts.some(
         (target) => target.buildFrom === host.name && plans.get(target.name)?.daemon,
       );
@@ -230,7 +215,6 @@ export function makePlan(input: PlanInput): Plan {
   return {
     hosts: input.hosts.flatMap((host) => plans.get(host.name) ?? []),
     unreachable: selected.filter((host) => !reachable.has(host.name)).map((host) => host.name),
-    vercel,
     config: input.mode === "all" && plans.size > 0,
   };
 }
@@ -252,7 +236,6 @@ export function describePlan(plan: Plan, now: number): string[] {
     );
   }
   for (const name of plan.unreachable) lines.push(`  ${name.padEnd(12)} UNREACHABLE (skipped)`);
-  if (plan.vercel) lines.push("  vercel       publish web app");
   if (plan.config) lines.push("  all daemons  peers + web UI, then `paseo daemon reload`");
   return lines;
 }

@@ -62,8 +62,6 @@ function plan(changes: Component[], overrides: Partial<PlanInput> = {}) {
     force: false,
     reachable: hosts.map((host) => host.name),
     states: Object.fromEntries(hosts.map((host) => [host.name, deployed])),
-    vercelState: "old",
-    vercelEnabled: true,
     ompVersions: Object.fromEntries(hosts.map((host) => [host.name, "1.0.0"])),
     wantedOmp: null,
     changed: (component, since) => since === undefined || changes.includes(component),
@@ -82,9 +80,8 @@ function plan(changes: Component[], overrides: Partial<PlanInput> = {}) {
 
 describe("deploy plan", () => {
   test("an unchanged fleet restarts nothing and builds nothing", () => {
-    const { work, vercel, config } = plan([]);
+    const { work, config } = plan([]);
     expect(work).toEqual({ mac: "", dev: "", work: "", prod: "", dell: "" });
-    expect(vercel).toBe(false);
     expect(config).toBe(true);
   });
 
@@ -103,10 +100,9 @@ describe("deploy plan", () => {
     expect(plan(["app", "ios"], { skipIos: true }).work.mac).toBe("app");
   });
 
-  test("a UI-only change ships the app, the iOS app and Vercel without restarting a daemon", () => {
-    const { work, vercel } = plan(["app", "ios", "vercel"]);
-    expect(work).toEqual({ mac: "app,ios", dev: "build", work: "", prod: "", dell: "" });
-    expect(vercel).toBe(true);
+  test("a UI-only change ships the Mac and iOS apps without a Linux build or a daemon restart", () => {
+    const { work } = plan(["app", "ios"]);
+    expect(work).toEqual({ mac: "app,ios", dev: "", work: "", prod: "", dell: "" });
   });
 
   test("a new host gets the runtime from its builder even when nothing changed", () => {
@@ -130,17 +126,15 @@ describe("deploy plan", () => {
   });
 
   test("desktop mode only installs the app", () => {
-    const { work, config, vercel } = plan(["daemon", "app", "ios", "vercel"], { mode: "desktop" });
+    const { work, config } = plan(["daemon", "app", "ios"], { mode: "desktop" });
     expect(work).toEqual({ mac: "app" });
     expect(config).toBe(false);
-    expect(vercel).toBe(false);
   });
 
   test("ios mode only builds and publishes the iOS app, changed or not", () => {
-    const { work, config, vercel } = plan([], { mode: "ios" });
+    const { work, config } = plan([], { mode: "ios" });
     expect(work).toEqual({ mac: "ios" });
     expect(config).toBe(false);
-    expect(vercel).toBe(false);
   });
 
   test("a target that moved to a new address restarts on its new IP", () => {

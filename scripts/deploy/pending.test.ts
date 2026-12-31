@@ -88,7 +88,6 @@ describe("the MacBook comes back after a deploy", () => {
     PATH: `${at("bin")}${path.delimiter}${process.env.PATH}`,
     PASEO_HOST_PASSWORD_MACBOOK: "x",
     PASEO_HOST_PASSWORD_DEV: "x",
-    VERCEL_TOKEN: "",
   };
   const git = (...args: string[]) =>
     execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", env }).trim();

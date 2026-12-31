@@ -2,7 +2,7 @@
 //
 // Hosts come from the inventory (inventory.ts). Each run ships only what
 // changed since a host's last deploy (plan.ts): a UI-only commit rebuilds the
-// desktop app and Vercel and restarts no daemon. Host-side work runs from
+// desktop and iOS apps and restarts no daemon. Host-side work runs from
 // scripts in scripts/deploy/host/, piped over ssh (shell.ts).
 import { execFileSync, spawn } from "node:child_process";
 import {
@@ -64,7 +64,6 @@ const PASEO_HOME = path.join(homedir(), ".paseo");
 const LOG_ROOT = path.join(PASEO_HOME, "deploy-logs");
 const LOCK_FILE = path.join(PASEO_HOME, "deploy.lock");
 const DEPLOY_ENV = path.join(PASEO_HOME, "deploy.env");
-const VERCEL_STATE = path.join(PASEO_HOME, "deploy-vercel");
 /** What the MacBook is still owed; no file means nothing. */
 const PENDING_FILE = path.join(PASEO_HOME, "macbook-pending-deploy.json");
 /** Builders' checkouts, relative to the remote $HOME. */
@@ -857,25 +856,6 @@ set -a; [ -f "$HOME/.paseo/deploy.env" ] && . "$HOME/.paseo/deploy.env"; set +a
   return failed;
 }
 
-/** Publish the web export this host's build step just made (HEAD) to Vercel. */
-function vercelJob(run: Run, runDir: string): Job {
-  return {
-    name: "vercel",
-    after: [run.self.name],
-    run: async (log) => {
-      const staging = path.join(runDir, "vercel");
-      await runLocal(
-        `mkdir -p '${staging}' && cp -a '${ROOT}/packages/app/dist/.' '${staging}/'
-cp '${ROOT}/packages/app/vercel.json' '${staging}/vercel.json'
-cd '${staging}' && pnpm dlx vercel@latest link --yes --project paseo-web >/dev/null && pnpm dlx vercel@latest deploy --prod --yes --archive=tgz`,
-        log,
-      );
-      rmSync(staging, { recursive: true, force: true });
-      writeFileSync(VERCEL_STATE, run.head);
-    },
-  };
-}
-
 /** The MacBook's name, and what it was owed when this run started. */
 interface MacbookPart {
   name: string;
@@ -997,9 +977,6 @@ async function main(): Promise<void> {
     self.name,
     log,
   );
-  const vercelState = existsSync(VERCEL_STATE)
-    ? readFileSync(VERCEL_STATE, "utf8").trim()
-    : undefined;
   const plan = makePlan({
     hosts,
     self: self.name,
@@ -1009,8 +986,6 @@ async function main(): Promise<void> {
     skipIos: options.skipIos,
     reachable,
     states,
-    vercelState,
-    vercelEnabled: Boolean(process.env.VERCEL_TOKEN),
     ompVersions,
     wantedOmp: wanted,
     changed: (component, since) => changedSince(component, since, head),
@@ -1029,7 +1004,6 @@ async function main(): Promise<void> {
 
   const run: Run = { self, hosts, head, states, tarballs: new Map(), runDir };
   const jobs = jobsFor(run, plan.hosts, switchGate(plan.hosts, options, log));
-  if (plan.vercel) jobs.push(vercelJob(run, runDir));
   const { failed, lost } = await runJobs(jobs, log, runDir);
   const outcome = outcomeFor(macbook.name, {
     planned: plan.hosts.map(({ host }) => host.name),

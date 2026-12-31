@@ -87,7 +87,6 @@ Secrets live in `~/.paseo/deploy.env` (`chmod 600`) on the deploy host:
 
 - `PASEO_PASSWORD` — daemon auth password for the local host.
 - `PASEO_HOST_PASSWORD_<HOST>` — peer passwords for remote hosts (e.g. `PASEO_HOST_PASSWORD_PROD`).
-- `VERCEL_TOKEN` — token for publishing web exports to Vercel (skips Vercel when unset).
 - `GITHUB_TOKEN` — optional GitHub token to raise rate limits when reading omp's release dates; falls back to `gh auth token`.
 
 The Gemini key for [live voice](live-voice.md) is not a deploy secret: it lives in central config (`routingSecrets.geminiApiKey`, a vault reference), which every config sync copies to each host.
@@ -100,8 +99,7 @@ Component paths live in [`scripts/deploy/plan.ts`](../scripts/deploy/plan.ts):
 
 - `daemon`: server, CLI, client, protocol, relay, highlight, plugin packages, the lockfile, and patches. Changes to the deploy tooling itself (`scripts/deploy/**`) never restart a daemon.
 - `app`: desktop package, daemon paths, and app UI paths.
-- `vercel`: app UI paths and client dependencies.
-- `ios`: the same paths as `vercel`, plus `patches/`.
+- `ios`: app UI paths and client dependencies, plus `patches/`.
 - `code-server`: `scripts/code-server`.
 - `omp-proxy`: `scripts/omp-proxy` and `plugins/` (also redeploys when prod's omp version changes).
 
