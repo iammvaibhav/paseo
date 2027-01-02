@@ -1,4 +1,13 @@
-import { Fragment, useCallback, useEffect, useRef, type ReactNode, type Ref } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type Ref,
+} from "react";
 import {
   ScrollView,
   Text,
@@ -19,6 +28,7 @@ import { Button } from "@/components/ui/button";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { isWeb } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
+import { promptLabel } from "./quick-prompts";
 import type { ThreadProgress } from "./state";
 import { ThreadComposer } from "./thread-composer";
 
@@ -227,11 +237,17 @@ function ThreadMessages({
   );
 }
 
-export function ThreadTranscript({ messages }: { messages: readonly ThreadBoxMessage[] }) {
+export function ThreadTranscript({
+  messages,
+  forFind = false,
+}: {
+  messages: readonly ThreadBoxMessage[];
+  forFind?: boolean;
+}) {
   return messages.map((message) => (
     <Fragment key={`${message.author}:${message.ts}`}>
       {message.kind === "fork" ? <ForkLine /> : null}
-      <ThreadMessage message={message} />
+      <ThreadMessage message={message} forFind={forFind} />
     </Fragment>
   ));
 }
@@ -251,13 +267,30 @@ function ForkLine() {
 
 const MESSAGE_TEXT = { messageText: "true" };
 
-function ThreadMessage({ message }: { message: ThreadBoxMessage }) {
+function ThreadMessage({ message, forFind }: { message: ThreadBoxMessage; forFind: boolean }) {
+  const [expanded, setExpanded] = useState(false);
+  const toggle = useCallback(() => setExpanded((value) => !value), []);
+  const state = useMemo(() => ({ expanded }), [expanded]);
   if (message.author === "user") {
+    // Find searches the question itself, not its collapsed quick-prompt label.
+    const label = forFind ? null : promptLabel(message.body);
     return (
       <View style={styles.bubble} testID="thread-message-user" dataSet={MESSAGE_TEXT}>
-        <Text selectable style={styles.bubbleText}>
-          {message.body}
-        </Text>
+        {label ? (
+          <Text
+            accessibilityRole="button"
+            accessibilityState={state}
+            onPress={toggle}
+            style={styles.bubbleText}
+          >
+            {label} {expanded ? "▴" : "▾"}
+          </Text>
+        ) : null}
+        {!label || expanded ? (
+          <Text selectable style={styles.bubbleText}>
+            {message.body}
+          </Text>
+        ) : null}
       </View>
     );
   }

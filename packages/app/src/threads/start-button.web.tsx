@@ -16,6 +16,7 @@ import type { Theme } from "@/styles/theme";
 import { chatEdges } from "./chat-edges.web";
 import { usePagePlaces } from "./context";
 import { selectedMessage } from "./message-selection.web";
+import { QuickButtons, useThreadPromptKeys } from "./quick-buttons.web";
 import { observeSelectionEnd } from "./selection-end.web";
 import { placeStartButton, type Box } from "./placement";
 
@@ -39,7 +40,7 @@ export function StartButton({
   getBoxes(): readonly Box[];
   onStart(): boolean;
   /** As `onStart`, but goes on with a thread the text already has. */
-  onShortcut(): boolean;
+  onShortcut(body?: string, fromKey?: boolean): boolean;
   isInteractive: boolean;
 }) {
   const { t } = useTranslation();
@@ -140,6 +141,7 @@ export function StartButton({
     };
   }, [getBoxes, getRoot, offer, readRects]);
 
+  useThreadPromptKeys(isInteractive, (body) => onShortcut(body, true));
   const start = useCallback(() => {
     if (onStart()) setOffer(null);
   }, [onStart]);
@@ -188,6 +190,7 @@ export function StartButton({
             </View>
           </TooltipContent>
         </Tooltip>
+        <QuickButtons ask={onShortcut} />
       </FloatingSurface>
     </div>,
     getOverlayRoot(),
@@ -200,6 +203,8 @@ function keepSelection(event: { preventDefault(): void }) {
 
 const styles = StyleSheet.create((theme) => ({
   surface: {
+    flexDirection: "row",
+    alignItems: "center",
     backgroundColor: theme.colors.surface1,
     borderRadius: theme.borderRadius.lg,
     borderWidth: theme.borderWidth[1],

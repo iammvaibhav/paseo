@@ -60,7 +60,7 @@ export function ThreadPreview({
           </Text>
           <div data-find-thread={threadId} style={SCROLLER}>
             <View style={styles.messages}>
-              <ThreadTranscript messages={thread.messages} />
+              <ThreadTranscript messages={thread.messages} forFind />
             </View>
           </div>
         </View>

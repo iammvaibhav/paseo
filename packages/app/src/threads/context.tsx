@@ -100,14 +100,14 @@ const OpenThreadContext = createContext<{
    * where it is. False when the host refused, after saying why. Null when this chat has no forks.
    */
   startFork: ((message: ForkedMessage) => Promise<boolean>) | null;
-  /** Goes to the reply field of the open thread on the same text; false when there is none. */
-  continueThread: ((thread: NewThread) => boolean) | null;
+  /** Shortcuts reuse the latest open thread on this selection. Only a quick prompt sends. */
+  startOrContinue: ((thread: NewThread, body?: string) => void) | null;
 }>({
   toggleThread: () => {},
   openThreadsAt: () => {},
   startThread: null,
   startFork: null,
-  continueThread: null,
+  startOrContinue: null,
 });
 
 export interface ForkedMessage {
@@ -299,20 +299,30 @@ export function ChatThreadsProvider({
     [change, chatKey],
   );
   const isCompact = useIsCompactFormFactor();
-  const startFork = useStableEvent(async ({ body, attachments }: ForkedMessage) => {
-    if (!model) return false;
-    const thread = newChatThread(body);
-    const input = { ...thread, body, attachments, answeredBy: "fork" as const };
-    // On a phone the box would cover the chat.
-    if (isCompact) return (await model.start(input)) !== null;
-    const key = unusedKey(readBoxes(chatKey), newThreadDraftKey(chatKey, thread));
-    change(chatKey, (boxes) => [...boxes, { key, kind: "new", thread, sent: body }]);
-    act(key, { leavesCursor: true });
-    const threadId = await model.start(input);
-    if (threadId) showStarted(key, threadId);
-    else change(chatKey, (boxes) => boxes.filter((box) => box.key !== key));
-    return threadId !== null;
-  });
+  const sendNew = useStableEvent(
+    async (thread: NewThread, body: string, attachments?: AgentAttachment[]) => {
+      if (!model) return false;
+      const fromComposer = isOnWholeChat(thread);
+      const input = {
+        ...thread,
+        body,
+        attachments,
+        answeredBy: fromComposer ? ("fork" as const) : ("agent" as const),
+      };
+      // A fork from the main composer must not cover it or take its cursor.
+      if (fromComposer && isCompact) return (await model.start(input)) !== null;
+      const key = unusedKey(readBoxes(chatKey), newThreadDraftKey(chatKey, thread));
+      change(chatKey, (boxes) => [...boxes, { key, kind: "new", thread, sent: body }]);
+      act(key, { leavesCursor: fromComposer });
+      const threadId = await model.start(input);
+      if (threadId) showStarted(key, threadId);
+      else change(chatKey, (boxes) => boxes.filter((box) => box.key !== key));
+      return threadId !== null;
+    },
+  );
+  const startFork = useStableEvent(({ body, attachments }: ForkedMessage) =>
+    sendNew(newChatThread(body), body, attachments),
+  );
   const openFile = useStableEvent((thread: DocThread) => {
     const { endLine, startLine } = thread.placement ?? thread.anchor;
     const path = thread.filePath ?? thread.path;
@@ -354,14 +364,22 @@ export function ChatThreadsProvider({
       else show(next, options);
     },
   );
-  const continueThread = useStableEvent((wanted: NewThread): boolean => {
+  const startOrContinue = useStableEvent((wanted: NewThread, body?: string) => {
+    if (!model) return;
     const key = newThreadDraftKey(chatKey, wanted);
-    const existing = model?.threads.findLast(
+    const existing = model.threads.findLast(
       ({ anchor, status, subject }) =>
-        status === "open" && subject && newThreadDraftKey(chatKey, { anchor, subject }) === key,
+        status === "open" &&
+        subject &&
+        anchor.quote === wanted.anchor.quote &&
+        newThreadDraftKey(chatKey, { anchor, subject }) === key,
     );
-    if (existing) show(existing.id);
-    return existing !== undefined;
+    if (existing) {
+      show(existing.id);
+      if (body) void model.reply(existing, body, { toFork: false });
+    } else if (body) {
+      void sendNew(wanted, body);
+    } else startThread(wanted);
   });
   const setModelClosed = model?.setClosed;
   const setClosed = useCallback(
@@ -443,10 +461,10 @@ export function ChatThreadsProvider({
       openThreadsAt,
       startThread: offersThreads ? startThread : null,
       startFork: offersForks ? startFork : null,
-      continueThread: offersThreads ? continueThread : null,
+      startOrContinue: offersThreads ? startOrContinue : null,
     }),
     [
-      continueThread,
+      startOrContinue,
       offersForks,
       offersThreads,
       openThreadsAt,

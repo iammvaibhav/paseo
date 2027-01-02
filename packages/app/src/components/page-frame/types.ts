@@ -5,6 +5,7 @@ import {
   type PageSelection,
 } from "@getpaseo/protocol/page/kit";
 import type { PageThemeTokens } from "@getpaseo/protocol/page/theme";
+import type { ThreadKey } from "@/threads/quick-prompts";
 
 /** An agent page: its own HTML, or a URL the reader's device can load. */
 export type PageSource = { kind: "html"; html: string } | { kind: "url"; url: string };
@@ -27,7 +28,7 @@ export interface PageFrameThreads {
    * In a browser: what is selected, whenever the reader finished selecting. In a WebView: what the
    * reader starts a thread on, from the selection menu.
    */
-  onSelection(selection: PageSelection | null): void;
+  onSelection(selection: PageSelection | null, key?: ThreadKey): void;
   onPlaces(places: Record<string, PageRect>): void;
   /** The reader clicked or tapped the passage of these threads. */
   onPress(threadIds: readonly string[], options: { byTouch: boolean }): void;

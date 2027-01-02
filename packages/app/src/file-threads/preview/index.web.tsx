@@ -158,9 +158,9 @@ function CommentLayer({
     [compose, readLines],
   );
   const startByKey = useCallback(
-    (range: Range) => {
+    (range: Range, body?: string) => {
       const lines = readLines(range);
-      if (lines) composeOrContinue(lines);
+      if (lines) composeOrContinue(lines, body);
       window.getSelection()?.removeAllRanges();
     },
     [composeOrContinue, readLines],
@@ -181,6 +181,7 @@ function CommentLayer({
         getContent={getContent}
         onPress={start}
         onShortcut={startByKey}
+        offersPrompts
       />
       {place && (composing || openThread) ? (
         <CommentBox
