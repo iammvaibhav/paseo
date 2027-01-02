@@ -11,14 +11,8 @@ import {
 } from "@getpaseo/highlight/themes";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
-import { SettingsCard, SettingsRow, SettingsSection, SettingsSwitch } from "@/components/settings";
-import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
-import { useAgentGridStore } from "@/screens/mission-control/agent-grid/store";
-import {
-  type AgentGridDirection,
-  MIN_AGENT_GRID_VISIBLE_COUNT,
-  MAX_AGENT_GRID_VISIBLE_COUNT,
-} from "@/hooks/use-settings/storage";
+import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { isGlassThemePreference } from "@/appearance/glass";
 import { ThemePicker } from "@/appearance/theme-picker";
 import { FormTextInput } from "@/components/ui/form-field";
@@ -27,11 +21,9 @@ import { Button } from "@/components/ui/button";
 import {
   MAX_CODE_FONT_SIZE,
   MAX_CONTENT_FONT_SIZE,
-  MAX_AGENT_GRID_FONT_SIZE,
   MAX_UI_BASE_FONT_SIZE,
   MIN_CODE_FONT_SIZE,
   MIN_CONTENT_FONT_SIZE,
-  MIN_AGENT_GRID_FONT_SIZE,
   MIN_UI_BASE_FONT_SIZE,
   parseClampedFontSize,
   sanitizeFontFamily,
@@ -170,43 +162,7 @@ function FontSizeRow({
     </SettingsRow>
   );
 }
-const AGENT_GRID_DIRECTION_OPTIONS: SegmentedControlOption<AgentGridDirection>[] = [
-  {
-    value: "horizontal",
-    label: "Horizontal",
-    testID: "settings-appearance-agent-grid-direction-horizontal",
-  },
-  {
-    value: "vertical",
-    label: "Vertical",
-    testID: "settings-appearance-agent-grid-direction-vertical",
-  },
-];
 
-interface AgentGridDirectionRowProps {
-  value: AgentGridDirection;
-  onChange: (value: AgentGridDirection) => void;
-}
-
-function AgentGridDirectionRow({ value, onChange }: AgentGridDirectionRowProps) {
-  const { t } = useTranslation();
-  return (
-    <SettingsRow
-      label={t("settings.appearance.agentGrid.direction")}
-      hint={t("settings.appearance.agentGrid.directionHint")}
-    >
-      <SegmentedControl<AgentGridDirection>
-        options={AGENT_GRID_DIRECTION_OPTIONS}
-        value={value}
-        onValueChange={onChange}
-        size="sm"
-        testID="settings-appearance-agent-grid-direction"
-      />
-    </SettingsRow>
-  );
-}
-
-// ---------------------------------------------------------------------------
 function ContentWidthRow({
   value,
   onChange,
@@ -348,25 +304,6 @@ interface SyntaxRowProps {
   onChange: (id: SyntaxThemeId) => void;
 }
 
-function AgentGridHoverComposerRow({
-  value,
-  onChange,
-}: {
-  value: boolean;
-  onChange: (value: boolean) => void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <SettingsSwitch
-      label={t("settings.appearance.agentGrid.hoverComposer")}
-      hint={t("settings.appearance.agentGrid.hoverComposerHint")}
-      value={value}
-      onValueChange={onChange}
-      testID="settings-appearance-agent-grid-hover-composer"
-    />
-  );
-}
-
 function SyntaxRow({ value, onChange }: SyntaxRowProps) {
   const { t } = useTranslation();
   const selectedLabel = syntaxLabelForId(value);
@@ -420,11 +357,7 @@ export function AppearanceSection() {
   const [monoFontDraft, setMonoFontDraft] = useState(settings.monoFontFamily);
   const [uiBaseSizeDraft, setUiBaseSizeDraft] = useState(String(settings.uiBaseFontSize));
   const [contentSizeDraft, setContentSizeDraft] = useState(String(settings.contentFontSize));
-  const [agentGridSizeDraft, setAgentGridSizeDraft] = useState(String(settings.agentGridFontSize));
   const [codeSizeDraft, setCodeSizeDraft] = useState(String(settings.codeFontSize));
-  const [agentGridVisibleCountDraft, setAgentGridVisibleCountDraft] = useState(
-    String(settings.agentGridVisibleCount),
-  );
 
   // Resync numeric drafts when the committed value changes elsewhere.
   useEffect(() => {
@@ -434,14 +367,8 @@ export function AppearanceSection() {
     setContentSizeDraft(String(settings.contentFontSize));
   }, [settings.contentFontSize]);
   useEffect(() => {
-    setAgentGridSizeDraft(String(settings.agentGridFontSize));
-  }, [settings.agentGridFontSize]);
-  useEffect(() => {
     setCodeSizeDraft(String(settings.codeFontSize));
   }, [settings.codeFontSize]);
-  useEffect(() => {
-    setAgentGridVisibleCountDraft(String(settings.agentGridVisibleCount));
-  }, [settings.agentGridVisibleCount]);
 
   const handleContentWidthChange = useCallback(
     (contentWidth: ContentWidthPreset) => {
@@ -501,10 +428,6 @@ export function AppearanceSection() {
     setContentSizeDraft(value.replace(/[^\d]/g, ""));
   }, []);
 
-  const handleAgentGridSizeChange = useCallback((value: string) => {
-    setAgentGridSizeDraft(value.replace(/[^\d]/g, ""));
-  }, []);
-
   const commitUiBaseSize = useCallback(() => {
     const parsed = parseClampedFontSize(uiBaseSizeDraft, {
       min: MIN_UI_BASE_FONT_SIZE,
@@ -543,52 +466,6 @@ export function AppearanceSection() {
     }
     return String(next);
   }, [contentSizeDraft, settings.contentFontSize, updateSettings]);
-
-  const handleAgentGridVisibleCountChange = useCallback((text: string) => {
-    setAgentGridVisibleCountDraft(text.replace(/[^0-9]/g, ""));
-  }, []);
-
-  const commitAgentGridVisibleCount = useCallback(() => {
-    const parsed = parseClampedFontSize(agentGridVisibleCountDraft, {
-      min: MIN_AGENT_GRID_VISIBLE_COUNT,
-      max: MAX_AGENT_GRID_VISIBLE_COUNT,
-    });
-    const next = parsed ?? settings.agentGridVisibleCount;
-    setAgentGridVisibleCountDraft(String(next));
-    if (next !== settings.agentGridVisibleCount) {
-      void updateSettings({ agentGridVisibleCount: next });
-      useAgentGridStore.getState().setVisibleCount(next);
-    }
-    return String(next);
-  }, [agentGridVisibleCountDraft, settings.agentGridVisibleCount, updateSettings]);
-
-  const handleAgentGridDirectionChange = useCallback(
-    (direction: AgentGridDirection) => {
-      void updateSettings({ agentGridDirection: direction });
-      useAgentGridStore.getState().setDirection(direction);
-    },
-    [updateSettings],
-  );
-
-  const handleAgentGridHoverComposerChange = useCallback(
-    (value: boolean) => {
-      void updateSettings({ agentGridHoverComposer: value });
-    },
-    [updateSettings],
-  );
-
-  const commitAgentGridSize = useCallback(() => {
-    const parsed = parseClampedFontSize(agentGridSizeDraft, {
-      min: MIN_AGENT_GRID_FONT_SIZE,
-      max: MAX_AGENT_GRID_FONT_SIZE,
-    });
-    const next = parsed ?? settings.agentGridFontSize;
-    setAgentGridSizeDraft(String(next));
-    if (next !== settings.agentGridFontSize) {
-      void updateSettings({ agentGridFontSize: next });
-    }
-    return String(next);
-  }, [agentGridSizeDraft, settings.agentGridFontSize, updateSettings]);
 
   // Live-while-typing: the in-progress drafts drive the preview without
   // committing to the global theme. Empty/invalid fields fall back to the
@@ -657,36 +534,6 @@ export function AppearanceSection() {
             draft={codeSizeDraft}
             onChangeDraft={handleCodeSizeChange}
             onCommit={commitCodeSize}
-          />
-        </SettingsCard>
-      </SettingsSection>
-      <SettingsSection title={t("settings.appearance.agentGrid.title")}>
-        <SettingsCard>
-          <AgentGridDirectionRow
-            value={settings.agentGridDirection}
-            onChange={handleAgentGridDirectionChange}
-          />
-          <FontSizeRow
-            title={t("settings.appearance.agentGrid.visibleCount")}
-            hint={t("settings.appearance.agentGrid.visibleCountHint")}
-            accessibilityLabel={t("settings.appearance.agentGrid.visibleCount")}
-            draft={agentGridVisibleCountDraft}
-            testID="settings-appearance-agent-grid-visible-count"
-            onChangeDraft={handleAgentGridVisibleCountChange}
-            onCommit={commitAgentGridVisibleCount}
-          />
-          <AgentGridHoverComposerRow
-            value={settings.agentGridHoverComposer}
-            onChange={handleAgentGridHoverComposerChange}
-          />
-          <FontSizeRow
-            title={t("settings.appearance.agentGrid.fontSize")}
-            hint={t("settings.appearance.agentGrid.fontSizeHint")}
-            accessibilityLabel={t("settings.appearance.fonts.agentGridSizeAccessibility")}
-            draft={agentGridSizeDraft}
-            testID="settings-appearance-agent-grid-size"
-            onChangeDraft={handleAgentGridSizeChange}
-            onCommit={commitAgentGridSize}
           />
         </SettingsCard>
       </SettingsSection>

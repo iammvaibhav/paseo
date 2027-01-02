@@ -207,7 +207,7 @@ export const steps = [
       await page.goto(ctx.host().httpUrl, { waitUntil: "domcontentloaded", timeout: 30_000 });
       await page
         .waitForSelector(
-          '[data-testid="sidebar-home"], [data-testid="sidebar-settings"], [data-testid="sidebar-mission-control"]',
+          '[data-testid="sidebar-home"], [data-testid="sidebar-settings"], [data-testid="sidebar-sessions"]',
           { state: "attached", timeout: 30_000 },
         )
         .catch((error) => {

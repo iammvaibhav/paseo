@@ -36,7 +36,6 @@ export const en = {
     actions: {
       save: "Save",
       back: "Back",
-      backToGrid: "Back to grid",
       cancel: "Cancel",
       close: "Close",
       copy: "Copy",
@@ -454,7 +453,6 @@ export const en = {
     },
   },
   missionControl: {
-    agentGrid: { menu: { spinInWorkspace: "New agent here" } },
     inspector: {
       archivedBanner: "Archived",
       workspaceArchived:
@@ -1800,7 +1798,6 @@ export const en = {
     sections: {
       sessions: "History",
       search: "Search",
-      agentGrid: "Agent grid",
       itsaplan: "itsaplan",
     },
     project: {
@@ -4825,10 +4822,6 @@ export const en = {
         contentSize: "Content size",
         contentSizeHint: "Used for chat text and rendered Markdown in the full agent pane",
         contentSizeAccessibility: "Content font size",
-        agentGridSize: "Agent Grid size",
-        agentGridSizeHint:
-          "Used for chat text in Mission Control Agent Grid tiles, separate from the full agent pane",
-        agentGridSizeAccessibility: "Agent Grid font size",
         codeFont: "Code font",
         codeFontHint:
           "Used in code, diffs, and the terminal output. Leave empty for the system default",
@@ -4836,19 +4829,6 @@ export const en = {
         codeSize: "Code size",
         codeSizeHint: "Used for code, diffs, and terminal output",
         codeSizeAccessibility: "Code font size",
-      },
-      agentGrid: {
-        title: "Agent Grid",
-        hoverComposer: "Show composer on hover",
-        hoverComposerHint:
-          "Reveal the tile composer when hovering; header or chat click always shows it",
-        direction: "Scroll direction",
-        directionHint: "Layout direction for the agent grid",
-        visibleCount: "Tiles per screen",
-        visibleCountHint: "Number of agent tiles displayed per screen (1–16)",
-        fontSize: "Tile font size",
-        fontSizeHint:
-          "Used for chat text in Mission Control Agent Grid tiles, separate from the full agent pane",
       },
       glass: {
         title: "Glass",

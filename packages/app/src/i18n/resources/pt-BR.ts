@@ -37,7 +37,6 @@ export const ptBR: TranslationResources = {
     back: "Voltar",
     loading: "Carregando...",
     actions: {
-      backToGrid: en.common.actions.backToGrid,
       save: "Salvar",
       back: "Voltar",
       cancel: "Cancelar",
@@ -457,7 +456,6 @@ export const ptBR: TranslationResources = {
     },
   },
   missionControl: {
-    agentGrid: { menu: { spinInWorkspace: "Novo agente aqui" } },
     inspector: {
       archivedBanner: "Arquivado",
       workspaceArchived:
@@ -1802,7 +1800,6 @@ export const ptBR: TranslationResources = {
     sections: {
       sessions: "Histórico",
       search: "Buscar",
-      agentGrid: "Agent grid",
       itsaplan: "itsaplan",
     },
     project: {
@@ -4117,7 +4114,6 @@ export const ptBR: TranslationResources = {
       },
     },
     appearance: {
-      agentGrid: en.settings.appearance.agentGrid,
       theme: {
         title: "Tema",
         accessibilityLabel: "Tema: {{value}}",
@@ -4179,10 +4175,6 @@ export const ptBR: TranslationResources = {
         contentSize: "Tamanho do conteúdo",
         contentSizeHint: "Usado no texto do chat e no Markdown renderizado",
         contentSizeAccessibility: "Tamanho da fonte do conteúdo",
-        agentGridSize: "Tamanho do Agent Grid",
-        agentGridSizeHint:
-          "Usado no texto do chat nos tiles do Agent Grid, separado do painel completo do agente",
-        agentGridSizeAccessibility: "Tamanho da fonte do Agent Grid",
         codeFont: "Fonte de código",
         codeFontHint:
           "Usada em código, diffs e saída do terminal. Deixe vazio para usar o padrão do sistema",

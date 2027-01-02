@@ -328,7 +328,7 @@ export function ChatThreadsProvider({
     const path = thread.filePath ?? thread.path;
     const location = { path, lineStart: startLine, lineEnd: endLine };
     const workspaceId = agentWorkspaceId(serverId, thread.agentId) ?? pane?.workspace.workspaceId;
-    // The agent grid has no pane, and a plugin's pane can show an agent of another workspace.
+    // The inspector has no workspace pane, and a plugin can show another workspace's agent.
     const isAgentsPane =
       pane?.workspace.serverId === serverId && pane.workspace.workspaceId === workspaceId;
     if (isAgentsPane && pane.commands.openFileInBrowserEditor) {

@@ -113,7 +113,7 @@ export const steps = [
 
       await page.goto(host.httpUrl, { waitUntil: "domcontentloaded", timeout: 15_000 });
       await page.waitForSelector(
-        '[data-testid="sidebar-home"], [data-testid="sidebar-settings"], [data-testid="sidebar-mission-control"]',
+        '[data-testid="sidebar-home"], [data-testid="sidebar-settings"], [data-testid="sidebar-sessions"]',
         { timeout: 10_000 },
       );
       return `app loaded from ${host.httpUrl}`;

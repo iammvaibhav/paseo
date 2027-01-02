@@ -37,7 +37,6 @@ export const fr: TranslationResources = {
     back: "Retour",
     loading: "Chargement…",
     actions: {
-      backToGrid: en.common.actions.backToGrid,
       save: "Enregistrer",
       back: "Retour",
       cancel: "Annuler",
@@ -460,7 +459,6 @@ export const fr: TranslationResources = {
     },
   },
   missionControl: {
-    agentGrid: { menu: { spinInWorkspace: "Nouvel agent ici" } },
     inspector: {
       archivedBanner: "Archivé",
       workspaceArchived:
@@ -1812,7 +1810,6 @@ export const fr: TranslationResources = {
     sections: {
       sessions: "Historique",
       search: "Recherche",
-      agentGrid: "Agent grid",
       itsaplan: "itsaplan",
     },
     project: {
@@ -4214,7 +4211,6 @@ export const fr: TranslationResources = {
       },
     },
     appearance: {
-      agentGrid: en.settings.appearance.agentGrid,
       theme: {
         title: "Thème",
         accessibilityLabel: "Thème : {{value}}",
@@ -4278,10 +4274,6 @@ export const fr: TranslationResources = {
         contentSize: "Taille du contenu",
         contentSizeHint: "Utilisée pour le texte de la discussion et le Markdown rendu",
         contentSizeAccessibility: "Taille de police du contenu",
-        agentGridSize: "Taille de la grille d'agents",
-        agentGridSizeHint:
-          "Utilisée pour le texte du chat dans les tuiles Agent Grid, distincte du volet agent complet",
-        agentGridSizeAccessibility: "Taille de police de la grille d'agents",
         codeFont: "Police du code",
         codeFontHint:
           "Utilisée pour le code, les diffs et la sortie du terminal. Laissez vide pour utiliser la police par défaut du système",

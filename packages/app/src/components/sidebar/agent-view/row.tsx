@@ -5,7 +5,6 @@ import { useTranslation } from "react-i18next";
 import Archive from "lucide-react-native/icons/archive";
 import CircleAlert from "lucide-react-native/icons/circle-alert";
 import GripVertical from "lucide-react-native/icons/grip-vertical";
-import { usePathname } from "expo-router";
 import { StatusRing } from "@/components/status-ring";
 import { DragHandle } from "@/dnd";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
@@ -17,7 +16,6 @@ import { rowActivityMs, rowRunningStartedMs, type LifecycleRow } from "@/mission
 import { useHostLabel } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import type { Theme } from "@/styles/theme";
-import { buildMissionControlRoute } from "@/utils/host-routes";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import { getStatusDotColor } from "@/utils/status-dot-color";
@@ -25,8 +23,6 @@ import {
   STATUS_INDICATOR_ALERT_SIZE,
   STATUS_INDICATOR_FILLED_DOT_SIZE,
 } from "@/utils/status-indicator-geometry";
-import { useAgentGridStore } from "@/screens/mission-control/agent-grid/store";
-import { focusAgentInGrid } from "@/screens/mission-control/agent-grid/grid-glow";
 import { SidebarAgentHoverCard } from "./hover-card";
 import { SidebarAgentViewRowMenu } from "./row-menu";
 import { AgentWatchMark } from "@/agent-watches/watch-mark";
@@ -169,7 +165,6 @@ export const SidebarAgentViewRow = memo(function SidebarAgentViewRow({
     fallbackProjectName: agent.projectPlacement?.projectName,
   });
 
-  const pathname = usePathname();
   const [isHovered, setIsHovered] = useState(false);
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
 
@@ -187,23 +182,6 @@ export const SidebarAgentViewRow = memo(function SidebarAgentViewRow({
   );
   const handleOpenInWorkspace = useCallback(() => openAgent(false), [openAgent]);
   const handleOpenWatches = useCallback(() => openAgent(true), [openAgent]);
-
-  // Highlighting the tile only makes sense while the Agent Grid is the visible surface. From
-  // anywhere else (a workspace, the Commander view) the row opens the agent in its workspace.
-  const handlePress = useCallback(() => {
-    const isGridOpen =
-      pathname === buildMissionControlRoute() && useAgentGridStore.getState().view === "grid";
-    if (!isGridOpen) {
-      handleOpenInWorkspace();
-      return;
-    }
-    onAgentPress?.();
-    const key = `${agent.serverId}:${agent.id}`;
-    const store = useAgentGridStore.getState();
-    store.setActiveKey(key);
-    store.setGlow(key);
-    focusAgentInGrid(agent.serverId, agent.id);
-  }, [agent.id, agent.serverId, handleOpenInWorkspace, onAgentPress, pathname]);
 
   const handlePointerEnter = useCallback(() => {
     if (!contextMenuOpen) setIsHovered(true);
@@ -259,7 +237,7 @@ export const SidebarAgentViewRow = memo(function SidebarAgentViewRow({
         <ContextMenu open={contextMenuOpen} onOpenChange={handleContextMenuOpenChange}>
           <ContextMenuTrigger
             style={rowStyle}
-            onPress={handlePress}
+            onPress={handleOpenInWorkspace}
             accessibilityRole={isWeb ? undefined : "button"}
             accessibilityState={accessibilityState}
             aria-selected={selected}

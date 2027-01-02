@@ -37,7 +37,6 @@ export const ru: TranslationResources = {
     back: "Назад",
     loading: "Загрузка...",
     actions: {
-      backToGrid: en.common.actions.backToGrid,
       save: "Сохранить",
       back: "Назад",
       cancel: "Отмена",
@@ -463,7 +462,6 @@ export const ru: TranslationResources = {
     },
   },
   missionControl: {
-    agentGrid: { menu: { spinInWorkspace: "Создать агента здесь" } },
     inspector: {
       archivedBanner: "Архивирован",
       workspaceArchived:
@@ -1826,7 +1824,6 @@ export const ru: TranslationResources = {
     sections: {
       sessions: "История",
       search: "Поиск",
-      agentGrid: "Agent grid",
       itsaplan: "itsaplan",
     },
     project: {
@@ -4212,7 +4209,6 @@ export const ru: TranslationResources = {
       },
     },
     appearance: {
-      agentGrid: en.settings.appearance.agentGrid,
       theme: {
         title: "Тема",
         accessibilityLabel: "Тема: {{value}}",
@@ -4275,10 +4271,6 @@ export const ru: TranslationResources = {
         contentSize: "Размер содержимого",
         contentSizeHint: "Используется для текста чата и отображаемого Markdown",
         contentSizeAccessibility: "Размер шрифта содержимого",
-        agentGridSize: "Размер сетки агентов",
-        agentGridSizeHint:
-          "Для текста чата в плитках Agent Grid; не зависит от полного окна агента",
-        agentGridSizeAccessibility: "Размер шрифта сетки агентов",
         codeFont: "Шрифт кода",
         codeFontHint:
           "Используется для кода, диффов и вывода терминала. Оставьте поле пустым, чтобы использовать системный шрифт.",

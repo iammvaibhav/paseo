@@ -541,10 +541,6 @@ export function buildSessionsRoute() {
   return "/sessions" as const;
 }
 
-export function buildMissionControlRoute() {
-  return "/mission-control" as const;
-}
-
 export interface ItsaplanRouteOptions {
   project?: string;
   projectKey?: string;

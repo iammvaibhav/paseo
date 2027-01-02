@@ -549,11 +549,7 @@ export type ViewedTimelineStatus =
   | "retrying";
 
 export interface ViewedTimelineUiBridge {
-  replaceVisibleAgentIds(
-    sourceId: string,
-    agentIds: string[],
-    options?: { ephemeral?: boolean },
-  ): void;
+  replaceVisibleAgentIds(sourceId: string, agentIds: string[]): void;
   subscribe(listener: () => void): () => void;
   getAgentTimelineStatus(agentId: string): ViewedTimelineStatus;
   getAgentTimelineError(agentId: string): string | null;
@@ -1658,7 +1654,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       openedAgentIds = next;
       publishVisibleMembership();
     },
-    replaceVisibleAgentIds(sourceId, agentIds, options) {
+    replaceVisibleAgentIds(sourceId, agentIds) {
       const previouslyVisible = new Set(visibleAgentIds());
       const normalized = normalizeAgentIds(agentIds);
       // Chats leaving this source were on screen until now.
@@ -1669,9 +1665,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       for (const agentId of readsAwaitingPaint.keys()) {
         if (!isVisible(agentId)) cancelReadAwaitingPaint(agentId);
       }
-      if (!options?.ephemeral) {
-        rememberOpenedAgentIds(normalized);
-      }
+      rememberOpenedAgentIds(normalized);
       publishVisibleMembership();
       if (active) {
         for (const agentId of normalized) {

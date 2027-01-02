@@ -1,5 +1,4 @@
 import { router, usePathname } from "expo-router";
-import LayoutGrid from "lucide-react-native/icons/layout-grid";
 import MessageSquareText from "lucide-react-native/icons/message-square-text";
 import AlarmClock from "lucide-react-native/icons/alarm-clock";
 import { useTopics } from "@/topics/use-topics";
@@ -14,15 +13,12 @@ import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
 import { useGetCurrentRouteLocation } from "@/navigation/route-location";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import { canCreateWorktreeForProjectKind } from "@/projects/host-projects";
-import { selectHostFeature, useHostFeatureMap } from "@/runtime/host-features";
-import { useHostRuntimeConnectionStatuses, useHosts } from "@/runtime/host-runtime";
-import { useAgentGridStore } from "@/screens/mission-control/agent-grid/store";
+import { selectHostFeature } from "@/runtime/host-features";
 import { shownSidebarItems, useSidebarArrangement } from "@/sidebar-nav";
 import { useSessionStore } from "@/stores/session-store";
 import { selectWorkspace } from "@/stores/session-store-hooks/selectors";
 import {
   buildItsaplanRoute,
-  buildMissionControlRoute,
   buildNewWorkspaceRoute,
   buildSessionsRoute,
 } from "@/utils/host-routes";
@@ -68,27 +64,10 @@ export function SidebarNavRows({ style, onBeforeNavigate }: SidebarNavRowsProps)
   );
 }
 
-/** Any connected host advertises `features.missionControl`, which gates the Agent grid row. */
-function useHasMissionControl(): boolean {
-  const hosts = useHosts();
-  const serverIds = useMemo(() => hosts.map((host) => host.serverId), [hosts]);
-  const missionControlByServerId = useHostFeatureMap(serverIds, "missionControl");
-  const connectionStatusByServerId = useHostRuntimeConnectionStatuses(serverIds);
-  return serverIds.some(
-    (serverId) =>
-      connectionStatusByServerId.get(serverId) === "online" &&
-      missionControlByServerId.get(serverId) === true,
-  );
-}
-
-/**
- * The fork's fixed destinations: History, itsaplan, and the Agent grid while a connected host runs
- * Mission Control. They always show, so they are not arrangeable items.
- */
+/** The fork's fixed destinations are not arrangeable plugin items. */
 export function SidebarPlacesRows({ style, onBeforeNavigate }: SidebarNavRowsProps) {
   const { t } = useTranslation();
   const pathname = usePathname();
-  const hasMissionControl = useHasMissionControl();
   const available = useTopics((s) => s.available);
   const needsYou = useTopics((s) =>
     s.error
@@ -119,12 +98,6 @@ export function SidebarPlacesRows({ style, onBeforeNavigate }: SidebarNavRowsPro
   const openItsaplan = useCallback(() => {
     onBeforeNavigate?.();
     router.push(buildItsaplanRoute());
-  }, [onBeforeNavigate]);
-  const openAgentGrid = useCallback(() => {
-    onBeforeNavigate?.();
-    // The sidebar entry is the Agent grid; the board stays one toggle away.
-    useAgentGridStore.getState().setView("grid");
-    router.push(buildMissionControlRoute());
   }, [onBeforeNavigate]);
 
   return (
@@ -164,16 +137,6 @@ export function SidebarPlacesRows({ style, onBeforeNavigate }: SidebarNavRowsPro
         testID="sidebar-itsaplan"
         variant="compact"
       />
-      {hasMissionControl ? (
-        <SidebarHeaderRow
-          icon={LayoutGrid}
-          label={t("sidebar.sections.agentGrid")}
-          onPress={openAgentGrid}
-          isActive={pathname.includes("/mission-control")}
-          testID="sidebar-mission-control"
-          variant="compact"
-        />
-      ) : null}
     </View>
   );
 }

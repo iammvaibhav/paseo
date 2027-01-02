@@ -36,7 +36,6 @@ export const ar: TranslationResources = {
     back: "خلف",
     loading: "تحميل...",
     actions: {
-      backToGrid: en.common.actions.backToGrid,
       save: "حفظ",
       back: "خلف",
       cancel: "يلغي",
@@ -463,7 +462,6 @@ export const ar: TranslationResources = {
     },
   },
   missionControl: {
-    agentGrid: { menu: { spinInWorkspace: "وكيل جديد هنا" } },
     inspector: {
       archivedBanner: "مؤرشف",
       workspaceArchived: "مساحة عمل هذا الوكيل مؤرشفة، لذا لا يمكن فتحها في عرض مساحة العمل.",
@@ -1836,7 +1834,6 @@ export const ar: TranslationResources = {
     sections: {
       sessions: "السجل",
       search: "بحث",
-      agentGrid: "Agent grid",
       itsaplan: "itsaplan",
     },
     project: {
@@ -4189,7 +4186,6 @@ export const ar: TranslationResources = {
       },
     },
     appearance: {
-      agentGrid: en.settings.appearance.agentGrid,
       theme: {
         title: "سمة",
         accessibilityLabel: "الموضوع:{{value}}",
@@ -4250,9 +4246,6 @@ export const ar: TranslationResources = {
         contentSize: "حجم المحتوى",
         contentSizeHint: "يُستخدم لنص الدردشة وملفات Markdown المعروضة",
         contentSizeAccessibility: "حجم خط المحتوى",
-        agentGridSize: "حجم شبكة الوكلاء",
-        agentGridSizeHint: "لنص المحادثة في بلاطات Agent Grid، مستقل عن نافذة الوكيل الكاملة",
-        agentGridSizeAccessibility: "حجم خط شبكة الوكلاء",
         codeFont: "خط الكود",
         codeFontHint:
           "تستخدم في الكود والاختلافات والمخرجات الطرفية. اتركه فارغًا للإعداد الافتراضي للنظام",

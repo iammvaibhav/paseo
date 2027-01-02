@@ -2,12 +2,7 @@ import type { AgentMetric, AgentUsage } from "@getpaseo/protocol/agent-types";
 import React, { memo, useCallback, useMemo, type ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { type Theme } from "@/styles/theme";
-import {
-  TURN_FOOTER_BOTTOM_SPACING,
-  TURN_FOOTER_COMPACT_BOTTOM_SPACING,
-  type TurnFooterDensity,
-} from "./turn-footer-spacing";
+import { SPACING, type Theme } from "@/styles/theme";
 import type { TurnTiming } from "@/timeline/turn-time";
 import { getAssistantReply, type StreamItem, type TimelinePosition } from "@/types/stream";
 import {
@@ -33,12 +28,7 @@ import { useRetainedPanelActive } from "@/components/retained-panel";
 
 const ThemedSyncedLoader = withUnistyles(SyncedLoader);
 const workingIndicatorColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
-export {
-  TURN_FOOTER_BOTTOM_SPACING,
-  TURN_FOOTER_COMPACT_BOTTOM_SPACING,
-  resolveTurnFooterBottomSpacing,
-  type TurnFooterDensity,
-} from "./turn-footer-spacing";
+export const TURN_FOOTER_BOTTOM_SPACING = SPACING[8];
 // Every footer variant (running, completed with Copy, completed with only its duration) gets
 // this content height, so a turn ending swaps the footer's controls without moving the rows
 // above it.
@@ -72,7 +62,6 @@ export const TurnFooter = memo(function TurnFooter({
   onForkAssistantTurn,
   onJumpToUserMessage,
   onForkInFlightTurn,
-  density = "comfortable",
   supportsTurnMetrics,
   agentModel,
   sourceContext,
@@ -85,23 +74,16 @@ export const TurnFooter = memo(function TurnFooter({
   onForkAssistantTurn?: AssistantTurnForkHandler;
   onJumpToUserMessage?: JumpToUserMessageHandler;
   onForkInFlightTurn?: InFlightTurnForkHandler;
-  density?: TurnFooterDensity;
   supportsTurnMetrics?: boolean;
   agentModel?: string | null;
   sourceContext?: AssistantTurnSourceContext;
 }) {
-  // Compact grid tiles must not keep the live elapsed row or the completed
-  // 3-dot/fork chrome. Hide the whole footer, not just the fork control.
-  if (density === "compact") {
-    return null;
-  }
   if (isRunning) {
     return (
       <TurnFooterRow>
         <RunningTurnFooter
           inFlightTurnStartedAt={inFlightTurnStartedAt}
           onForkInFlightTurn={onForkInFlightTurn}
-          density={density}
         />
       </TurnFooterRow>
     );
@@ -207,21 +189,12 @@ const WorkingIndicator = memo(function WorkingIndicator({
 function RunningTurnFooter({
   inFlightTurnStartedAt,
   onForkInFlightTurn,
-  density = "comfortable",
 }: {
   inFlightTurnStartedAt: Date | null;
   onForkInFlightTurn?: InFlightTurnForkHandler;
-  density?: TurnFooterDensity;
 }) {
   return (
-    <View
-      style={
-        density === "compact"
-          ? [stylesheet.turnFooterSlot, stylesheet.turnFooterSlotCompact]
-          : stylesheet.turnFooterSlot
-      }
-      testID="turn-working-indicator"
-    >
+    <View style={stylesheet.turnFooterSlot} testID="turn-working-indicator">
       <WorkingIndicator
         inFlightTurnStartedAt={inFlightTurnStartedAt}
         onForkInFlightTurn={onForkInFlightTurn}
@@ -356,10 +329,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     alignSelf: "stretch",
     minHeight: TURN_FOOTER_CONTENT_HEIGHT + TURN_FOOTER_BOTTOM_SPACING,
     paddingBottom: TURN_FOOTER_BOTTOM_SPACING,
-  },
-  turnFooterSlotCompact: {
-    minHeight: TURN_FOOTER_CONTENT_HEIGHT + TURN_FOOTER_COMPACT_BOTTOM_SPACING,
-    paddingBottom: TURN_FOOTER_COMPACT_BOTTOM_SPACING,
   },
   turnFooterContent: {
     height: TURN_FOOTER_CONTENT_HEIGHT,

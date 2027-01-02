@@ -27,7 +27,6 @@ import { useWorkspaceRef } from "@/workspace/context";
 import type { WorkspaceFileLocation } from "@/workspace/file-open";
 import { WorkspaceOpenInEditorButton } from "@/workspace/open-in-editor/button";
 import { useOpenBrowserEditorTab } from "@/workspace/use-workspace-browser-editor";
-import { BackToGridButton } from "@/screens/workspace/back-to-grid-button";
 import type { WorkspaceHeaderFields } from "./header-fields";
 import { useHeaderMenuActions, useHeaderProjectRow, useHeaderScripts } from "./use-header-bindings";
 import { shouldCollapseWideWorkspaceAccessories } from "./wide-workspace-accessories";
@@ -201,12 +200,7 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({
       isLoading={fields.isLoading}
       title={fields.title}
       subtitle={subtitle}
-      leading={
-        <>
-          <BackToGridButton />
-          {isWideTouchPill ? SIDEBAR_MENU_TOGGLE_PILL : SIDEBAR_MENU_TOGGLE_BARE}
-        </>
-      }
+      leading={isWideTouchPill ? SIDEBAR_MENU_TOGGLE_PILL : SIDEBAR_MENU_TOGGLE_BARE}
       menu={menu}
       trailing={trailing}
     />

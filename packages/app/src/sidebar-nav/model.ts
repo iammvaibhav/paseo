@@ -7,8 +7,7 @@ export type SidebarSection = PluginSidebarSection;
 /**
  * Each section's built-in items in their default order. The footer has none: its rows come from
  * plugins, and its bottom line (Add project and the Usage, Hosts, Archived, Help and support,
- * Settings icons) is fixed. History, itsaplan and the Agent grid are fixed rows of the fork's
- * sidebar, not arrangeable items.
+ * Settings icons) is fixed. The fork's destination rows are not arrangeable items.
  */
 export const BUILTIN_SIDEBAR_ITEM_IDS = {
   header: ["new-workspace", "search"],
