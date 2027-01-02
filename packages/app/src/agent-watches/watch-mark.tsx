@@ -1,5 +1,5 @@
-import { useCallback, useState, type ComponentProps } from "react";
-import { Keyboard, Text, View } from "react-native";
+import { useCallback, useMemo, useState, type ComponentProps } from "react";
+import { Keyboard, Text, View, useWindowDimensions } from "react-native";
 import { useTranslation } from "react-i18next";
 import AlarmClock from "lucide-react-native/icons/alarm-clock";
 import AlarmClockOff from "lucide-react-native/icons/alarm-clock-off";
@@ -8,6 +8,7 @@ import EyeOff from "lucide-react-native/icons/eye-off";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { AgentWatches } from "@getpaseo/protocol/agent-watches";
 import { DetailsSheet } from "@/components/details-sheet";
+import { FloatingScrollView } from "@/components/ui/floating";
 import { toolbarContentSlot } from "@/components/ui/control-geometry";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
@@ -79,7 +80,6 @@ function WatchSheetButton({
   label,
   size,
   strokeWidth,
-  inToolbar,
   testID,
 }: {
   serverId: string;
@@ -88,7 +88,6 @@ function WatchSheetButton({
   label: string;
   size: number;
   strokeWidth?: number;
-  inToolbar: boolean;
   testID?: string;
 }) {
   const { t } = useTranslation();
@@ -102,8 +101,7 @@ function WatchSheetButton({
     <>
       <PressHighlight
         highlightStyle={styles.pressed}
-        style={inToolbar ? styles.toolbarMark : styles.mark}
-        hitSlop={inToolbar ? undefined : 10}
+        style={styles.toolbarMark}
         onPress={open}
         accessibilityRole="button"
         accessibilityLabel={label}
@@ -128,45 +126,50 @@ function WatchCount({ count }: { count: number }) {
   return count > 1 ? <Text style={styles.count}>{count}</Text> : null;
 }
 
-/**
- * The small sign that something will wake this agent; nothing when nothing will. In the sidebar
- * the row's hover card lists the watches, so the mark itself opens them only without a pointer.
- */
+/** A sidebar shortcut to Watches; a plain indicator on a workspace tab. */
 export function AgentWatchMark({
-  serverId,
-  agentId,
   watches,
-  details,
+  onPress,
   testID,
 }: {
-  serverId: string;
-  agentId: string;
   watches: AgentWatches | null | undefined;
-  /** "sheet" opens the list on a tap where nothing can hover; "none" is a plain sign. */
-  details: "sheet" | "none";
+  onPress?: () => void;
   testID?: string;
 }) {
   const label = useWatchesLabel(watches);
-  const opensSheet = useOpensSheet() && details === "sheet";
   if (!watches) return null;
-  if (opensSheet) {
-    return (
-      <WatchSheetButton
-        serverId={serverId}
-        agentId={agentId}
-        watches={watches}
-        label={label}
-        size={14}
-        inToolbar={false}
-        testID={testID}
-      />
-    );
-  }
-  return (
-    <View style={styles.mark} accessibilityLabel={label} accessible testID={testID}>
-      <WatchGlyph watches={watches} size={12} />
+  const content = (
+    <>
+      <WatchGlyph watches={watches} size={onPress ? 14 : 12} />
       <WatchCount count={watches.items.length} />
+    </>
+  );
+  return onPress ? (
+    <PressHighlight
+      style={styles.mark}
+      highlightStyle={styles.pressed}
+      hitSlop={10}
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      testID={testID}
+    >
+      {content}
+    </PressHighlight>
+  ) : (
+    <View style={styles.mark} accessibilityLabel={label} accessible testID={testID}>
+      {content}
     </View>
+  );
+}
+
+function ComposerWatchDetails(props: Omit<ComponentProps<typeof AgentWatchDetails>, "showTitle">) {
+  const { height } = useWindowDimensions();
+  const viewport = useMemo(() => ({ maxHeight: height * 0.7 }), [height]);
+  return (
+    <FloatingScrollView style={viewport} keyboardShouldPersistTaps="handled">
+      <AgentWatchDetails {...props} showTitle />
+    </FloatingScrollView>
   );
 }
 
@@ -195,7 +198,6 @@ export function ComposerWatchMark({
         label={label}
         size={glyph.size}
         strokeWidth={glyph.strokeWidth}
-        inToolbar
         testID="composer-watches"
       />
     );
@@ -222,7 +224,7 @@ export function ComposerWatchMark({
         testID="composer-watches-details"
         style={styles.popover}
       >
-        <AgentWatchDetails serverId={serverId} agentId={agentId} watches={watches} showTitle />
+        <ComposerWatchDetails serverId={serverId} agentId={agentId} watches={watches} />
       </HoverCardContent>
     </HoverCard>
   );

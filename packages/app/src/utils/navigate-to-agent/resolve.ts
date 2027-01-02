@@ -10,6 +10,8 @@ export interface NavigateToAgentInput {
   pin?: boolean;
   /** Opens the agent with its composer, where a compact layout would show a sheet without one. */
   asTab?: boolean;
+  /** Show the agent's watches beside its chat, including after a cold route handoff. */
+  showWatches?: boolean;
   /** History opens restore an archived target. An external URL never grants this intent. */
   fromHistory?: boolean;
   title?: string | null;
@@ -44,6 +46,7 @@ export function resolveNavigateToAgent(
     workspaceId,
     target: { kind: "agent", agentId: input.agentId },
     pin: input.pin,
-    asTab: input.asTab,
+    asTab: input.showWatches || input.asTab,
+    explorerView: input.showWatches ? { kind: "watches", agentId: input.agentId } : undefined,
   });
 }

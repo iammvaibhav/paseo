@@ -332,7 +332,7 @@ export const steps = [
   },
   {
     id: "desktop",
-    label: "The sidebar row and the chat show the sign; hovering lists what the agent waits for",
+    label: "The sidebar previews one watch and opens the full list beside the chat",
     narrate: "Next time, frequency, since when, last check and end, in plain words.",
     async run(ctx) {
       const page = ctx.page;
@@ -342,9 +342,15 @@ export const steps = [
       await page.waitForSelector(mark(state.local), { timeout: 20_000 });
       ctx.expect((await page.locator(mark(state.closed)).count()) === 0, "no sign without a watch");
       await page.locator(row(state.local)).hover();
-      const card = page.getByTestId("sidebar-agent-hover-card").getByTestId("agent-watch-details");
-      await card.waitFor({ timeout: 5_000 });
-      const text = await card.innerText();
+      const summary = page.getByTestId("sidebar-open-watches");
+      await summary.waitFor({ timeout: 5_000 });
+      const preview = await summary.innerText();
+      ctx.expect(preview.includes("3 more") && !preview.includes("Stop"), preview);
+      await ctx.shot("before");
+      await summary.click();
+      const list = page.getByTestId("watches-list");
+      await list.getByTestId(`agent-watch-stop-${state.ids.visa}`).waitFor({ timeout: 10_000 });
+      const text = await list.innerText();
       for (const expected of [
         "check the visa status",
         "Every day at 09:00",
@@ -358,10 +364,8 @@ export const steps = [
         "ends ",
         "WhatsApp reply from the repair shop",
       ]) {
-        ctx.expect(text.includes(expected), `the card says "${expected}": ${text}`);
+        ctx.expect(text.includes(expected), `the list says "${expected}": ${text}`);
       }
-      await ctx.shot("before");
-      await page.locator(row(state.local)).click();
       await openCard(page);
       await ctx.shot("chat-desktop");
       return text.replaceAll("\n", " | ");
@@ -580,7 +584,7 @@ export const steps = [
       const text = await details.innerText();
       ctx.expect(text.includes("call the bank about the claim") && text.includes("once"), text);
       await ctx.shot("sheet-phone");
-      // The same from the agent list, where a tap on the sign must not open the chat.
+      // The sidebar shortcut opens the agent's Watches tab in compact Explorer.
       await page.reload({ waitUntil: "domcontentloaded" });
       await page.getByTestId("menu-button").first().click({ timeout: 20_000 });
       const inList = page.locator(mark(state.local));
@@ -588,7 +592,10 @@ export const steps = [
       await page.waitForTimeout(600);
       await ctx.shot("list-phone");
       await inList.click();
-      await page.getByTestId("agent-watch-details").last().waitFor({ timeout: 10_000 });
+      await page
+        .getByTestId("watches-list")
+        .getByText("call the bank about the claim")
+        .waitFor({ timeout: 10_000 });
       return text.replaceAll("\n", " | ");
     },
   },

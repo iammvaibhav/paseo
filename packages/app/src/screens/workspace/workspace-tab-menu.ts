@@ -186,6 +186,7 @@ export function getCloseButtonTestId(tab: WorkspaceTabDescriptor): string {
   if (
     tab.target.kind === "files" ||
     tab.target.kind === "fleet_browser" ||
+    tab.target.kind === "watches" ||
     tab.target.kind === "pull_request"
   ) {
     return `workspace-${tab.target.kind}-close`;

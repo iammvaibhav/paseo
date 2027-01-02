@@ -1,5 +1,8 @@
 import { beforeEach, expect, it } from "vitest";
 import {
+  collectAllTabs,
+  findPaneById,
+  getFocusedAgentId,
   selectIsExplorerSidebarVisible,
   useWorkspaceLayoutStore,
 } from "@/stores/workspace-layout-store";
@@ -17,6 +20,39 @@ beforeEach(() => {
   });
   usePanelStore.getState().showMobileFileExplorer();
 });
+it.each(["split-panes", "compact"] as const)(
+  "opens the requested chat and reuses one Watches tab in %s Explorer",
+  (mode) => {
+    const store = useWorkspaceLayoutStore.getState();
+    store.setLayoutMode(mode);
+    usePanelStore.getState().showMobileAgentList();
+    for (const agentId of ["first", "second"]) {
+      const tabId = store.openTab({
+        workspaceKey,
+        target: { kind: "agent", agentId },
+        asTab: true,
+        intent: "reveal",
+      });
+      revealWorkspaceTab(workspaceKey, tabId, { explorerView: { kind: "watches", agentId } });
+      const state = useWorkspaceLayoutStore.getState();
+      const layout = state.layoutByWorkspace[workspaceKey];
+      const pane = findPaneById(layout.root, state.explorerSidebarPaneIdByWorkspace[workspaceKey]!);
+      expect(getFocusedAgentId(layout)).toBe(agentId);
+      expect(collectAllTabs(layout.root).filter((tab) => tab.target.kind === "watches")).toEqual([
+        expect.objectContaining({
+          tabId: pane?.focusedTabId,
+          target: { kind: "watches", agentId },
+        }),
+      ]);
+      if (mode === "compact") {
+        expect(usePanelStore.getState().mobilePanel.target).toBe("file-explorer");
+      } else {
+        expect(selectIsExplorerSidebarVisible(state, workspaceKey)).toBe(true);
+      }
+    }
+  },
+);
+
 it("reveals an existing main file selected from compact Explorer", () => {
   const store = useWorkspaceLayoutStore.getState();
   const tabId = store.openTab({

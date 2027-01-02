@@ -34,22 +34,39 @@ function useFormatWatchDay(): (at: string) => string {
   };
 }
 
+/** Agent snapshots are ordered by next run, then watches with no clock. */
+export function WatchSummary({ watches }: { watches: AgentWatches }) {
+  const { t } = useTranslation();
+  const formatWhen = useFormatWatchTime();
+  const first = watches.items[0];
+  const remaining = watches.items.length - 1;
+  const when = first.nextAt ? formatWhen(first.nextAt) : null;
+  const more = remaining > 0 ? t("watches.more", { count: remaining }) : null;
+  return (
+    <View style={styles.text}>
+      <Text style={styles.label} numberOfLines={2}>
+        {t(when ? "watches.next" : "watches.waiting", { label: first.label })}
+      </Text>
+      {when || more ? (
+        <Text style={styles.meta}>{[when, more].filter(Boolean).join(" · ")}</Text>
+      ) : null}
+    </View>
+  );
+}
+
 interface AgentWatchDetailsProps {
   serverId: string;
   agentId: string;
   watches: AgentWatches;
   showTitle: boolean;
-  /** No Stop button, for a surface that takes no presses. */
-  readOnly?: boolean;
 }
 
-/** What an agent waits for, one entry per watch: in a hover card, a tooltip or a sheet. */
+/** The composer's watch list, in a hover card or a sheet. */
 export function AgentWatchDetails({
   serverId,
   agentId,
   watches,
   showTitle,
-  readOnly = false,
 }: AgentWatchDetailsProps) {
   const { t } = useTranslation();
   const formatWhen = useFormatWatchTime();
@@ -57,13 +74,7 @@ export function AgentWatchDetails({
     <View style={styles.list} testID="agent-watch-details">
       {showTitle ? <Text style={styles.title}>{t("watches.title")}</Text> : null}
       {watches.items.map((watch) => (
-        <WatchEntry
-          key={watch.id}
-          serverId={serverId}
-          agentId={agentId}
-          watch={watch}
-          readOnly={readOnly}
-        />
+        <WatchEntry key={watch.id} serverId={serverId} agentId={agentId} watch={watch} />
       ))}
       {watches.staleSince ? (
         <Text style={styles.meta} testID="agent-watch-stale">
@@ -92,16 +103,16 @@ function WatchTrouble({ watch }: { watch: AgentWatch }) {
   );
 }
 
-function WatchEntry({
+export function WatchEntry({
   serverId,
   agentId,
   watch,
-  readOnly,
+  owner,
 }: {
   serverId: string;
   agentId: string;
   watch: AgentWatch;
-  readOnly: boolean;
+  owner?: string;
 }) {
   const { t } = useTranslation();
   const toast = useToast();
@@ -172,6 +183,7 @@ function WatchEntry({
   return (
     <View style={styles.entry} testID={`agent-watch-${watch.id}`}>
       <View style={styles.text}>
+        {owner ? <Text style={styles.meta}>{owner}</Text> : null}
         <Text style={styles.label} numberOfLines={3}>
           {watch.label}
         </Text>
@@ -185,18 +197,16 @@ function WatchEntry({
           ) : null;
         })}
       </View>
-      {readOnly ? null : (
-        <Button
-          variant="ghost"
-          size="sm"
-          onPress={handleStop}
-          disabled={isStopping}
-          accessibilityLabel={t("watches.cancelNamed", { label: watch.label })}
-          testID={`agent-watch-stop-${watch.id}`}
-        >
-          {t("watches.cancel")}
-        </Button>
-      )}
+      <Button
+        variant="ghost"
+        size="sm"
+        onPress={handleStop}
+        disabled={isStopping}
+        accessibilityLabel={t("watches.cancelNamed", { label: watch.label })}
+        testID={`agent-watch-stop-${watch.id}`}
+      >
+        {t("watches.cancel")}
+      </Button>
     </View>
   );
 }
