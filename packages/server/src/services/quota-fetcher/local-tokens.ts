@@ -2,7 +2,12 @@ import { createHash } from "node:crypto";
 import { open, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import type { DaemonDatabase, Migration } from "../../server/database/index.js";
+import type { Logger } from "pino";
+import {
+  DatabaseClosedError,
+  type DaemonDatabase,
+  type Migration,
+} from "../../server/database/index.js";
 import type { ProviderUsageHistory } from "../../server/messages.js";
 
 export const localTokensMigration: Migration = {
@@ -183,21 +188,42 @@ async function* indexFiles(database: DaemonDatabase, root: string, since: number
 
 type Coverage = NonNullable<ProviderUsageHistory["readerTokens"]>;
 
-/** On demand only. All providers share a single incremental pass; no open
- * descriptors or polling task survive closing History. */
+/** The first history read starts one finite pass shared by all providers.
+ * The sheet may close between reads. Finish in small slices without relying
+ * on a visible client to request the next chunk of local transcripts. */
 export class LocalTokenIndex {
   private pass?: AsyncGenerator<number>;
   private running?: Promise<Coverage>;
   private scannedAt = -Infinity;
-  constructor(private readonly database: DaemonDatabase) {}
+  private continuation?: NodeJS.Timeout;
+  constructor(
+    private readonly database: DaemonDatabase,
+    private readonly logger: Logger,
+  ) {}
 
   refresh(root: string, now: number): Promise<Coverage> {
     if (this.running) return this.running;
+    if (this.continuation) return Promise.resolve("indexing");
     if (now - this.scannedAt < FIVE_MINUTES) return Promise.resolve("included");
     this.pass ??= indexFiles(this.database, root, now - 62 * 86_400_000);
-    this.running = this.advance(this.pass, now).finally(() => {
-      this.running = undefined;
-    });
+    this.running = this.advance(this.pass, now)
+      .then((status) => {
+        if (status === "indexing") {
+          this.continuation = setTimeout(() => {
+            this.continuation = undefined;
+            void this.refresh(root, now).catch((err) => {
+              if (!(err instanceof DatabaseClosedError)) {
+                this.logger.warn({ err }, "Could not finish indexing local plan usage");
+              }
+            });
+          }, 250);
+          this.continuation.unref();
+        }
+        return status;
+      })
+      .finally(() => {
+        this.running = undefined;
+      });
     return this.running;
   }
 

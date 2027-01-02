@@ -22,6 +22,7 @@ export function gap(a: Point, b: Point): boolean {
 
 export interface Cycle {
   points: Point[];
+  replyDriven: boolean;
   // The observed refill can precede a new active window by days of idle zeros.
   transition: number;
   start: number;
@@ -35,6 +36,9 @@ export interface Cycle {
 export function cyclesOf(limit: Limit): Cycle[] {
   const cycles: Cycle[] = [];
   const span = duration(limit.label);
+  // These are the limits OMP can update from ordinary answers. Full-report
+  // fields (including Extra Usage) and the other plans are not header series.
+  const replyDriven = /^anthropic:(5h|7d|7d:fable)$/.test(limit.id);
   let previous: Point | undefined;
   for (const point of limit.points) {
     const current = cycles.at(-1);
@@ -45,6 +49,7 @@ export function cyclesOf(limit: Limit): Cycle[] {
       const start = boundary ?? point.at;
       cycles.push({
         start,
+        replyDriven,
         transition: start,
         end: point.at,
         knownStart: boundary != null || point.pct === 0,
@@ -77,6 +82,7 @@ function inferWindowStarts(cycles: Cycle[], span: number) {
 }
 
 export interface ViewRange {
+  replyDriven: boolean;
   start: number;
   end: number;
   first?: Point;
@@ -92,13 +98,17 @@ export interface ViewRange {
 export function historyRange(cycles: Cycle[], range: Range, back: number, asOf: number): ViewRange {
   const single = range === "reset" ? cycles.at(-1 - back) : undefined;
   const { start, end, ended } = bounds(single, range, back, asOf);
+  const replyDriven = cycles[0]?.replyDriven === true;
   const window = collectReadings(cycles, start, end, single);
   const first = window.runs[0]?.[0];
   const last = window.runs.at(-1)?.at(-1);
-  if (first && first.at - start > first.step * 90_000) window.gaps++;
-  if (last && end - last.at > last.step * 90_000) window.gaps++;
-  const pace = single && !ended && !window.gaps ? projection(single, first, last) : null;
-  return { start, end, first, last, ...window, pace, cycle: single ?? null };
+  const stale = last && end - last.at > last.step * 90_000;
+  if (!replyDriven) {
+    if (first && first.at - start > first.step * 90_000) window.gaps++;
+    if (stale) window.gaps++;
+  }
+  const pace = single && !ended && !window.gaps && !stale ? projection(single, first, last) : null;
+  return { start, end, first, last, replyDriven, ...window, pace, cycle: single ?? null };
 }
 
 function bounds(single: Cycle | undefined, range: Range, back: number, asOf: number) {
@@ -121,7 +131,7 @@ function collectReadings(cycles: Cycle[], start: number, end: number, single?: C
     let run: Point[] = [];
     for (const point of cycle.points) {
       if (point.at < start || point.at > end) continue;
-      if (previous && gap(previous, point)) {
+      if (previous && !cycle.replyDriven && gap(previous, point)) {
         gaps++;
         run = [];
       }
@@ -132,6 +142,38 @@ function collectReadings(cycles: Cycle[], start: number, end: number, single?: C
     }
   }
   return { runs, resets, gaps, increase };
+}
+
+export interface Inspection {
+  reading?: Point;
+  held?: Point;
+}
+
+/** Snap to an observed dot, not an entire empty bucket. A held value is
+ * context for the cursor, never a synthetic reading or a token bucket. */
+export function inspectHistory(
+  points: Point[],
+  view: ViewRange,
+  at: number,
+  radius: number,
+): Inspection {
+  let lo = 0,
+    hi = points.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (points[mid]!.at < at) lo = mid + 1;
+    else hi = mid;
+  }
+  const left = points[lo - 1];
+  const right = points[lo];
+  let nearest = right;
+  if (left && (!right || at - left.at < right.at - at)) nearest = left;
+  if (!nearest) return {};
+  const bucket = nearest.step * 60_000;
+  const snap = view.replyDriven ? Math.min(radius, bucket / 2) : bucket;
+  if (Math.abs(nearest.at - at) <= snap) return { reading: nearest };
+  if (!view.replyDriven || !left || (left.reset != null && at >= left.reset)) return {};
+  return { held: left };
 }
 
 function projection({ start, reset, knownStart }: Cycle, first?: Point, last?: Point) {

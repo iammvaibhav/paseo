@@ -1651,7 +1651,7 @@ export class OmpQuotaProvider implements ProviderUsageFetcher {
     if (!this.database) throw new Error("Plan history unavailable.");
     const now = Date.now();
     const path = resolveOmpAgentDbPath(this.homeDir, this.agentDbPath);
-    this.localTokens ??= new LocalTokenIndex(this.database);
+    this.localTokens ??= new LocalTokenIndex(this.database, this.logger);
     const root = await resolveOmpSessionsDir({
       homeDir: this.homeDir,
       env: {
