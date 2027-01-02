@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState, type RefObject } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  type RefObject,
+} from "react";
+import { ChatFindState } from "@/agent-stream/chat-find/context";
 import { createPortal } from "react-dom";
 import { CHAT_ROWS_ATTRIBUTE } from "@/chat-rail/shift.web";
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
@@ -59,11 +68,12 @@ export function ThreadPopover({
   // The box is over the whole window, so it has to leave with a chat that is hidden with its tab.
   const [isInLayout, setIsInLayout] = useState(true);
   // Another screen can also cover this one, which keeps its layout.
-  const isShown = usePaneFocus().isWorkspaceFocused && isInLayout;
+  const find = useContext(ChatFindState);
+  const isShown = usePaneFocus().isWorkspaceFocused && isInLayout && find !== "thread";
   // The chat stays usable beside the box, so the box claims Escape and nothing else.
   const overlay = useOverlayRegistration({
     keys: ["Escape"],
-    active: isShown,
+    active: isShown && find === "closed",
     layer,
     manageFocus: false,
     name: "paseo/thread",
@@ -137,6 +147,7 @@ export function ThreadPopover({
     const closeOutside = (event: PointerEvent) => {
       if (!(event.target instanceof Element)) return;
       if (frameRef.current?.contains(event.target)) return;
+      if (event.target.closest("[data-chat-find-widget]")) return;
       // A menu or tooltip of the box is in the overlay root, and handles its own presses.
       if (getOverlayRoot().contains(event.target)) return;
       if (closesOutside(event)) onClose();

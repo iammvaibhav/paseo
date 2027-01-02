@@ -7,9 +7,11 @@ import { Button } from "@/components/ui/button";
 import { FloatingSurface } from "@/components/ui/floating";
 import { useEnclosingPaneFocus } from "@/panels/pane-context";
 import { observeSelectionEnd } from "@/threads/selection-end.web";
+import { QuickButtons, useThreadPromptKeys } from "@/threads/quick-buttons.web";
 
 const SCROLL_SETTLE_MS = 120;
 const WIDTH = 130;
+const QUICK_WIDTH = 75;
 const GAP = 6;
 
 /**
@@ -21,12 +23,14 @@ export function StartThreadChip({
   getContent,
   onPress,
   onShortcut,
+  offersPrompts = false,
 }: {
   getRoot(): HTMLElement | null;
   getContent(): HTMLElement | null;
   onPress(range: Range): void;
   /** As `onPress`, but goes on with a thread the text already has. */
-  onShortcut(range: Range): void;
+  onShortcut(range: Range, body?: string): void;
+  offersPrompts?: boolean;
 }) {
   const { t } = useTranslation();
   const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
@@ -46,7 +50,10 @@ export function StartThreadChip({
         return;
       }
       const origin = root.getBoundingClientRect();
-      const left = Math.min(last.right - origin.left, origin.width - WIDTH);
+      const left = Math.min(
+        last.right - origin.left,
+        origin.width - WIDTH - (offersPrompts ? QUICK_WIDTH : 0),
+      );
       setPlace({ left: Math.max(0, left), top: last.bottom - origin.top + GAP });
     };
     const stop = observeSelectionEnd({
@@ -68,19 +75,27 @@ export function StartThreadChip({
       stop();
       document.removeEventListener("scroll", scroll, true);
     };
-  }, [getContent, getRoot]);
+  }, [getContent, getRoot, offersPrompts]);
   const press = useCallback(() => {
     if (rangeRef.current) onPress(rangeRef.current);
     setPlace(null);
   }, [onPress]);
+  const ask = useCallback(
+    (body?: string) => {
+      const range = selectedRange(getContent());
+      // One in a tab that is hidden stays selected.
+      if (!range || range.getClientRects().length === 0) return false;
+      onShortcut(range, body);
+      setPlace(null);
+      return true;
+    },
+    [getContent, onShortcut],
+  );
   const pressKey = () => {
-    const range = selectedRange(getContent());
-    // One in a tab that is hidden stays selected.
-    if (!range || range.getClientRects().length === 0) return { handled: false } as const;
-    onShortcut(range);
-    setPlace(null);
+    if (!ask()) return { handled: false } as const;
   };
   const isInteractive = useEnclosingPaneFocus()?.isInteractive ?? true;
+  useThreadPromptKeys(isInteractive && offersPrompts, ask);
   useActionHandler("paseo.thread.start", pressKey, { enabled: isInteractive });
   useActionHandler("paseo.thread.start-offered", pressKey, { enabled: isInteractive });
   const style = useMemo(() => ({ ...FRAME, ...place }), [place]);
@@ -97,6 +112,7 @@ export function StartThreadChip({
         >
           {t("threads.start")}
         </Button>
+        {offersPrompts ? <QuickButtons ask={ask} /> : null}
       </FloatingSurface>
     </div>
   );
@@ -123,6 +139,8 @@ const FRAME = { position: "absolute", zIndex: 3 } as const;
 
 const styles = StyleSheet.create((theme) => ({
   chip: {
+    flexDirection: "row",
+    alignItems: "center",
     backgroundColor: theme.colors.surface1,
     borderRadius: theme.borderRadius.lg,
     borderWidth: theme.borderWidth[1],

@@ -29,6 +29,7 @@ import { MARK_LANE, resolveBoxPlacement, type Box } from "./placement";
 import { anchorOfRange } from "./quote-range";
 import { START_THREAD_EVENT } from "./start-event";
 import { StartButton } from "./start-button.web";
+import { StreamItemsContext } from "./stream-items";
 import { LIT_TEXT_STYLE, observeThreadClicks } from "./thread-clicks.web";
 import { litThreadsAt, OPEN_THREAD_HIGHLIGHT, THREAD_HIGHLIGHT } from "./thread-highlight.web";
 import type { ThreadLayerProps } from "./thread-layer-props";
@@ -58,7 +59,7 @@ function ActiveThreadLayer({
   const [host, setHost] = useState<HTMLElement | null>(null);
   const isCompact = useIsCompactFormFactor();
   const { isInteractive } = usePaneFocus();
-  const { startThread, continueThread, openThreadsAt } = useOpenThreadActions();
+  const { startThread, startOrContinue, openThreadsAt } = useOpenThreadActions();
   const pages = usePagePlaces();
   const streamRef = useRef(stream);
   streamRef.current = stream;
@@ -71,13 +72,18 @@ function ActiveThreadLayer({
     return true;
   }, [pages, startThread]);
   /** The button always starts a thread, so there can be several on one text. */
-  const goToThread = useCallback((): boolean => {
-    const thread = readSelection(rootRef.current, streamRef.current, pages);
-    if (!thread || !continueThread?.(thread)) return startFromSelection();
-    pages?.clearSelection();
-    window.getSelection()?.removeAllRanges();
-    return true;
-  }, [continueThread, pages, startFromSelection]);
+  const goToThread = useCallback(
+    (body?: string, fromKey = false): boolean => {
+      // A key in this document must not act on a frame's last reported selection.
+      const thread = readSelection(rootRef.current, streamRef.current, fromKey ? null : pages);
+      if (!thread || !startOrContinue) return false;
+      pages?.clearSelection();
+      window.getSelection()?.removeAllRanges();
+      startOrContinue(thread, body);
+      return true;
+    },
+    [pages, startOrContinue],
+  );
   useEffect(() => {
     const start = () => void goToThread();
     window.addEventListener(START_THREAD_EVENT, start);
@@ -106,6 +112,7 @@ function ActiveThreadLayer({
 
   const getRoot = useCallback(() => rootRef.current, []);
   const getStream = useCallback(() => streamRef.current, []);
+  const getItems = useCallback(() => streamRef.current.items, []);
   const hasBoxes = chat.boxes.length > 0;
   const marginLeft = useMargin(host, hasBoxes && !isCompact);
   const isRevealing = useReveal(chat, pages, getRoot, getStream);
@@ -119,7 +126,7 @@ function ActiveThreadLayer({
     <MarginHostContext.Provider value={setHost}>
       <div ref={rootRef} data-thread-root="" style={DISPLAY_CONTENTS}>
         <style>{`::highlight(${THREAD_HIGHLIGHT}) { background-color: ${styles.highlight.backgroundColor}; } ::highlight(${OPEN_THREAD_HIGHLIGHT}) { background-color: ${styles.openHighlight.backgroundColor}; } ${LIT_TEXT_STYLE}`}</style>
-        {children}
+        <StreamItemsContext.Provider value={getItems}>{children}</StreamItemsContext.Provider>
         {isCompact ? <ThreadSheet /> : null}
         {!isCompact && host && marginLeft !== null ? (
           <ThreadMargin

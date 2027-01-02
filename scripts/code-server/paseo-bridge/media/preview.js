@@ -3,6 +3,9 @@
 // those of a thread in Paseo (packages/app/src/threads).
 (() => {
   const vscode = acquireVsCodeApi();
+  const prompts = JSON.parse(document.currentScript.dataset.prompts);
+  const labels = { e: "Explain", p: "Proof", d: "Do it" };
+  const labelFor = (text) => labels[Object.keys(labels).find((key) => prompts[key] === text)];
   // eslint-disable-next-line unicorn/require-post-message-target-origin -- not a window: VS Code's API takes no origin
   const post = (message) => vscode.postMessage(message);
   const LINES = "data-paseo-lines";
@@ -279,7 +282,11 @@
   };
 
   function subjectOf(thread) {
-    const asked = thread.messages[0]?.text.replace(/\s+/g, " ").trim() ?? "";
+    const first = thread.messages[0];
+    const asked =
+      (first?.author === "user" && labelFor(first.text)) ||
+      first?.text.replace(/\s+/g, " ").trim() ||
+      "";
     return asked.length > MAX_SUBJECT ? `${asked.slice(0, MAX_SUBJECT).trimEnd()}…` : asked;
   }
 
@@ -297,7 +304,10 @@
 
   function messageElement({ author, text, html }) {
     if (author === "user") {
-      return element("div", "paseo-bubble", text);
+      const label = labelFor(text);
+      const bubble = element("div", "paseo-bubble", label || text);
+      if (label) bubble.title = text;
+      return bubble;
     }
     const parsed = new DOMParser().parseFromString(html, "text/html");
     const message = element("div", "paseo-answer");
@@ -474,8 +484,21 @@
     };
   }
 
-  const chip = button("paseo-start", "Ask about this text", startThread, icon("comment"));
-  chip.append("Start thread");
+  const chip = element(
+    "div",
+    "paseo-start",
+    button("", "Ask about this text", startThread, icon("comment"), "Start thread"),
+  );
+  for (const [key, label] of Object.entries(labels)) {
+    chip.append(
+      button(
+        "paseo-quick",
+        `${label} · Send now (${key.toUpperCase()})`,
+        () => goToThread(prompts[key]),
+        key.toUpperCase(),
+      ),
+    );
+  }
   chip.hidden = true;
   // A press would take the selection away before the click arrives.
   chip.addEventListener("mousedown", (event) => event.preventDefault());
@@ -520,20 +543,27 @@
   }
 
   /** The open thread on exactly the selected text, or a new one. */
-  function goToThread() {
-    const { selected, around, block } = currentSelection();
+  function goToThread(prompt) {
+    const selection = currentSelection();
+    if (!selection) return;
+    const { selected, around, block } = selection;
     const isSame = (thread) =>
       thread.selected?.text === selected &&
       thread.selected.before?.slice(-20) === around.before.slice(-20) &&
       thread.startLine >= block.startLine &&
       thread.endLine <= block.endLine;
     const existing = threads.findLast((thread) => !thread.isResolved && isSame(thread));
-    if (!existing) {
+    if (!existing && !prompt) {
       startThread();
       return;
     }
     window.getSelection().removeAllRanges();
+    if (!existing) {
+      post({ type: "start", quick: true, block, selected, around, body: prompt });
+      return;
+    }
     openThread(existing.id);
+    if (prompt) post({ type: "reply", thread: existing.id, body: prompt });
   }
 
   function openThread(id) {
@@ -605,7 +635,7 @@
       if (event.code === "MetaRight" && event.repeat) return;
       rightCommand =
         event.code === "MetaRight" &&
-        /^Mac/.test(navigator.platform) &&
+        navigator.platform.startsWith("Mac") &&
         !event.isComposing &&
         !event.altKey &&
         !event.ctrlKey &&
@@ -629,6 +659,22 @@
 
   // ---- Keys, links, messages ----
 
+  function isPromptKey(event) {
+    return (
+      event.isTrusted &&
+      !event.defaultPrevented &&
+      !event.repeat &&
+      !event.shiftKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      event.keyCode !== 229 &&
+      /^[epd]$/i.test(event.key) &&
+      !document.activeElement.closest(
+        "input,textarea,select,[contenteditable]:not([contenteditable=false]),.monaco-editor,.cm-editor,.xterm,[role=textbox],[role=searchbox]",
+      )
+    );
+  }
+
   document.addEventListener("keydown", (event) => {
     if (event.isComposing || event.altKey) {
       return;
@@ -639,14 +685,15 @@
       event.key === "Tab" && !event.shiftKey && !event.metaKey && !event.ctrlKey && !isInThread;
     const isShortcut = event.key.toLowerCase() === "m" && event.shiftKey && hasCommand;
     // Not the chip, which can still be on its way.
-    const hasSelection = (isTab || isShortcut) && currentSelection() !== null;
+    const quick = !isInThread && isPromptKey(event);
+    const hasSelection = (isTab || isShortcut || quick) && currentSelection() !== null;
     // Without a selection the shortcut is VS Code's and opens Problems, but not from a reply field.
     if (hasSelection || (isShortcut && isInThread)) {
       event.preventDefault();
       event.stopPropagation();
     }
     if (hasSelection) {
-      goToThread();
+      goToThread(quick ? prompts[event.key.toLowerCase()] : undefined);
     }
   });
 
@@ -680,7 +727,7 @@
     true,
   );
 
-  function reveal({ thread, heading }) {
+  function reveal({ thread, heading, focus }) {
     if (heading) {
       document.getElementById(heading)?.scrollIntoView();
       return;
@@ -688,6 +735,7 @@
     if (!threads.some(({ id }) => id === thread)) {
       return;
     }
+    if (focus) return openThread(thread);
     setFolded(thread, false);
     const { root } = boxes.get(thread);
     root.scrollIntoView({ block: "center" });

@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -8,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { ChatFindState } from "@/agent-stream/chat-find/context";
 import { findMessageRows } from "@/agent-stream/chat-find/ranges.web";
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { useOverlayLayer } from "@/lib/overlay-root";
@@ -79,6 +81,7 @@ export function ThreadMargin({
   isRevealing: boolean;
 }) {
   const { isInteractive } = usePaneFocus();
+  const find = useContext(ChatFindState);
   const { activate, activeKey, boxes, focus, minimise } = chat;
   const pages = usePagePlaces();
   const model = useMarginModel(chat, host, getRoot, pages);
@@ -96,7 +99,7 @@ export function ThreadMargin({
   // The chat stays usable beside the boxes, so they claim Escape and nothing else.
   const overlay = useOverlayRegistration({
     keys: ["Escape"],
-    active: isInteractive && activeKey !== null,
+    active: isInteractive && activeKey !== null && find === "closed",
     layer,
     manageFocus: false,
     name: "paseo/thread",
@@ -174,7 +177,11 @@ function Frame({
     if (!isActive) onChoose(boxKey);
   }, [boxKey, isActive, onChoose]);
   const hold = useCallback(() => model.choose(boxKey), [boxKey, model]);
-  const style = useMemo(() => ({ ...FRAME, left, zIndex: isActive ? 2 : 1 }), [isActive, left]);
+  const hidden = useContext(ChatFindState) === "thread";
+  const style = useMemo<CSSProperties>(
+    () => ({ ...FRAME, left, zIndex: isActive ? 2 : 1, visibility: hidden ? "hidden" : undefined }),
+    [isActive, left, hidden],
+  );
   return (
     // The box's own buttons are the ways in for a keyboard; this only follows where the user is.
     // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions
@@ -276,7 +283,9 @@ class MarginModel {
     const press = (event: PointerEvent) => {
       this.isPointing = true;
       this.isPressed = !(event.target instanceof Node && this.host.contains(event.target));
-      this.closeEmptyOutside(event.target);
+      if (!(event.target instanceof Element && event.target.closest("[data-chat-find-widget]"))) {
+        this.closeEmptyOutside(event.target);
+      }
       this.cursorKey = this.keyAt(event.target);
     };
     const focusIn = (event: FocusEvent) => {

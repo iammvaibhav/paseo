@@ -5,6 +5,7 @@ import {
   PAGE_HOST_SOURCE,
   parsePageFrameMessage,
   type PageFrameMessage,
+  type PageSending,
   type PageHostThemeMessage,
   type PageHostThreadsMessage,
   type PageHostVisibilityMessage,
@@ -65,15 +66,25 @@ function useRendered(ref: React.RefObject<HTMLElement | null>): boolean {
 /** An agent page inline in the chat: a sandboxed iframe on the chat's own background. */
 type ThreadMessage = Extract<
   PageFrameMessage,
-  { type: "selection" | "thread-places" | "thread-press" | "start-thread" }
+  { type: "selection" | "thread-places" | "thread-press" | "start-thread" | "thread-key" }
 >;
 
 function receiveThreadMessage(
   message: ThreadMessage,
   frame: HTMLIFrameElement,
   threads: PageFrameThreads | undefined,
+  sending: PageSending | undefined,
 ): void {
-  if (message.type === "selection") threads?.onSelection(message.selection);
+  if (message.type === "thread-key") {
+    // A frame can post arbitrary selections. Only the kit has this document's send key.
+    if (
+      typeof sending === "object" &&
+      message.key === sending.key &&
+      document.activeElement === frame
+    ) {
+      threads?.onSelection(message.selection, message.letter);
+    }
+  } else if (message.type === "selection") threads?.onSelection(message.selection);
   else if (message.type === "thread-places") threads?.onPlaces(message.places);
   else if (message.type === "thread-press") {
     const { byTouch, ids } = message;
@@ -183,11 +194,11 @@ export function PageFrame({
         postTheme();
         const { current } = threadsMessageRef;
         if (current) iframeRef.current?.contentWindow?.postMessage(current, "*");
-      } else receiveThreadMessage(message, iframeRef.current, threadsRef.current);
+      } else receiveThreadMessage(message, iframeRef.current, threadsRef.current, sending);
     }
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
-  }, [fill, receiveSend]);
+  }, [fill, receiveSend, sending]);
 
   useEffect(() => {
     if (source.kind !== "html") return;
