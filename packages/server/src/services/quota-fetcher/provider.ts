@@ -20,6 +20,8 @@ export interface ProviderUsageFetcher {
    */
   fetchUsage(options?: { fresh?: boolean }): Promise<ProviderUsage | ProviderUsage[]>;
   readHistory?(card: ProviderUsage): Promise<ProviderUsageHistory>;
+  /** Save the latest local observations before the next history bucket replaces them. No network. */
+  sampleHistory?(): Promise<void>;
   /**
    * Spend one saved rate-limit reset on the account behind `card`. Only fetchers whose cards
    * carry `resetCredits` implement it. Irreversible: callers confirm with the user first and

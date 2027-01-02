@@ -7,7 +7,7 @@ import type { Logger } from "pino";
 import type { DaemonDatabase } from "../../../server/database/index.js";
 import { historyId, readPlanHistory, savePlanSamples } from "../history.js";
 import { LocalTokenIndex } from "../local-tokens.js";
-import { CLAUDE_MAX_AGE_MS, OmpReportReader } from "./omp-reports.js";
+import { CLAUDE_MAX_AGE_MS, OmpReportReader, readOmpSnapshot } from "./omp-reports.js";
 import { resolveOmpSessionsDir } from "../../../server/agent/providers/omp/session-descriptor.js";
 import { z } from "zod";
 import type {
@@ -1587,27 +1587,58 @@ export class OmpQuotaProvider implements ProviderUsageFetcher {
     if (brokerHost) throw new Error(`No plan usage reader for OMP broker ${brokerHost}`);
     const result = await this.fetchFromOmp(fresh);
     if (this.database) {
-      const cards = Array.isArray(result) ? result : [result];
-      for (const card of cards) card.historyId = historyId(card);
       try {
-        // OMP advances fetchedAt on a header merge but leaves API-only rows intact.
-        // Their samples are already in usage_history at the time of the full check.
-        const samples: ProviderUsage[] = [];
-        for (const card of cards) {
-          if (card.details?.some((detail) => detail.id === "full_check")) {
-            samples.push({
-              ...card,
-              windows: card.windows.filter((window) => isHeaderLimit(window.id)),
-              balances: [],
-            });
-          } else samples.push(card);
-        }
-        savePlanSamples(this.database, samples, Date.now());
+        this.recordHistory(Array.isArray(result) ? result : [result]);
       } catch (err) {
         this.logger.warn({ err }, "Could not save plan history");
       }
     }
     return result;
+  }
+
+  async sampleHistory(): Promise<void> {
+    if (!this.database) return;
+    // readAllOmpAccounts returns no local logins on a broker client. Never ask the
+    // peer, run the CLI, or infer a percentage from a remote token count.
+    const accounts = await this.readAllOmpAccounts();
+    const logins = accounts.get("anthropic");
+    if (!logins?.length) return;
+    const path = resolveOmpAgentDbPath(this.homeDir, this.agentDbPath);
+    const { reports } = readOmpSnapshot(path, accounts);
+    const cards: ProviderUsage[] = [];
+    const interval = 5 * 60_000;
+    const since = Math.floor(Date.now() / interval) * interval - interval;
+    for (const [index, login] of logins.entries()) {
+      const report = reports.get(login);
+      if (!report || report.fetchedAt < since) continue;
+      const parsed = OmpUsageReportSchema.safeParse(report);
+      if (!parsed.success) continue;
+      const card = mapOmpReportToUsage(parsed.data, {
+        isMultiAccount: logins.length > 1,
+        reportIndex: index,
+        staleBeforeMs: since,
+      });
+      if (card) cards.push(card);
+    }
+    if (cards.length) this.recordHistory(cards);
+  }
+
+  private recordHistory(cards: ProviderUsage[]): void {
+    if (!this.database) return;
+    // OMP advances fetchedAt on a header merge but leaves API-only rows intact.
+    // Their samples are already in usage_history at the time of the full check.
+    const samples: ProviderUsage[] = [];
+    for (const card of cards) {
+      card.historyId = historyId(card);
+      if (card.details?.some((detail) => detail.id === "full_check")) {
+        samples.push({
+          ...card,
+          windows: card.windows.filter((window) => isHeaderLimit(window.id)),
+          balances: [],
+        });
+      } else samples.push(card);
+    }
+    savePlanSamples(this.database, samples, Date.now());
   }
 
   async readHistory(card: ProviderUsage): Promise<ProviderUsageHistory> {

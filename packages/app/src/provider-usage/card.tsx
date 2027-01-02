@@ -50,22 +50,39 @@ function statusText(usage: ProviderUsage): string | null {
 // A quiet account can go hours without a new model response.
 const STALE_USAGE_MS = 15 * 60_000;
 
-function readingState(usage: ProviderUsage, claude: boolean, stale: boolean, summarize: boolean) {
+function readingState(usage: ProviderUsage, claude: boolean, stale: boolean) {
   const copy = providerUsageCopy.card;
   if (claude && stale) return copy.stale;
-  if (summarize) return null;
   if (usage.refreshing) return copy.refreshing;
   return stale && !usage.refreshError ? copy.notRefreshing : null;
+}
+
+function visibleHold(usage: ProviderUsage, now: number) {
+  if (!usage.checkAvailableAt) return null;
+  const until = new Date(usage.checkAvailableAt);
+  if (!(until.getTime() > now)) return null;
+  if (
+    usage.status !== "available" ||
+    !usage.fetchedAt ||
+    !(now - Date.parse(usage.fetchedAt) <= STALE_USAGE_MS)
+  )
+    return until;
+  let session = false;
+  let weekly = false;
+  for (const window of usage.windows) {
+    if (window.usedPct == null && window.remainingPct == null) continue;
+    if (window.id === "anthropic:5h" || window.id === "five_hour") session = true;
+    if (window.id === "anthropic:7d" || window.id === "weekly") weekly = true;
+  }
+  return session && weekly ? null : until;
 }
 
 function UsageFooter({
   usage,
   listFetchedAt,
-  summarizeRefresh,
 }: {
   usage: ProviderUsage;
   listFetchedAt?: string | null;
-  summarizeRefresh: boolean;
 }) {
   // The card's own time wins: it is when the numbers were last fetched successfully, which
   // can be hours before the list response that carried it.
@@ -73,25 +90,23 @@ function UsageFooter({
   useEffect(() => subscribeToRelativeTimeTick("minute", tick), []);
   const claude = usage.groupId === "omp-claude" || usage.providerId === "claude";
   const fetchedAt = usage.status === "available" ? (usage.fetchedAt ?? listFetchedAt) : null;
-  const hold = usage.checkAvailableAt ? new Date(usage.checkAvailableAt) : null;
+  const hold = visibleHold(usage, Date.now());
   const updated = formatAgo(fetchedAt);
   const fetchedAtMs = fetchedAt ? Date.parse(fetchedAt) : Number.NaN;
   const stale = Number.isFinite(fetchedAtMs) && Date.now() - fetchedAtMs > STALE_USAGE_MS;
   const copy = providerUsageCopy.card;
-  const state = readingState(usage, claude, stale, summarizeRefresh);
+  const state = readingState(usage, claude, stale);
   const parts = [usage.sourceLabel, updated ? copy.updated(updated) : null, state].filter(
     (part): part is string => typeof part === "string" && part.length > 0,
   );
   return (
     <>
-      {hold && hold.getTime() > Date.now() ? (
+      {hold ? (
         <Text style={styles.footer} testID="provider-usage-check-hold">
           {copy.checksPaused(hold.toLocaleTimeString())}
         </Text>
       ) : null}
-      {(claude ? stale : !summarizeRefresh) ? (
-        <RefreshFailure usage={usage} onDemand={claude} />
-      ) : null}
+      {!claude || stale ? <RefreshFailure usage={usage} onDemand={claude} /> : null}
       {parts.length > 0 ? (
         <Text
           style={stale && !usage.refreshing ? styles.footerStale : styles.footer}
@@ -150,7 +165,6 @@ export function ProviderUsageCard({
   usage,
   active = false,
   compact = false,
-  summarizeRefresh = false,
   listFetchedAt,
   title,
   serverId,
@@ -160,7 +174,6 @@ export function ProviderUsageCard({
   usage: ProviderUsage;
   active?: boolean;
   compact?: boolean;
-  summarizeRefresh?: boolean;
   listFetchedAt?: string | null;
   title?: string;
   /** Host that reported this card; enables card actions such as saved resets. */
@@ -272,11 +285,7 @@ export function ProviderUsageCard({
         </Text>
       ) : null}
 
-      <UsageFooter
-        usage={usage}
-        listFetchedAt={listFetchedAt}
-        summarizeRefresh={summarizeRefresh}
-      />
+      <UsageFooter usage={usage} listFetchedAt={listFetchedAt} />
     </View>
   );
 }

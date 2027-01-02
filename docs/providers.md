@@ -410,7 +410,7 @@ Plan usage does not use usage sources: `provider.usage.list.request` is answered
 
 **History** on a Claude, Codex, Cursor or Grok Build card opens the account's limit readings. Switch limits to change the reset window, step back through earlier windows, or compare 7 or 30 days. A drop starts a new window even before a scheduled reset. A blank stretch means missing readings. The dashed line shows even use; the forecast uses the average since reset, not the last hour.
 
-Opening history never refreshes a provider. The reader uses OMP's hourly history and saves readings it already gets in the daemon database (5-minute buckets for 5-hour limits for 7 days, hourly for other limits for 62 days). The oldest reading available here is 62 days back.
+Opening history never refreshes a provider. The reader combines OMP's hourly history with observations saved in the daemon database (5-minute buckets for 5-hour limits for 7 days, hourly for other limits for 62 days). It samples Claude's local cache on bucket boundaries even when a provider refresh fails. A bucket holds the last observed reading, not a point for every reply. Remote token counts cannot fill missing percentages.
 
 The reader counts its own agents and subagents from OMP sessions instead of counting that host's broker reports too. It indexes changed transcripts in batches while history is open. Until the pass finishes, totals exclude the reader. OMP reports identify a host and model but no account, so two plans on the same provider show combined token totals. API value uses reported prices, not the subscription bill. Value per 1% compares reports between consecutive readings, skipping gaps and resets. It stays hidden for combined accounts and incomplete coverage.
 

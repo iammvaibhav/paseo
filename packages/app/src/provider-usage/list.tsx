@@ -49,7 +49,6 @@ export function ProviderUsageList<T extends ProviderUsage>({
   listFetchedAt,
   titleForUsage,
   serverIdForUsage,
-  summarizeRefresh,
   onHistory,
 }: {
   onHistory?: (target: HistoryTarget) => void;
@@ -58,8 +57,6 @@ export function ProviderUsageList<T extends ProviderUsage>({
   titleForUsage?: (usage: T) => string;
   /** Host that reported each card; cards with a host get actions such as saved resets. */
   serverIdForUsage?: (usage: T) => string;
-  /** The sidebar reports refresh problems once for the whole fleet. */
-  summarizeRefresh?: boolean;
 }) {
   const [history, setHistory] = useState<HistoryTarget | null>(null);
   const closeHistory = useCallback(() => setHistory(null), []);
@@ -76,7 +73,6 @@ export function ProviderUsageList<T extends ProviderUsage>({
             listFetchedAt={listFetchedAt}
             title={titleForUsage?.(usage)}
             serverId={serverIdForUsage?.(usage)}
-            summarizeRefresh={summarizeRefresh}
           />
         </Fragment>
       ))}

@@ -32,7 +32,7 @@ function matches(account: OmpStoredAccount, report: Report): boolean {
 
 // OMP's cache.expires_at is retention in seconds. The inner expiresAt is the next probe
 // time in ms, NOT the reading time. A header-only report is born expired on purpose.
-function snapshot(path: string | null, accounts: Map<string, OmpStoredAccount[]>) {
+export function readOmpSnapshot(path: string | null, accounts: Map<string, OmpStoredAccount[]>) {
   const reports = new Map<OmpStoredAccount, Report>();
   let retryAt = 0;
   const sqlite = process.getBuiltinModule("node:sqlite");
@@ -104,7 +104,7 @@ export class OmpReportReader {
   ) {}
 
   async read(path: string | null, accounts: Map<string, OmpStoredAccount[]>, fresh: boolean) {
-    const initial = snapshot(path, accounts);
+    const initial = readOmpSnapshot(path, accounts);
     const now = Date.now();
     const findBroker = this.options.broker ?? (() => findAuthBroker(this.options.home));
     const broker = accounts.size === 0 ? null : await findBroker();
@@ -170,7 +170,7 @@ export class OmpReportReader {
         if (claude) {
           // OMP returns HTTP 200 and the last report on an upstream 429. The hold is
           // committed before the reply. Another model answer can also race the read.
-          const latest = snapshot(path, accounts);
+          const latest = readOmpSnapshot(path, accounts);
           retryAt = latest.retryAt;
           for (const row of rows) {
             if (row.disabledCause !== null) continue;

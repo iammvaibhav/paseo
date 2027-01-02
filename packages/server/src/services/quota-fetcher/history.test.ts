@@ -178,6 +178,78 @@ it("keeps the newest fresh Grok and short-limit samples, expires them and ignore
   expect(db.read((sql) => sql.all("SELECT * FROM plan_usage_samples"))).toEqual([]);
 });
 
+it("captures each local Claude bucket even when full refreshes have backed off", async ({
+  onTestFinished,
+}) => {
+  vi.useFakeTimers({ now: now + 240_000 });
+  const dir = createTempDirSync("plan-local-sample-");
+  const database = openDaemonDatabase({ path: ":memory:", modules: [planUsageSchema], logger });
+  const agentDbPath = join(dir, "agent.db");
+  const source = new DatabaseSync(agentDbPath);
+  source.exec(`CREATE TABLE cache(key TEXT PRIMARY KEY,value TEXT,expires_at INTEGER);
+    CREATE TABLE auth_credentials(provider,data,identity_key,disabled_cause,updated_at);
+    INSERT INTO auth_credentials VALUES ('anthropic','{"email":"x"}',NULL,NULL,1)`);
+  const reply = (pct: number) => {
+    const value = {
+      provider: "anthropic",
+      fetchedAt: Date.now(),
+      metadata: { email: "x", source: "ratelimit-headers" },
+      limits: [
+        { id: "anthropic:5h", label: "Claude 5 Hour", amount: { usedFraction: pct / 100 } },
+        { id: "anthropic:extra", label: "Extra", amount: { usedFraction: 0.1 } },
+      ],
+    };
+    source
+      .prepare("INSERT OR REPLACE INTO cache VALUES(?,?,?)")
+      .run(
+        "usage_cache:report:3:anthropic:default:oauth|email:x",
+        JSON.stringify({ value, expiresAt: Date.now() - 1 }),
+        0,
+      );
+  };
+  const command = vi.fn(async () => ({ stdout: "", stderr: "" }));
+  const readReports = vi.fn(async () => {
+    throw new Error("provider offline");
+  });
+  const provider = new OmpQuotaProvider({
+    logger,
+    homeDir: dir,
+    agentDbPath,
+    database,
+    usageCommandRunner: command,
+    readReports,
+  });
+  const sample = vi.spyOn(provider, "sampleHistory");
+  const service = new ProviderUsageService({ logger, fetchers: [provider] });
+  onTestFinished(() => {
+    service.dispose();
+    vi.useRealTimers();
+    database.close();
+    source.close();
+  });
+  await service.listUsage();
+  reply(6);
+  await vi.advanceTimersByTimeAsync(60_000);
+  await sample.mock.results[0]?.value;
+  reply(8);
+  await vi.advanceTimersByTimeAsync(240_000);
+  reply(9);
+  await vi.advanceTimersByTimeAsync(60_000);
+  await sample.mock.results[1]?.value;
+  const item = card("omp-claude", "x", "Claude 5 Hour", 0);
+  const result = readPlanHistory(database, null, item, Date.now());
+  expect(result.limits.map((l) => l.id)).toEqual(["anthropic:5h"]);
+  expect(result.limits[0]?.points.map((p) => [p.at, p.pct])).toEqual([
+    [now + 240_000, 6],
+    [now + 540_000, 9],
+  ]);
+  expect(readReports).toHaveBeenCalledTimes(1);
+  expect(command).toHaveBeenCalledTimes(1);
+  service.dispose();
+  await vi.advanceTimersByTimeAsync(300_000);
+  expect(sample).toHaveBeenCalledTimes(2);
+});
+
 it("routes only known accounts to the reader and never refreshes on a history miss or outage", async ({
   onTestFinished,
 }) => {

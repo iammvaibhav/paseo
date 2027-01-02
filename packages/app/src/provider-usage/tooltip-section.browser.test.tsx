@@ -119,6 +119,36 @@ describe("ProviderUsageTooltipSection", () => {
     expect(text.indexOf("two@example.com")).toBeLessThan(text.indexOf("OMP · Claude"));
   });
 
+  it("keeps both fresh Claude limits quiet and only shows an active hold when needed", () => {
+    const now = Date.now();
+    const windows = [
+      { id: "anthropic:5h", label: "Claude 5 Hour", usedPct: 6 },
+      { id: "anthropic:7d", label: "Claude 7 Day", usedPct: 9 },
+    ];
+    function text(ageMinutes: number, limits = windows, waitMinutes = 53) {
+      const fetchedAt = new Date(now - ageMinutes * 60_000).toISOString();
+      const plan = usage({
+        providerId: "omp-claude",
+        groupId: "omp-claude",
+        displayName: "Claude",
+        windows: limits,
+        checkAvailableAt: new Date(now + waitMinutes * 60_000).toISOString(),
+        fetchedAt,
+        sourceLabel: "Claude replies",
+      });
+      return render(
+        { kind: "ready", payload: { providers: [plan], fetchedAt }, isRefreshing: false },
+        null,
+        null,
+      ).textContent;
+    }
+    expect(text(1)).toContain("Updated 1m ago");
+    expect(text(1)).not.toContain("paused");
+    expect(text(1, windows.slice(0, 1))).toContain("paused until");
+    expect(text(16)).toContain("paused until");
+    expect(text(16, windows, -1)).not.toContain("paused");
+  });
+
   it("reports seconds-granularity freshness under a minute", () => {
     const container = render(readyView(false), "omp", "grok-build/grok-4.5");
 
