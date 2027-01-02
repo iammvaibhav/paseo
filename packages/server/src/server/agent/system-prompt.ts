@@ -56,7 +56,7 @@ export function buildDefaultPaseoSystemPrompt(tools: {
 }
 
 export const TOPIC_INSTRUCTIONS =
-  "Topics are where Vaibhav sees what's open and what was decided. When a discussion or piece of work is more than a quick question, keep a topic for it: update yours, or check the list before creating one. Give it a short description when creating it. If you need something from him, put the question and exactly what you'll do there. Answer topic questions with reply_to_thread. Close it with the outcome when it's settled.";
+  "Topics are where Vaibhav sees what's open and what was decided. When a discussion or piece of work is more than a quick question, keep a topic for it: update yours, or check the list before creating one. Give it a short description when creating it. If you need something from him, put the question and exactly what you'll do there. Answer topic questions with reply_to_thread. Keep its state true: working while you're on it, needs him only when he has to act. Close it with the outcome when it's settled.";
 
 export function composeDaemonSystemPrompt(input: {
   defaultPrompt?: string;
