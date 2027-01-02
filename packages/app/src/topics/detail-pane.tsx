@@ -1,5 +1,15 @@
-import { useCallback, useState, useMemo, type ReactNode } from "react";
-import { ScrollView, Text, View } from "react-native";
+import { useCallback, useState, useMemo, useRef, useEffect, type ReactNode } from "react";
+import {
+  ScrollView,
+  Text,
+  View,
+  Keyboard,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+} from "react-native";
+import { ComposerDock, ComposerInputCap } from "@/composer/dock";
+import { KeyboardLiftReservation, useRawKeyboardHeightState } from "@/keyboard/shift";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import Animated from "react-native-reanimated";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
@@ -16,7 +26,7 @@ import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { PhoneReplyDock } from "@/components/ui/phone-reply";
 import { StatusDot, STATUS_DOT_SIZE } from "@/components/ui/status-dot";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { isWeb } from "@/constants/platform";
+import { isWeb, isNative } from "@/constants/platform";
 import { ICON_SIZE } from "@/styles/theme";
 import type { VerticalBarGroupSpec } from "@/window-layout";
 import { DecisionButtons, ExactAction, SendError } from "./decision";
@@ -33,13 +43,19 @@ import {
   type TopicRowActions,
 } from "./topic-menu";
 import type { Topic, TopicProposal } from "./types";
-import { useTopicSend, type TopicSender } from "./use-topic-send";
+import { useTopicSend, type TopicSender, type TopicChoice } from "./use-topic-send";
 
 const ThemedChevron = withUnistyles(ChevronRight);
 const LOG_HEADER = { title: "Log" };
 const MENU_WIDTH = 220;
 
 export interface DetailPaneProps {
+  review: {
+    bar: ReactNode;
+    prepare(choice: TopicChoice): (() => void) | undefined;
+    focus(focused: boolean): void;
+    cancel(): void;
+  };
   topic: Topic;
   /** All topics, for the topic's place in its group. */
   topics: readonly Topic[];
@@ -50,22 +66,42 @@ export interface DetailPaneProps {
 }
 
 /** One topic in full. Mount it with the topic's id as its `key`. */
-export function DetailPane({ topic, topics, today, onBack, actions }: DetailPaneProps) {
+export function DetailPane({ topic, topics, today, onBack, actions, review }: DetailPaneProps) {
   const isCompact = useIsCompactFormFactor();
   const [optimistic, setOptimistic] = useState<string | null>(null);
   const [logOpen, setLogOpen] = useState(false);
   const toggleLog = useCallback(() => setLogOpen((value) => !value), []);
   const closeLog = useCallback(() => setLogOpen(false), []);
   const log = useTopicLog(topic);
-  const sender = useTopicSend(topic);
+  const sender = useTopicSend(topic, review.prepare);
+  const [editing, setEditing] = useState(false);
+  const onEditing = useCallback(
+    (value: boolean) => {
+      review.focus(value);
+      setEditing(value);
+    },
+    [review],
+  );
+  const keyboard = useRawKeyboardHeightState();
+  // Hardware keyboards can focus the field without raising the software keyboard.
+  const folded = isCompact && (editing || keyboard.target > 0);
+  const [expanded, setExpanded] = useState(false);
+  useEffect(() => {
+    if (!folded) setExpanded(false);
+  }, [folded]);
+  const toggle = useCallback(() => {
+    setExpanded((value) => !value);
+  }, []);
   const send = useCallback(
     async (text: string) => {
+      review.cancel();
+      setExpanded(false);
       setOptimistic(text);
       const accepted = await sender.message(text);
       setOptimistic(null);
       return accepted;
     },
-    [sender],
+    [sender, review],
   );
   const proposal = pendingProposal(topic);
   const reply = (
@@ -76,8 +112,69 @@ export function DetailPane({ topic, topics, today, onBack, actions }: DetailPane
         sending={sender.sending === "message"}
         disabled={sender.sending !== null}
         onSend={send}
+        onEditing={onEditing}
       />
     </View>
+  );
+  const chat = <TopicChat topic={topic} optimistic={optimistic} inline={isCompact} />;
+  const buttons = proposal ? (
+    <View
+      style={[
+        styles.column,
+        !isCompact && styles.wideColumn,
+        styles.actionBar,
+        isNative && !isCompact && styles.tabletActions,
+      ]}
+    >
+      <DecisionButtons key={proposal.id} proposal={proposal} sender={sender} />
+    </View>
+  ) : null;
+  const body = isCompact ? (
+    <PhoneConversation
+      topic={topic}
+      folded={folded}
+      expanded={expanded}
+      toggle={toggle}
+      sending={!!optimistic}
+      today={today}
+    >
+      {folded && !expanded ? null : buttons}
+      <View style={[styles.column, styles.inlineChat]}>{chat}</View>
+    </PhoneConversation>
+  ) : (
+    <View style={styles.main}>
+      <ScrollView
+        style={styles.intro}
+        keyboardShouldPersistTaps="handled"
+        testID="topic-detail-scroll"
+      >
+        <TopicIntro topic={topic} today={today} />
+      </ScrollView>
+      {buttons}
+      <View style={[styles.column, styles.wideColumn, styles.chatArea]}>{chat}</View>
+    </View>
+  );
+  const surface = isNative ? (
+    <ComposerDock>
+      <View style={styles.main}>
+        <KeyboardLiftReservation />
+        {body}
+      </View>
+      <ComposerInputCap>
+        <View style={[styles.column, !isCompact && styles.wideColumn, styles.nativeComposer]}>
+          {reply}
+        </View>
+      </ComposerInputCap>
+    </ComposerDock>
+  ) : (
+    <>
+      {body}
+      {isCompact ? (
+        <PhoneReplyDock>{reply}</PhoneReplyDock>
+      ) : (
+        <View style={[styles.column, styles.wideColumn, styles.composer]}>{reply}</View>
+      )}
+    </>
   );
   return (
     <View style={styles.pane} testID={`topic-detail-${topic.id}`}>
@@ -91,25 +188,9 @@ export function DetailPane({ topic, topics, today, onBack, actions }: DetailPane
         logCount={log.data?.length ?? 0}
         toggleLog={toggleLog}
       />
+      {!folded ? review.bar : null}
       <View style={styles.split}>
-        <View style={styles.main}>
-          <View style={styles.main}>
-            <TopicIntro topic={topic} today={today} />
-            {proposal ? (
-              <View style={[styles.column, !isCompact && styles.wideColumn, styles.actionBar]}>
-                <DecisionButtons key={proposal.id} proposal={proposal} sender={sender} />
-              </View>
-            ) : null}
-            <View style={[styles.column, !isCompact && styles.wideColumn, styles.chatArea]}>
-              <TopicChat topic={topic} optimistic={optimistic} />
-            </View>
-          </View>
-          {isCompact ? (
-            <PhoneReplyDock>{reply}</PhoneReplyDock>
-          ) : (
-            <View style={[styles.column, styles.wideColumn, styles.composer]}>{reply}</View>
-          )}
-        </View>
+        <View style={styles.main}>{surface}</View>
         {!isCompact && logOpen ? (
           <ScrollView style={styles.logPane} testID="topic-log-panel">
             <View style={styles.logBody}>
@@ -135,28 +216,100 @@ export function DetailPane({ topic, topics, today, onBack, actions }: DetailPane
   );
 }
 
-function TopicIntro({ topic, today }: Pick<DetailPaneProps, "topic" | "today">) {
+function PhoneConversation({
+  topic,
+  folded,
+  expanded,
+  toggle,
+  sending,
+  today,
+  children,
+}: {
+  topic: Topic;
+  folded: boolean;
+  expanded: boolean;
+  toggle(): void;
+  sending: boolean;
+  today: number;
+  children: ReactNode;
+}) {
+  const scroll = useRef<ScrollView>(null);
+  const follow = useRef(false);
+  const compact = folded && !expanded;
+  const latest = useCallback(() => {
+    if ((compact && follow.current) || sending) scroll.current?.scrollToEnd({ animated: false });
+  }, [compact, sending]);
+  const onScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+    follow.current = contentSize.height - layoutMeasurement.height - contentOffset.y < 32;
+  }, []);
+  const onLayout = useCallback(() => {
+    if (compact) follow.current = true;
+    latest();
+  }, [compact, latest]);
+  const jumpToChat = useCallback(() => scroll.current?.scrollToEnd({ animated: true }), []);
+  const hasChat = topic.sources.some((source) => source.threadId || source.fromTopic);
+  const showPlan = useCallback(() => {
+    if (compact) Keyboard.dismiss();
+    toggle();
+    scroll.current?.scrollTo({ y: 0, animated: false });
+  }, [compact, toggle]);
+  return (
+    <View style={styles.main}>
+      {folded ? (
+        <PressHighlight
+          testID="topic-summary-toggle"
+          accessibilityRole="button"
+          style={styles.folded}
+          onPress={showPlan}
+        >
+          <Text style={styles.foldTitle} numberOfLines={1}>
+            {topic.title} {compact ? "⌄" : "⌃"}
+          </Text>
+          {compact ? (
+            <Text style={styles.sectionTitle} numberOfLines={1}>
+              {topic.proposal?.question ?? topic.line}
+            </Text>
+          ) : null}
+        </PressHighlight>
+      ) : null}
+      <ScrollView
+        ref={scroll}
+        style={styles.main}
+        testID="topic-detail-scroll"
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        onScroll={onScroll}
+        onLayout={onLayout}
+        onContentSizeChange={latest}
+        scrollEventThrottle={32}
+      >
+        {compact ? null : (
+          <TopicIntro topic={topic} today={today} onChat={hasChat ? jumpToChat : undefined} />
+        )}
+        {children}
+      </ScrollView>
+    </View>
+  );
+}
+
+type IntroProps = Pick<DetailPaneProps, "topic" | "today"> & { onChat?: () => void };
+function TopicIntro({ topic, today, onChat }: IntroProps) {
   const fade = useTopicFade();
   const compact = useIsCompactFormFactor();
   return (
-    <ScrollView
-      style={styles.intro}
-      keyboardShouldPersistTaps="handled"
-      testID="topic-detail-scroll"
-    >
-      <Animated.View entering={fade}>
-        <View style={[styles.content, compact ? styles.contentCompact : styles.contentWide]}>
-          <TopicSummary topic={topic} today={today} />
-          <TopicAsk topic={topic} />
-          {topic.mergedFacts?.length ? (
-            <View>
-              <Text style={styles.sectionTitle}>Earlier facts</Text>
-              <FactList facts={topic.mergedFacts} />
-            </View>
-          ) : null}
-        </View>
-      </Animated.View>
-    </ScrollView>
+    <Animated.View entering={fade}>
+      <View style={[styles.content, compact ? styles.contentCompact : styles.contentWide]}>
+        <TopicSummary topic={topic} today={today} onChat={onChat} />
+        <TopicAsk topic={topic} />
+        {topic.mergedFacts?.length ? (
+          <View>
+            <Text style={styles.sectionTitle}>Earlier facts</Text>
+            <FactList facts={topic.mergedFacts} />
+          </View>
+        ) : null}
+      </View>
+    </Animated.View>
   );
 }
 
@@ -169,7 +322,7 @@ function DetailHeader({
   today,
   logCount,
   toggleLog,
-}: DetailPaneProps & { sender: TopicSender; logCount: number; toggleLog(): void }) {
+}: Omit<DetailPaneProps, "review"> & { sender: TopicSender; logCount: number; toggleLog(): void }) {
   const isCompact = useIsCompactFormFactor();
   const isOpen = topic.state !== "settled";
   const canMoveUp = useMemo(() => movedGroup(topics, topic, -1) !== null, [topic, topics]);
@@ -259,7 +412,7 @@ function contextLine(topic: Topic, today: number) {
   const date = topicDate(topic, today);
   return project === "No project" ? date : `${project} · ${date}`;
 }
-function TopicSummary({ topic, today }: { topic: Topic; today: number }) {
+function TopicSummary({ topic, today, onChat }: IntroProps) {
   const isCompact = useIsCompactFormFactor();
   const proposal = pendingProposal(topic);
   const outcome = topic.state === "settled" ? topic.outcomes.at(-1) : undefined;
@@ -279,7 +432,21 @@ function TopicSummary({ topic, today }: { topic: Topic; today: number }) {
       >
         {topic.title}
       </Text>
-      <TopicPeople topic={topic} />
+      <View style={styles.peopleRow}>
+        <View style={styles.people}>
+          <TopicPeople topic={topic} />
+        </View>
+        {onChat ? (
+          <PressHighlight
+            onPress={onChat}
+            accessibilityRole="button"
+            testID="jump-topic-chat"
+            hitSlop={8}
+          >
+            <Text style={styles.sectionTitle}>View messages ↓</Text>
+          </PressHighlight>
+        ) : null}
+      </View>
       {topic.description ? (
         <Text style={styles.line} testID="topic-description" selectable>
           {topic.description}
@@ -365,7 +532,8 @@ function ProposalView({ proposal }: { proposal: TopicProposal }) {
   );
 }
 
-const CONTENT_MAX_WIDTH = 720;
+// The desktop reading column leaves two large gutters on a portrait tablet.
+const CONTENT_MAX_WIDTH = isNative ? 900 : 720;
 const PROSE_LINE_RATIO = 1.5;
 const TITLE_LINE_RATIO = 1.3;
 
@@ -410,13 +578,13 @@ const styles = StyleSheet.create((theme) => {
       alignSelf: "center",
       paddingHorizontal: theme.spacing[4],
       paddingTop: theme.spacing[6],
-      gap: theme.spacing[4],
+      gap: isNative ? theme.spacing[2] : theme.spacing[4],
     },
     contentCompact: { paddingTop: theme.spacing[3], gap: theme.spacing[3] },
     summaryCompact: { gap: theme.spacing[2], paddingBottom: theme.spacing[4] },
     contentWide: {
-      paddingHorizontal: theme.spacing[8],
-      paddingTop: theme.spacing[6],
+      paddingHorizontal: isNative ? theme.spacing[4] : theme.spacing[8],
+      paddingTop: isNative ? theme.spacing[2] : theme.spacing[6],
     },
     summary: {
       gap: theme.spacing[1.5],
@@ -506,9 +674,26 @@ const styles = StyleSheet.create((theme) => {
       alignSelf: "center",
       paddingHorizontal: theme.spacing[4],
     },
-    wideColumn: { paddingHorizontal: theme.spacing[8] },
+    wideColumn: { paddingHorizontal: isNative ? theme.spacing[4] : theme.spacing[8] },
     actionBar: { backgroundColor: theme.colors.surface0, paddingVertical: theme.spacing[3] },
+    tabletActions: { paddingVertical: theme.spacing[1.5] },
     chatArea: { flex: 1, minHeight: 80, paddingTop: theme.spacing[2] },
+    nativeComposer: { paddingTop: theme.spacing[2], flexShrink: 1 },
+    inlineChat: { paddingVertical: theme.spacing[3] },
+    peopleRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
+    people: { flex: 1, minWidth: 0 },
+    folded: {
+      paddingHorizontal: theme.spacing[4],
+      paddingVertical: theme.spacing[2],
+      gap: theme.spacing[1],
+      borderBottomWidth: theme.borderWidth[1],
+      borderBottomColor: theme.colors.border,
+    },
+    foldTitle: {
+      fontWeight: theme.fontWeight.semibold,
+      color: theme.colors.foreground,
+      fontSize: theme.fontSize.base,
+    },
     composer: { paddingVertical: theme.spacing[4] },
   };
 });

@@ -14,7 +14,8 @@ import { usePaneFindShortcut } from "@/pane-find";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import { WindowChromeRegion } from "@/utils/desktop-window";
 import { toErrorMessage } from "@/utils/error-messages";
-import { DetailPane, type DetailPaneProps } from "./detail-pane";
+import type { DetailPaneProps } from "./detail-pane";
+import { DecisionRun } from "./decision-run";
 import { focusTopicRow, useTopicListKeys } from "./list-keys";
 import { ListPane } from "./list-pane";
 import { TopicsNotice } from "./list-states";
@@ -218,6 +219,8 @@ function TopicsContent({ topicId, isFocused }: TopicsScreenProps & { isFocused: 
         <View style={styles.fill}>
           <WindowChromeRegion corners={isSplit ? "top-right" : "both"}>
             <DetailSlot
+              active={isFocused}
+              open={open}
               topic={shown}
               isRequested={requestedId !== null}
               topics={topics}
@@ -245,9 +248,14 @@ function DetailSlot({
   topic,
   isRequested,
   ...pane
-}: Omit<DetailPaneProps, "topic"> & { topic: Topic | null; isRequested: boolean }) {
+}: Omit<DetailPaneProps, "topic" | "review"> & {
+  topic: Topic | null;
+  isRequested: boolean;
+  active: boolean;
+  open(id: string): void;
+}) {
   if (!topic) return <MissingTopic isRequested={isRequested} onBack={pane.onBack} />;
-  return <DetailPane key={topic.id} topic={topic} {...pane} />;
+  return <DecisionRun topic={topic} {...pane} />;
 }
 
 /** The address names a topic that is not here: still loading, offline, or gone. */

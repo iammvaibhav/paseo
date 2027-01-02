@@ -41,24 +41,42 @@ export const topicsSchema: SchemaModule = {
           SELECT DISTINCT a.id,a.idx FROM links a JOIN links b USING(host,thread,comment)
           WHERE a.id<>b.id AND a.owned IS NOT 1 AND b.owned=1
           ORDER BY a.id,a.idx DESC`);
-        const repairs = new Map<string, Topic>();
-        for (const { id, idx } of conflicts) {
-          const topic = repairs.get(id) ?? lookup(sql, id);
-          topic.sources.splice(idx, 1);
-          repairs.set(id, topic);
-        }
-        const at = new Date().toISOString();
-        for (const topic of repairs.values())
-          save(
-            sql,
-            topic,
-            { at, actorId: "daemon", by: "Paseo", operation: "repair-sources" },
-            false,
-          );
+        removeSources(sql, conflicts);
+      },
+    },
+    {
+      // A steer could be adopted by several topics before any had posted
+      // a question. Shared message anchors are fine; shared chats are not.
+      up(sql) {
+        const disputed = sql.all<{ id: string; idx: number }>(`
+          WITH links AS (
+            SELECT t.id,s.key AS idx,s.value->>'serverId' AS host,s.value->>'threadId' AS thread,
+                   s.value->>'fromTopic' AS owned
+            FROM topics_current t,json_each(t.record,'$.sources') s
+            WHERE s.value->>'threadId' IS NOT NULL
+          ), shared AS (
+            SELECT host,thread FROM links GROUP BY host,thread HAVING count(DISTINCT id)>1
+          )
+          SELECT id,idx FROM links JOIN shared USING(host,thread)
+          WHERE owned IS NOT 1 ORDER BY id,idx DESC`);
+        removeSources(sql, disputed);
       },
     },
   ],
 };
+/** Indices are descending per topic. Publish repairs without invalidating valid proposals. */
+function removeSources(sql: WriteSql, rows: readonly { id: string; idx: number }[]) {
+  const repairs = new Map<string, Topic>();
+  for (const { id, idx } of rows) {
+    const topic = repairs.get(id) ?? lookup(sql, id);
+    topic.sources.splice(idx, 1);
+    repairs.set(id, topic);
+  }
+  const at = new Date().toISOString();
+  for (const topic of repairs.values())
+    save(sql, topic, { at, actorId: "daemon", by: "Paseo", operation: "repair-sources" }, false);
+}
+
 export interface Dispatch {
   id: string;
   topic: string;
@@ -135,7 +153,8 @@ function discussionSource(sql: ReadSql, t: Topic, q: AgentQuery["input"], source
   const linked = t.sources.some(
     (s) => s.serverId === source.serverId && s.threadId === source.threadId,
   );
-  if (!linked && q.op !== "create" && !q.threadId) return;
+  // Older peers can still infer the last steered thread on create.
+  if (!linked && q.threadId !== source.threadId) return;
   const other = sql.get(
     `SELECT 1 FROM topics_current t,json_each(t.record,'$.sources') s
     WHERE t.id<>? AND json_extract(s.value,'$.serverId')=? AND json_extract(s.value,'$.threadId')=? LIMIT 1`,

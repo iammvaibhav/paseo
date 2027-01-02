@@ -256,53 +256,40 @@ export class TopicService {
     if (discussion && items[0]) Object.assign(items[0], { discussion, activity });
     return items;
   }
+  private threadSource(agentId: string, threadId: string, messageId?: string): TopicSource {
+    const { threads, serverId } = this.deps;
+    const thread = threads?.getThreadRecord(threadId);
+    if (!thread || (thread.agentId !== agentId && thread.forkAgentId !== agentId)) {
+      throw new Error("The thread does not belong to this agent");
+    }
+    const message = messageId
+      ? thread.messages.find((m) => m.id === messageId)
+      : (thread.messages.findLast((m) => m.author === "user") ?? thread.messages.at(-1));
+    if (!message?.id) throw new Error("Thread message not found");
+    return {
+      serverId,
+      agentId: thread.agentId,
+      itemId: thread.subject?.itemId || threadId,
+      threadId,
+      commentId: message.id,
+      answeringAgentId: agentId,
+      author: message.author,
+      preview: message.body.slice(0, 320),
+      at: message.ts,
+      ...thread.subject?.cursor,
+    };
+  }
   private async source(agentId: string, input: TopicToolInput): Promise<TopicSource | undefined> {
     const { threads, serverId, manager } = this.deps;
-    const fork = threads?.listForks().find((f) => f.agentId === agentId);
-    const threadSource = (threadId: string, inferred = false): TopicSource | undefined => {
-      const thread = threads?.getThreadRecord(threadId);
-      if (!thread || (thread.agentId !== agentId && thread.forkAgentId !== agentId)) {
-        if (inferred) return;
-        throw new Error("The thread does not belong to this agent");
-      }
-      const message = input.messageId
-        ? thread.messages.find((m) => m.id === input.messageId)
-        : (thread.messages.findLast((m) => m.author === "user") ?? thread.messages.at(-1));
-      if (!message?.id) {
-        if (inferred) return;
-        throw new Error("Thread message not found");
-      }
-      return {
-        serverId,
-        agentId: thread.agentId,
-        itemId: thread.subject?.itemId || threadId,
-        threadId,
-        commentId: message.id,
-        answeringAgentId: agentId,
-        author: message.author,
-        preview: message.body.slice(0, 320),
-        at: message.ts,
-        ...thread.subject?.cursor,
-      };
-    };
-    if (input.threadId) return threadSource(input.threadId);
-    if (fork) return threadSource(fork.threadId);
+    if (input.threadId) return this.threadSource(agentId, input.threadId, input.messageId);
+    if (!input.messageId && threads?.listForks().some((f) => f.agentId === agentId)) return;
     const head = await manager.describeTimeline(agentId);
     for await (const row of manager.walkTimelineBack(agentId, { expected: head, batchSize: 32 })) {
       const { item } = row;
-      if (item.type === "tool_call" && item.name === "answered_in_thread" && !input.messageId) {
-        const ids = item.metadata?.threadIds;
-        // A steer is not the parent turn. Never fall through to an older prompt
-        // when we cannot identify which discussion caused this call.
-        if (
-          !Array.isArray(ids) ||
-          ids.length !== 1 ||
-          typeof ids[0] !== "string" ||
-          item.metadata?.artifact
-        )
-          return;
-        return threadSource(ids[0], true);
-      }
+      // A steer can interrupt unrelated work. It neither grants this topic
+      // the thread nor tells us which older prompt to link.
+      if (item.type === "tool_call" && item.name === "answered_in_thread" && !input.messageId)
+        return;
       if (item.type === "user_message" && !input.messageId) {
         const topic = readTopicMessage(item.text);
         if (topic && topic.id !== input.id) return;

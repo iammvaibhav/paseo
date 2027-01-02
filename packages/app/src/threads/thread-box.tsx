@@ -225,12 +225,14 @@ const SHEET_MESSAGES = { paddingHorizontal: SPACING[4], gap: SPACING[2] };
 /** Follows the newest text until the reader scrolls up. */
 export function ThreadMessages({
   embedded = false,
+  offline = false,
   location,
   messages,
   progress,
   onSendAgain,
 }: {
   embedded?: boolean;
+  offline?: boolean;
   location?: ThreadBoxProps["location"];
   messages: readonly ThreadBoxMessage[];
   progress: ThreadProgress | null;
@@ -263,7 +265,7 @@ export function ThreadMessages({
   }, [follow, latest?.author, latest?.ts]);
   const retry = progress?.state === "failed" && progress.canSendAgain && latest?.author === "user";
   const status = progress ? (
-    <ThreadProgressRow progress={progress} onSendAgain={onSendAgain} />
+    <ThreadProgressRow progress={progress} onSendAgain={onSendAgain} offline={offline} />
   ) : null;
   return (
     <ScrollView
@@ -381,8 +383,10 @@ function ThreadMessage({ message, forFind }: { message: ThreadBoxMessage; forFin
 export function ThreadProgressRow({
   progress,
   onSendAgain,
+  offline = false,
 }: {
   progress: ThreadProgress;
+  offline?: boolean;
   onSendAgain(): void;
 }) {
   const { t } = useTranslation();
@@ -394,6 +398,7 @@ export function ThreadProgressRow({
           <PressHighlight
             accessibilityRole="button"
             onPress={onSendAgain}
+            disabled={offline}
             hitSlop={8}
             testID="thread-send-again"
           >
@@ -423,7 +428,9 @@ export function ThreadProgressRow({
 const styles = StyleSheet.create((theme) => ({
   box: { flexShrink: 1, minHeight: 0, padding: theme.spacing[3], gap: theme.spacing[3] },
   sheetBox: { flex: 1, minHeight: 0 },
-  embedded: { flex: 1, minHeight: 0 },
+  // Yoga gives an explicit flexGrow: 0 precedence over flex: 1. Override the
+  // floating box's shrink-to-fit policy when the transcript has a fixed slot.
+  embedded: { flexGrow: 1, flexBasis: 0, minHeight: 0 },
   fill: { flex: 1, minHeight: 0, _web: { overscrollBehavior: "contain" } },
   sheetHeader: { paddingHorizontal: theme.spacing[4], paddingVertical: theme.spacing[1.5] },
   sheetBubble: { maxWidth: "100%" },

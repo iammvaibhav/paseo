@@ -162,6 +162,13 @@ test("a topic uses its original side chat, steers questions and decisions withou
         body: "What is next?",
       })
     ).thread!;
+    const unrelated = await tools.executeTool("topic", {
+      op: "create",
+      title: "Separate work",
+      line: "Another question",
+    });
+    const unrelatedTopic = TopicSchema.parse(JSON.parse(unrelated.content[0]!.text!)[0]);
+    expect(unrelatedTopic.sources.some((s) => s.threadId)).toBe(false);
     const created = await tools.executeTool("topic", {
       op: "create",
       threadId: thread.id,
@@ -257,6 +264,30 @@ test("a topic uses its original side chat, steers questions and decisions withou
       );
     }
     expect(steers).toHaveLength(5);
+    const ids = new Set([thread.id]);
+    for (const title of ["Chat test", "Chat test 2"]) {
+      const createdChat = await tools.executeTool("topic", {
+        op: "create",
+        title,
+        line: "Check",
+        messageId: "task",
+      });
+      const item = TopicSchema.parse(JSON.parse(createdChat.content[0]!.text!)[0]);
+      await app.syncTopics({
+        kind: "app",
+        command: { op: "message", id: item.id, revision: item.revision, text: title },
+      });
+      await vi.waitFor(
+        async () => {
+          const topics = (await app.syncTopics({ kind: "read" })).items!;
+          const chat = topics.find((t) => t.id === item.id)?.sources.find((s) => s.fromTopic);
+          expect(chat?.threadId).toBeTruthy();
+          expect(ids.has(chat!.threadId!)).toBe(false);
+          ids.add(chat!.threadId!);
+        },
+        { timeout: 6000 },
+      );
+    }
     expect(starts).toHaveLength(1);
     expect(manager.getAgent(a.id)?.activeTurnId).toBe(turn);
   } finally {
