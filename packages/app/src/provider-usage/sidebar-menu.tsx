@@ -157,7 +157,6 @@ function SelectedGroupCards({
       titleForUsage={cleanProviderUsageDisplayName}
       serverIdForUsage={hostOfUsage}
       onHistory={onHistory}
-      summarizeRefresh
     />
   );
   if (isCompact) return list;
@@ -223,8 +222,6 @@ export function SidebarProviderUsageMenu({
   );
   const mergedProviders = useMemo(() => mergeProviderUsageReports(readyReports), [readyReports]);
   const groups = useMemo(() => groupProviderUsage(mergedProviders), [mergedProviders]);
-  const status = useMemo(() => summarizeHostStatus(serverIds, reports), [reports, serverIds]);
-  const statusText = groups.length > 0 ? hostStatusText(status) : null;
 
   useEffect(() => {
     if (!open) return;
@@ -258,10 +255,15 @@ export function SidebarProviderUsageMenu({
 
   const closeHistory = useCallback(() => setHistory(null), []);
   let emptyState: string | null = null;
+  // A disconnected host doesn't describe the selected account. Once we have
+  // cards, each one owns its refresh state, including any failed read.
   if (hosts.length === 0) emptyState = providerUsageCopy.hostUnavailable;
-  else if (!selectedGroup && status.loading > 0) emptyState = providerUsageCopy.loading;
-  else if (!selectedGroup && status.failed > 0) emptyState = hostStatusText(status);
-  else if (!selectedGroup) emptyState = providerUsageCopy.empty;
+  else if (!selectedGroup) {
+    const status = summarizeHostStatus(serverIds, reports);
+    emptyState = status.loading
+      ? providerUsageCopy.loading
+      : (hostStatusText(status) ?? providerUsageCopy.empty);
+  }
 
   return (
     <>
@@ -325,7 +327,6 @@ export function SidebarProviderUsageMenu({
                   onSelect={setSelectedGroupId}
                 />
               ) : null}
-              {statusText ? <Text style={styles.hostStatus}>{statusText}</Text> : null}
             </View>
             {selectedGroup ? (
               <SelectedGroupCards
@@ -409,11 +410,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   stateText: {
     color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.xs,
-    lineHeight: theme.fontSize.xs * 1.4,
-  },
-  hostStatus: {
-    color: theme.colors.foregroundExtraMuted,
     fontSize: theme.fontSize.xs,
     lineHeight: theme.fontSize.xs * 1.4,
   },

@@ -84,6 +84,7 @@ export class ProviderUsageService {
     { fetcher: ProviderUsageFetcher; seenAtMs: number }
   >();
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
+  private historyTimer?: NodeJS.Timeout;
   private enablementChangedDuringFetch = false;
   private disposed = false;
   constructor(options: ProviderUsageServiceOptions) {
@@ -140,6 +141,7 @@ export class ProviderUsageService {
     }
 
     this.initialDemand = options?.forceRefresh === true && !scope;
+    this.scheduleHistorySample();
     const request = this.fetchFreshUsage(nowMs, options?.forceRefresh === true, scope);
     this.inFlight = request;
     try {
@@ -308,6 +310,7 @@ export class ProviderUsageService {
 
   dispose(): void {
     this.disposed = true;
+    clearTimeout(this.historyTimer);
     if (this.refreshTimer) {
       clearInterval(this.refreshTimer);
       this.refreshTimer = null;
@@ -336,6 +339,33 @@ export class ProviderUsageService {
       this.refreshInBackground();
     }, BACKGROUND_REFRESH_INTERVAL_MS);
     this.refreshTimer.unref?.();
+  }
+
+  // The cache holds only the latest reply. A five-minute TTL checked on an unrelated
+  // five-minute clock can skip a whole bucket after an open, a slow call or backoff.
+  private scheduleHistorySample(): void {
+    if (
+      this.disposed ||
+      this.historyTimer ||
+      !this.fetchers.some((fetcher) => fetcher.sampleHistory)
+    )
+      return;
+    const interval = 5 * 60_000;
+    const delay = interval - (this.now() % interval);
+    this.historyTimer = setTimeout(() => {
+      this.historyTimer = undefined;
+      this.scheduleHistorySample();
+      for (const fetcher of this.fetchers) {
+        if (!fetcher.sampleHistory || !this.isFetcherEnabled(fetcher)) continue;
+        void fetcher.sampleHistory().catch((err) => {
+          this.logger.warn(
+            { err, providerId: fetcher.providerId },
+            "Could not sample local plan history",
+          );
+        });
+      }
+    }, delay);
+    this.historyTimer.unref?.();
   }
 
   private refreshInBackground(options?: { force?: boolean; scope?: string }): void {

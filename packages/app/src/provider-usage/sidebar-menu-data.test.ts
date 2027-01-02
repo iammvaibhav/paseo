@@ -220,7 +220,7 @@ describe("mergeProviderUsageReports", () => {
       readyReport("mac", "2026-12-31T05:20:00Z", [failed], ["omp"], true),
     );
     expect(mergeProviderUsageReports([during])).toMatchObject([
-      { fetchedAt: at, windows: [{ usedPct: 37 }] },
+      { fetchedAt: at, windows: [{ usedPct: 37 }], refreshError: "reader offline" },
     ]);
     expect(hostStatusText(summarizeHostStatus(["mac"], new Map([["mac", during]])))).toBe(
       "Can’t refresh plan usage right now.",
@@ -237,6 +237,30 @@ describe("mergeProviderUsageReports", () => {
       readyReport("mac", "2026-12-31T05:21:00Z", [], ["omp"]),
     );
     expect(mergeProviderUsageReports([after])).toEqual([]);
+  });
+
+  it("keeps an offline host and a failed sibling separate from the working Claude card", () => {
+    const at = new Date().toISOString();
+    const claude = usage({
+      providerId: "omp-claude",
+      groupId: "omp-claude",
+      displayName: "Claude",
+      fetchedAt: at,
+      windows: [
+        { id: "anthropic:5h", label: "Claude 5 Hour", usedPct: 6 },
+        { id: "anthropic:7d", label: "Claude 7 Day", usedPct: 9 },
+      ],
+    });
+    const codex = usage({
+      providerId: "omp-codex",
+      displayName: "Codex",
+      refreshError: "API offline",
+    });
+    const reader = readyReport("reader", at, [claude, codex], ["omp"]);
+    const offline = readyReport("offline", at, [], null, false, "unreachable");
+    const cards = mergeProviderUsageReports([offline, reader]);
+    expect(cards.find((card) => card.providerId === "omp-claude")?.refreshError).toBeUndefined();
+    expect(cards.find((card) => card.providerId === "omp-codex")?.refreshError).toBe("API offline");
   });
 
   it("drops a provider without a login but keeps one whose login broke", () => {

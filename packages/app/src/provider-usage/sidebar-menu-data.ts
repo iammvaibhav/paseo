@@ -165,22 +165,31 @@ export function reconcileUsageReport(
 
   const snapshot = report.view.payload;
   const before = previous.view.payload;
-  const offline = snapshot.providers.some(readerFailed);
+  const readerFailure = snapshot.providers.find(readerFailed);
   let providers: ProviderUsage[] | undefined;
   const index = new Map<string, number>();
   snapshot.providers.forEach((card, i) => index.set(accountKey(card), i));
   for (const card of before.providers) {
     const i = index.get(accountKey(card));
     const incoming = i === undefined ? undefined : snapshot.providers[i];
-    if (!keepPreviousReading(card, before.fetchedAt, incoming, snapshot.fetchedAt, offline))
+    if (
+      !keepPreviousReading(
+        card,
+        before.fetchedAt,
+        incoming,
+        snapshot.fetchedAt,
+        Boolean(readerFailure),
+      )
+    )
       continue;
 
+    const source = incoming ?? readerFailure;
     providers ??= [...snapshot.providers];
     providers[i ?? providers.length] = {
       ...card,
       fetchedAt: effectiveFetchedAt(card, before.fetchedAt),
       refreshing: false,
-      refreshError: incoming?.error ?? incoming?.refreshError,
+      refreshError: source?.error ?? source?.refreshError,
       checkAvailableAt: incoming?.checkAvailableAt ?? card.checkAvailableAt,
     };
   }
