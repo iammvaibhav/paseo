@@ -2792,6 +2792,7 @@ async function assemblePaseoDaemon({
           return project?.customName || project?.displayName || null;
         },
         threads: docThreadsRuntime?.store ?? null,
+        threadService: docThreadsService,
         queue: () => {
           if (!wsServer) throw new Error("Daemon is not accepting messages");
           return wsServer.agentMessages;

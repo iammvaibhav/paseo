@@ -30,9 +30,7 @@ const findHint = isWeb ? <Shortcut keys={FIND_KEYS} /> : null;
 
 const OPEN_TAB = { value: "open" as const, label: "Open", testID: "topics-tab-open" };
 const SETTLED_TAB = { value: "settled" as const, label: "Settled", testID: "topics-tab-settled" };
-const WATCHES_TAB = { value: "watches" as const, label: "Watches", testID: "topics-tab-watches" };
 const TABS = [OPEN_TAB, SETTLED_TAB];
-const TABS_WITH_WATCHES = [OPEN_TAB, WATCHES_TAB, SETTLED_TAB];
 
 export interface ListPaneProps {
   topics: readonly Topic[];
@@ -41,7 +39,6 @@ export interface ListPaneProps {
   selectedId: string | null;
   actions: TopicRowActions;
   searchRef: Ref<EditingTextInputHandle>;
-  watches?: ReactNode;
   onTab(tab: TopicsTab): void;
   onReorder(group: readonly Topic[]): void;
   onOpen(topicId: string): void;
@@ -55,7 +52,6 @@ export function ListPane({
   selectedId,
   actions,
   searchRef,
-  watches,
   onTab,
   onReorder,
   onOpen,
@@ -64,8 +60,7 @@ export function ListPane({
   const setQuery = useTopicsView((state) => state.setQuery);
   const filters = useTopicsView((state) => state.filters);
   const bulk = useBulkDrop(topics);
-  const showsWatches = tab === "watches";
-  const showsTopics = !showsWatches && topics.length > 0;
+  const showsTopics = topics.length > 0;
 
   const barGroups = useMemo<readonly VerticalBarGroupSpec<ReactNode>[]>(
     () =>
@@ -119,36 +114,30 @@ export function ListPane({
           size="sm"
           value={tab}
           onValueChange={changeTab}
-          options={watches ? TABS_WITH_WATCHES : TABS}
+          options={TABS}
           testID="topics-tabs"
         />
         <View style={styles.tabsGap} />
         {tab === "open" && showsTopics ? <SelectButton bulk={bulk} /> : null}
       </View>
-      {showsWatches ? (
-        <View style={styles.body}>{watches}</View>
-      ) : (
-        <>
-          <FilterLine filters={filters} tab={tab} />
-          <FeedAlert hasTopics={topics.length > 0} />
-          <View style={styles.body}>
-            <ListBody
-              topics={topics}
-              query={query}
-              filters={filters}
-              tab={tab}
-              today={today}
-              selectedId={selectedId}
-              bulk={bulk}
-              actions={actions}
-              onTab={changeTab}
-              onReorder={onReorder}
-              onOpen={onOpen}
-            />
-          </View>
-          {tab === "open" && bulk.selection ? <BulkDropBar bulk={bulk} /> : null}
-        </>
-      )}
+      <FilterLine filters={filters} tab={tab} />
+      <FeedAlert hasTopics={topics.length > 0} />
+      <View style={styles.body}>
+        <ListBody
+          topics={topics}
+          query={query}
+          filters={filters}
+          tab={tab}
+          today={today}
+          selectedId={selectedId}
+          bulk={bulk}
+          actions={actions}
+          onTab={changeTab}
+          onReorder={onReorder}
+          onOpen={onOpen}
+        />
+      </View>
+      {tab === "open" && bulk.selection ? <BulkDropBar bulk={bulk} /> : null}
     </View>
   );
 }

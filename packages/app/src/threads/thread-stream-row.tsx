@@ -13,6 +13,8 @@ import { artifactOfRow, type ThreadArtifact } from "./artifact-thread";
 import { useChatThreads } from "./context";
 import { agentsPartOf } from "./state";
 import { promptLabel } from "./quick-prompts";
+import { useTopics } from "@/topics/use-topics";
+import { openTopic } from "@/topics/navigation";
 
 const ANSWERED = "answered_in_thread";
 const SUMMARY = "summary_from_thread";
@@ -47,6 +49,18 @@ export function ThreadStreamRow({
   const thread = threads.find(isAgentAnswering) ?? threads[0];
   const openThread = chat?.openThread;
   const threadId = thread?.id;
+  const topic = useTopics((s) =>
+    ids.length === 1
+      ? s.topics.find((row) =>
+          row.sources.some(
+            (place) => place.fromTopic && place.serverId === serverId && place.threadId === ids[0],
+          ),
+        )
+      : undefined,
+  );
+  const openLinked = useCallback(() => {
+    if (topic) openTopic(topic.id);
+  }, [topic]);
   const open = useCallback(() => {
     if (threadId) openThread?.(threadId);
   }, [openThread, threadId]);
@@ -89,6 +103,19 @@ export function ThreadStreamRow({
   const isRunning = threads.some(isAgentAnswering);
   // Follow-ups have no row of their own, so this one shows the newest question.
   const question = threads.length === 1 ? newestQuestion(threads[0]) : undefined;
+  if (topic)
+    return (
+      <ExpandableBadge
+        testID={`topic-question-${topic.id}`}
+        icon={MessageSquare}
+        label={`Topic: ${topic.title}`}
+        secondaryLabel={question ?? label}
+        isExpanded={false}
+        onToggle={openLinked}
+        isLoading={isRunning}
+        isLastInSequence={isLastInSequence}
+      />
+    );
   return (
     <ExpandableBadge
       testID="thread-stream-row"

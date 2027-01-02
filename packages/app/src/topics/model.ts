@@ -96,6 +96,8 @@ export function topicDate(topic: Topic, today: number): string {
 
 /** What ends a row: a high priority, and the date when the topic has one of its own. */
 export function rowDate(topic: Topic, today: number): string {
+  if (topic.state === "settled")
+    return dayLabel(topic.outcomes.at(-1)?.at ?? topic.updatedAt, today);
   if (topic.priority !== "high") return topicDate(topic, today);
   return topic.date ? `High · ${dayLabel(topic.date, today)}` : "High";
 }
@@ -118,36 +120,30 @@ export function participants(topic: Topic): TopicAgent[] {
   return people;
 }
 
-/** Who hears a reply: the same order the host uses to send it. */
-export function replyRecipient(topic: Topic): TopicAgent {
-  return topic.proposal?.asker ?? topic.assignee ?? topic.owner;
-}
-
 export function agentLabel(agent: TopicAgent): string {
-  return `${agent.name} · ${agent.host}`;
+  return agent.name;
 }
 
-/** "Wren · prod · Paseo", with "+2" when others take part. */
+/** The list already groups a topic across hosts. Only name people and their project. */
 export function peopleLine(topic: Topic): string {
   const others = participants(topic).length - 1;
-  const owner = `${agentLabel(topic.owner)} · ${topic.owner.project}`;
+  const owner =
+    topic.owner.project === "No project"
+      ? topic.owner.name
+      : `${topic.owner.name} · ${topic.owner.project}`;
   return others > 0 ? `${owner} · +${others}` : owner;
 }
 
 export function sourceLabel(topic: Topic, source: TopicSource): string {
-  const agent = participants(topic).find((person) => isSameAgent(person, source));
-  return agent ? agentLabel(agent) : "Conversation";
+  const agent = participants(topic).find(
+    (person) => isSameAgent(person, source) || person.agentId === source.answeringAgentId,
+  );
+  return agent?.name ?? "Conversation";
 }
-
 export function sourceKey(source: TopicSource): string {
   return [source.serverId, source.agentId, source.threadId, source.commentId, source.itemId]
     .filter(Boolean)
     .join(":");
-}
-
-/** Each linked message once: topics that were merged can both have linked the same one. */
-export function linkedDiscussions(topic: Topic): TopicSource[] {
-  return [...new Map(topic.sources.map((source) => [sourceKey(source), source])).values()];
 }
 
 /** People on the topic that none of its linked discussions names. */
@@ -186,6 +182,7 @@ function searchText(topic: Topic): string {
   const text = [
     topic.title,
     topic.line,
+    topic.description ?? "",
     topic.proposal?.question,
     ...topic.facts,
     ...(topic.mergedFacts ?? []),
@@ -334,7 +331,7 @@ export function outcomeLog(topics: readonly Topic[], kind: OutcomeKind | null): 
         key: `${topic.id}:${index}`,
         topic,
         kind: outcome.kind,
-        line: outcome.line,
+        line: outcome.closedBy ? `${outcome.closedBy} · ${outcome.line}` : outcome.line,
         at: outcome.at,
         time: parseTime(outcome.at) ?? 0,
         reopened: topic.state !== "settled" && index === topic.outcomes.length - 1,

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readActivity, type TopicAudit } from "./activity.js";
 import {
   TopicSchema,
   type Topic,
@@ -33,6 +34,8 @@ export interface Dispatch {
   topic: string;
   to: TopicAgent;
   text: string;
+  /** Present only for a question, not a decision or a pre-thread outbox entry. */
+  context?: string;
   author: UserMessageAuthor;
   approval: boolean;
   proposalId?: string;
@@ -45,8 +48,26 @@ function requireText(value: string | undefined, label: string) {
   if (!value?.trim()) throw new Error(`${label} is required`);
   return value.trim();
 }
-function decode(r: { record: string }) {
-  return TopicSchema.parse(JSON.parse(r.record));
+function decode(r: { record: string }, sql: ReadSql) {
+  const t = TopicSchema.parse(JSON.parse(r.record));
+  // The first version overwrote the status when the user closed the topic.
+  const last = t.outcomes.at(-1);
+  if (
+    t.state === "settled" &&
+    last?.kind === "dropped" &&
+    !last.closedBy &&
+    last.line === "Closed by Vaibhav"
+  ) {
+    const previous = sql.get<{ record: string }>(
+      "SELECT record FROM topics_history WHERE id=? AND json_extract(record,'$.state')!='settled' ORDER BY seq DESC LIMIT 1",
+      t.id,
+    );
+    if (previous) {
+      last.closedBy = "Closed by Vaibhav";
+      t.line = last.line = TopicSchema.parse(JSON.parse(previous.record)).line;
+    }
+  }
+  return t;
 }
 function lookup(sql: ReadSql, id: string, revision?: number) {
   const row = sql.get<{ record: string }>(
@@ -55,15 +76,22 @@ function lookup(sql: ReadSql, id: string, revision?: number) {
     id,
   );
   if (!row) throw new Error("Topic not found");
-  const topic = decode(row);
+  const topic = decode(row, sql);
   if (revision !== undefined && (topic.id !== id || topic.revision !== revision))
     throw new Error("This topic changed. Review it again.");
   return topic;
 }
-function save(sql: WriteSql, t: Topic) {
-  t.revision++;
-  const record = JSON.stringify(TopicSchema.parse(t));
-  sql.run("INSERT INTO topics_history(id,record) VALUES(?,?)", t.id, record);
+// The change cursor advances for chat traffic too. Only edits to the topic
+// itself invalidate an answer to the proposal the user is looking at.
+function save(sql: WriteSql, t: Topic, audit: TopicAudit, changeRevision = true) {
+  if (changeRevision) t.revision++;
+  const current = TopicSchema.parse(t);
+  const record = JSON.stringify(current);
+  sql.run(
+    "INSERT INTO topics_history(id,record) VALUES(?,?)",
+    t.id,
+    JSON.stringify({ ...current, audit }),
+  );
   sql.run(
     "INSERT INTO topics_current(id,version,record) VALUES(?,last_insert_rowid(),?) ON CONFLICT(id) DO UPDATE SET version=excluded.version,record=excluded.record",
     t.id,
@@ -94,7 +122,7 @@ function finish(t: Topic, kind: "decided" | "done" | "dropped", line: string, at
   t.rank = null;
   delete t.assignee;
 }
-function merge(sql: WriteSql, from: Topic, into: Topic, at: string) {
+function merge(sql: WriteSql, from: Topic, into: Topic, audit: TopicAudit) {
   if (from.id === into.id) throw new Error("Choose two different topics");
   if (from.proposal && into.proposal)
     throw new Error("Resolve one of the two decisions before merging.");
@@ -118,6 +146,10 @@ function merge(sql: WriteSql, from: Topic, into: Topic, at: string) {
   into.facts = facts.slice(0, 3);
   into.mergedFacts = facts.slice(3);
   into.outcomes.push(...from.outcomes);
+  if (from.withdrawals)
+    into.withdrawals = [...(into.withdrawals ?? []), ...from.withdrawals].sort((a, b) =>
+      a.at.localeCompare(b.at),
+    );
   into.outcomes.sort((a, b) => a.at.localeCompare(b.at));
   if (from.proposal || (into.state === "settled" && from.state !== "settled")) {
     into.state = from.state;
@@ -126,10 +158,10 @@ function merge(sql: WriteSql, from: Topic, into: Topic, at: string) {
     into.rank = null;
   }
   if (from.delivery) into.delivery = from.delivery;
-  into.updatedAt = at;
+  into.updatedAt = audit.at;
   sql.run("UPDATE topics_outbox SET topic=? WHERE topic=?", into.id, from.id);
   sql.run("DELETE FROM topics_current WHERE id=?", from.id);
-  return save(sql, into);
+  return save(sql, into, { ...audit, merged: from.title });
 }
 function cancelPendingApproval(sql: WriteSql, t: Topic) {
   sql.run(
@@ -150,15 +182,41 @@ function reviseFields(t: Topic, q: AgentQuery["input"]) {
   }
 }
 
-function revise(t: Topic, q: AgentQuery["input"], actor: TopicAgent, sql: WriteSql) {
+function withdraw(
+  t: Topic,
+  q: AgentQuery["input"],
+  actor: TopicAgent,
+  at: string,
+  replace: boolean,
+) {
+  const pending = t.proposal;
+  if (!pending) throw new Error("There is no pending question");
+  if (pending.asker.agentId !== actor.agentId || pending.asker.serverId !== actor.serverId)
+    throw new Error("Only the asking agent can withdraw or replace this question");
+  const reason =
+    q.withdraw === undefined
+      ? "Replaced the proposal"
+      : requireText(q.withdraw, "withdrawal reason");
+  (t.withdrawals ??= []).push({ by: actor.name, question: pending.question, reason, at });
+  t.proposal = null;
+  if (!replace && !q.failure) {
+    if (q.state === "needs_you") throw new Error("Provide the replacement proposal");
+    t.state = q.state ?? "discussing";
+    t.rank = null;
+  }
+}
+
+function revise(t: Topic, q: AgentQuery["input"], actor: TopicAgent, sql: WriteSql, at: string) {
   reviseFields(t, q);
   const ask = q.question !== undefined || q.action !== undefined || q.recommendation !== undefined;
-  const state =
-    q.failure !== undefined || ask
-      ? "needs_you"
-      : (q.state ?? (t.state === "settled" ? "discussing" : t.state));
-  if (t.proposal && state !== "needs_you")
-    throw new Error("Only the app can answer a pending decision");
+  if (q.withdraw !== undefined || (t.proposal && (ask || q.failure !== undefined)))
+    withdraw(t, q, actor, at, ask);
+  if (t.proposal && q.state && q.state !== "needs_you")
+    throw new Error(
+      "The asker can withdraw this question with withdraw: 'reason'. A state change alone cannot answer it.",
+    );
+  if (t.proposal) return;
+  const state = q.failure !== undefined || ask ? "needs_you" : nextState(t, q);
   if (state !== t.state) t.rank = null;
   t.state = state;
   if (q.failure !== undefined || ask) {
@@ -168,6 +226,17 @@ function revise(t: Topic, q: AgentQuery["input"], actor: TopicAgent, sql: WriteS
     t.proposal = ask ? proposal(q, actor) : null;
   } else if (q.state === "needs_you" && !t.proposal)
     throw new Error("Provide question, recommendation and action");
+}
+
+function nextState(t: Topic, q: AgentQuery["input"]) {
+  return q.state ?? (t.state === "settled" ? "discussing" : t.state);
+}
+function checkDecision(t: Topic, cmd: TopicCommand) {
+  if (
+    cmd.op === "answer" &&
+    (!t.proposal || t.proposal.id !== cmd.proposalId || t.state !== "needs_you")
+  )
+    throw new Error("This proposal is no longer current");
 }
 
 function proposal(q: AgentQuery["input"], asker: TopicAgent) {
@@ -196,6 +265,55 @@ function approvalText({ action }: NonNullable<Topic["proposal"]>) {
   return `Go ahead with these steps only:\n${steps.join("\n")}`;
 }
 
+function replyContext(t: Topic) {
+  const ask = t.proposal;
+  const shorten = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
+  const action = ask?.action;
+  const context = {
+    title: t.title,
+    description: t.description,
+    status: t.line,
+    question: ask?.question,
+    proposed:
+      action &&
+      ("steps" in action
+        ? action.steps.map((step) => shorten(step, 160))
+        : { recipient: action.recipient, text: shorten(action.text, 800) }),
+  };
+  return `[Topic ${t.id}] Context only, not approval: ${JSON.stringify(context)}`;
+}
+
+function settle(t: Topic, q: AgentQuery["input"], actor: TopicAgent, sql: WriteSql, at: string) {
+  if (
+    t.owner.agentId !== actor.agentId &&
+    t.proposal?.asker.agentId !== actor.agentId &&
+    t.assignee?.agentId !== actor.agentId &&
+    !(
+      t.state === "settled" &&
+      t.agents.some((a) => a.agentId === actor.agentId && a.serverId === actor.serverId)
+    )
+  )
+    throw new Error("Only the owner or current asker can settle this topic");
+  if (t.state === "settled") {
+    const last = t.outcomes.at(-1);
+    const line = q.line?.trim();
+    if (!last || !line || last.line === line) return false;
+    last.line = line;
+    if (!last.closedBy) t.line = line;
+  } else {
+    if (!q.outcome) throw new Error("Provide outcome: decided, done or dropped");
+    cancelPendingApproval(sql, t);
+    finish(
+      t,
+      q.outcome,
+      q.outcome === "dropped" ? q.line?.trim() || "Dropped" : requireText(q.line, "outcome line"),
+      at,
+    );
+  }
+  t.updatedAt = at;
+  return true;
+}
+
 export class TopicStore {
   constructor(
     private db: DaemonDatabase,
@@ -213,9 +331,12 @@ export class TopicStore {
             "SELECT record FROM topics_current WHERE version>? ORDER BY version DESC",
             since > cursor ? 0 : since,
           )
-          .map(decode),
+          .map((row) => decode(row, sql)),
       };
     });
+  }
+  activity(topic: Topic) {
+    return this.db.read((sql) => readActivity(sql, topic));
   }
   get(id: string) {
     return this.db.read((sql) => lookup(sql, id));
@@ -235,6 +356,8 @@ export class TopicStore {
           ? {
               id: randomUUID(),
               title: requireText(q.title, "title"),
+              description:
+                q.description !== undefined ? requireText(q.description, "description") : undefined,
               line: requireText(q.line, "line"),
               revision: 0,
               owner: actor,
@@ -253,36 +376,31 @@ export class TopicStore {
               updatedAt: at,
             }
           : lookup(sql, requireText(q.id, "id"), q.ifRevision);
+      if (q.op === "close") {
+        if (!settle(t, q, actor, sql, at)) return t;
+      } else if (q.op !== "merge") revise(t, q, actor, sql, at);
       addSource(t, actor, source);
       t.updatedAt = at;
-      if (q.op === "merge") return merge(sql, t, lookup(sql, requireText(q.into, "into")), at);
-      if (q.op === "close") {
-        cancelPendingApproval(sql, t);
-        if (t.state === "settled") throw new Error("Already settled");
-        if (
-          t.owner.agentId !== actor.agentId &&
-          t.proposal?.asker.agentId !== actor.agentId &&
-          t.assignee?.agentId !== actor.agentId
-        )
-          throw new Error("Only the owner or current asker can settle this topic");
-        if (!q.outcome) throw new Error("Provide outcome: decided, done or dropped");
-        finish(
-          t,
-          q.outcome,
-          q.outcome === "dropped"
-            ? q.line?.trim() || "Dropped"
-            : requireText(q.line, "outcome line"),
-          at,
-        );
-      } else {
-        revise(t, q, actor, sql);
-      }
-      return save(sql, t);
+      const audit = {
+        at,
+        by: actor.name,
+        actorId: actor.agentId,
+        serverId: actor.serverId,
+        operation: q.op,
+      };
+      if (q.op === "merge") return merge(sql, t, lookup(sql, requireText(q.into, "into")), audit);
+      return save(sql, t, audit);
     });
     this.changed([result]);
     return [result];
   }
   app(cmd: TopicCommand, author: UserMessageAuthor, at = new Date().toISOString()): Topic[] {
+    const audit = {
+      at,
+      by: "Vaibhav",
+      actorId: author.accountId,
+      operation: cmd.op === "answer" ? cmd.choice : cmd.op,
+    };
     const result = this.db.write((sql) => {
       if (cmd.op === "merge")
         return [
@@ -290,7 +408,7 @@ export class TopicStore {
             sql,
             lookup(sql, cmd.from.id, cmd.from.revision),
             lookup(sql, cmd.into.id, cmd.into.revision),
-            at,
+            audit,
           ),
         ];
       const refs = "items" in cmd ? cmd.items : [cmd];
@@ -302,22 +420,27 @@ export class TopicStore {
       return selected.map((t, index) => {
         if (cmd.op === "reorder") {
           t.rank = index;
-          return save(sql, t);
+          return save(sql, t, audit);
         }
         if (t.state === "settled" && cmd.op !== "message") throw new Error("Already settled");
         const ask = t.proposal;
-        const to = ask?.asker ?? t.assignee ?? t.owner;
-        if (cmd.op === "answer" && (!ask || ask.id !== cmd.proposalId || t.state !== "needs_you"))
-          throw new Error("This proposal is no longer current");
+        const to = cmd.op === "message" ? t.owner : (ask?.asker ?? t.assignee ?? t.owner);
+        checkDecision(t, cmd);
+        const messageId = randomUUID();
         let text: string;
         let approval = false;
         if (cmd.op === "message") {
           requireText(cmd.text, "message");
           text = cmd.text;
-          if (t.state === "needs_you" || t.state === "settled") {
-            t.state = "discussing";
-            t.line = "Waiting for a reply";
-          }
+          addSource(t, to, {
+            agentId: to.agentId,
+            serverId: to.serverId,
+            itemId: messageId,
+            at,
+            fromTopic: true,
+            author: "user",
+            preview: text,
+          });
         } else if (cmd.op === "answer" && cmd.choice === "approve" && ask) {
           approval = true;
           t.state = "working";
@@ -328,15 +451,21 @@ export class TopicStore {
           t.state = "discussing";
           t.line = "Deferred · " + t.line.slice(0, 580);
         } else {
-          text = "Dropped. Do not proceed.";
+          const closedBy = cmd.op === "close" ? "Closed by Vaibhav" : "Dropped by Vaibhav";
+          text = `${closedBy}. Do not proceed. The topic is already closed; no further action is needed.`;
           cancelPendingApproval(sql, t);
-          finish(t, "dropped", "Closed by Vaibhav", at);
+          finish(t, "dropped", t.line, at);
+          t.outcomes.at(-1)!.closedBy = closedBy;
         }
         const dispatch: Dispatch = {
-          id: randomUUID(),
+          id: messageId,
           topic: t.id,
           to,
-          text: `[Topic ${t.id}]\n${text}`,
+          text:
+            cmd.op === "message"
+              ? text
+              : `[Topic ${t.id}]\nTopic context: ${JSON.stringify({ title: t.title })}\n${text}`,
+          context: cmd.op === "message" ? replyContext(t) : undefined,
           author,
           approval,
           proposalId: ask?.id,
@@ -349,11 +478,12 @@ export class TopicStore {
           t.id,
           JSON.stringify(dispatch),
         );
+        t.delivery = `Waiting for ${to.name}`;
+        if (cmd.op === "message") return save(sql, t, audit, false);
         t.updatedAt = at;
-        t.delivery = `Waiting for ${to.name} · ${to.host}`;
         t.proposal = null;
         t.rank = null;
-        return save(sql, t);
+        return save(sql, t, audit);
       });
     });
     this.changed(result);
@@ -377,10 +507,17 @@ export class TopicStore {
       Boolean(sql.get("SELECT 1 FROM topics_outbox WHERE id=? AND phase='pending'", id)),
     );
   }
-  delivered(job: Dispatch, recovery?: Dispatch) {
+  delivered(job: Dispatch, recovery?: Dispatch, threadSource?: TopicSource) {
     const updated = this.db.write((sql) => {
       const t = lookup(sql, job.topic);
+      const source = t.sources.find((s) => s.fromTopic && s.itemId === job.id);
       if (recovery) {
+        if (source) {
+          source.itemId = recovery.id;
+          source.agentId = recovery.to.agentId;
+          source.serverId = recovery.to.serverId;
+          addSource(t, recovery.to, source);
+        }
         sql.run(
           "UPDATE topics_outbox SET id=?,payload=? WHERE id=? AND phase='pending'",
           recovery.id,
@@ -389,13 +526,18 @@ export class TopicStore {
         );
         t.delivery = "Owner unavailable · Wren is helping";
       } else {
+        if (source && threadSource) Object.assign(source, threadSource);
         sql.run("UPDATE topics_outbox SET phase='delivered' WHERE id=?", job.id);
-        if (sql.get("SELECT 1 FROM topics_outbox WHERE topic=? AND phase='pending'", t.id))
-          return null;
-        t.delivery = job.recovery ? "Sent to Wren for recovery" : null;
+        if (!sql.get("SELECT 1 FROM topics_outbox WHERE topic=? AND phase='pending'", t.id))
+          t.delivery = job.recovery ? "Sent to Wren for recovery" : null;
       }
-      return save(sql, t);
+      return save(
+        sql,
+        t,
+        { at: new Date().toISOString(), by: "Paseo", actorId: "daemon", operation: "delivery" },
+        false,
+      );
     });
-    if (updated) this.changed([updated]);
+    this.changed([updated]);
   }
 }

@@ -1,4 +1,4 @@
-import type { TopicSource } from "@getpaseo/protocol/topics";
+import type { TopicSource, TopicAgent } from "@getpaseo/protocol/topics";
 import { router } from "expo-router";
 import { create } from "zustand";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
@@ -10,13 +10,19 @@ export function openTopicList() {
   router.navigate("/topics");
 }
 
-export const useTopicJump = create<{ target: TopicSource | null; highlight: TopicSource | null }>(
+export type TopicJump = TopicSource | Pick<TopicAgent, "agentId" | "serverId" | "name">;
+export const useTopicJump = create<{ target: TopicJump | null; highlight: TopicSource | null }>(
   () => ({ target: null, highlight: null }),
 );
-export function openTopicSource(source: TopicSource) {
+export function openTopicSource(source: TopicJump) {
   const target = { ...source };
   useTopicJump.setState({ target, highlight: null });
-  navigateToAgent({ serverId: source.serverId, agentId: source.agentId, asTab: true });
+  navigateToAgent({
+    serverId: source.serverId,
+    agentId: source.agentId,
+    asTab: true,
+    title: "name" in source ? source.name : undefined,
+  });
   setTimeout(() => {
     if (useTopicJump.getState().target === target) useTopicJump.setState({ target: null });
   }, 15000);

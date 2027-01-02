@@ -35,6 +35,10 @@ import { useCalendarDay } from "@/hooks/use-calendar-day";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { useRevealedText, type MarkdownPhase } from "@/hooks/use-revealed-text";
 import { PromptText } from "@/rich-text";
+import { useTopics } from "@/topics/use-topics";
+import { findTopic } from "@/topics/model";
+import MessageSquareText from "lucide-react-native/icons/message-square-text";
+import { openTopic } from "@/topics/navigation";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { LabelShimmer, useLabelMeasurements } from "@/components/label-shimmer";
 import type { QualifierPaint, RenderQualifier } from "@/components/row-qualifier";
@@ -106,6 +110,7 @@ export type { InlinePathTarget } from "@/assistant-file-links";
 export type { AssistantForkTarget };
 
 interface UserMessageProps {
+  topicLink?: { id: string; title?: string };
   /** Shows all of a long message at once. */
   isWhole?: boolean;
   /** The timeline item's id, which keeps the message's expanded state. */
@@ -288,6 +293,7 @@ function shouldStopDetailWheelPropagation(detailRoot: HTMLElement, event: WheelE
 const USER_BUBBLE_MAX_WIDTH = 576;
 
 const userMessageStylesheet = StyleSheet.create((theme) => ({
+  topicReference: { textDecorationLine: "underline", color: theme.colors.accentBright },
   container: {
     flexDirection: "row",
     justifyContent: "flex-end",
@@ -429,12 +435,47 @@ function PromptBody({ source }: { source: string }) {
 
 /** A person's prompt shows pills. A notification from another agent shows as plain text. */
 function UserMessageText({ text, isFromAgent }: { text: string; isFromAgent: boolean }) {
+  if (text.includes("paseo://topics/")) {
+    const content: ReactNode[] = [];
+    let offset = 0;
+    for (const match of text.matchAll(/paseo:\/\/topics\/[\da-f-]{36}/gi)) {
+      content.push(
+        text.slice(offset, match.index),
+        <TopicReference key={match.index} url={match[0]} />,
+      );
+      offset = match.index + match[0].length;
+    }
+    if (offset > 0)
+      return (
+        <AppearanceText
+          selectable
+          style={userMessageStylesheet.text}
+          dataSet={MESSAGE_TEXT_DATASET}
+        >
+          {content}
+          {text.slice(offset)}
+        </AppearanceText>
+      );
+  }
   if (!isFromAgent) {
     return <PromptBody source={text} />;
   }
   return (
     <AppearanceText selectable style={userMessageStylesheet.text} dataSet={MESSAGE_TEXT_DATASET}>
       {text}
+    </AppearanceText>
+  );
+}
+
+function TopicReference({ url }: { url: string }) {
+  const open = useCallback(() => openTopic(url.slice("paseo://topics/".length)), [url]);
+  return (
+    <AppearanceText
+      accessibilityRole="link"
+      style={userMessageStylesheet.topicReference}
+      onPress={open}
+    >
+      Open topic ↗
     </AppearanceText>
   );
 }
@@ -629,6 +670,22 @@ function UserMessageWithAttachments(props: ResolvedUserMessageProps) {
   );
 }
 
+function TopicActionRow({ id, title, text }: { id: string; title?: string; text: string }) {
+  const current = useTopics((s) => findTopic(s.topics, id)?.title);
+  const open = useCallback(() => openTopic(id), [id]);
+  return (
+    <ExpandableBadge
+      testID={`topic-link-${id}`}
+      icon={MessageSquareText}
+      label={`Topic: ${current ?? title ?? "Open topic"}`}
+      secondaryLabel={text.slice(0, 160).replace(/\s+/g, " ")}
+      isExpanded={false}
+      onToggle={open}
+      isLastInSequence
+    />
+  );
+}
+
 export const UserMessage = memo(function UserMessage({
   author = null,
   images = EMPTY_USER_IMAGES,
@@ -639,6 +696,8 @@ export const UserMessage = memo(function UserMessage({
   ...rest
 }: UserMessageProps) {
   const hasAttachments = images.length > 0 || attachments.length > 0;
+  if (rest.topicLink && !hasAttachments)
+    return <TopicActionRow {...rest.topicLink} text={rest.message} />;
   if (hasAttachments) {
     return (
       <UserMessageWithAttachments

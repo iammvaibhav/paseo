@@ -103,6 +103,147 @@ test("an app answer reaches the original agent once, not the tool caller or an M
   }
 }, 65000);
 
+test("a topic uses its original side chat, steers questions and decisions without replacing the busy turn", async () => {
+  vi.stubEnv("PASEO_TOPICS_HUB", "local");
+  const block = Promise.withResolvers<void>();
+  const steers: string[] = [];
+  const starts: string[] = [];
+  const daemon = await createTestPaseoDaemon({
+    agentClients: {
+      codex: createTestAgentClient("codex", {
+        supportsMcpServers: true,
+        onStartTurn: (p) => {
+          starts.push(JSON.stringify(p));
+        },
+        beforeTurnComplete: () => block.promise,
+        steerActiveTurn: async (p) => {
+          steers.push(JSON.stringify(p));
+          return { status: "accepted" };
+        },
+      }),
+    },
+  }).finally(() => vi.unstubAllEnvs());
+  const app = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    clientType: "browser",
+    appVersion: "0.23.2",
+  });
+  try {
+    await app.connect();
+    const manager = daemon.daemon.agentManager;
+    const a = await manager.createAgent({ provider: "codex", cwd: daemon.workDir }, undefined, {
+      initialTitle: "Reviewer",
+    });
+    await app.sendMessage(a.id, "Keep working");
+    await vi.waitFor(() => expect(manager.getAgent(a.id)?.activeTurnId).toBeTruthy(), {
+      timeout: 6000,
+    });
+    const turn = manager.getAgent(a.id)!.activeTurnId;
+    const tools = (await manager.createPaseoToolCatalog({ callerAgentId: a.id }))!;
+    const thread = (
+      await app.docThreadsRequest("doc_threads.create.request", {
+        cwd: daemon.workDir,
+        agentId: a.id,
+        subject: { kind: "message", itemId: "prompt" },
+        anchor: { quote: "Keep", startLine: 1, endLine: 1 },
+        body: "What is next?",
+      })
+    ).thread!;
+    const created = await tools.executeTool("topic", {
+      op: "create",
+      threadId: thread.id,
+      title: "Release",
+      line: "Build ready",
+      question: "Proceed?",
+      recommendation: "Yes",
+      action: { steps: ["Review the diff", "Publish the result"] },
+    });
+    const topic = TopicSchema.parse(JSON.parse(created.content[0]!.text!)[0]);
+    const read = async () =>
+      (await app.syncTopics({ kind: "read" })).items!.find((row) => row.id === topic.id)!;
+    await app.syncTopics({
+      kind: "app",
+      command: { op: "message", id: topic.id, revision: topic.revision, text: "Which build?" },
+    });
+    await vi.waitFor(() => expect(steers).toHaveLength(1), { timeout: 3500 });
+    for (const text of [
+      thread.id,
+      "reply_to_thread",
+      topic.id,
+      "Release",
+      "Build ready",
+      "Proceed?",
+      "Review the diff",
+      "Publish the result",
+      "Which build?",
+    ])
+      expect(steers[0]).toContain(text);
+    await tools.executeTool("reply_to_thread", { threadId: thread.id, body: "Build 23." });
+    await vi.waitFor(async () => expect((await read()).delivery).toBeNull());
+    expect(await read()).toMatchObject({
+      state: "needs_you",
+      proposal: topic.proposal,
+      revision: topic.revision,
+    });
+    const result = await tools.executeTool("topic", {
+      op: "list",
+      id: `paseo://topics/${topic.id}`,
+    });
+    expect(JSON.parse(result.content[0]!.text!)[0].discussion).toMatchObject([
+      { messages: [{ body: "What is next?" }, { body: "Which build?" }, { body: "Build 23." }] },
+    ]);
+    expect(
+      (await manager.getTimelinePrompts(a.id)).rows.some((r) =>
+        r.item.text.includes("Which build?"),
+      ),
+    ).toBe(false);
+    await app.syncTopics({
+      kind: "app",
+      command: {
+        op: "answer",
+        choice: "approve",
+        id: topic.id,
+        revision: topic.revision,
+        proposalId: topic.proposal!.id,
+      },
+    });
+    await vi.waitFor(() => expect(steers[1]).toContain("Go ahead"), { timeout: 3500 });
+    await vi.waitFor(async () => expect((await read()).delivery).toBeNull(), { timeout: 6500 });
+    for (const choice of ["later", "drop", "close"] as const) {
+      const entry = await tools.executeTool("topic", {
+        op: "create",
+        threadId: thread.id,
+        title: choice,
+        line: "Review",
+        question: "Now?",
+        recommendation: "Yes",
+        action: { steps: ["Review"] },
+      });
+      const v = TopicSchema.parse(JSON.parse(entry.content[0]!.text!)[0]);
+      const count = steers.length;
+      const ref = { id: v.id, revision: v.revision };
+      await app.syncTopics({
+        kind: "app",
+        command:
+          choice === "close"
+            ? { op: "close", ...ref }
+            : { op: "answer", ...ref, proposalId: v.proposal!.id, choice },
+      });
+      await vi.waitFor(
+        () => expect(steers[count]).toContain(choice === "later" ? "Not now" : "already closed"),
+        { timeout: 3000 },
+      );
+    }
+    expect(steers).toHaveLength(5);
+    expect(starts).toHaveLength(1);
+    expect(manager.getAgent(a.id)?.activeTurnId).toBe(turn);
+  } finally {
+    block.resolve();
+    await app.close();
+    await daemon.close();
+  }
+}, 45000);
+
 test("the hub keeps an answer while a peer is unreachable, then delivers it to the asking agent", async () => {
   vi.stubEnv("PASEO_TOPICS_HUB", "local");
   const hub = await createTestPaseoDaemon().finally(() => vi.unstubAllEnvs());
@@ -121,9 +262,18 @@ test("the hub keeps an answer while a peer is unreachable, then delivers it to t
   };
   await configure(join(root, ".paseo"), "topics-hub", hub.port);
   vi.stubEnv("PASEO_TOPICS_HUB", "topics-hub");
-  const peer = await createTestPaseoDaemon({ paseoHomeRoot: root }).finally(() =>
-    vi.unstubAllEnvs(),
-  );
+  const received: string[] = [];
+  const peer = await createTestPaseoDaemon({
+    paseoHomeRoot: root,
+    agentClients: {
+      codex: createTestAgentClient("codex", {
+        supportsMcpServers: true,
+        onStartTurn: (prompt) => {
+          received.push(JSON.stringify(prompt));
+        },
+      }),
+    },
+  }).finally(() => vi.unstubAllEnvs());
   try {
     await app.connect();
     const manager = peer.daemon.agentManager;
@@ -158,14 +308,24 @@ test("the hub keeps an answer while a peer is unreachable, then delivers it to t
     await app.reloadDaemonConfig();
     await vi.waitFor(
       async () => {
+        expect(received.filter((p) => p.includes("Use the smaller option."))).toHaveLength(1);
         const { rows } = await manager.getTimelinePrompts(agent.id);
-        const replies = rows.filter((row) => row.item.text.includes("Use the smaller option."));
-        expect(replies).toHaveLength(1);
-        expect(replies[0]?.item.author?.accountId).toBe("owner");
+        expect(rows.some((r) => r.item.text.includes("Use the smaller option."))).toBe(false);
         expect((await app.syncTopics({ kind: "read" })).items?.[0]?.delivery).toBeNull();
       },
       { timeout: 18000, interval: 300 },
     );
+    const full = await tools!.executeTool("topic", { op: "list", id: first.id });
+    const places = JSON.parse(full.content[0]!.text!)[0].discussion;
+    expect(places).toMatchObject([
+      { messages: [{ body: "Review this" }] },
+      {
+        messages: expect.arrayContaining([
+          expect.objectContaining({ body: "Use the smaller option." }),
+        ]),
+      },
+    ]);
+    expect(received).toHaveLength(1);
   } finally {
     await app.close();
     await peer.close();

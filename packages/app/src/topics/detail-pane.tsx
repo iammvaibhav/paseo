@@ -1,13 +1,9 @@
-import { useCallback, useMemo, type ComponentType, type ReactNode } from "react";
-import { Platform, ScrollView, Text, View, type ScrollViewProps } from "react-native";
-import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
+import { useCallback, useState, useMemo, type ReactNode } from "react";
+import { ScrollView, Text, View } from "react-native";
 import Animated from "react-native-reanimated";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
-import ArrowUpRight from "lucide-react-native/icons/arrow-up-right";
+import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import CircleCheck from "lucide-react-native/icons/circle-check";
-import MessageCircle from "lucide-react-native/icons/message-circle";
-import MessagesSquare from "lucide-react-native/icons/messages-square";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { BackHeader } from "@/components/headers/back-header";
 import { ScreenHeader } from "@/components/headers/screen-header";
@@ -18,51 +14,30 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent } from "@/components/ui/dropdown-menu";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { PhoneReplyDock } from "@/components/ui/phone-reply";
-import { PressHighlight } from "@/components/ui/press-highlight";
 import { StatusDot, STATUS_DOT_SIZE } from "@/components/ui/status-dot";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
-import { density } from "@/styles/density";
-import { ICON_SIZE, SPACING } from "@/styles/theme";
+import { ICON_SIZE } from "@/styles/theme";
 import type { VerticalBarGroupSpec } from "@/window-layout";
 import { DecisionButtons, ExactAction, SendError } from "./decision";
-import {
-  agentLabel,
-  dayLabel,
-  linkedDiscussions,
-  momentLabel,
-  movedGroup,
-  OUTCOME_LABELS,
-  outcomePrefix,
-  pendingProposal,
-  sourceKey,
-  sourceLabel,
-  STATE_LABELS,
-  topicDate,
-  unlinkedPeople,
-} from "./model";
+import { movedGroup, OUTCOME_LABELS, pendingProposal, STATE_LABELS, topicDate } from "./model";
 import { useTopicFade } from "./motion";
-import { openTopicSource } from "./navigation";
+import { TopicLog, useTopicLog } from "./activity";
+import { TopicChat, DiscussionLinks } from "./discussion";
 import { ReplyField } from "./reply-field";
-import { HeaderMenuTrigger, TopicMenuItems, type TopicRowActions } from "./topic-menu";
-import type { Topic, TopicProposal, TopicSource } from "./types";
+import {
+  TopicReferenceItems,
+  TopicPeople,
+  HeaderMenuTrigger,
+  TopicMenuItems,
+  type TopicRowActions,
+} from "./topic-menu";
+import type { Topic, TopicProposal } from "./types";
 import { useTopicSend, type TopicSender } from "./use-topic-send";
 
 const ThemedChevron = withUnistyles(ChevronRight);
-const ThemedArrow = withUnistyles(ArrowUpRight);
-const ThemedChat = withUnistyles(MessageCircle);
-const ThemedThread = withUnistyles(MessagesSquare);
-
-// Only wide layouts have an inline reply field.
-type DetailScrollViewProps = ScrollViewProps & { bottomOffset?: number };
-const DetailScrollView: ComponentType<DetailScrollViewProps> =
-  Platform.OS === "android" ? KeyboardAwareScrollView : ScrollView;
-const KEYBOARD_PROPS = Platform.select<DetailScrollViewProps>({
-  android: { bottomOffset: SPACING[4] },
-  ios: { automaticallyAdjustKeyboardInsets: true, keyboardDismissMode: "interactive" },
-  default: {},
-});
-const MENU_WIDTH = 180;
+const LOG_HEADER = { title: "Log" };
+const MENU_WIDTH = 220;
 
 export interface DetailPaneProps {
   topic: Topic;
@@ -77,28 +52,30 @@ export interface DetailPaneProps {
 /** One topic in full. Mount it with the topic's id as its `key`. */
 export function DetailPane({ topic, topics, today, onBack, actions }: DetailPaneProps) {
   const isCompact = useIsCompactFormFactor();
-  const insets = useSafeAreaInsets();
-  const fade = useTopicFade();
+  const [optimistic, setOptimistic] = useState<string | null>(null);
+  const [logOpen, setLogOpen] = useState(false);
+  const toggleLog = useCallback(() => setLogOpen((value) => !value), []);
+  const closeLog = useCallback(() => setLogOpen(false), []);
+  const log = useTopicLog(topic);
   const sender = useTopicSend(topic);
-  const contentStyle = useMemo(
-    () => ({ paddingBottom: isCompact ? SPACING[3] : insets.bottom + SPACING[8] }),
-    [insets.bottom, isCompact],
+  const send = useCallback(
+    async (text: string) => {
+      setOptimistic(text);
+      const accepted = await sender.message(text);
+      setOptimistic(null);
+      return accepted;
+    },
+    [sender],
   );
-  const Body = isCompact ? ScrollView : DetailScrollView;
   const proposal = pendingProposal(topic);
   const reply = (
     <View style={styles.reply}>
-      {topic.delivery ? (
-        <Text style={styles.delivery} accessibilityLiveRegion="polite" testID="topic-delivery">
-          {topic.delivery}
-        </Text>
-      ) : null}
       <SendError error={sender.error} />
       <ReplyField
         topic={topic}
         sending={sender.sending === "message"}
         disabled={sender.sending !== null}
-        onSend={sender.message}
+        onSend={send}
       />
     </View>
   );
@@ -110,33 +87,76 @@ export function DetailPane({ topic, topics, today, onBack, actions }: DetailPane
         sender={sender}
         onBack={onBack}
         actions={actions}
+        today={today}
+        logCount={log.data?.length ?? 0}
+        toggleLog={toggleLog}
       />
-      <Body
-        {...(isCompact ? undefined : KEYBOARD_PROPS)}
-        style={isCompact ? styles.scrollCompact : styles.scroll}
-        contentContainerStyle={contentStyle}
-        keyboardShouldPersistTaps="handled"
-        testID="topic-detail-scroll"
-      >
-        <Animated.View entering={fade}>
-          <View style={[styles.content, isCompact ? styles.contentCompact : styles.contentWide]}>
-            <TopicSummary topic={topic} today={today} />
-            <TopicAsk topic={topic} sender={sender} />
-            {isCompact ? null : reply}
-            <TopicDiscussions topic={topic} today={today} />
-            <TopicHistory topic={topic} today={today} />
+      <View style={styles.split}>
+        <View style={styles.main}>
+          <View style={styles.main}>
+            <TopicIntro topic={topic} today={today} />
+            {proposal ? (
+              <View style={[styles.column, !isCompact && styles.wideColumn, styles.actionBar]}>
+                <DecisionButtons key={proposal.id} proposal={proposal} sender={sender} />
+              </View>
+            ) : null}
+            <View style={[styles.column, !isCompact && styles.wideColumn, styles.chatArea]}>
+              <TopicChat topic={topic} optimistic={optimistic} />
+            </View>
           </View>
-        </Animated.View>
-      </Body>
+          {isCompact ? (
+            <PhoneReplyDock>{reply}</PhoneReplyDock>
+          ) : (
+            <View style={[styles.column, styles.wideColumn, styles.composer]}>{reply}</View>
+          )}
+        </View>
+        {!isCompact && logOpen ? (
+          <ScrollView style={styles.logPane} testID="topic-log-panel">
+            <View style={styles.logBody}>
+              <Text accessibilityRole="header" style={styles.sectionTitle}>
+                Log
+              </Text>
+              <TopicLog log={log} today={today} />
+            </View>
+          </ScrollView>
+        ) : null}
+      </View>
       {isCompact ? (
-        <PhoneReplyDock>
-          {proposal ? (
-            <DecisionButtons key={proposal.id} proposal={proposal} sender={sender} />
-          ) : null}
-          {reply}
-        </PhoneReplyDock>
+        <AdaptiveModalSheet
+          visible={logOpen}
+          onClose={closeLog}
+          header={LOG_HEADER}
+          testID="topic-log-sheet"
+        >
+          <TopicLog log={log} today={today} />
+        </AdaptiveModalSheet>
       ) : null}
     </View>
+  );
+}
+
+function TopicIntro({ topic, today }: Pick<DetailPaneProps, "topic" | "today">) {
+  const fade = useTopicFade();
+  const compact = useIsCompactFormFactor();
+  return (
+    <ScrollView
+      style={styles.intro}
+      keyboardShouldPersistTaps="handled"
+      testID="topic-detail-scroll"
+    >
+      <Animated.View entering={fade}>
+        <View style={[styles.content, compact ? styles.contentCompact : styles.contentWide]}>
+          <TopicSummary topic={topic} today={today} />
+          <TopicAsk topic={topic} />
+          {topic.mergedFacts?.length ? (
+            <View>
+              <Text style={styles.sectionTitle}>Earlier facts</Text>
+              <FactList facts={topic.mergedFacts} />
+            </View>
+          ) : null}
+        </View>
+      </Animated.View>
+    </ScrollView>
   );
 }
 
@@ -146,25 +166,31 @@ function DetailHeader({
   sender,
   onBack,
   actions,
-}: Pick<DetailPaneProps, "topic" | "topics" | "onBack" | "actions"> & { sender: TopicSender }) {
+  today,
+  logCount,
+  toggleLog,
+}: DetailPaneProps & { sender: TopicSender; logCount: number; toggleLog(): void }) {
   const isCompact = useIsCompactFormFactor();
   const isOpen = topic.state !== "settled";
   const canMoveUp = useMemo(() => movedGroup(topics, topic, -1) !== null, [topic, topics]);
   const canMoveDown = useMemo(() => movedGroup(topics, topic, 1) !== null, [topic, topics]);
 
   const barGroups = useMemo<readonly VerticalBarGroupSpec<ReactNode>[]>(() => {
-    if (!isOpen) return [];
     const menu = (
       <DropdownMenu compactMode="sheet">
         <HeaderMenuTrigger icon="more" label="Topic actions" testID="topic-detail-menu" />
         <DropdownMenuContent side="bottom" align="end" width={MENU_WIDTH} sheetTitle={topic.title}>
-          <TopicMenuItems
-            topic={topic}
-            actions={actions}
-            canMoveUp={canMoveUp}
-            canMoveDown={canMoveDown}
-            showClose={false}
-          />
+          {isOpen ? (
+            <TopicMenuItems
+              topic={topic}
+              actions={actions}
+              canMoveUp={canMoveUp}
+              canMoveDown={canMoveDown}
+              showClose={false}
+            />
+          ) : (
+            <TopicReferenceItems topic={topic} />
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
     );
@@ -176,22 +202,30 @@ function DetailHeader({
       },
     ];
   }, [actions, canMoveDown, canMoveUp, isOpen, topic]);
-  const closeButton = useMemo(
-    () =>
-      isOpen ? (
-        <Button
-          variant="ghost"
-          size="sm"
-          leftIcon={CircleCheck}
-          onPress={sender.close}
-          disabled={sender.sending !== null}
-          loading={sender.sending === "close"}
-          testID="topic-close"
-        >
-          Close topic
+  const tools = useMemo(
+    () => (
+      <View style={styles.tools}>
+        <Button variant="ghost" size="sm" onPress={toggleLog} testID="topic-log-button">
+          {`Log ${logCount}`}
         </Button>
-      ) : undefined,
-    [isOpen, sender.close, sender.sending],
+        <DiscussionLinks topic={topic} today={today} />
+        {isOpen ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            leftIcon={CircleCheck}
+            onPress={sender.close}
+            disabled={sender.sending !== null}
+            loading={sender.sending === "close"}
+            accessibilityLabel="Close topic"
+            testID="topic-close"
+          >
+            {isCompact ? null : "Close topic"}
+          </Button>
+        ) : null}
+      </View>
+    ),
+    [isOpen, isCompact, sender.close, sender.sending, toggleLog, logCount, today, topic],
   );
   const place = useMemo(
     () => (
@@ -204,15 +238,15 @@ function DetailHeader({
     [topic.title],
   );
   const right = useMemo(
-    () => <WideHeaderBarGroups rightContent={closeButton} barGroups={barGroups} />,
-    [barGroups, closeButton],
+    () => <WideHeaderBarGroups rightContent={tools} barGroups={barGroups} />,
+    [barGroups, tools],
   );
   if (onBack) {
     return (
       <BackHeader
         title={isCompact ? "Topics" : topic.title}
         onBack={onBack}
-        rightContent={closeButton}
+        rightContent={tools}
         barGroups={barGroups}
       />
     );
@@ -220,43 +254,58 @@ function DetailHeader({
   return <ScreenHeader left={place} right={right} testID="topic-detail-header" />;
 }
 
-/** Where the topic stands, its question or name, and the facts that matter. */
+function contextLine(topic: Topic, today: number) {
+  const project = topic.owner.project;
+  const date = topicDate(topic, today);
+  return project === "No project" ? date : `${project} · ${date}`;
+}
 function TopicSummary({ topic, today }: { topic: Topic; today: number }) {
   const isCompact = useIsCompactFormFactor();
   const proposal = pendingProposal(topic);
   const outcome = topic.state === "settled" ? topic.outcomes.at(-1) : undefined;
   const isUrgent = topic.state === "needs_you";
   const isAchieved = outcome !== undefined && outcome.kind !== "dropped";
-  const context = [topic.owner.project, topicDate(topic, today)].filter(Boolean).join(" · ");
-  // The question says what the status line would repeat, unless there are no facts beside it.
-  const line = proposal && topic.facts.length > 0 ? null : topic.line;
+  const context = contextLine(topic, today);
+  const line = topic.line;
   // A failure stands below as its own notice.
   const isFailure = isUrgent && !proposal;
   return (
     <View style={[styles.summary, isCompact && styles.summaryCompact]}>
-      <View style={styles.status}>
-        {isUrgent ? <StatusDot tone="warning" slotWidth={STATUS_DOT_SIZE} /> : null}
-        <Text
-          style={[styles.state, isUrgent && styles.stateUrgent, isAchieved && styles.stateAchieved]}
-          testID="topic-detail-state"
-        >
-          {outcome ? OUTCOME_LABELS[outcome.kind] : STATE_LABELS[topic.state]}
-        </Text>
-        <Text style={styles.context} numberOfLines={1}>
-          {`· ${context}`}
-        </Text>
-      </View>
       <Text
         style={[styles.title, isCompact && styles.titleCompact]}
         accessibilityRole="header"
         selectable
         testID="topic-detail-title"
       >
-        {proposal ? proposal.question : topic.title}
+        {topic.title}
       </Text>
+      <TopicPeople topic={topic} />
+      {topic.description ? (
+        <Text style={styles.line} testID="topic-description" selectable>
+          {topic.description}
+        </Text>
+      ) : null}
+      <View style={styles.status}>
+        {isUrgent ? <StatusDot tone="warning" slotWidth={STATUS_DOT_SIZE} /> : null}
+        <Text
+          style={[styles.state, isUrgent && styles.stateUrgent, isAchieved && styles.stateAchieved]}
+          testID="topic-detail-state"
+        >
+          {outcome?.closedBy ??
+            (outcome ? OUTCOME_LABELS[outcome.kind] : STATE_LABELS[topic.state])}
+        </Text>
+        <Text style={styles.context} numberOfLines={1}>
+          · {context}
+        </Text>
+      </View>
       {line && !isFailure ? (
-        <Text style={styles.line} selectable testID="topic-detail-line">
+        <Text style={styles.prose} selectable testID="topic-detail-line">
           {line}
+        </Text>
+      ) : null}
+      {outcome?.closedBy && outcome.line !== topic.line ? (
+        <Text style={styles.prose} selectable>
+          {outcome.line}
         </Text>
       ) : null}
       <FactList facts={topic.facts} />
@@ -283,9 +332,9 @@ function FactList({ facts }: { facts: readonly string[] }) {
 }
 
 /** The ask with its exact action, or why an agent stopped. */
-function TopicAsk({ topic, sender }: { topic: Topic; sender: TopicSender }) {
+function TopicAsk({ topic }: { topic: Topic }) {
   const proposal = pendingProposal(topic);
-  if (proposal) return <ProposalView key={proposal.id} proposal={proposal} sender={sender} />;
+  if (proposal) return <ProposalView key={proposal.id} proposal={proposal} />;
   if (topic.state !== "needs_you") return null;
   return (
     <Alert
@@ -297,129 +346,22 @@ function TopicAsk({ topic, sender }: { topic: Topic; sender: TopicSender }) {
   );
 }
 
-function ProposalView({ proposal, sender }: { proposal: TopicProposal; sender: TopicSender }) {
-  const isCompact = useIsCompactFormFactor();
+function ProposalView({ proposal }: { proposal: TopicProposal }) {
   const fade = useTopicFade();
   return (
     <Animated.View entering={fade}>
       <View style={styles.proposal} testID="topic-proposal">
         <View style={styles.recommendation}>
-          <Text style={styles.sectionTitle}>{proposal.asker.name} recommends</Text>
+          <Text style={styles.question} selectable>
+            {proposal.question}
+          </Text>
           <Text style={styles.prose} selectable testID="topic-recommendation">
             {proposal.recommendation}
           </Text>
         </View>
         <ExactAction action={proposal.action} />
-        {isCompact ? null : <DecisionButtons proposal={proposal} sender={sender} />}
       </View>
     </Animated.View>
-  );
-}
-
-function TopicDiscussions({ topic, today }: { topic: Topic; today: number }) {
-  const sources = linkedDiscussions(topic);
-  const others = unlinkedPeople(topic);
-  if (sources.length === 0 && others.length === 0) return null;
-  return (
-    <View style={styles.section} testID="topic-discussions">
-      <Text style={styles.sectionTitle} accessibilityRole="header">
-        Discussion
-      </Text>
-      {sources.map((source, index) => (
-        <SourceRow
-          key={sourceKey(source)}
-          topic={topic}
-          source={source}
-          index={index}
-          today={today}
-        />
-      ))}
-      {others.length > 0 ? (
-        <Text style={[styles.others, sources.length > 0 && styles.rowBorder]}>
-          {`Also on this: ${others.map(agentLabel).join(", ")}`}
-        </Text>
-      ) : null}
-    </View>
-  );
-}
-
-function SourceRow({
-  topic,
-  source,
-  index,
-  today,
-}: {
-  topic: Topic;
-  source: TopicSource;
-  index: number;
-  today: number;
-}) {
-  const open = useCallback(() => openTopicSource(source), [source]);
-  const label = sourceLabel(topic, source);
-  const when = momentLabel(source.at, today);
-  const detail = source.threadId ? `Side thread · ${when}` : when;
-  const SourceIcon = source.threadId ? ThemedThread : ThemedChat;
-  return (
-    <View style={index > 0 ? styles.rowBorder : null}>
-      <PressHighlight
-        style={sourceStyle}
-        highlightStyle={styles.sourcePressed}
-        onPress={open}
-        accessibilityRole="link"
-        accessibilityLabel={`Open ${label}, ${detail}`}
-        testID={`topic-source-${index}`}
-      >
-        <SourceIcon size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />
-        <Text style={styles.sourceLabel} numberOfLines={1}>
-          {label}
-        </Text>
-        <Text style={styles.sourceDetail} numberOfLines={1}>
-          {detail}
-        </Text>
-        <ThemedArrow size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />
-      </PressHighlight>
-    </View>
-  );
-}
-
-function sourceStyle({ hovered = false }: { hovered?: boolean }) {
-  return [styles.source, hovered && styles.sourceHovered];
-}
-
-/** Outcomes of earlier rounds, which stay as they were, and facts a merge brought along. */
-function TopicHistory({ topic, today }: { topic: Topic; today: number }) {
-  // The last outcome of a settled topic heads the page.
-  const earlier = topic.state === "settled" ? topic.outcomes.slice(0, -1) : topic.outcomes;
-  const mergedFacts = topic.mergedFacts ?? [];
-  return (
-    <>
-      {earlier.length > 0 ? (
-        <View style={styles.section} testID="topic-earlier-decisions">
-          <Text style={styles.sectionTitle} accessibilityRole="header">
-            Earlier decisions
-          </Text>
-          {earlier.toReversed().map(({ kind, line, at }, index) => (
-            <View
-              key={`${at}:${kind}:${line}`}
-              style={[styles.earlier, index > 0 && styles.rowBorder]}
-            >
-              <Text style={[styles.line, styles.factText]} selectable>
-                {`${outcomePrefix(kind, line)}${line}`}
-              </Text>
-              <Text style={styles.sourceDetail}>{dayLabel(at, today)}</Text>
-            </View>
-          ))}
-        </View>
-      ) : null}
-      {mergedFacts.length > 0 ? (
-        <View style={styles.section} testID="topic-merged-facts">
-          <Text style={[styles.sectionTitle, styles.factsTitle]} accessibilityRole="header">
-            Earlier facts
-          </Text>
-          <FactList facts={mergedFacts} />
-        </View>
-      ) : null}
-    </>
   );
 }
 
@@ -439,12 +381,25 @@ const styles = StyleSheet.create((theme) => {
       minWidth: 0,
       backgroundColor: theme.colors.surface0,
     },
-    scrollCompact: { flex: 1, minHeight: 0, _web: { scrollbarWidth: "none" } },
-    scroll: {
-      flex: 1,
-      // A topic that grows past the window must not shift sideways.
-      _web: { scrollbarGutter: "stable" },
+    split: { flexDirection: "row", flex: 1, minHeight: 0 },
+    main: { flex: 1, minHeight: 0, minWidth: 0 },
+    tools: { alignItems: "center", flexDirection: "row" },
+    intro: {
+      flexGrow: 0,
+      flexShrink: 1,
+      minHeight: 0,
+      maxHeight: "57%",
+      _web: { overscrollBehavior: "contain" },
     },
+    logPane: {
+      width: 280,
+      maxWidth: "39%",
+      flexGrow: 0,
+      flexShrink: 0,
+      borderLeftWidth: theme.borderWidth[1],
+      borderLeftColor: theme.colors.border,
+    },
+    logBody: { padding: theme.spacing[4], gap: theme.spacing[3] },
     crumb: {
       color: theme.colors.foregroundMuted,
       fontSize: theme.fontSize.base,
@@ -455,21 +410,27 @@ const styles = StyleSheet.create((theme) => {
       alignSelf: "center",
       paddingHorizontal: theme.spacing[4],
       paddingTop: theme.spacing[6],
-      gap: theme.spacing[6],
+      gap: theme.spacing[4],
     },
-    contentCompact: { paddingTop: theme.spacing[3], gap: theme.spacing[4] },
+    contentCompact: { paddingTop: theme.spacing[3], gap: theme.spacing[3] },
     summaryCompact: { gap: theme.spacing[2], paddingBottom: theme.spacing[4] },
     contentWide: {
       paddingHorizontal: theme.spacing[8],
-      paddingTop: theme.spacing[12],
+      paddingTop: theme.spacing[6],
     },
     summary: {
-      gap: theme.spacing[3],
-      paddingBottom: theme.spacing[6],
+      gap: theme.spacing[1.5],
+      paddingBottom: theme.spacing[3],
       borderBottomWidth: theme.borderWidth[1],
       borderBottomColor: theme.colors.border,
     },
+    question: {
+      fontSize: theme.fontSize.xl,
+      fontWeight: theme.fontWeight.semibold,
+      color: theme.colors.foreground,
+    },
     status: {
+      marginTop: theme.spacing[2],
       flexDirection: "row",
       alignItems: "center",
       gap: theme.spacing[2],
@@ -534,63 +495,20 @@ const styles = StyleSheet.create((theme) => {
     reply: {
       gap: theme.spacing[2],
     },
-    delivery: {
-      color: theme.colors.foregroundMuted,
-      fontSize: theme.fontSize.sm,
-    },
-    section: {
-      marginTop: theme.spacing[2],
-    },
     sectionTitle: {
       color: theme.colors.foregroundMuted,
       fontSize: theme.fontSize.sm,
       fontWeight: theme.fontWeight.medium,
     },
-    factsTitle: {
-      marginBottom: theme.spacing[2],
+    column: {
+      width: "100%",
+      maxWidth: CONTENT_MAX_WIDTH,
+      alignSelf: "center",
+      paddingHorizontal: theme.spacing[4],
     },
-    rowBorder: {
-      borderTopWidth: theme.borderWidth[1],
-      borderTopColor: theme.colors.border,
-    },
-    // The fill hangs past the text, which stays on the page's rail with the line above it.
-    source: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: theme.spacing[2],
-      minHeight: density.rowHeight,
-      marginHorizontal: -theme.spacing[3],
-      paddingHorizontal: theme.spacing[3],
-      paddingVertical: theme.spacing[2],
-      borderRadius: theme.borderRadius.lg,
-    },
-    sourceHovered: {
-      backgroundColor: theme.colors.surfaceHover,
-    },
-    sourcePressed: {
-      backgroundColor: theme.colors.surfaceSelected,
-    },
-    sourceLabel: {
-      flex: 1,
-      minWidth: 0,
-      color: theme.colors.foreground,
-      fontSize: theme.fontSize.base,
-    },
-    sourceDetail: {
-      flexShrink: 0,
-      color: theme.colors.foregroundMuted,
-      fontSize: theme.fontSize.sm,
-    },
-    others: {
-      paddingVertical: theme.spacing[3],
-      color: theme.colors.foregroundMuted,
-      fontSize: theme.fontSize.sm,
-    },
-    earlier: {
-      flexDirection: "row",
-      alignItems: "baseline",
-      gap: theme.spacing[3],
-      paddingVertical: theme.spacing[3],
-    },
+    wideColumn: { paddingHorizontal: theme.spacing[8] },
+    actionBar: { backgroundColor: theme.colors.surface0, paddingVertical: theme.spacing[3] },
+    chatArea: { flex: 1, minHeight: 80, paddingTop: theme.spacing[2] },
+    composer: { paddingVertical: theme.spacing[4] },
   };
 });

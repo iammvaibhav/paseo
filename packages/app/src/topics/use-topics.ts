@@ -5,6 +5,7 @@ import { useHostFeatureMap } from "@/runtime/host-features";
 import { useHosts, useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 
 interface TopicFeed {
+  hub: string;
   topics: readonly Topic[];
   placements: Map<string, Topic[]>;
   loading: boolean;
@@ -17,6 +18,7 @@ const disconnected = async () => {
   throw new Error("Reconnect to Topics before sending.");
 };
 export const useTopics = create<TopicFeed>(() => ({
+  hub: "",
   topics: [],
   placements: new Map(),
   loading: false,
@@ -41,6 +43,7 @@ function publish(items: Topic[], reset: boolean) {
   for (const topic of topics) {
     const seen = new Set<string>();
     for (const s of topic.sources) {
+      if (s.fromTopic) continue;
       // Keep the first card in each discussion, including the former cards of merged topics.
       const surface = JSON.stringify([s.serverId, s.agentId, s.threadId, s.originTopicId]);
       if (seen.has(surface)) continue;
@@ -116,6 +119,7 @@ export function TopicSync() {
       }
     }
     useTopics.setState({
+      hub: serverId,
       available: true,
       loading: !useTopics.getState().topics.length,
       refresh,

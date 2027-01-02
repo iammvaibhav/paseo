@@ -223,6 +223,7 @@ export interface ResolvedAuthor {
 }
 
 export interface UserMessageItem {
+  topicLink?: { id: string; title?: string };
   /** Attribution added by presentation for received agent messages. */
   sender?: AgentMessage["sender"];
   kind: "user_message";

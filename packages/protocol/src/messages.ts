@@ -5783,6 +5783,7 @@ export const ServerInfoStatusPayloadSchema = z
         chatThreads: z.boolean().optional(),
         topics: z.boolean().optional(),
         topicsPeer: z.boolean().optional(),
+        topicThreads: z.boolean().optional(),
         // COMPAT(threadsFromComposer): added 2026-12-27, remove gate after 2027-06-27.
         // A forked thread can start without a selection, with attachments and a picked provider.
         threadsFromComposer: z.boolean().optional(),

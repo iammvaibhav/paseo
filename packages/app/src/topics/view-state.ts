@@ -5,7 +5,7 @@ import { z } from "zod";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
 import { NO_FILTERS, type TopicFilters } from "./model";
 
-export type TopicsTab = "open" | "settled" | "watches";
+export type TopicsTab = "open" | "settled";
 
 interface TopicsViewState {
   tab: TopicsTab;

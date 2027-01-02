@@ -1200,6 +1200,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
               agentId={agentId}
               messageId={item.messageId}
               message={item.text}
+              topicLink={item.topicLink}
               sender={item.sender}
               author={attribution.author}
               images={item.images}
@@ -1866,6 +1867,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       viewportRef,
       revealLoadedMessage,
       visibleMessageIds,
+      scrollToBottom,
       // A cached window is replaced when the first authoritative tail lands.
       active: isActive && isAuthoritativeHistoryReady,
     });

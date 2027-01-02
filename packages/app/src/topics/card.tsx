@@ -158,8 +158,9 @@ function CardOutcome({ topic }: { topic: Topic }) {
   return (
     <>
       <Text style={styles.heading} selectable testID="topic-card-outcome">
-        {outcome ? `${outcomePrefix(outcome.kind, line)}${line}` : line}
+        {outcome?.closedBy ?? (outcome ? `${outcomePrefix(outcome.kind, line)}${line}` : line)}
       </Text>
+      {outcome?.closedBy ? <Text style={styles.detail}>{line}</Text> : null}
       <Text style={styles.meta}>{`${agentLabel(topic.owner)} · ${when}`}</Text>
       {topic.delivery ? <CardDelivery text={topic.delivery} /> : null}
     </>

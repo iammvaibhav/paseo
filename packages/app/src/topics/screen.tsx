@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { View, type LayoutChangeEvent } from "react-native";
 import { useIsFocused } from "expo-router/react-navigation";
 import { StyleSheet } from "react-native-unistyles";
@@ -32,7 +32,7 @@ import { useToday } from "./today";
 import type { TopicRowActions } from "./topic-menu";
 import type { Topic, TopicCommand } from "./types";
 import { useTopics } from "./use-topics";
-import { useTopicsView, type TopicsTab } from "./view-state";
+import { useTopicsView } from "./view-state";
 
 /** The narrowest open topic that still reads well beside the list. */
 const DETAIL_MIN_WIDTH = 480;
@@ -41,8 +41,6 @@ const SPLIT_MIN_WIDTH = SETTINGS_LIST_COLUMN_WIDTH + DETAIL_MIN_WIDTH;
 export interface TopicsScreenProps {
   /** The open topic, from the address. A merged topic's old id opens what it became. */
   topicId?: string;
-  /** Adds a Watches tab that shows this in place of the topics. */
-  watches?: ReactNode;
 }
 
 /**
@@ -145,54 +143,19 @@ function usePlaceOpenedTopic(topic: Topic | null, topicId: string | undefined, t
   }, []);
 }
 
-/** Which of the list and the topic are on screen, and what the list shows. */
-function resolvePanes(input: {
-  tab: TopicsTab;
-  hasWatches: boolean;
-  hasTopics: boolean;
-  topicId: string | undefined;
-  isSplit: boolean;
-}): { tab: TopicsTab; showsList: boolean; showsDetail: boolean } {
-  // A topic named by the address wins over Watches, so a card in a chat always opens its topic.
-  const showsWatches = input.tab === "watches" && input.hasWatches && !input.topicId;
-  if (showsWatches) return { tab: "watches", showsList: true, showsDetail: false };
-  const tab = input.tab === "watches" ? "open" : input.tab;
-  if (input.isSplit) return { tab, showsList: true, showsDetail: input.hasTopics };
-  const showsDetail = input.topicId !== undefined;
-  return { tab, showsList: !showsDetail, showsDetail };
-}
-
-function TopicsContent({
-  topicId,
-  watches,
-  isFocused,
-}: TopicsScreenProps & { isFocused: boolean }) {
+function TopicsContent({ topicId, isFocused }: TopicsScreenProps & { isFocused: boolean }) {
   const topics = useTopics((state) => state.topics);
   const today = useToday();
   const { isSplit, onLayout } = useSplit();
   const { shown, requestedId, lastId } = useShownTopic(topics, topicId, isSplit, today);
   const open = usePlaceOpenedTopic(shown, topicId, today);
   const { actions, reorder, mergeFromId, endMerge } = useTopicRowActions();
-  const storedTab = useTopicsView((state) => state.tab);
+  const tab = useTopicsView((state) => state.tab);
   const setTab = useTopicsView((state) => state.setTab);
   const searchRef = useRef<EditingTextInputHandle>(null);
 
-  const { tab, showsList, showsDetail } = resolvePanes({
-    tab: storedTab,
-    hasWatches: Boolean(watches),
-    hasTopics: topics.length > 0,
-    topicId,
-    isSplit,
-  });
-
-  const changeTab = useCallback(
-    (next: TopicsTab) => {
-      setTab(next);
-      // Watches replace the topic, so the address stops naming it.
-      if (next === "watches" && topicId) openTopicList();
-    },
-    [setTab, topicId],
-  );
+  const showsDetail = isSplit ? topics.length > 0 : topicId !== undefined;
+  const showsList = isSplit || !showsDetail;
   const goBack = useCallback(() => {
     openTopicList();
     if (lastId) focusTopicRow(lastId);
@@ -245,8 +208,7 @@ function TopicsContent({
             selectedId={shown?.id ?? null}
             actions={actions}
             searchRef={searchRef}
-            watches={watches}
-            onTab={changeTab}
+            onTab={setTab}
             onReorder={reorder}
             onOpen={open}
           />

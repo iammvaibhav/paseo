@@ -36,6 +36,14 @@ function present(
 }
 
 describe("presentQueue", () => {
+  it("shows only a topic title link and decision, not the model context", () => {
+    const id = "f8196721-c148-4ad4-acad-8d96602b72e3";
+    const text = `[Topic ${id}]\nTopic context: {"title":"Release"}\nNot now. Do not proceed.`;
+    expect(present([item("one", { text })]).rows[0]).toMatchObject({
+      topicLink: { id, title: "Release" },
+      preview: "Not now. Do not proceed.",
+    });
+  });
   it("lists a user message with its attachments and lets it be edited", () => {
     const queue = present([
       item("a", {

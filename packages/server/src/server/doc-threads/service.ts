@@ -15,6 +15,7 @@ import { expandTilde } from "../../utils/path.js";
 import { DocThreadSubjectSchema } from "@getpaseo/protocol/doc-threads/types";
 import { countMessageMatches, createTimelineSearchPattern } from "../agent/timeline/index.js";
 import type { SessionInboundMessage } from "../messages.js";
+import type { TopicQuery } from "@getpaseo/protocol/topics";
 import {
   describePlace,
   DocThreadsDelivery,
@@ -331,6 +332,43 @@ export class DocThreadsService {
     this.changed(thread);
   }
 
+  /** The hub can retry after a lost acknowledgement. The receipt and the user's
+   * comment are one SQLite row; an already accepted question is never re-sent. */
+  async postTopicMessage(input: Extract<TopicQuery, { kind: "thread" }>) {
+    const { agentId, anchor, body, title, messageId } = input;
+    const accepted = this.store.topicMessage(messageId);
+    if (accepted) return accepted;
+    let thread: DocThreadRecord;
+    if (anchor?.threadId) {
+      const existing = this.requireThread(anchor.threadId);
+      if (existing.agentId !== agentId && existing.forkAgentId !== agentId)
+        throw new DocThreadsError("invalid", "Wrong thread owner");
+      thread = this.append(existing, { author: "user", body, ts: this.now() }, false, input);
+    } else {
+      const cursor =
+        anchor?.epoch && anchor.seq ? { epoch: anchor.epoch, seq: anchor.seq } : undefined;
+      thread = await this.insert(
+        {
+          agentId,
+          body,
+          topic: input,
+          subject: { kind: "message", itemId: anchor?.itemId ?? messageId, title, cursor },
+          anchor: {
+            quote: anchor?.preview?.slice(0, 300).trim() || title,
+            startLine: 1,
+            endLine: 1,
+          },
+        },
+        "user",
+      );
+    }
+    // As in the composer, a failed send stays saved and offers Send again.
+    void this.sendIfAsked(thread, true).catch((err) =>
+      this.logger.warn({ err, threadId: thread.id }, "Topic thread delivery failed"),
+    );
+    return this.store.topicMessage(messageId)!;
+  }
+
   /** Agent-initiated thread: same as create, but the first message is the agent's. */
   async commentOnFile(input: {
     agentId: string;
@@ -349,6 +387,7 @@ export class DocThreadsService {
       answeredBy?: DocThreadAnswerer;
       anchor: DocThreadAnchor;
       body: string;
+      topic?: { messageId: string; context: string };
     },
     author: DocThreadMessage["author"],
   ): Promise<DocThreadRecord> {
@@ -376,6 +415,7 @@ export class DocThreadsService {
       createdAt: now,
       updatedAt: now,
       firstMessage: { author, body: input.body, ts: now },
+      topic: input.topic,
     });
     const created = this.requireThread(id);
     this.changed(created);
@@ -453,8 +493,15 @@ export class DocThreadsService {
     record: DocThreadRecord,
     message: DocThreadMessage,
     isLate = false,
+    topic?: { messageId: string; context: string },
   ): DocThreadRecord {
-    this.store.appendMessage({ threadId: record.id, message, updatedAt: message.ts, isLate });
+    this.store.appendMessage({
+      threadId: record.id,
+      message,
+      updatedAt: message.ts,
+      isLate,
+      topic,
+    });
     const updated = this.requireThread(record.id);
     this.changed(updated);
     return updated;
@@ -609,6 +656,7 @@ export class DocThreadsService {
       messagePlace: _messagePlace,
       hasUnreadMessage: _hasUnreadMessage,
       lateAnswers: _lateAnswers,
+      topicContext: _topicContext,
       ...wire
     } = record;
     const agentTitle = await this.agents.getAgentTitle(record.agentId);

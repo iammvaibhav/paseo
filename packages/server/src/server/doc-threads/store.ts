@@ -64,7 +64,7 @@ const ADDED_COLUMNS = {
     message_place: "TEXT",
     fork_agent_id: "TEXT",
   },
-  doc_thread_messages: { kind: "TEXT" },
+  doc_thread_messages: { kind: "TEXT", topic_request: "TEXT", topic_context: "TEXT" },
 };
 
 function addMissingColumns(db: SqliteDatabase): void {
@@ -145,6 +145,8 @@ export type DocThreadRecord = DocThread & {
   lateAnswers: string[];
   /** Where in the chat the selection is. Missing for a file, a page, and older threads. */
   messagePlace?: MessagePlace;
+  /** Only for the prompt and retries of the most recent question, never the displayed body. */
+  topicContext?: string;
 };
 
 /** Turned the thread over to a fork. */
@@ -208,6 +210,9 @@ export class DocThreadStore {
       db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
       db.exec(SCHEMA_DDL);
       addMissingColumns(db);
+      db.exec(
+        "CREATE UNIQUE INDEX IF NOT EXISTS doc_thread_topic_request ON doc_thread_messages(topic_request) WHERE topic_request IS NOT NULL",
+      );
       db.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '1')").run();
       return new DocThreadStore(db);
     } catch (error) {
@@ -240,6 +245,13 @@ export class DocThreadStore {
     }
   }
 
+  topicMessage(requestId: string) {
+    const row = this.db
+      .prepare("SELECT thread_id,rowid FROM doc_thread_messages WHERE topic_request=?")
+      .get(requestId);
+    return row ? { threadId: text(row, "thread_id"), commentId: String(row.rowid) } : null;
+  }
+
   insertThread(input: {
     id: string;
     agentId: string;
@@ -254,6 +266,7 @@ export class DocThreadStore {
     createdAt: string;
     updatedAt: string;
     firstMessage: DocThreadMessage;
+    topic?: { messageId: string; context: string };
   }): void {
     this.withTransaction((db) => {
       db.prepare(
@@ -283,8 +296,15 @@ export class DocThreadStore {
         input.messagePlace ? JSON.stringify(input.messagePlace) : null,
       );
       db.prepare(
-        `INSERT INTO doc_thread_messages (thread_id, author, body, ts) VALUES (?, ?, ?, ?)`,
-      ).run(input.id, input.firstMessage.author, input.firstMessage.body, input.firstMessage.ts);
+        `INSERT INTO doc_thread_messages (thread_id, author, body, ts, topic_request, topic_context) VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(
+        input.id,
+        input.firstMessage.author,
+        input.firstMessage.body,
+        input.firstMessage.ts,
+        input.topic?.messageId ?? null,
+        input.topic?.context ?? null,
+      );
     });
   }
 
@@ -297,16 +317,19 @@ export class DocThreadStore {
     message: DocThreadMessage;
     updatedAt: string;
     isLate?: boolean;
+    topic?: { messageId: string; context: string };
   }): void {
     this.withTransaction((db) => {
       db.prepare(
-        `INSERT INTO doc_thread_messages (thread_id, author, body, ts, kind) VALUES (?, ?, ?, ?, ?)`,
+        `INSERT INTO doc_thread_messages (thread_id, author, body, ts, kind,topic_request,topic_context) VALUES (?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         input.threadId,
         input.message.author,
         input.message.body,
         input.message.ts,
         input.isLate ? LATE_ANSWER : (input.message.kind ?? null),
+        input.topic?.messageId ?? null,
+        input.topic?.context ?? null,
       );
       if (input.message.kind === FORK_START) {
         db.prepare(`UPDATE doc_threads SET answered_by = 'fork' WHERE id = ?`).run(input.threadId);
@@ -433,14 +456,16 @@ export class DocThreadStore {
     const threadId = text(row, "id");
     const messageRows = this.db
       .prepare(
-        `SELECT rowid, author, body, ts, kind FROM doc_thread_messages WHERE thread_id = ? ORDER BY rowid ASC`,
+        `SELECT rowid, author, body, ts, kind,topic_context FROM doc_thread_messages WHERE thread_id = ? ORDER BY rowid ASC`,
       )
       .all(threadId);
     const subject = optionalText(row, "subject");
     const messagePlace = optionalText(row, "message_place");
     const forkAgentId = optionalText(row, "fork_agent_id");
     const messages = messageRows.map(toDocThreadMessage);
+    const topicContext = messageRows.at(-1)?.topic_context;
     return {
+      ...(typeof topicContext === "string" ? { topicContext } : {}),
       id: threadId,
       ...(subject ? { subject: DocThreadSubjectSchema.parse(JSON.parse(subject)) } : {}),
       ...(messagePlace ? { messagePlace: MessagePlaceSchema.parse(JSON.parse(messagePlace)) } : {}),

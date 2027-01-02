@@ -31,6 +31,7 @@ import {
   type RestoredQueuedMessage,
 } from "./actions";
 import { presentQueue, type QueueRowView } from "./view";
+import { TopicMessageLink } from "@/topics/message-link";
 
 const ThemedArrowRightLeft = withUnistyles(ArrowRightLeft);
 const ThemedArrowUp = withUnistyles(ArrowUp);
@@ -231,6 +232,7 @@ function QueueRow({
   return (
     <View style={styles.row} role="listitem">
       <View style={styles.body}>
+        {row.topicLink ? <TopicMessageLink {...row.topicLink} /> : null}
         {row.label ? (
           <View style={styles.meta}>
             <LineIcon>

@@ -4025,6 +4025,7 @@ export class VoiceAssistantWebSocketServer {
         chatThreads: this.docThreadsService !== null,
         topics: this.topics?.hub === true,
         topicsPeer: this.topics !== null,
+        topicThreads: this.topics !== null && this.docThreadsService !== null,
         threadsFromComposer: this.docThreadsService !== null,
         threadsToForks: this.docThreadsService !== null,
         // COMPAT(projectSuggestions): added in v0.14.1, remove gate after 2027-05-01.

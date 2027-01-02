@@ -146,9 +146,11 @@ Host names. Every `host` argument and every meta plan's host resolves through on
 
 ## Topics
 
-Open **Topics** in the sidebar for discussions across the fleet. Only **Needs you** counts. **Watches** lists reminders separately. Use **Settled** to search decisions and outcomes by day. A discussion link opens its message or side thread. Move topics within a group, merge duplicates, or use **Select** to drop several.
+Open **Topics** in the sidebar for discussions across the fleet. Only **Needs you** counts. Use **Settled** to search decisions and outcomes by day. Move topics within a group, merge duplicates, or use **Select** to drop several.
 
-**Go ahead** approves the exact message or steps you see, once. A changed proposal needs another decision. Approval moves the topic to **Working** until the agent reports an outcome or asks again after a failure. **Not now** defers the decision. A typed reply goes to the asking agent or owner without approving anything. Writing on a settled topic reopens it without removing the earlier outcome.
+**Go ahead** approves the exact message or steps you see, once. A changed proposal needs another decision. Approval moves the topic to **Working** until the agent reports an outcome or asks again after a failure. **Not now** defers the decision. Decisions join the running turn where the provider supports steering. **Drop** and **Close topic** settle immediately and keep the status. A later outcome from the agent explains the closure without reversing it.
+
+Ask questions in the topic without answering its proposal or reopening it. The owner replies in a [side thread](threads.md). A topic started in a side thread continues there. Expand an approval in **Log** to see exactly what you approved. **Chat links** opens the original discussions. **Copy reference** gives you the title and link. Agents can pass the link or ID to `topic` with `op: "list"` for the discussion, including settled topics. The asking agent can withdraw its proposal with `op: "update"`, `withdraw: "reason"` and the new state, or replace it with a new question and action. Neither approves anything.
 
 The same hub as [agent watches](agent-watches.md) owns the list. Connect the app to that host. `PASEO_TOPICS_HUB` overrides the hub name for a separate fleet; all its members must agree. If the owner’s host is offline, the hub keeps your answer for delivery. Wren receives a recovery request if the owner is missing, failed or held. An unreachable hub cannot accept an answer.
 

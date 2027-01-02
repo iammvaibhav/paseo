@@ -1,4 +1,5 @@
 import type { PaseoAgentQueueItem } from "@getpaseo/client";
+import { readTopicMessage } from "@getpaseo/protocol/topics";
 import type { TFunction } from "i18next";
 import type { AgentQueueSnapshot } from "@/agent-queue";
 
@@ -8,6 +9,7 @@ export interface QueueRowView {
   /** Who or what queued the message. Null for the user's own messages. */
   label: string | null;
   preview: string;
+  topicLink?: { id: string; title?: string };
   attachmentLabel: string | null;
   /** Names the provider the chat moves to when this message is sent. */
   switchLabel: string | null;
@@ -66,9 +68,17 @@ export function presentQueue(queue: AgentQueueSnapshot, context: PresentQueueCon
 function presentSender(
   item: PaseoAgentQueueItem,
   { t, agentTitle }: PresentQueueContext,
-): Pick<QueueRowView, "icon" | "label" | "preview"> {
+): Pick<QueueRowView, "icon" | "label" | "preview" | "topicLink"> {
   const { sender } = item;
   if (sender.kind === "user") {
+    const topic = readTopicMessage(item.text);
+    if (topic)
+      return {
+        icon: null,
+        label: null,
+        preview: topic.text,
+        topicLink: { id: topic.id, title: topic.title },
+      };
     return { icon: null, label: null, preview: item.text };
   }
   if (sender.kind === "change_request_update") {

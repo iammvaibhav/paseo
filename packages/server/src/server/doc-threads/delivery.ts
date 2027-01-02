@@ -156,7 +156,8 @@ export class DocThreadsDelivery {
     extras: Pick<ForkMessage, "attachments" | "picked"> = {},
   ): Promise<Error | null> {
     this.forkEvents.working(thread.id);
-    const question = thread.messages.at(-1)?.body ?? "";
+    const body = thread.messages.at(-1)?.body ?? "";
+    const question = thread.topicContext ? `${thread.topicContext}\n\n[user] ${body}` : body;
     const introduction = introduceFork(thread, this.leftToAgent.has(thread.id));
     try {
       await this.forks.send({
@@ -414,6 +415,7 @@ export function formatDocThreadPrompt(threads: readonly DocThreadRecord[]): stri
       // After an answer the agent has read it.
       ...(thread.messages.some(({ author }) => author === "agent") ? [] : surroundings(thread)),
       ...earlierMessages(thread),
+      ...(thread.topicContext ? [thread.topicContext] : []),
       `[user] ${thread.messages.at(-1)?.body ?? ""}`,
     ].join("\n\n"),
   );

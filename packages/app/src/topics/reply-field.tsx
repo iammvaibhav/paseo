@@ -12,7 +12,6 @@ import { PressHighlight } from "@/components/ui/press-highlight";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { isWeb } from "@/constants/platform";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
-import { replyRecipient } from "./model";
 import type { Topic } from "./types";
 import { useTopicDrafts } from "./view-state";
 
@@ -27,9 +26,8 @@ type ReplyKeyPress = NativeSyntheticEvent<
 >;
 
 function placeholderFor(topic: Topic): string {
-  const { name } = replyRecipient(topic);
-  if (topic.state === "settled") return `Write to ${name} to reopen…`;
-  if (topic.proposal) return `Reply to ${name} without approving…`;
+  const { name } = topic.owner;
+  if (topic.proposal) return `Ask ${name} about this decision…`;
   return `Write to ${name}…`;
 }
 

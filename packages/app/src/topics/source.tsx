@@ -12,7 +12,7 @@ import { useStableEvent } from "@/hooks/use-stable-event";
 import { getCurrentRouteLocation } from "@/navigation/workspace-route-navigation";
 import { TopicCard } from "./card";
 import { useTopics } from "./use-topics";
-import { finishTopicJump, useTopicJump } from "./navigation";
+import { finishTopicJump, useTopicJump, type TopicJump } from "./navigation";
 
 /** Message IDs can be reused for separate assistant segments. Prefer the exact position. */
 function matches(item: StreamItem, t: TopicSource) {
@@ -28,14 +28,21 @@ export function useRevealTopic({
   visibleMessageIds,
   viewportRef,
   revealLoadedMessage,
+  scrollToBottom,
   active,
-}: Omit<ChatFindProps, "children" | "rewindSeq"> & { active: boolean }) {
+}: Omit<ChatFindProps, "children" | "rewindSeq"> & { active: boolean; scrollToBottom(): void }) {
   const target = useTopicJump((s) =>
     s.target?.agentId === agentId && s.target.serverId === serverId ? s.target : null,
   );
   const chat = useChatThreads();
   const toast = useToast();
-  const latest = useStableEvent(() => ({ items, chat, visibleMessageIds, revealLoadedMessage }));
+  const latest = useStableEvent(() => ({
+    items,
+    chat,
+    visibleMessageIds,
+    revealLoadedMessage,
+    scrollToBottom,
+  }));
   useEffect(() => {
     if (!target || !active || !epoch) return;
     let stopped = false;
@@ -48,7 +55,7 @@ export function useRevealTopic({
         toast.error("This discussion is no longer available.");
       }
     };
-    function attempt(t: TopicSource) {
+    function attempt(t: TopicJump) {
       if (stopped || useTopicJump.getState().target !== t) return;
       if (Date.now() > deadline) {
         fail();
@@ -60,6 +67,15 @@ export function useRevealTopic({
         return;
       }
       const current = latest();
+      if (!("itemId" in t)) {
+        if (!viewportRef.current) {
+          frame = requestAnimationFrame(() => attempt(t));
+          return;
+        }
+        current.scrollToBottom();
+        useTopicJump.setState({ target: null });
+        return;
+      }
       if (t.threadId) {
         const thread = current.chat?.threads.find((row) => row.id === t.threadId);
         if (thread && current.chat) {

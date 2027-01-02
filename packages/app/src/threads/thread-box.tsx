@@ -223,12 +223,14 @@ export function ThreadBox({
 
 const SHEET_MESSAGES = { paddingHorizontal: SPACING[4], gap: SPACING[2] };
 /** Follows the newest text until the reader scrolls up. */
-function ThreadMessages({
+export function ThreadMessages({
+  embedded = false,
   location,
   messages,
   progress,
   onSendAgain,
 }: {
+  embedded?: boolean;
   location?: ThreadBoxProps["location"];
   messages: readonly ThreadBoxMessage[];
   progress: ThreadProgress | null;
@@ -266,9 +268,10 @@ function ThreadMessages({
   return (
     <ScrollView
       ref={scrollRef}
-      style={docked ? styles.fill : styles.scroller}
+      style={docked ? styles.fill : [styles.scroller, embedded && styles.embedded]}
       contentContainerStyle={docked ? SHEET_MESSAGES : styles.messages}
-      onLayout={docked ? follow : undefined}
+      onLayout={docked || embedded ? follow : undefined}
+      nestedScrollEnabled={embedded}
       keyboardShouldPersistTaps="handled"
       onContentSizeChange={follow}
       onScroll={handleScroll}
@@ -375,7 +378,7 @@ function ThreadMessage({ message, forFind }: { message: ThreadBoxMessage; forFin
   );
 }
 
-function ThreadProgressRow({
+export function ThreadProgressRow({
   progress,
   onSendAgain,
 }: {
@@ -420,6 +423,7 @@ function ThreadProgressRow({
 const styles = StyleSheet.create((theme) => ({
   box: { flexShrink: 1, minHeight: 0, padding: theme.spacing[3], gap: theme.spacing[3] },
   sheetBox: { flex: 1, minHeight: 0 },
+  embedded: { flex: 1, minHeight: 0 },
   fill: { flex: 1, minHeight: 0, _web: { overscrollBehavior: "contain" } },
   sheetHeader: { paddingHorizontal: theme.spacing[4], paddingVertical: theme.spacing[1.5] },
   sheetBubble: { maxWidth: "100%" },

@@ -160,9 +160,6 @@ const styles = StyleSheet.create((theme) => {
       gap: theme.spacing[2],
       paddingHorizontal: theme.spacing[4],
       paddingVertical: theme.spacing[3],
-      backgroundColor: theme.colors.surface1,
-      borderBottomWidth: theme.borderWidth[1],
-      borderBottomColor: theme.colors.border,
     },
     headerTitle: {
       flex: 1,
@@ -176,7 +173,8 @@ const styles = StyleSheet.create((theme) => {
       fontSize: theme.fontSize.sm,
     },
     body: {
-      padding: theme.spacing[4],
+      paddingHorizontal: theme.spacing[4],
+      paddingBottom: theme.spacing[3],
     },
     text: prose,
     steps: {

@@ -3,6 +3,15 @@ import ArrowDown from "lucide-react-native/icons/arrow-down";
 import ArrowUp from "lucide-react-native/icons/arrow-up";
 import CircleCheck from "lucide-react-native/icons/circle-check";
 import Merge from "lucide-react-native/icons/merge";
+import Copy from "lucide-react-native/icons/copy";
+import ArrowUpRight from "lucide-react-native/icons/arrow-up-right";
+import { Text, View } from "react-native";
+import { useHostLabel } from "@/runtime/host-runtime";
+import { participants } from "./model";
+import { openTopicSource } from "./navigation";
+import { buildInternalLink } from "@getpaseo/protocol/internal-link";
+import { copyToClipboard } from "@/utils/copy-to-clipboard";
+import { useToast } from "@/contexts/toast-context";
 import type { PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
@@ -21,11 +30,13 @@ import {
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { ICON_SIZE } from "@/styles/theme";
-import type { Topic } from "./types";
+import type { Topic, TopicAgent } from "./types";
 
 const ThemedArrowUp = withUnistyles(ArrowUp);
 const ThemedArrowDown = withUnistyles(ArrowDown);
 const ThemedMerge = withUnistyles(Merge);
+const ThemedCopy = withUnistyles(Copy);
+const copyIcon = <ThemedCopy size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
 const ThemedClose = withUnistyles(CircleCheck);
 const upIcon = <ThemedArrowUp size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
 const downIcon = <ThemedArrowDown size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
@@ -37,6 +48,89 @@ export interface TopicRowActions {
   move(topic: Topic, step: -1 | 1): void;
   merge(topic: Topic): void;
   close(topic: Topic): void;
+}
+
+const ThemedOpen = withUnistyles(ArrowUpRight);
+const openIcon = <ThemedOpen size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
+
+function AgentLink({
+  person,
+  menu,
+  showHost,
+}: {
+  person: TopicAgent;
+  menu: boolean;
+  showHost: boolean;
+}) {
+  const host = useHostLabel(person.serverId);
+  const name = showHost && host !== person.serverId ? `${person.name} · ${host}` : person.name;
+  const open = useCallback(() => openTopicSource(person), [person]);
+  if (menu)
+    return (
+      <DropdownMenuItem leading={openIcon} onSelect={open} testID={`topic-open-${person.agentId}`}>
+        Open {name}
+      </DropdownMenuItem>
+    );
+  return (
+    <Text
+      accessibilityRole="link"
+      accessibilityLabel={`Open ${name}`}
+      onPress={open}
+      style={peopleStyles.name}
+      testID={`topic-agent-${person.agentId}`}
+    >
+      {name} ↗
+    </Text>
+  );
+}
+
+function agentLinks(topic: Topic, menu: boolean) {
+  const people = participants(topic);
+  const multipleHosts = people.some((person) => person.serverId !== topic.owner.serverId);
+  return people.map((person) => (
+    <AgentLink
+      key={`${person.serverId}:${person.agentId}`}
+      person={person}
+      menu={menu}
+      showHost={multipleHosts}
+    />
+  ));
+}
+export function TopicPeople({ topic }: { topic: Topic }) {
+  return <View style={peopleStyles.people}>{agentLinks(topic, false)}</View>;
+}
+const peopleStyles = StyleSheet.create((theme) => ({
+  people: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    columnGap: theme.spacing[4],
+    rowGap: theme.spacing[1],
+  },
+  name: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.medium,
+    paddingVertical: theme.spacing[1],
+  },
+}));
+
+export function TopicReferenceItems({ topic }: { topic: Topic }) {
+  const toast = useToast();
+  const copy = useCallback(() => {
+    const url = buildInternalLink({ kind: "route", route: `/topics?topicId=${topic.id}` });
+    void copyToClipboard(`${topic.title} — ${url}`)
+      .then(() => toast.copied("Reference copied"))
+      .catch(() => toast.error("Unable to copy reference"));
+  }, [topic.title, topic.id, toast]);
+  return (
+    <>
+      {agentLinks(topic, true)}
+      <DropdownMenuItem leading={copyIcon} onSelect={copy} testID={`topic-copy-${topic.id}`}>
+        Copy reference
+      </DropdownMenuItem>
+    </>
+  );
 }
 
 /** The same actions behind a row's ⋮ and the open topic's ⋯. */
@@ -60,6 +154,8 @@ export function TopicMenuItems({
   const close = useCallback(() => actions.close(topic), [actions, topic]);
   return (
     <>
+      <TopicReferenceItems topic={topic} />
+      <DropdownMenuSeparator />
       <DropdownMenuItem
         leading={upIcon}
         disabled={!canMoveUp}

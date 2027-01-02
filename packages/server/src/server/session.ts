@@ -6422,11 +6422,16 @@ export class Session {
   }: Extract<SessionInboundMessage, { type: "topics.sync.request" }>): Promise<void> {
     try {
       if (!this.topics || this.pluginId) throw new Error("Topics unavailable");
-      const fromPeer = query.kind === "agent" || query.kind === "receipt";
+      const peer = this.clientType === "cli" && this.clientId.startsWith("paseo-peer:");
+      const fromPeer =
+        query.kind === "agent" ||
+        query.kind === "receipt" ||
+        query.kind === "thread" ||
+        query.kind === "place";
       if (
         fromPeer
-          ? this.clientType !== "cli" || !this.clientId.startsWith("paseo-peer:")
-          : !this.isPersonClient()
+          ? !peer
+          : !this.isPersonClient() || this.accessSession?.promptAuthor()?.accountId !== "owner"
       )
         throw new Error("Invalid Topics caller");
       const result = await this.topics.invoke(

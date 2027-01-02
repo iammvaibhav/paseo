@@ -573,6 +573,22 @@ describe("timeline presentation", () => {
     },
   );
 
+  it("keeps the decision text and a topic link without exposing the id as chat text", () => {
+    const id = "f8196721-c148-4ad4-acad-8d96602b72e3";
+    const body = "Go ahead.\nLine two";
+    const header = `[Topic ${id}]\n`;
+    const items = [
+      { ...userMessage("v1", 1), text: header + body },
+      {
+        ...userMessage("now", 2),
+        text: header + 'Topic context: {"title":"Release"}\n' + body,
+      },
+    ];
+    expect(projectTimelineItems(items)).toMatchObject([
+      { text: body, topicLink: { id } },
+      { text: body, topicLink: { id, title: "Release" } },
+    ]);
+  });
   it("supports older envelopes and preserves multiline spoken content", () => {
     const item = {
       ...userMessage("legacy", 1),

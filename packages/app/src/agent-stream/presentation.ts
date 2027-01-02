@@ -1,4 +1,5 @@
 import { isThreadQuestion, isTurnBoundary } from "./turn-membership";
+import { readTopicMessage } from "@getpaseo/protocol/topics";
 import type { ChatDisplay } from "@/hooks/use-settings";
 import type { TimelineGap } from "@/timeline/timeline-sync-plan";
 import type { TimelineItemTransform } from "@/plugins/timeline/model";
@@ -260,6 +261,12 @@ export function createStreamPresentation() {
     const cached = userMessageCache.get(item);
     if (cached) return cached;
 
+    const topic = readTopicMessage(item.text);
+    if (topic) {
+      const row = { ...item, text: topic.text, topicLink: { id: topic.id, title: topic.title } };
+      userMessageCache.set(item, row);
+      return row;
+    }
     // Recognize the complete voice envelope, including older messages without the
     // instruction suffix. Leave quoted examples and unrelated XML untouched.
     const spokenInput =

@@ -41,6 +41,8 @@ export function useTopicSend(topic: Topic): TopicSender {
       setState({ kind, revision, error: null });
       try {
         await send(command);
+        // A question leaves the decision and its revision untouched.
+        if (kind === "message") setState({ kind: null, revision, error: null });
         return true;
       } catch (error) {
         const reason = toErrorMessage(error);

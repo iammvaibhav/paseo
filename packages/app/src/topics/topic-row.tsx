@@ -15,7 +15,7 @@ import { useShowsRowControlsWithoutHover } from "@/hooks/hover-reveal";
 import { ICON_SIZE } from "@/styles/theme";
 import { topicRowDataset } from "./list-keys";
 import { peopleLine, rowDate } from "./model";
-import { TopicMenuItems, type TopicRowActions } from "./topic-menu";
+import { TopicReferenceItems, TopicMenuItems, type TopicRowActions } from "./topic-menu";
 import type { Topic } from "./types";
 
 const ThemedEllipsis = withUnistyles(EllipsisVertical);
@@ -63,6 +63,26 @@ export function TopicRowFrame({
 }: TopicRowFrameProps) {
   const picking = checked !== undefined;
   const spaceKey = useCheckboxSpaceKey(onPress, !picking);
+  const copyMenu = useMemo(
+    () =>
+      !picking && topic.state === "settled" ? (
+        <View style={styles.menu}>
+          <DropdownMenu compactMode="sheet">
+            <ToolbarButton
+              kind="menu"
+              label={`Actions for ${topic.title}`}
+              testID={`topic-menu-${topic.id}`}
+            >
+              <ThemedEllipsis size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />
+            </ToolbarButton>
+            <DropdownMenuContent side="bottom" align="end" width={MENU_WIDTH}>
+              <TopicReferenceItems topic={topic} />
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </View>
+      ) : undefined,
+    [picking, topic],
+  );
   const accessibilityState = useMemo(
     () => (picking ? { checked } : { selected }),
     [checked, picking, selected],
@@ -98,7 +118,7 @@ export function TopicRowFrame({
       pressTargetStyle={styles.pressTarget}
       contentStyle={styles.content}
       decoration={mark}
-      actions={menu}
+      actions={menu ?? copyMenu}
       onFocusWithin={onFocusWithin}
       onBlurWithin={onBlurWithin}
       onPress={onPress}
@@ -110,7 +130,14 @@ export function TopicRowFrame({
       pressTestID={`topic-row-press-${rowId}`}
     >
       {picking ? <Checkbox checked={checked} /> : null}
-      <View style={styles.text}>{children}</View>
+      <View
+        style={[
+          styles.text,
+          topic.state === "settled" && !pointer.engaged && !selected && styles.quiet,
+        ]}
+      >
+        {children}
+      </View>
     </PressRow>
   );
 }
@@ -147,7 +174,6 @@ export const TopicRow = memo(function TopicRow({
 }: TopicRowProps) {
   const pointer = useRowPointer(dragging);
   const { shown, menuProps, onFocus, onBlur } = useRowAffordanceVisibility(pointer.engaged);
-  // A touch screen would draw the ⋮ on every row. There the same menu is in the topic itself.
   const isTouch = useShowsRowControlsWithoutHover();
   const picking = checked !== undefined;
   const press = useCallback(() => {
@@ -155,7 +181,7 @@ export const TopicRow = memo(function TopicRow({
     else onOpen(topic.id);
   }, [onOpen, onToggle, picking, topic]);
 
-  const showMenu = shown && !isTouch && !picking && topic.state !== "settled";
+  const showMenu = (shown || isTouch) && !picking && topic.state !== "settled";
   const menu = useMemo(
     () =>
       showMenu ? (
@@ -184,12 +210,17 @@ export const TopicRow = memo(function TopicRow({
   );
 
   const date = rowDate(topic, today);
+  const outcome = topic.state === "settled" ? topic.outcomes.at(-1) : undefined;
+  const line =
+    outcome?.line === "Closed by Vaibhav"
+      ? (topic.description ?? topic.line)
+      : (outcome?.line ?? topic.line);
   const people = peopleLine(topic);
   return (
     <TopicRowFrame
       topic={topic}
       rowId={topic.id}
-      accessibilityLabel={`${topic.title}, ${topic.line}, ${date}, ${people}`}
+      accessibilityLabel={`${topic.title}, ${line}, ${date}, ${people}`}
       selected={selected}
       isTabStop={isTabStop}
       onPress={press}
@@ -201,9 +232,13 @@ export const TopicRow = memo(function TopicRow({
       onBlurWithin={onBlur}
       pointer={pointer}
     >
-      <TopicRowHeading title={topic.title} trailing={date} urgent={topic.priority === "high"} />
+      <TopicRowHeading
+        title={topic.title}
+        trailing={date}
+        urgent={topic.state !== "settled" && topic.priority === "high"}
+      />
       <Text style={styles.line} numberOfLines={1}>
-        {topic.line}
+        {line}
       </Text>
       <Text style={styles.people} numberOfLines={1}>
         {people}
@@ -278,6 +313,7 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
     gap: theme.spacing[1],
   },
+  quiet: { opacity: 0.8 },
   titleLine: {
     flexDirection: "row",
     alignItems: "baseline",

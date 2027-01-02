@@ -1,7 +1,7 @@
 import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import type { TopicAgent, TopicToolInput } from "@getpaseo/protocol/topics";
+import { readTopicMessage, type TopicAgent, type TopicToolInput } from "@getpaseo/protocol/topics";
 import { openDaemonDatabase, type DaemonDatabase } from "../database/index.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { TopicStore, topicsSchema } from "./store.js";
@@ -70,9 +70,14 @@ it("rejects a stale action even when changed back; accepts only one answer and d
   const jobs = store.pending();
   expect(jobs).toHaveLength(1);
   expect(jobs[0]?.to).toEqual(partner);
-  expect(jobs[0]?.text).toBe(
-    `[Topic ${t.id}]\nGo ahead. Send this exact text to Reviewer:\n\nfirst\nsecond`,
+  expect(store.activity(store.get(t.id))).toContainEqual(
+    expect.objectContaining({ kind: "approved", by: "Vaibhav", action: draft.action }),
   );
+  expect(readTopicMessage(jobs[0]!.text)).toEqual({
+    id: t.id,
+    title: t.title,
+    text: `Go ahead. Send this exact text to Reviewer:\n\nfirst\nsecond`,
+  });
   store.delivered(jobs[0]!);
   expect(store.get(t.id).state).toBe("working");
   expect(
@@ -85,7 +90,7 @@ it("rejects a stale action even when changed back; accepts only one answer and d
       { op: "message", id: t.id, revision: done.revision, text: "Another question" },
       user,
     )[0],
-  ).toMatchObject({ state: "discussing", outcomes: [{ line: "Delivered by hand" }] });
+  ).toMatchObject({ state: "settled", outcomes: [{ line: "Delivered by hand" }] });
 });
 it("withdraws unclaimed approvals on an edit and keeps an ordinary message pending across recovery", () => {
   const asked = write({ ...create, ...draft });
@@ -152,6 +157,69 @@ it("reorders without changing dates; bulk drop is atomic on stale items and neve
   expect(store.pending().map((d) => d.approval)).toEqual([false, false]);
   expect(store.get(b.id).outcomes[0]?.kind).toBe("dropped");
 });
+it("keeps the decision during questions, and only its asker can withdraw or replace it", () => {
+  const t = write(create);
+  const ask = write({ op: "update", id: t.id, ...draft }, partner);
+  const cmd = {
+    op: "answer",
+    id: t.id,
+    proposalId: ask.proposal!.id,
+    revision: ask.revision,
+    choice: "approve",
+  } as const;
+  const waiting = store.app(
+    { op: "message", id: t.id, revision: ask.revision, text: "Why?" },
+    user,
+  )[0]!;
+  expect(waiting).toMatchObject({
+    revision: ask.revision,
+    state: "needs_you",
+    proposal: ask.proposal,
+  });
+  expect(store.pending()[0]).toMatchObject({ approval: false, text: "Why?", to: owner });
+  expect(() => write({ op: "update", id: t.id, withdraw: "no", state: "working" })).toThrow(
+    /asking agent/,
+  );
+  expect(() => write({ op: "update", id: t.id, ...draft })).toThrow(/asking agent/);
+  const next = write(
+    { op: "update", id: t.id, withdraw: "Decided in the thread", state: "working" },
+    partner,
+  );
+  expect(next).toMatchObject({
+    state: "working",
+    proposal: null,
+    withdrawals: [{ by: "Two", reason: "Decided in the thread" }],
+  });
+  expect(store.activity(next)[0]).toMatchObject({
+    kind: "withdrawn",
+    by: "Two",
+    line: "Decided in the thread",
+  });
+  expect(() => store.app(cmd, user)).toThrow(/changed/);
+  expect(store.pending().some((j) => j.approval)).toBe(false);
+});
+it.each(["drop", "close"] as const)(
+  "keeps the status and the user's %s when the agent signs off later",
+  (op) => {
+    const t = write({ ...create, ...draft });
+    const label = op === "drop" ? "Dropped by Vaibhav" : "Closed by Vaibhav";
+    const closed = store.app(
+      op === "drop" ? { op: "drop", items: [t] } : { op: "close", id: t.id, revision: t.revision },
+      user,
+    )[0]!;
+    expect(closed.line).toBe(t.line);
+    expect(store.pending()[0]?.text).toContain("already closed");
+    expect(write({ op: "close", id: t.id })).toEqual(closed);
+    const after = write({ op: "close", id: t.id, line: "Left the draft unsent", outcome: "done" });
+    expect(after).toMatchObject({
+      state: "settled",
+      line: t.line,
+      outcomes: [{ kind: "dropped", closedBy: label, line: "Left the draft unsent" }],
+    });
+    expect(write({ op: "close", id: t.id, line: "Left the draft unsent" })).toEqual(after);
+    expect(store.pending()).toHaveLength(1);
+  },
+);
 it("lists all open and only recent resolutions, and returns old topics by id", () => {
   const a = write(create);
   const b = write(create);
