@@ -21,8 +21,10 @@ the prompt with `agents.resumePrompt` or the same settings page.
 Disabling recovery consumes pending intent; enabling it later does not revive old work.
 With recovery off, a stop only marks the turns it cut off: they show as failed until you prompt the
 agent. Deploys are the exception. They prompt the agents they stopped themselves
-(`scripts/deploy-nudge.mjs`), so turn recovery on only together with a change to deploy: both at
-once prompt an agent twice.
+(`scripts/deploy-nudge.mjs`): one message each, and none to an agent that is already working again.
+The first provider start after a restart can time out. The daemon then holds the message until the
+agent's next prompt, so the script takes it back and tries again, and logs `failed` after three
+attempts. Turn recovery on only together with a change to deploy: both at once prompt an agent twice.
 
 Only agents recorded as running qualify. Idle and initializing agents stay inactive. Archived
 agents or workspaces, private helpers and Hub-owned executions retain their own lifecycle.
