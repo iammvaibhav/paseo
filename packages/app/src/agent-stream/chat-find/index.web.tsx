@@ -15,7 +15,10 @@ import { PaneFind, findShortcutPlatform, isFindShortcut, type PaneFindHandle } f
 import { Button } from "@/components/ui/button";
 import { usePaneFocus } from "@/panels/pane-context";
 import { useRetainedPanelActive } from "@/components/retained-panel";
-import { hasActiveOverlay } from "@/keyboard";
+import { hasFocusManagingOverlay } from "@/keyboard";
+import { usePagePlaces } from "@/threads/context";
+import { ChatFindState } from "./context";
+import { ThreadPreview } from "./thread-preview.web";
 import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { planTimelinePromptJump } from "@/timeline/timeline-sync-plan";
@@ -66,8 +69,11 @@ export function ChatFind({
   const { t } = useTranslation();
   const widget = useRef<PaneFindHandle>(null);
   const root = useRef<HTMLDivElement>(null);
-  const bindings = useRef({ viewportRef, revealLoadedMessage, visibleMessageIds });
-  bindings.current = { viewportRef, revealLoadedMessage, visibleMessageIds };
+  const canShowThreads = usePagePlaces() !== null;
+  const bindings = useRef({ viewportRef, revealLoadedMessage, visibleMessageIds, epoch, items });
+  bindings.current = { viewportRef, revealLoadedMessage, visibleMessageIds, epoch, items };
+  const getStream = useCallback(() => bindings.current, []);
+  const getRoot = useCallback(() => root.current, []);
   const [highlightName] = useState(() => `paseo-chat-find-${++nextHighlightId}`);
   const { isInteractive } = usePaneFocus();
   const active = useRetainedPanelActive();
@@ -77,7 +83,12 @@ export function ChatFind({
         search(query, cursor) {
           const client = getHostRuntimeStore().getClient(serverId);
           if (!client) return Promise.reject(new Error("Host disconnected"));
-          return client.searchAgentTimeline({ agentId, query, cursor });
+          return client.searchAgentTimeline({
+            agentId,
+            query,
+            cursor,
+            includeThreads: canShowThreads && cursor === undefined,
+          });
         },
         load(targetEpoch, seq) {
           return getHostRuntimeStore().fetchAgentTimeline(
@@ -87,12 +98,12 @@ export function ChatFind({
           );
         },
         ...createFindViewport({
-          getBindings: () => bindings.current,
-          getRoot: () => root.current,
+          getBindings: getStream,
+          getRoot,
           highlightName,
         }),
       }),
-    [agentId, serverId, highlightName],
+    [agentId, serverId, highlightName, canShowThreads, getStream, getRoot],
   );
   const state = useSyncExternalStore(model.subscribe, model.getSnapshot, model.getSnapshot);
   useEffect(() => {
@@ -105,7 +116,7 @@ export function ChatFind({
   useEffect(() => {
     if (!active || !isInteractive) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || hasActiveOverlay() || isImeComposingKeyboardEvent(event))
+      if (event.defaultPrevented || hasFocusManagingOverlay() || isImeComposingKeyboardEvent(event))
         return;
       if (isFindShortcut(event, findShortcutPlatform())) {
         event.preventDefault();
@@ -121,6 +132,7 @@ export function ChatFind({
     model.close();
     viewportRef.current?.focus?.();
   }, [model, viewportRef]);
+  const findState = state.open ? "open" : "closed";
   let status = "";
   if (state.phase === "searching") status = t("paneFind.searching");
   else if (state.phase === "loading") status = t("paneFind.loading");
@@ -132,19 +144,33 @@ export function ChatFind({
   return (
     <div ref={root} tabIndex={-1} style={ROOT_STYLE}>
       <style>{`::highlight(${highlightName}) { background-color: ${styles.highlight.backgroundColor}; color: ${styles.highlight.color}; }`}</style>
-      <SelectedMessage.Provider value={state.selectedItemId}>{children}</SelectedMessage.Provider>
+      <ChatFindState.Provider value={state.selectedThreadId ? "thread" : findState}>
+        <SelectedMessage.Provider value={state.selectedItemId}>{children}</SelectedMessage.Provider>
+      </ChatFindState.Provider>
       {state.open && (
         <View style={styles.overlay} dataSet={WIDGET_DATASET}>
           <PaneFind
             ref={widget}
             query={state.query}
-            status={status}
+            status={
+              state.selectedThreadId && state.phase === "ready"
+                ? `${t("threads.one")} · ${status}`
+                : status
+            }
             canNavigate={state.phase === "ready" && state.count > 0}
             onQueryChange={model.setQuery}
             onNext={model.next}
             onPrevious={model.previous}
             onClose={close}
           />
+          {state.selectedThreadId && (
+            <ThreadPreview
+              key={state.selectedThreadId}
+              threadId={state.selectedThreadId}
+              getRoot={getRoot}
+              getStream={getStream}
+            />
+          )}
           {state.failure && (
             <View style={styles.error}>
               <Text style={styles.errorText}>{t(FAILURE_TEXT[state.failure])}</Text>
@@ -165,6 +191,7 @@ const styles = StyleSheet.create((theme) => ({
     right: theme.spacing[3],
     zIndex: 10,
     maxWidth: "100%",
+    maxHeight: "75%",
   },
   error: {
     flexDirection: "row",

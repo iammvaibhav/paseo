@@ -80,6 +80,64 @@ it("loads an older location and searches a response merged across suppressed tas
   }
 });
 
+it("interleaves paged messages and threads, including several at one anchor and the whole chat", async () => {
+  const model = new ChatFindModel({
+    async search(_query, cursor) {
+      if (cursor) return response([{ seq: 4, role: "assistant" }]);
+      return {
+        ...response([{ seq: 1, role: "assistant" }]),
+        nextCursor: 1,
+        threadLocations: [
+          { threadId: "whole", itemId: "", count: 2 },
+          { threadId: "page", itemId: "tool", seq: 3, count: 1 },
+          { threadId: "question", itemId: "row-1", seq: 1, count: 2 },
+          { threadId: "another", itemId: "row-1", count: 1 },
+        ],
+      };
+    },
+    async load() {
+      throw new Error("No message load for a thread");
+    },
+    async reveal(_id, _query, occurrence, _signal, threadId) {
+      const count = threadId === "question" || threadId === "whole" ? 2 : 1;
+      return { count, occurrence: occurrence < 0 ? count - 1 : occurrence };
+    },
+    clear() {},
+  });
+  const check = async (occurrence: number, selectedThreadId: string | null) => {
+    await expect
+      .poll(() => model.getSnapshot())
+      .toMatchObject({ phase: "ready", occurrence, selectedThreadId, count: 8 });
+  };
+  try {
+    model.updateHistory("epoch", [message(1), message(4)], null);
+    model.open();
+    model.setQuery("target");
+    await check(0, null);
+    for (const [index, thread] of [
+      "question",
+      "question",
+      "another",
+      "page",
+      null,
+      "whole",
+      "whole",
+      null,
+    ].entries()) {
+      model.next();
+      await check((index + 1) % 8, thread);
+    }
+    model.previous();
+    await check(7, "whole");
+    model.previous();
+    await check(6, "whole");
+    model.close();
+    expect(model.getSnapshot().selectedThreadId).toBeNull();
+  } finally {
+    model.close();
+  }
+});
+
 it("skips a source-only candidate and highlights a displayed match", async () => {
   const revealed: string[] = [];
   const model = new ChatFindModel({

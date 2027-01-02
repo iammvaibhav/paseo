@@ -11,7 +11,7 @@ export interface FileComments {
   composing: ThreadLines | null;
   compose(range: ThreadLines): void;
   /** Opens the thread these lines and words already have, else a new one. */
-  composeOrContinue(range: ThreadLines): void;
+  composeOrContinue(range: ThreadLines, body?: string): void;
   cancelCompose(): void;
   /** The thread last picked from the list, and the line to scroll to for it. */
   target: { threadId: string; line: number; revision: number; takesCursor: boolean } | null;
@@ -36,16 +36,31 @@ export function useFileComments(input: {
       takesCursor,
     }));
   }, []);
-  const threads = model?.threads;
   const composeOrContinue = useCallback(
-    (range: ThreadLines) => {
-      const existing = threads?.findLast(
+    async (range: ThreadLines, body?: string) => {
+      if (!model) return;
+      const existing = model.threads.findLast(
         (thread) => thread.status === "open" && isOnSameText(thread, range),
       );
-      if (existing) show(existing, { takesCursor: true });
-      else setComposing(range);
+      const recipient = model.recipients[0];
+      if (existing) {
+        setComposing(null);
+        show(existing, { takesCursor: true });
+        if (body) void model.reply(existing, body, { toFork: false });
+      } else if (body && recipient) {
+        const thread = await model.create({
+          range,
+          agentId: recipient.agentId,
+          body,
+          toFork: false,
+        });
+        if (thread) {
+          setComposing(null);
+          show(thread, { takesCursor: true });
+        }
+      } else setComposing(range);
     },
-    [show, threads],
+    [model, show],
   );
   return useMemo(
     () =>

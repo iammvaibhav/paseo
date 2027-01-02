@@ -12,6 +12,7 @@ import { pluginWorkspaceLayoutSource } from "@/plugins/workspace-layout";
 import { artifactOfRow, type ThreadArtifact } from "./artifact-thread";
 import { useChatThreads } from "./context";
 import { agentsPartOf } from "./state";
+import { promptLabel } from "./quick-prompts";
 
 const ANSWERED = "answered_in_thread";
 const SUMMARY = "summary_from_thread";
@@ -137,7 +138,8 @@ function ArtifactThreadRow(props: {
 /** A thread on a file keeps the label with its line. */
 function newestQuestion(thread: DocThread): string | undefined {
   if (!thread.subject) return undefined;
-  return agentsPartOf(thread).question?.replace(/\s+/g, " ").trim();
+  const { question } = agentsPartOf(thread);
+  return question && (promptLabel(question) ?? question.replace(/\s+/g, " ").trim());
 }
 
 const isAgentAnswering = (thread: DocThread) => agentsPartOf(thread).isAnswering;

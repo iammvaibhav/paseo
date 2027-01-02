@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
+import { ChatFindState } from "@/agent-stream/chat-find/context";
 import type { View } from "react-native";
 import type { DocThread } from "@getpaseo/protocol/doc-threads/types";
 import { isWeb } from "@/constants/platform";
@@ -30,7 +31,8 @@ export function useMarkRead(
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-  const isShown = isAppActive && isWorkspaceShown && isOnScreen;
+  const finding = useContext(ChatFindState) !== "closed";
+  const isShown = !finding && isAppActive && isWorkspaceShown && isOnScreen;
   useEffect(() => {
     if (unread && isShown) markRead(id);
   }, [id, isShown, markRead, unread]);

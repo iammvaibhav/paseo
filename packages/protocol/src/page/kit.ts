@@ -50,6 +50,14 @@ export type PageFrameMessage =
   | { source: typeof PAGE_FRAME_SOURCE; type: "selection"; selection: PageSelection | null }
   /** The shortcut that starts a thread was pressed in the page. */
   | { source: typeof PAGE_FRAME_SOURCE; type: "start-thread" }
+  /** A trusted key press and its live selection travel together. The host chooses the prompt. */
+  | {
+      source: typeof PAGE_FRAME_SOURCE;
+      type: "thread-key";
+      key: string;
+      letter: "e" | "p" | "d";
+      selection: PageSelection;
+    }
   /** A click or tap on the passage of these threads. */
   | { source: typeof PAGE_FRAME_SOURCE; type: "thread-press"; ids: string[]; byTouch: boolean }
   /** Where the passages of a `threads` message are. A passage that is not shown has none. */
@@ -190,6 +198,14 @@ function parsePlaces(value: unknown): Record<string, PageRect> {
 /** Messages that are only their type. */
 const SIGNALS = ["ready", "escape", "scroll-up", "start-thread"] as const;
 
+function parseThreadKey(record: Record<string, unknown>): PageFrameMessage | null {
+  const { key, letter } = record;
+  const selection = parseSelection(record.selection);
+  if (!selection || typeof key !== "string" || (letter !== "e" && letter !== "p" && letter !== "d"))
+    return null;
+  return { source: PAGE_FRAME_SOURCE, type: "thread-key", key, letter, selection };
+}
+
 function parseThreadPress({ byTouch, ids }: Record<string, unknown>): PageFrameMessage {
   return {
     source: PAGE_FRAME_SOURCE,
@@ -223,6 +239,7 @@ export function parsePageFrameMessage(value: unknown): PageFrameMessage | null {
     const selection = parseSelection(record.selection);
     return { source: PAGE_FRAME_SOURCE, type: "selection", selection };
   }
+  if (record.type === "thread-key") return parseThreadKey(record);
   if (record.type === "thread-press") return parseThreadPress(record);
   if (record.type === "send") return parseSend(record);
   if (record.type === "thread-places") {
@@ -1084,8 +1101,19 @@ const KIT_SCRIPT = `
     window.addEventListener("scroll", scheduleThreads, true);
     window.addEventListener("keydown", function(event){
       if (event.defaultPrevented || !event.isTrusted || event.isComposing || event.altKey) return;
+      var plain = !event.shiftKey && !event.metaKey && !event.ctrlKey && !editing(event.target);
+      if (plain && SEND && SEND.key && !event.repeat && event.keyCode !== 229 && /^[epd]$/i.test(event.key) &&
+          !editing(document.activeElement) && !document.activeElement.closest('.cm-editor,.monaco-editor,.xterm,[role=textbox],[role=searchbox]')) {
+        var selection = readSelection();
+        if (!selection) return;
+        event.preventDefault();
+        gestureAt = 0;
+        post({ type: "thread-key", key: SEND.key, letter: event.key.toLowerCase(), selection: selection });
+        document.getSelection().removeAllRanges();
+        return;
+      }
       var hasCommand = event.metaKey !== event.ctrlKey;
-      var isTab = event.key === "Tab" && !event.shiftKey && !event.metaKey && !event.ctrlKey && !editing(event.target);
+      var isTab = event.key === "Tab" && plain;
       var isShortcut = event.key.toLowerCase() === "m" && event.shiftKey && hasCommand;
       if ((isTab || isShortcut) && startThread()) event.preventDefault();
     });

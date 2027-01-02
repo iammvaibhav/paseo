@@ -384,6 +384,24 @@ export class DocThreadStore {
     return this.hydrate(row);
   }
 
+  /** The agent index narrows the scan before reading bodies. No file threads or status filter. */
+  *chatMessages(agentId: string) {
+    const rows = this.db.prepare(
+      `SELECT t.id, t.subject, m.author, m.body
+       FROM doc_threads t JOIN doc_thread_messages m ON m.thread_id = t.id
+       WHERE t.agent_id = ? AND t.subject IS NOT NULL
+       ORDER BY t.rowid, m.rowid`,
+    );
+    for (const row of rows.iterate(agentId)) {
+      yield {
+        id: text(row, "id"),
+        subject: text(row, "subject"),
+        author: text(row, "author"),
+        body: text(row, "body"),
+      };
+    }
+  }
+
   listAllThreadRecords(): DocThreadRecord[] {
     return this.db
       .prepare(`SELECT * FROM doc_threads ORDER BY updated_at ASC, id ASC`)

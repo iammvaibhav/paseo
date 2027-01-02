@@ -11,6 +11,7 @@
 }
 
 .paseo-thread button,
+.paseo-start button,
 .paseo-start {
   display: inline-flex;
   align-items: center;
@@ -24,7 +25,7 @@
 }
 
 .paseo-thread button:focus-visible,
-.paseo-start:focus-visible {
+.paseo-start button:focus-visible {
   outline: 1px solid var(--vscode-focusBorder);
 }
 
@@ -264,8 +265,13 @@
   font-size: 13px;
 }
 
-.paseo-start:hover {
-  background: var(--vscode-editorHoverWidget-background, var(--vscode-menu-background));
+.paseo-start .paseo-quick {
+  color: var(--vscode-descriptionForeground);
+  padding: 0 4px;
+}
+
+.paseo-start button:hover {
+  color: var(--vscode-textLink-foreground);
 }
 
 .paseo-thread [hidden],

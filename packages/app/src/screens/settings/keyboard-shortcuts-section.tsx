@@ -17,6 +17,16 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { FormTextInput } from "@/components/ui/form-field";
+import { SettingsRowTitle } from "@/components/settings/row-label";
+import { isWeb } from "@/constants/platform";
+import {
+  DEFAULT_PROMPTS,
+  THREAD_KEYS,
+  THREAD_LABELS,
+  useThreadPrompts,
+  type ThreadKey,
+} from "@/threads/quick-prompts";
 import { SearchField } from "@/components/ui/search-field";
 import { Shortcut } from "@/components/ui/shortcut";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
@@ -578,6 +588,9 @@ export function KeyboardShortcutsSection() {
   );
 
   if (!hardwareKeyboardPresent) return null;
+  const showPrompts =
+    isWeb &&
+    "threads thread prompts explain proof do it".includes(search.query.trim().toLowerCase());
 
   return (
     <>
@@ -635,7 +648,16 @@ export function KeyboardShortcutsSection() {
             </SettingsCard>
           </SettingsSection>
         ))}
-        {visibleSections.length === 0 ? (
+        {showPrompts ? (
+          <SettingsSection title="Thread prompts">
+            <SettingsCard>
+              {THREAD_KEYS.map((letter) => (
+                <PromptField key={letter} letter={letter} />
+              ))}
+            </SettingsCard>
+          </SettingsSection>
+        ) : null}
+        {visibleSections.length === 0 && !showPrompts ? (
           <SettingsCard>
             <Text style={styles.noMatches}>
               {t("settings.shortcuts.noSearchMatches", { query: search.query.trim() })}
@@ -647,7 +669,37 @@ export function KeyboardShortcutsSection() {
   );
 }
 
+function PromptField({ letter }: { letter: ThreadKey }) {
+  const stored = useThreadPrompts((state) => state.prompts[letter]);
+  const save = useThreadPrompts((state) => state.save);
+  const label = `${letter.toUpperCase()} · ${THREAD_LABELS[letter]}`;
+  const draft = useRef<string | null>(null);
+  const change = useCallback((text: string) => {
+    draft.current = text;
+  }, []);
+  const commit = useCallback(() => {
+    if (draft.current !== null) save(letter, draft.current);
+    draft.current = null;
+  }, [letter, save]);
+  return (
+    <View style={styles.prompt}>
+      <SettingsRowTitle label={label} />
+      <FormTextInput
+        key={stored ?? "default"}
+        accessibilityLabel={label}
+        multiline
+        numberOfLines={3}
+        initialValue={stored ?? DEFAULT_PROMPTS[letter]}
+        placeholder="Leave blank to use the default"
+        onChangeText={change}
+        onBlur={commit}
+      />
+    </View>
+  );
+}
+
 const styles = StyleSheet.create((theme) => ({
+  prompt: { padding: theme.spacing[3], gap: theme.spacing[2] },
   searchRow: {
     flexDirection: "row",
     marginBottom: theme.spacing[6],
