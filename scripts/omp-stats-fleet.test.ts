@@ -12,6 +12,7 @@ import {
   applySyncDelta,
   buildSyncRequest,
   toFleetHost,
+  fleetHosts,
   type FleetHost,
 } from "./omp-stats-fleet.ts";
 
@@ -177,7 +178,7 @@ test("rows from the old full-copy merge are replaced, and other hosts are untouc
   const work = open("blrofc3.db");
   const mac = open("mac.db");
   addSession(work, "/s/a.jsonl", 10);
-  addSession(mac, "/s/a.jsonl", 20);
+  addSession(mac, "/s/a.jsonl", 20, 2_000);
   const workHost = toFleetHost("blrofc3");
   const macHost = toFleetHost("local");
 
@@ -191,4 +192,39 @@ test("rows from the old full-copy merge are replaced, and other hosts are untouc
   sync(dir, mirror, work, workHost);
   expectMirrorsSource(mirror, mac, macHost);
   expect(mirroredRows(mirror, workHost, "messages")).toEqual([]);
+});
+
+test("the default inventory includes both targets and an explicit host is only fetched once", () => {
+  expect(fleetHosts(undefined, "").map((host) => host.label)).toEqual(
+    expect.arrayContaining(["local-mac", "iammvaibhav", "blrofc3", "prod", "dell-server"]),
+  );
+  expect(fleetHosts("prod prod local")).toEqual([toFleetHost("prod"), toFleetHost("local")]);
+});
+
+test("copied entries count once, retaining new requests and promoting an offline copy after deletion", () => {
+  const { dir, mirror, open } = workspace();
+  const a = open("a.db");
+  const b = open("b.db");
+  const prod = toFleetHost("prod");
+  const dell = toFleetHost("dell-server");
+  addSession(a, "/home/one/session.jsonl", 2);
+  addSession(b, "/another/path/session.jsonl", 3);
+  b.run("UPDATE tool_calls SET tool_call_id = 'other' WHERE id = 1");
+  buildSyncRequest(mirror, prod);
+  sync(dir, mirror, b, dell);
+  sync(dir, mirror, a, prod);
+  expect(sync(dir, mirror, b, dell)).toMatchObject({ full: false, changedChunks: 0 });
+  expect(mirror.query("SELECT count(*) n, sum(cost_total) cost FROM messages").get()).toEqual({
+    n: 3,
+    cost: 0.03,
+  });
+  expect(mirror.query("SELECT count(*) n FROM user_messages").get()).toEqual({ n: 3 });
+  expect(mirror.query("SELECT count(*) n FROM tool_calls").get()).toEqual({ n: 4 });
+  b.run("UPDATE messages SET cost_total = 2 WHERE id = 2");
+  sync(dir, mirror, b, dell);
+  expect(mirror.query("SELECT sum(cost_total) cost FROM messages").get()).toEqual({ cost: 0.03 });
+  a.run("DELETE FROM messages; DELETE FROM tool_calls; DELETE FROM user_messages");
+  sync(dir, mirror, a, prod);
+  expectMirrorsSource(mirror, b, dell);
+  expect(mirror.query("SELECT sum(cost_total) cost FROM messages").get()).toEqual({ cost: 2.02 });
 });

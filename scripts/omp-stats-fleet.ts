@@ -14,10 +14,12 @@
 //   folder       = "<label> · " + source folder      (the dashboard's Folder view = per host)
 
 import { Database } from "bun:sqlite";
-import { mkdirSync, readFileSync, rmSync, writeFileSync, mkdtempSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, mkdtempSync } from "node:fs";
+import { homedir, networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
 
+import { INVENTORY_PATH, loadInventory } from "./deploy/inventory.ts";
+import { serveFleetDashboard } from "./omp-stats-fleet-dashboard.ts";
 import { FLEET_TABLES } from "./omp-stats-fleet-export.mjs";
 
 export const CHUNK_SIZE = 2048;
@@ -59,6 +61,56 @@ export function toFleetHost(name: string): FleetHost {
   return { name, label: name === "local" ? "local-mac" : name };
 }
 
+// Only the deploy controller is guaranteed to have a private inventory. Package
+// the checked-in fleet inventory with the desktop app, never the private file.
+export function fleetHosts(override?: string, inventoryPath = INVENTORY_PATH): FleetHost[] {
+  if (override !== undefined) {
+    return [...new Set(override.split(/\s+/).filter(Boolean))].map(toFleetHost);
+  }
+  const inventory = loadInventory(
+    existsSync(inventoryPath)
+      ? inventoryPath
+      : path.join(import.meta.dir, "deploy/fleet-hosts.example.json"),
+  );
+  const addresses = new Set(
+    Object.values(networkInterfaces())
+      .flat()
+      .map((info) => info?.address),
+  );
+  return inventory
+    .filter((host) => host.name !== "grok-bot")
+    .map((host) => {
+      const desktop = host.daemon === "desktop";
+      const local = addresses.has(host.address) || (desktop && process.platform === "darwin");
+      // Keep the slots (including local-mac) of mirrors made by older desktops.
+      return { name: local ? "local" : host.ssh, label: desktop ? "local-mac" : host.name };
+    });
+}
+
+// Session paths change when a session moves. Entry IDs survive, but are only
+// eight hex digits: pair them with the original millisecond timestamp. Tool
+// calls in one assistant entry share both, so keep their individual IDs too.
+function hideCopies(db: Database, table: string, incremental: boolean): void {
+  const key = `timestamp, entry_id${table === "tool_calls" ? ", tool_call_id" : ""}`;
+  const hidden = `fleet_copies_${table}`;
+  // On upgrade scan the existing mirror once. Subsequently only keys in the
+  // incoming delta or the previously hidden copies can acquire a new owner.
+  const candidates = incremental
+    ? `(SELECT ${key} FROM delta.${table} UNION ALL SELECT ${key} FROM ${hidden})`
+    : table;
+  db.run(`CREATE TEMP TABLE fleet_losers AS
+    SELECT DISTINCT b.id FROM ${candidates} AS changed
+    JOIN main.${table} AS a USING (${key})
+    JOIN main.${table} AS b USING (${key})
+    WHERE a.id / ${HOST_ID_SPAN} < b.id / ${HOST_ID_SPAN}`);
+  db.run(`DROP TABLE IF EXISTS ${hidden}`);
+  db.run(
+    `CREATE TABLE ${hidden} AS SELECT * FROM main.${table} WHERE id IN (SELECT id FROM fleet_losers)`,
+  );
+  db.run(`DELETE FROM main.${table} WHERE id IN (SELECT id FROM fleet_losers)`);
+  db.run("DROP TABLE fleet_losers");
+}
+
 export function ensureSyncTables(db: Database): void {
   db.run(
     "CREATE TABLE IF NOT EXISTS fleet_sync_host (host TEXT PRIMARY KEY, slot INTEGER NOT NULL UNIQUE, synced_at INTEGER)",
@@ -67,6 +119,11 @@ export function ensureSyncTables(db: Database): void {
     "CREATE TABLE IF NOT EXISTS fleet_sync_chunk (host TEXT NOT NULL, tbl TEXT NOT NULL, chunk INTEGER NOT NULL, " +
       "hash TEXT NOT NULL, rows INTEGER NOT NULL, PRIMARY KEY (host, tbl, chunk)) WITHOUT ROWID",
   );
+  for (const table of FLEET_TABLES) {
+    if (!db.query("SELECT 1 FROM sqlite_master WHERE name = ?").get(`fleet_copies_${table}`)) {
+      db.transaction(() => hideCopies(db, table, false))();
+    }
+  }
 }
 
 function hostSlot(db: Database, label: string): number {
@@ -106,7 +163,8 @@ export function buildSyncRequest(db: Database, host: FleetHost): SyncRequest {
     const expected = chunks.reduce((sum, chunk) => sum + chunk.rows, 0);
     const actual = db
       .query<{ n: number }, [number, number]>(
-        `SELECT count(*) AS n FROM "${table}" WHERE id >= ? AND id < ?`,
+        `SELECT (SELECT count(*) FROM "${table}" WHERE id >= ?1 AND id < ?2) +
+         (SELECT count(*) FROM fleet_copies_${table} WHERE id >= ?1 AND id < ?2) AS n`,
       )
       .get(slot * HOST_ID_SPAN, (slot + 1) * HOST_ID_SPAN);
     if ((actual?.n ?? 0) !== expected) {
@@ -158,6 +216,18 @@ export function applySyncDelta(
         const live = current.filter((chunk) => chunk.tbl === table);
         const changed = live.filter((chunk) => known[String(chunk.chunk)] !== chunk.hash);
         changedChunks += changed.length;
+        const liveChunks = new Set(live.map((chunk) => String(chunk.chunk)));
+        const dropped = Object.keys(known)
+          .filter((chunk) => !liveChunks.has(chunk))
+          .map(Number);
+        if (!full && !changed.length && !dropped.length) continue;
+
+        // Restore the contenders inside this transaction. If the owner deleted
+        // a session, even an offline host's unchanged copy can now take over.
+        const saved = columnsOf(db, "main", `fleet_copies_${table}`)
+          .map((name) => `"${name}"`)
+          .join(", ");
+        db.run(`INSERT INTO main.${table} (${saved}) SELECT ${saved} FROM fleet_copies_${table}`);
         if (full) {
           // Also clears rows the old full-copy merge wrote outside any slot range.
           db.query(`DELETE FROM "${table}" WHERE id >= ? AND id < ?`).run(
@@ -169,10 +239,6 @@ export function applySyncDelta(
             `${host.label}"`,
           );
         } else {
-          const liveChunks = new Set(live.map((chunk) => String(chunk.chunk)));
-          const dropped = Object.keys(known)
-            .filter((chunk) => !liveChunks.has(chunk))
-            .map(Number);
           const remove = db.query(`DELETE FROM "${table}" WHERE id >= ? AND id < ?`);
           for (const chunk of [...changed.map((c) => c.chunk), ...dropped]) {
             remove.run(base + chunk * request.chunkSize, base + (chunk + 1) * request.chunkSize);
@@ -193,6 +259,7 @@ export function applySyncDelta(
               `SELECT ${select.join(", ")} FROM delta."${table}"`,
           ).run(base, `${host.label}!`, `${host.label} · `);
         }
+        hideCopies(db, table, deltaColumns.has("id"));
       }
       db.query("DELETE FROM fleet_sync_chunk WHERE host = ?").run(host.label);
       const record = db.query(
@@ -223,7 +290,7 @@ async function fetchDelta(
     `const delta = exportStatsDelta({ ...${JSON.stringify(request)}, dbPath: process.env.HOME + "/.omp/stats.db" });\n` +
     "await Bun.write(Bun.stdout, delta);\n";
   const sync = doSync
-    ? 'omp stats --summary >/dev/null 2>&1 || echo "[fleet] omp stats sync warned" >&2; '
+    ? 'unset OMP_PROFILE; omp stats --summary >/dev/null 2>&1 || { echo "omp session sync failed" >&2; exit 1; }; '
     : "";
   const command =
     host.name === "local"
@@ -233,15 +300,21 @@ async function fetchDelta(
           "-o",
           "BatchMode=yes",
           "-o",
-          "ConnectTimeout=10",
+          "ConnectTimeout=5",
           "-o",
           "ServerAliveInterval=5",
           "-o",
           "ServerAliveCountMax=3",
+          "--",
           host.name,
           `${REMOTE_PATH}; ${sync}exec bun run -`,
         ];
-  const child = Bun.spawn(command, { stdin: new Blob([program]), stdout: "pipe", stderr: "pipe" });
+  const child = Bun.spawn(command, {
+    stdin: new Blob([program]),
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 120_000,
+  });
   const [stdout, stderr, code] = await Promise.all([
     new Response(child.stdout).bytes(),
     new Response(child.stderr).text(),
@@ -256,56 +329,42 @@ async function fetchDelta(
 
 interface HostReport {
   syncedAt: string | null;
+  latestRequest: string | null;
   error?: string;
 }
 
-interface SyncMarker {
+export interface SyncMarker {
   asOf: string | null;
   hosts: Record<string, HostReport>;
 }
 
-function readMarker(markerPath: string): SyncMarker {
-  try {
-    return JSON.parse(readFileSync(markerPath, "utf8")) as SyncMarker;
-  } catch {
-    return { asOf: null, hosts: {} };
-  }
-}
-
-/** Refreshes the mirror from every host in parallel. Returns the hosts that failed. */
+/** Refreshes the mirror from every host in parallel. */
 export async function refreshMirror(input: {
   mergedDbPath: string;
   markerPath: string;
   hosts: FleetHost[];
   doSync: boolean;
-}): Promise<string[]> {
+}): Promise<SyncMarker> {
   const db = new Database(input.mergedDbPath);
   // The live dashboard writes its rollups into this DB; after a large refresh it
   // can hold the write lock for many seconds while it reindexes.
   db.run("PRAGMA busy_timeout = 60000");
   const work = mkdtempSync(path.join(tmpdir(), "omp-fleet-"));
-  const marker = readMarker(input.markerPath);
-  const failed: string[] = [];
-  // Exports run concurrently; applies share one connection, so they queue.
-  let applyQueue = Promise.resolve();
+  const marker: SyncMarker = { asOf: null, hosts: {} };
+  const errors = new Map<string, string>();
   try {
     await Promise.all(
       input.hosts.map(async (host) => {
         const started = performance.now();
-        const request = buildSyncRequest(db, host);
         try {
+          const request = buildSyncRequest(db, host);
           const gz = await fetchDelta(host, request, input.doSync);
           const fetchedMs = performance.now() - started;
           const deltaPath = path.join(work, `${host.label}.db`);
           writeFileSync(deltaPath, Bun.gunzipSync(gz));
-          const applied = applyQueue.then(() => applySyncDelta(db, host, request, deltaPath));
-          applyQueue = applied.then(
-            () => undefined,
-            () => undefined,
-          );
-          const result = await applied;
+          // The apply is synchronous; only the exports overlap.
+          const result = applySyncDelta(db, host, request, deltaPath);
           rmSync(deltaPath, { force: true });
-          marker.hosts[host.label] = { syncedAt: new Date().toISOString() };
           log(
             `${host.label}: ${result.full ? "full copy, " : ""}${result.changedChunks}/${result.totalChunks} chunks, ` +
               `${(gz.byteLength / 1e6).toFixed(2)} MB, fetch ${(fetchedMs / 1000).toFixed(1)}s, ` +
@@ -313,18 +372,27 @@ export async function refreshMirror(input: {
           );
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
-          failed.push(host.label);
-          marker.hosts[host.label] = {
-            syncedAt: marker.hosts[host.label]?.syncedAt ?? null,
-            error: message,
-          };
-          log(
-            `${host.label}: kept data from ${marker.hosts[host.label].syncedAt ?? "never"} (${message})`,
-          );
+          errors.set(host.label, message);
+          log(`${host.label}: refresh failed, kept previous rows (${message})`);
         }
       }),
     );
-    if (failed.length < input.hosts.length) {
+    const coverage = db.query<{ synced_at: number | null; latest: number | null }, [string]>(
+      `SELECT synced_at, (SELECT max(timestamp) FROM (
+         SELECT timestamp FROM messages WHERE id >= slot * ${HOST_ID_SPAN} AND id < (slot + 1) * ${HOST_ID_SPAN}
+         UNION ALL SELECT timestamp FROM fleet_copies_messages WHERE id >= slot * ${HOST_ID_SPAN} AND id < (slot + 1) * ${HOST_ID_SPAN}
+       )) AS latest
+       FROM fleet_sync_host WHERE host = ?`,
+    );
+    for (const host of input.hosts) {
+      const row = coverage.get(host.label);
+      marker.hosts[host.label] = {
+        syncedAt: row?.synced_at == null ? null : new Date(row.synced_at).toISOString(),
+        latestRequest: row?.latest == null ? null : new Date(row.latest).toISOString(),
+        error: errors.get(host.label),
+      };
+    }
+    if (errors.size < input.hosts.length) {
       marker.asOf = new Date().toISOString();
     }
     writeFileSync(input.markerPath, `${JSON.stringify(marker, null, 2)}\n`);
@@ -333,7 +401,7 @@ export async function refreshMirror(input: {
     db.close();
     rmSync(work, { recursive: true, force: true });
   }
-  return failed;
+  return marker;
 }
 
 function logMirrorSummary(db: Database): void {
@@ -381,12 +449,14 @@ const USAGE = `Usage: scripts/omp-stats-fleet.sh [--merge-only | --serve | --sum
   --summary     refresh, then print omp's text summary
   --json        refresh, then print omp's JSON summary
   --no-sync     skip each host's 'omp stats' session sync before export
-Env: OMP_FLEET_HOSTS="local blrofc3 iammvaibhav"  OMP_FLEET_PROFILE=fleet  OMP_FLEET_PORT=3848`;
+Env: OMP_FLEET_HOSTS overrides the fleet inventory (space-separated ssh names or local).
+     OMP_FLEET_PROFILE=fleet  OMP_FLEET_PORT=3848`;
 
-type Mode = "dashboard" | "merge-only" | "serve" | "summary" | "json";
+type Mode = "dashboard" | "desktop" | "merge-only" | "serve" | "summary" | "json";
 
 const MODE_BY_FLAG: Record<string, Mode> = {
   "--merge-only": "merge-only",
+  "--desktop": "desktop",
   "--serve": "serve",
   "--summary": "summary",
   "--json": "json",
@@ -426,16 +496,16 @@ async function main(): Promise<void> {
     }
   }
 
-  const hosts = (process.env.OMP_FLEET_HOSTS ?? "local blrofc3 iammvaibhav")
-    .split(/\s+/)
-    .filter(Boolean)
-    .map(toFleetHost);
+  const hosts = fleetHosts(process.env.OMP_FLEET_HOSTS);
   const profile = process.env.OMP_FLEET_PROFILE ?? "fleet";
   const port = process.env.OMP_FLEET_PORT ?? "3848";
   const configRoot = path.join(homedir(), ".omp");
   const profileRoot = path.join(configRoot, "profiles", profile);
   const mergedDbPath = path.join(profileRoot, "stats.db");
   const markerPath = path.join(profileRoot, "fleet-sync.json");
+  if (hosts.some((host) => !/^[\w.@-]+$/.test(host.label)) || !hosts.length) {
+    die("expected a non-empty fleet of SSH host names");
+  }
   if (mergedDbPath === path.join(configRoot, "stats.db")) {
     die("refusing to target the real stats.db");
   }
@@ -447,12 +517,17 @@ async function main(): Promise<void> {
   } else {
     await ensureMirrorSchema(profileRoot, mergedDbPath, profile);
     log(`hosts: ${hosts.map((host) => host.name).join(" ")} (sync=${doSync ? 1 : 0})`);
-    const failed = await refreshMirror({ mergedDbPath, markerPath, hosts, doSync });
-    if (failed.length === hosts.length) {
+    const refresh = () => refreshMirror({ mergedDbPath, markerPath, hosts, doSync });
+    if (mode === "desktop") {
+      await serveFleetDashboard(Number(port), profile, refresh);
+      return;
+    }
+    const marker = await refresh();
+    if (!marker.asOf) {
       die("every host failed");
     }
     if (mode === "merge-only") {
-      process.exit(failed.length > 0 ? 3 : 0);
+      process.exit(Object.values(marker.hosts).some((host) => host.error) ? 3 : 0);
     }
   }
 
