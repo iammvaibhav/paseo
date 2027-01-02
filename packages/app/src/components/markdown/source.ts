@@ -253,6 +253,22 @@ function mayLinkIntoWorkspace(source: string, workspaceRoot?: string): boolean {
   return source.includes(`${workspaceRoot}/`) || source.includes("\\");
 }
 
+// A press on native carries the URL, not the label. Keep the label for the first frame
+// of an agent open, without retaining the syntax tree in the prepared-source cache.
+function rememberAgentLabel(labels: Map<string, string> | null, node: Link) {
+  if (!labels || !node.url.startsWith("paseo://h/") || node.children.length !== 1) return;
+  const label = node.children[0];
+  if (label?.type === "text") labels.set(node.url, label.value);
+}
+
+function agentLinkSource(labels: ReadonlyMap<string, string>): typeof markdownLinkSource {
+  return (url, sourceType) => {
+    const link = markdownLinkSource(url, sourceType);
+    if (sourceType === "markdown") link.title = labels.get(url);
+    return link;
+  };
+}
+
 // Content, header, and delimiter lines; quote-only lines count as blank.
 const TABLE_LEAD = String.raw`^[\t >]*[^\t >\r\n][^\r\n]*(?:\r\n|\r|\n)[^\r\n]+(?:\r\n|\r|\n)`;
 const TABLE_DELIMITER = String.raw`[\t >|]*:?-[-\t :|]*$`;
@@ -448,7 +464,10 @@ function adaptMarkdownSource(
     builtInLinkPattern,
   };
   const edits: SourceEdit[] = [];
+  const agentLabels =
+    !httpsOnly && source.includes("](paseo://h/") ? new Map<string, string>() : null;
   if (
+    !agentLabels &&
     !source.includes("![") &&
     !source.includes("||") &&
     !HAS_CHARACTER_REFERENCE.test(source) &&
@@ -593,6 +612,7 @@ function adaptMarkdownSource(
         if (httpsOnly) {
           dropUnsafeDestination(node, start, end);
         } else if (node.type === "link") {
+          rememberAgentLabel(agentLabels, node);
           const title = workspaceHoverTitle(node, source.slice(start, end), workspaceRoot);
           if (title !== null)
             edits.push({ start: end - 1, end: end - 1, text: ` ${JSON.stringify(title)}` });
@@ -611,6 +631,7 @@ function adaptMarkdownSource(
       );
   }
   visit(getTree());
+  if (agentLabels?.size) metadata.linkSource = agentLinkSource(agentLabels);
   return { images, ...metadata, render: createRender(source, edits, images) };
 }
 

@@ -9955,6 +9955,44 @@ test("dispatches terminals_changed events to typed listeners", async () => {
   ]);
 });
 
+test.each([false, true])("plan history only contacts a supporting host (%s)", async (supported) => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "plan-history",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const ready = client.connect();
+  mock.triggerOpen({ features: supported ? { providerUsageHistory: true } : {} });
+  await ready;
+  const promise = client.getProviderUsageHistory("selected");
+  if (!supported) {
+    await expect(promise).rejects.toThrow("Update the host");
+    expect(mock.sent).toEqual([]);
+    return;
+  }
+  const request = JSON.parse(assertStr(mock.sent[0])).message;
+  expect(request).toMatchObject({
+    type: "provider.usage.get_history.request",
+    historyId: "selected",
+  });
+  const history = {
+    asOf: 123,
+    limits: [{ id: "w", label: "Weekly", points: [{ at: 100, pct: 17, reset: null, step: 60 }] }],
+    tokens: [],
+  };
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "provider.usage.get_history.response",
+      payload: { requestId: request.requestId, history },
+    }),
+  );
+  await expect(promise).resolves.toEqual(history);
+});
+
 test("sends provider.usage.list.request and resolves provider.usage.list.response", async () => {
   const logger = createMockLogger();
   const mock = createMockTransport();
@@ -12020,7 +12058,10 @@ test.each([
     });
     sender.enabled = transportChunked;
     const events: import("./terminal-stream-router").TerminalStreamEvent[] = [];
-    const observation = client.observeTerminal("default-terminal", (event) => events.push(event));
+    const controller = new AbortController();
+    const observation = client.observeTerminal("default-terminal", (event) => events.push(event), {
+      signal: controller.signal,
+    });
     await vi.waitFor(() =>
       expect(parseSentFrame(transport.sent.at(-1)).type).toBe("subscribe_terminal_request"),
     );

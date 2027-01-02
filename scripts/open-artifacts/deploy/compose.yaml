@@ -25,7 +25,7 @@ services:
       OA_GUESTS: "false"
       OA_SAMPLE: "off"
       OA_MEDIA: "off"
-      OA_FRAME_ANCESTORS: https://paseo-web.vercel.app
+      OA_FRAME_ANCESTORS: https://paseo.thevm.space
       OA_PAGE_CDN_ORIGINS: https://cdn.jsdelivr.net,https://esm.sh,https://cdnjs.cloudflare.com,https://unpkg.com
       # No usage counts, in this version or a later one.
       DO_NOT_TRACK: "1"

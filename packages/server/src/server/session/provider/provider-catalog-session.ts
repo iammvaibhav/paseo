@@ -554,6 +554,28 @@ export class ProviderCatalogSession {
     }
   }
 
+  async handleProviderUsageHistoryRequest(
+    msg: Extract<SessionInboundMessage, { type: "provider.usage.get_history.request" }>,
+  ): Promise<void> {
+    try {
+      const history = await this.providerUsageService.readHistory(msg.historyId);
+      this.host.emit({
+        type: "provider.usage.get_history.response",
+        payload: { requestId: msg.requestId, history },
+      });
+    } catch (error) {
+      this.host.emit({
+        type: "rpc_error",
+        payload: {
+          requestId: msg.requestId,
+          requestType: msg.type,
+          error: getErrorMessage(error),
+          code: "provider_usage_history_failed",
+        },
+      });
+    }
+  }
+
   async handleProviderUsageListRequest(
     msg: Extract<SessionInboundMessage, { type: "provider.usage.list.request" }>,
   ): Promise<void> {

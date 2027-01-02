@@ -332,6 +332,7 @@ export function createChangeRequestWatches(deps: Dependencies) {
           fingerprint,
           source: { kind: "change-request-update", url },
           text,
+          activeTurnBehavior: "steer",
           unarchive: false,
         });
       };
@@ -456,11 +457,13 @@ export function createChangeRequestWatches(deps: Dependencies) {
   function withdrawQueued(input: {
     agentId: string;
     matches: (url: string) => boolean;
+    keepMessageId?: string;
   }): string | undefined {
-    const { agentId, matches } = input;
+    const { agentId, matches, keepMessageId } = input;
     let withdrawn: string | undefined;
-    deps.messages().withdrawPending(agentId, (source) => {
-      if (source.kind !== "change-request-update" || !matches(source.url)) return false;
+    deps.messages().withdrawPending(agentId, (source, id) => {
+      if (id === keepMessageId || source.kind !== "change-request-update" || !matches(source.url))
+        return false;
       withdrawn ??= source.url;
       return true;
     });
@@ -634,9 +637,16 @@ export function createChangeRequestWatches(deps: Dependencies) {
             observedAt,
           });
           await commit({ updates: [nextGroup], windowUpdates: new Map([[url, nextWindow]]) });
+          if (snapshot.state !== "open") {
+            // The final digest is durable. Drop older fallback rows before another steer
+            // or the end of the turn can release them during the final window.
+            for (const { agentId } of group.watchers) {
+              withdrawQueued({ agentId, matches: (address) => address === url });
+            }
+            stopObserving(url);
+          }
           observation.stale = false;
           resolve(snapshot);
-          if (snapshot.state !== "open") stopObserving(url);
         }).catch((error) => {
           reject(error);
           throw error;
@@ -828,6 +838,18 @@ export function createChangeRequestWatches(deps: Dependencies) {
       if (!entry.events.length || !(await checkActive(entry.agentId))) {
         dirty = true;
         continue;
+      }
+      if (group.snapshot.state !== "open") {
+        // A crash can leave both the final digest and its queue row. Keep that row
+        // for receipt reconciliation, even if the earlier withdrawals never ran.
+        withdrawQueued({
+          agentId: entry.agentId,
+          matches: (address) => address === group.url,
+          keepMessageId: digestMessageId({
+            digestId: pendingDigest.id,
+            recipientId: entry.agentId,
+          }),
+        });
       }
       activeRecipients.set(entry.agentId, [...entry.events]);
     }

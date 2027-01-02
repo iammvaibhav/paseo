@@ -34,6 +34,12 @@ function agentIds(query: Parameters<typeof matchAgent>[0], current: string | nul
 }
 
 describe("matchAgent", () => {
+  it("opens Guru without reordering the caller's agents", () => {
+    const guru = agent("g", "Guru", { activityAt: 8 });
+    const agents = Object.freeze([agent("a", "Other"), guru]);
+    expect(matchAgent({ name: "Guru" }, agents, "a")).toEqual({ kind: "one", item: guru });
+  });
+
   it.each([
     ["Wren", "wren"],
     ["Ren", "wren"],

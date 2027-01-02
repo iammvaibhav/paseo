@@ -3,7 +3,11 @@ import type { Own } from "../connection/index.js";
 import type { DaemonClientCore } from "../daemon-client-core.js";
 import { followSubscription, type FollowedSubscription } from "../followed-subscription/index.js";
 import { requireHostFeature } from "../host-features/index.js";
-import { toRequestOptions, type PaseoRequestOptions } from "../request-options/index.js";
+import {
+  throwIfAborted,
+  toRequestOptions,
+  type PaseoRequestOptions,
+} from "../request-options/index.js";
 import type { TerminalReplayEvent } from "../terminal-stream-router.js";
 
 export interface PaseoTerminal {
@@ -237,7 +241,7 @@ function followTerminal(
   listener: (event: PaseoTerminalStreamEvent) => void,
   { restore, signal, requestId }: PaseoTerminalSubscribeOptions,
 ) {
-  signal?.throwIfAborted();
+  throwIfAborted(signal);
   const observation = client.observeTerminal(
     terminalId,
     (event) =>

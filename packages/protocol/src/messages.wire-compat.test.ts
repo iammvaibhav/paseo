@@ -21,6 +21,35 @@ import {
 } from "./messages.js";
 import { MissionControlProposalsRespondRequestSchema } from "./mission-control/types.js";
 
+test("voice screen diagnostics are optional, outside the model result, and never free text", () => {
+  const answer = {
+    type: "voice.live.screen.response",
+    requestId: "switch",
+    result: { status: "failed" },
+  };
+  expect(SessionInboundMessageSchema.parse(answer)).toEqual(answer);
+  const failure = {
+    stage: "screen",
+    error: "TypeError",
+    reason: "not a function",
+    method: "toSorted",
+  };
+  expect(
+    SessionInboundMessageSchema.parse({ ...answer, failure: { ...failure, message: "private" } }),
+  ).toEqual({
+    ...answer,
+    failure,
+  });
+  for (const key of ["stage", "error", "reason", "method", "line", "column"]) {
+    expect(
+      SessionInboundMessageSchema.safeParse({
+        ...answer,
+        failure: { ...failure, [key]: "private" },
+      }).success,
+    ).toBe(false);
+  }
+});
+
 test("base selection RPCs are correlated while older checkout and branch messages remain valid", () => {
   const payload = {
     cwd: "/repo",

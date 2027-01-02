@@ -157,7 +157,7 @@ export function matchAgent(
   const pool = agents
     .filter((agent) => agent.archived === (query.archived === true))
     .filter((agent) => !query.status || agent.status === query.status)
-    .toSorted((a, b) => b.activityAt - a.activityAt);
+    .sort((a, b) => b.activityAt - a.activityAt);
   const exact = pool.filter((agent) => agent.id === name || (name && isSameName(name, agent.name)));
   if (exact.length > 0)
     return decideAgent(
@@ -187,7 +187,7 @@ export function matchAgent(
       ]),
     }))
     .filter(({ score }) => score >= MIN_SCORE)
-    .toSorted((a, b) => b.score - a.score || b.item.activityAt - a.item.activityAt);
+    .sort((a, b) => b.score - a.score || b.item.activityAt - a.item.activityAt);
   return decideAgent(scored, current);
 }
 
@@ -222,6 +222,6 @@ export function matchTab(
       ]),
     }))
     .filter(({ score }) => score >= MIN_SCORE)
-    .toSorted((a, b) => b.score - a.score);
+    .sort((a, b) => b.score - a.score);
   return decide(scored);
 }

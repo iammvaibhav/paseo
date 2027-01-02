@@ -1,10 +1,11 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import YAML from "yaml";
-import type { ProviderUsage } from "../../server/messages.js";
+import type { ProviderUsage, ProviderUsageHistory } from "../../server/messages.js";
 
 /** The Paseo daemon on the host that runs OMP's auth broker, as this daemon reaches it. */
 export interface BrokerHostUsage {
+  readHistory?(id: string): Promise<ProviderUsageHistory>;
   /** Its last usage, once the refresh this call asks for is done. Throws when it is unreachable. */
   readUsage(options: { fresh: boolean }): Promise<ProviderUsage[]>;
 }

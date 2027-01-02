@@ -21,6 +21,12 @@ export type {
 
 export type ProviderUsageBalanceUnit = ProviderUsageBalance["unit"];
 
+export interface HistoryTarget {
+  usage: ProviderUsage;
+  serverId: string;
+  historyId: string;
+}
+
 // What the usage surfaces render. The RPC response carries a `requestId` on top of
 // this, but that is transport correlation — daemon pushes arrive without one, and both
 // sources land in the same cache entry.

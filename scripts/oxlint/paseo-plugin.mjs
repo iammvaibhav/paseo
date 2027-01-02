@@ -2363,9 +2363,40 @@ const usageViewsBoundary = {
   },
 };
 
+// RN 0.86.3 ships Hermes 250829098.0.17. It has toReversed and findLast, but not toSorted.
+// Expo patches AbortSignal.any and timeout, not the prototype.
+const noUnsupportedNativeApi = {
+  create(context) {
+    return {
+      MemberExpression(node) {
+        const method = staticMemberName(node);
+        const owner = node.object.type === "Identifier" ? node.object.name : null;
+        if (
+          method === "toSorted" ||
+          method === "throwIfAborted" ||
+          (method === "groupBy" && (owner === "Map" || owner === "Object")) ||
+          (method === "fromAsync" && owner === "Array") ||
+          (method === "try" && owner === "Promise") ||
+          (method === "escape" && owner === "RegExp")
+        ) {
+          context.report({
+            node,
+            message: `.${method} is unavailable on native. ${
+              method === "toSorted"
+                ? "Use .sort() on a fresh array."
+                : "Use a portable alternative."
+            }`,
+          });
+        }
+      },
+    };
+  },
+};
+
 export default {
   meta: { name: "paseo" },
   rules: {
+    "no-unsupported-native-api": noUnsupportedNativeApi,
     "no-connection-gated-render": noConnectionGatedRender,
     "no-connection-in-query-key": noConnectionInQueryKey,
     "no-raw-pid-liveness-assert": noRawPidLivenessAssert,

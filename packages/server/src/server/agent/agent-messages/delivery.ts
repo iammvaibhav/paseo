@@ -161,6 +161,8 @@ interface Admitted extends QueuedContent {
   promoted: boolean;
   /** True when an urgent non-replacing steer was refused with AgentTurnBusyError. */
   steerRefused: boolean;
+  /** Withdrawn while the provider was deciding whether to accept this dispatch. */
+  withdrawOnReturn?: boolean;
   outOfBandDeclined: boolean;
   /** Settles once the store holds it. Nothing dispatches it before that. */
   saved: Promise<void>;
@@ -431,8 +433,11 @@ export interface AgentMessageDelivery {
   pendingMessageSources(recipientId: string): Array<AgentPromptSource | null>;
   /** Message IDs whose durable clear failed and still require startup purge. */
   unclearedMessageIds(recipientId: string): string[];
-  /** Remove matching messages that the queue still owns before dispatcher handoff. */
-  withdrawPending(recipientId: string, matches: (source: AgentPromptSource) => boolean): number;
+  /** Withdraw queued messages and prevent an in-flight refusal from requeuing them. */
+  withdrawPending(
+    recipientId: string,
+    matches: (source: AgentPromptSource, id: string) => boolean,
+  ): number;
   /** The recipient's saved queue changed. */
   onChange(listener: (recipientId: string) => void): () => void;
   /** A message was admitted to a recipient's queue. */
@@ -614,8 +619,8 @@ function modeGroups(messages: readonly Admitted[]): Admitted[][] {
 }
 
 /**
- * Owns the order in which prompts reach a recipient. Delivery order equals admission order:
- * only a prefix of the queue is ever dispatched, except a command a provider runs out of band.
+ * Owns the order in which prompts reach a recipient. Idle dispatch follows admission order.
+ * A running turn can accept steers and out-of-band commands without draining the queue.
  *
  * Every prompt for a recipient takes its place when it is admitted, and one operation at a
  * time acts on the queue. A message stays in the queue until the provider admits the prompt
@@ -879,12 +884,25 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     }
   }
 
+  function finishWithdrawal(message: Admitted): void {
+    withdrawFromInbox(message, "withdrawn");
+    void announceWithdrawn(message.recipientId, message.id, "withdrawn", message.source);
+  }
+
   /** A dispatch that did not happen leaves its messages queued, each still in its place. */
   async function handBack(recipientId: string, messages: Admitted[]): Promise<void> {
     if (!messages.length) return;
     const ids = idsOf(messages);
     const reverted = write(store.revertDispatching(recipientId, ids), recipientId, ids);
-    for (const message of messages) if (message.state === "claimed") message.state = "queued";
+    for (const message of messages) {
+      if (message.state !== "claimed") continue;
+      if (message.withdrawOnReturn) {
+        finishWithdrawal(message);
+        holdIfNothingReopensIt(recipientId);
+      } else {
+        message.state = "queued";
+      }
+    }
     await reverted;
   }
 
@@ -1333,16 +1351,32 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   }
 
   /**
-   * Dispatch what the latest steer or interrupt releases: it does not jump the queue, so
-   * everything admitted before it goes first. The first compatible boundary group runs now
+   * Dispatch what the latest steer or interrupt releases. The first compatible boundary group runs now
    * (respecting provider switches, conflicting session modes and commands), and
    * later groups follow as turns end. False when nothing may go into the running turn.
    */
-  function selectReleasePrefix(prefix: Admitted[]): {
+  function selectReleasePrefix(
+    ahead: Admitted[],
+    running: boolean,
+  ): {
     segment: Admitted[];
     effectivePrefix: Admitted[];
     bypassesHeld: boolean;
   } | null {
+    const last = ahead.findLastIndex(isUrgent);
+    if (last < 0) return null;
+    const prefix = ahead.slice(0, last + 1).filter(isQueued);
+    // Like a direct steer, a PR update must not pull unrelated work into this
+    // turn. Staged switches and explicit releases still keep their ordering.
+    if (
+      running &&
+      ahead[last]!.source?.kind === "change-request-update" &&
+      !prefix.some((message) => message.providerSwitch || canInterruptOrDirectSteer(message))
+    ) {
+      const updates = prefix.filter(isUrgent);
+      return { segment: updates, effectivePrefix: updates, bypassesHeld: false };
+    }
+    // A direct human send saved while the agent loads runs ahead of Stop-held rows, then reopens them.
     const unheldPrefix = prefix.filter((message) => !message.held);
     const bypassesHeld =
       unheldPrefix.length > 0 &&
@@ -1363,12 +1397,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     stopped: () => boolean,
     onDispatched?: (ids: readonly string[]) => void,
   ): Promise<boolean> {
-    const last = ahead.findLastIndex(isUrgent);
-    if (last < 0) return false;
-    const prefix = ahead.slice(0, last + 1).filter(isQueued);
-    if (!prefix.length) return false;
-    // A direct human send saved while the agent loads runs ahead of Stop-held rows, then reopens them.
-    const selected = selectReleasePrefix(prefix);
+    const running = isRunning(recipientId);
+    const selected = selectReleasePrefix(ahead, running);
     if (!selected) return false;
     const { segment, effectivePrefix, bypassesHeld } = selected;
     const behavior: QueuedMessageUrgency = effectivePrefix.some(
@@ -1378,7 +1408,6 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       : "steer";
     const sweepsHumanQueued = effectivePrefix.some(isDirectUrgent);
     const replaceActiveTurn = behavior === "interrupt" || sweepsHumanQueued;
-    const running = isRunning(recipientId);
     // While a turn is running, agent steers and interrupts leave human-queued items untouched.
     // Once idle, release in strict FIFO order so agent steers never overtake waiting human items.
     const released =
@@ -1536,8 +1565,13 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     inboxes.set(item.recipientId, inbox);
     inbox.messages.push(item);
     inbox.cancelTimer();
+    // Idle PR recipients still collect notices together before waking. A busy
+    // recipient can take the finished digest immediately.
     const batchesInQuietWindow =
-      item.source?.kind === "agent-notification" && item.urgency !== "interrupt";
+      (item.source?.kind === "agent-notification" && item.urgency !== "interrupt") ||
+      (item.source?.kind === "change-request-update" &&
+        item.urgency === "steer" &&
+        !isRunning(item.recipientId));
     if (item.urgency && !batchesInQuietWindow) {
       // A steer or an interrupt closes the window and releases at once without waiting for the
       // quiet spell; reserving its place now stops a later prompt from overtaking it.
@@ -1545,6 +1579,12 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       inbox.phase = "waiting";
       if (inbox.restoring) {
         return { kind: "restoring" };
+      }
+      if (item.source?.kind === "change-request-update") {
+        // The watch only needs durable admission. Don't block unsubscribe or the
+        // other watchers behind a slow provider's steer acknowledgement.
+        lineUp(item.recipientId, inbox);
+        return { kind: "queued" };
       }
       return { kind: "scheduled", done: lineUpAttempt(item.recipientId, inbox) };
     }
@@ -2295,14 +2335,18 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     },
     withdrawPending(recipientId, matches) {
       const withdrawn = (inboxes.get(recipientId)?.messages ?? []).filter(
-        (message) => isQueued(message) && message.source !== null && matches(message.source),
+        (message) =>
+          message.source && !message.withdrawOnReturn && matches(message.source, message.id),
       );
       if (!withdrawn.length) return 0;
-      for (const message of withdrawn) withdrawFromInbox(message, "withdrawn");
+      // Remove even a claimed row from restart recovery. An accepted steer cannot be
+      // recalled, but if refused it must not reappear after unsubscribe or closure.
       const ids = idsOf(withdrawn);
       void write(store.remove(recipientId, ids), recipientId, ids);
-      for (const message of withdrawn)
-        void announceWithdrawn(recipientId, message.id, "withdrawn", message.source);
+      for (const message of withdrawn) {
+        if (message.state === "claimed") message.withdrawOnReturn = true;
+        else finishWithdrawal(message);
+      }
       holdIfNothingReopensIt(recipientId);
       return withdrawn.length;
     },

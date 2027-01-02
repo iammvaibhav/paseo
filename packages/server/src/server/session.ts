@@ -5607,6 +5607,8 @@ export class Session {
         return this.providerCatalogSession.handleUpdateProviderRequest(msg);
       case "provider.instance.secrets.set.request":
         return this.providerCatalogSession.handleProviderInstanceSecretsSetRequest(msg);
+      case "provider.usage.get_history.request":
+        return this.providerCatalogSession.handleProviderUsageHistoryRequest(msg);
       case "provider.usage.list.request":
         return this.providerCatalogSession.handleProviderUsageListRequest(msg);
       case "provider.usage.redeem_reset.request":

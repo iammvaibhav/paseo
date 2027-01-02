@@ -121,7 +121,7 @@ export function spreadMarks(
 ): ReadonlyMap<string, number> {
   let next = Number.NEGATIVE_INFINITY;
   const spread = new Map<string, number>();
-  for (const [id, top] of [...tops].toSorted((left, right) => left[1] - right[1])) {
+  for (const [id, top] of [...tops].sort((left, right) => left[1] - right[1])) {
     const placed = Math.max(top, next);
     spread.set(id, placed);
     next = placed + size;

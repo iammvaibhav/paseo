@@ -13,7 +13,7 @@ export function sortRepositoriesForPicker(
     if (repository.path === "") return 0;
     return hasRepositoryChanges(repository) ? 1 : 2;
   };
-  return repositories.toSorted(
+  return [...repositories].sort(
     (left, right) => rank(left) - rank(right) || left.path.localeCompare(right.path),
   );
 }

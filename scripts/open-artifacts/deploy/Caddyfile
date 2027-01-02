@@ -21,7 +21,7 @@ artifacts.thevm.space {
 				header_up X-Proxy-Secret {file./etc/caddy/open-artifacts-proxy-secret}
 				# Paseo's app shows artifacts in frames. OA_FRAME_ANCESTORS takes https origins only, so the
 				# desktop app and the daemons' own web UI are added here.
-				header_down Content-Security-Policy "frame-ancestors https://paseo-web.vercel.app" "frame-ancestors https://paseo-web.vercel.app paseo://app http://100.123.97.105:6767 http://100.123.178.38:6767 http://100.123.252.157:6767 http://100.123.36.124:6767 http://100.123.88.247:6767"
+				header_down Content-Security-Policy "frame-ancestors https://paseo.thevm.space" "frame-ancestors paseo://app http://100.123.97.105:6767 http://100.123.178.38:6767 http://100.123.252.157:6767 http://100.123.36.124:6767 http://100.123.88.247:6767"
 				flush_interval -1
 				transport http {
 					keepalive 90s
@@ -46,7 +46,7 @@ artifacts.thevm.space {
 			header_up -X-Forwarded-Email
 			header_up -X-Proxy-Secret
 			# An editor's frame names who may show it too, and every page around it must be on its list.
-			header_down Content-Security-Policy "https://paseo-web.vercel.app" "https://paseo-web.vercel.app paseo://app http://100.123.97.105:6767 http://100.123.178.38:6767 http://100.123.252.157:6767 http://100.123.36.124:6767 http://100.123.88.247:6767"
+			header_down Content-Security-Policy "https://paseo.thevm.space" "paseo://app http://100.123.97.105:6767 http://100.123.178.38:6767 http://100.123.252.157:6767 http://100.123.36.124:6767 http://100.123.88.247:6767"
 			flush_interval -1
 			transport http {
 				keepalive 90s

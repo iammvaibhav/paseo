@@ -1941,11 +1941,46 @@ export const VoiceLiveReportAnswerRequestSchema = z.object({
   name: z.string(),
 });
 
+/** Only fixed labels and numeric frame coordinates can reach the daemon log. */
+export const VoiceLiveScreenFailureSchema = z.object({
+  stage: z.enum(["screen", "start_voice"]),
+  error: z.enum([
+    "Error",
+    "TypeError",
+    "ReferenceError",
+    "RangeError",
+    "SyntaxError",
+    "NonError",
+    "NoActiveCall",
+    "TabTimeout",
+  ]),
+  reason: z
+    .enum(["not a function", "invalid property access", "timeout", "disconnected"])
+    .optional(),
+  method: z
+    .enum([
+      "toSorted",
+      "throwIfAborted",
+      "groupBy",
+      "fromAsync",
+      "toReversed",
+      "toSpliced",
+      "findLast",
+      "findLastIndex",
+      "withResolvers",
+    ])
+    .optional(),
+  line: z.number().int().nonnegative().optional(),
+  column: z.number().int().nonnegative().optional(),
+});
+export type VoiceLiveScreenFailure = z.infer<typeof VoiceLiveScreenFailureSchema>;
+
 /** The client's answer to voice.live.screen.request. The daemon passes `result` to the voice model. */
 export const VoiceLiveScreenResponseSchema = z.object({
   type: z.literal("voice.live.screen.response"),
   requestId: z.string(),
   result: z.object({ status: z.string() }).catchall(z.unknown()),
+  failure: VoiceLiveScreenFailureSchema.optional(),
 });
 
 /**
@@ -2958,6 +2993,12 @@ export const ProviderInstanceSecretsSetRequestMessageSchema = z.object({
   /** A string stores the secret for that field; null clears it. Keys left out are unchanged. */
   secrets: z.record(z.string(), z.string().nullable()),
   requestId: z.string(),
+});
+
+export const ProviderUsageHistoryRequestMessageSchema = z.object({
+  type: z.literal("provider.usage.get_history.request"),
+  requestId: z.string(),
+  historyId: z.string(),
 });
 
 export const ProviderUsageListRequestMessageSchema = z.object({
@@ -5235,6 +5276,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProviderInstallationUpdateSubscribeRequestMessageSchema,
   ProviderInstanceSecretsSetRequestMessageSchema,
   ProviderUsageListRequestMessageSchema,
+  ProviderUsageHistoryRequestMessageSchema,
   ProviderUsageRedeemResetRequestMessageSchema,
   UsageListReportsRequestMessageSchema,
   ResumeAgentRequestMessageSchema,
@@ -5945,6 +5987,7 @@ export const ServerInfoStatusPayloadSchema = z
         providerUsageList: z.boolean().optional(),
         // Daemon pushes refreshed usage via provider.usage.updated. Added in v0.4.0.
         providerUsagePush: z.boolean().optional(),
+        providerUsageHistory: z.boolean().optional(),
         // COMPAT(turnMetrics): added 2026-09-30, additive; optional forever.
         // Per-turn metrics on turn_completed.usage + fetch_agent_timeline entries.
         turnMetrics: z.boolean().optional(),
@@ -9468,6 +9511,8 @@ export const ProviderUsageResetCreditsSchema = z.object({
 });
 
 export const ProviderUsageSchema = z.object({
+  // Opaque reader-local account selector. Not a credential or an address.
+  historyId: z.string().optional(),
   providerId: z.string(),
   // Account-agnostic provider identity for multi-account providers (e.g.
   // "omp-grok-build"). Added in v0.4.0; absent for old daemons, fall back to providerId.
@@ -9507,6 +9552,47 @@ export const ProviderUsageSchema = z.object({
   bestAlternativeAccountName: z.string().nullable().optional(),
   // Saved rate-limit resets on this account. Added 2026-11-19 (fork).
   resetCredits: ProviderUsageResetCreditsSchema.optional(),
+});
+
+export const ProviderUsageHistorySchema = z.object({
+  asOf: z.number(),
+  readerTokens: z.enum(["included", "indexing", "unavailable"]).optional(),
+  combinedAccounts: z.boolean().optional(),
+  limits: z.array(
+    z.object({
+      id: z.string(),
+      label: z.string(),
+      points: z.array(
+        z.object({
+          at: z.number(),
+          pct: z.number(),
+          reset: z.number().nullable(),
+          // Sampling bucket in minutes, not elapsed time since the previous reading.
+          step: z.number(),
+        }),
+      ),
+    }),
+  ),
+  tokens: z.array(
+    z.object({
+      at: z.number(),
+      host: z.string(),
+      model: z.string(),
+      input: z.number(),
+      cached: z.number(),
+      write: z.number(),
+      output: z.number(),
+      usd: z.number().nullable(),
+    }),
+  ),
+});
+export type ProviderUsageHistory = z.infer<typeof ProviderUsageHistorySchema>;
+export const ProviderUsageHistoryResponseMessageSchema = z.object({
+  type: z.literal("provider.usage.get_history.response"),
+  payload: z.object({
+    requestId: z.string(),
+    history: ProviderUsageHistorySchema,
+  }),
 });
 
 export const ProviderUsageListResponseMessageSchema = z.object({
@@ -10547,6 +10633,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProviderInstallationUpdateProgressMessageSchema,
   ProviderInstallationUpdateClearedMessageSchema,
   ProviderUsageListResponseMessageSchema,
+  ProviderUsageHistoryResponseMessageSchema,
   ProviderUsageUpdatedMessageSchema,
   ProviderUsageRedeemResetResponseMessageSchema,
   UsageListReportsUpdateMessageSchema,

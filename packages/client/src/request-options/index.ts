@@ -11,6 +11,13 @@ export function toRequestOptions(options: PaseoRequestOptions | undefined): Daem
   return { requestId: options?.requestId, timeout: options?.timeoutMs };
 }
 
+/** React Native's AbortSignal has neither throwIfAborted nor, by default, reason. */
+export function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) {
+    throw signal.reason === undefined ? toRequestAbortError(signal) : signal.reason;
+  }
+}
+
 export function toRequestAbortError(signal: AbortSignal): Error {
   if (signal.reason instanceof Error && signal.reason.name === "AbortError") {
     return signal.reason;

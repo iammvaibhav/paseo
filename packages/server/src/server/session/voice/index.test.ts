@@ -4,6 +4,7 @@ import { expect, test } from "vitest";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { SessionDelivery, type OwnedOperation } from "../owned-subscriptions/index.js";
 import { VoiceSessions } from "./index.js";
+import { ScreenRequests } from "./live/screen-requests.js";
 import type { StreamingTranscriptionSession } from "../../speech/speech-provider.js";
 
 class FakeStream extends EventEmitter implements StreamingTranscriptionSession {
@@ -50,6 +51,46 @@ function createVoiceSessions(
   );
   return voice;
 }
+
+test("screen failures log only the diagnostic for a pending action, never its arguments or result", async () => {
+  const lines: string[] = [];
+  const requests = new ScreenRequests(
+    pino(
+      { base: null },
+      {
+        write: (line) => {
+          lines.push(line);
+        },
+      },
+    ),
+  );
+  const result = { status: "failed", name: "private agent" };
+  const failure = {
+    stage: "screen",
+    error: "TypeError",
+    reason: "not a function",
+    method: "toSorted",
+    line: 1,
+    column: 1234,
+  } as const;
+  const answer = await requests.ask(
+    "private id",
+    { kind: "open_agent", name: "private agent", task: "private task" },
+    (message) => {
+      if (message.type !== "voice.live.screen.request") throw new Error("Expected screen request");
+      requests.answer(message.payload.requestId, result, failure);
+      requests.answer(message.payload.requestId, result, failure);
+    },
+  );
+  expect(answer).toEqual(result);
+  expect(lines).toHaveLength(1);
+  expect(JSON.parse(lines[0]!)).toMatchObject({
+    msg: "live_voice.screen_failed",
+    kind: "open_agent",
+    ...failure,
+  });
+  expect(lines[0]).not.toContain("private");
+});
 
 test("a failed speech close reports the failure without retaining observation demand", async () => {
   class BrokenCloseStream extends FakeStream {

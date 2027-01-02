@@ -1,5 +1,6 @@
 import type { Logger } from "pino";
-import type { ProviderUsage } from "../../server/messages.js";
+import type { ProviderUsage, ProviderUsageHistory } from "../../server/messages.js";
+import type { DaemonDatabase } from "../../server/database/index.js";
 import { createProviderUsageFetchers } from "./manifest.js";
 import type { FindBrokerHostUsage } from "./omp-broker.js";
 import type {
@@ -15,6 +16,7 @@ import {
 } from "./usage.js";
 
 export interface ProviderUsageServiceOptions {
+  database?: DaemonDatabase;
   logger: Logger;
   fetchers?: ProviderUsageFetcher[];
   fetch?: ProviderApiFetch;
@@ -90,6 +92,7 @@ export class ProviderUsageService {
     this.fetchers =
       options.fetchers ??
       createProviderUsageFetchers({
+        database: options.database,
         logger: this.logger,
         fetch: options.fetch,
         findBrokerHostUsage: options.findBrokerHostUsage,
@@ -99,6 +102,16 @@ export class ProviderUsageService {
     this.onProviderRefreshed = options.onProviderRefreshed ?? (() => {});
     this.isFetcherEnabled = options.isFetcherEnabled ?? (() => true);
     this.now = options.now ?? Date.now;
+  }
+
+  // Never call listUsage here: even a cache miss must not trigger a provider refresh.
+  async readHistory(id: string): Promise<ProviderUsageHistory> {
+    const card = this.cached?.result.providers.find((item) => item.historyId === id);
+    const owner = card && this.cardOwners.get(providerCardKey(card))?.fetcher;
+    if (!card || !owner?.readHistory || !this.isFetcherEnabled(owner)) {
+      throw new Error("Plan history is not available for this account.");
+    }
+    return owner.readHistory(card);
   }
 
   async listUsage(options?: {
