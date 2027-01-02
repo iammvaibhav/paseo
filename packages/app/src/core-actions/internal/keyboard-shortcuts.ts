@@ -1,3 +1,8 @@
+import { useEffect } from "react";
+import { useActionRegistry } from "@/actions";
+import { isWeb } from "@/constants/platform";
+import { resolveKeyboardFocusScope } from "@/keyboard/focus-scope";
+import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { getDisplayPlatform, type KeyboardInputEvent, useKeybindings } from "@/keyboard";
 import { useKeyboardShortcuts } from "@/keyboard/use-shortcuts";
 import {
@@ -5,6 +10,7 @@ import {
   handleWorkspaceSwitcherBlur,
   handleWorkspaceSwitcherKeyUp,
 } from "@/workspace-switcher";
+import { trackRightCommand } from "./right-command";
 import { getWorkspaceIndexJumpModifierKey } from "./workspace-keys";
 
 const SIDEBAR_ACTION_PREFIX = "paseo.sidebar.";
@@ -25,6 +31,31 @@ export function useCoreKeyboardShortcuts(input: {
   exitFocusMode: () => void;
 }): void {
   const bindings = useKeybindings();
+  const actions = useActionRegistry();
+  useEffect(() => {
+    if (!isWeb || !input.enabled || !getDisplayPlatform().isMac) return;
+    const command = trackRightCommand();
+    const controller = new AbortController();
+    const capture = { capture: true, signal: controller.signal };
+    window.addEventListener("keydown", command.down, capture);
+    window.addEventListener("pointerdown", command.cancel, capture);
+    window.addEventListener("blur", command.cancel, { signal: controller.signal });
+    document.addEventListener("visibilitychange", command.cancel, capture);
+    window.addEventListener(
+      "keyup",
+      (event) => {
+        if (!command.up(event)) return;
+        const { commandCenterOpen, capturingShortcut } = useKeyboardShortcutsStore.getState();
+        if (capturingShortcut || commandCenterOpen) return;
+        if (resolveKeyboardFocusScope({ target: event.target, commandCenterOpen }) !== "other")
+          return;
+        // Tab's handlers check the live selection and the active pane.
+        actions.dispatch("paseo.thread.start-offered");
+      },
+      capture,
+    );
+    return () => controller.abort();
+  }, [actions, input.enabled]);
   useKeyboardShortcuts({
     enabled: input.enabled,
     isMobile: input.isMobile,

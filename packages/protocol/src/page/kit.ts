@@ -1049,15 +1049,16 @@ const KIT_SCRIPT = `
     // The host's rules (packages/app/src/threads/selection-end.web.ts): told as soon as the button
     // or the last held key is released, and not before.
     var selecting = false, keyHeld = false, keyChanged = false;
+    var rightCommand = false;
     var endSelection = function(){ if (!selecting && !keyHeld) sendSelection(); };
     var hideSelection = function(){ if (selectionSent) { selectionSent = false; post({ type: "selection", selection: null }); } };
-    var releaseKeys = function(){ keyHeld = false; if (keyChanged) endSelection(); keyChanged = false; };
+    var releaseKeys = function(){ rightCommand = false; keyHeld = false; if (keyChanged) endSelection(); keyChanged = false; };
     document.addEventListener("selectionchange", function(){
       if (selecting) return;
       if (keyHeld) { keyChanged = true; hideSelection(); }
       else endSelection();
     });
-    window.addEventListener("pointerdown", function(){ clearTimeout(selectionTimer); selecting = true; hideSelection(); }, true);
+    window.addEventListener("pointerdown", function(){ rightCommand = false; clearTimeout(selectionTimer); selecting = true; hideSelection(); }, true);
     window.addEventListener("pointerup", function(event){
       selecting = false;
       pointerAt = { x: event.clientX, y: event.clientY };
@@ -1065,8 +1066,19 @@ const KIT_SCRIPT = `
       selectionTimer = setTimeout(endSelection, 0);
     }, true);
     window.addEventListener("pointercancel", function(){ selecting = false; endSelection(); }, true);
-    window.addEventListener("keydown", function(){ keyHeld = true; }, true);
-    window.addEventListener("keyup", function(event){ if (!event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) releaseKeys(); }, true);
+    window.addEventListener("keydown", function(event){
+      keyHeld = true;
+      if (event.code === "MetaRight" && event.repeat) return;
+      rightCommand = event.code === "MetaRight" && /^Mac/.test(navigator.platform) && event.isTrusted &&
+        !event.isComposing && !event.altKey && !event.ctrlKey && !event.shiftKey && !editing(event.target);
+    }, true);
+    window.addEventListener("keyup", function(event){
+      var alone = rightCommand && event.code === "MetaRight" && event.isTrusted;
+      rightCommand = false;
+      if (event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return;
+      releaseKeys();
+      if (alone && !editing(event.target)) startThread();
+    }, true);
     window.addEventListener("blur", releaseKeys);
     window.addEventListener("resize", scheduleThreads);
     window.addEventListener("scroll", scheduleThreads, true);

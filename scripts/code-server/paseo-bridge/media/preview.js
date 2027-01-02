@@ -482,6 +482,7 @@
   document.body.append(chip);
   let isPressed = false;
   let isKeyHeld = false;
+  let rightCommand = false;
 
   function showChip() {
     const selection = isPressed || isKeyHeld ? null : currentSelection();
@@ -576,6 +577,7 @@
   document.addEventListener("mousedown", () => clearTimeout(clickTimer), true);
 
   document.addEventListener("selectionchange", showChip);
+  window.addEventListener("pointerdown", () => (rightCommand = false), true);
   document.addEventListener("mousedown", (event) => {
     if (!chip.contains(event.target)) {
       isPressed = true;
@@ -590,16 +592,37 @@
   // The chip waits until the last key is released, Shift and Cmd included. A Mac does not report
   // the release of a letter while Cmd is down.
   const releaseKeys = () => {
+    rightCommand = false;
     if (isKeyHeld) {
       isKeyHeld = false;
       showChip();
     }
   };
-  window.addEventListener("keydown", () => (isKeyHeld = true), true);
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      isKeyHeld = true;
+      if (event.code === "MetaRight" && event.repeat) return;
+      rightCommand =
+        event.code === "MetaRight" &&
+        /^Mac/.test(navigator.platform) &&
+        !event.isComposing &&
+        !event.altKey &&
+        !event.ctrlKey &&
+        !event.shiftKey &&
+        !event.target.closest?.(".paseo-thread");
+    },
+    true,
+  );
   window.addEventListener(
     "keyup",
-    ({ altKey, ctrlKey, metaKey, shiftKey }) =>
-      altKey || ctrlKey || metaKey || shiftKey || releaseKeys(),
+    (event) => {
+      const alone = rightCommand && event.code === "MetaRight";
+      rightCommand = false;
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      releaseKeys();
+      if (alone && !event.target.closest?.(".paseo-thread") && currentSelection()) goToThread();
+    },
     true,
   );
   window.addEventListener("blur", releaseKeys);
