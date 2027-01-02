@@ -105,8 +105,10 @@ the build.
 - **Backup:** `backup.sh` runs daily from cron, keeps 14 days in `~/open-artifacts-backups` on prod.
   To restore, stop the stack, unpack a file into `~/open-artifacts`, start it. `PROXY_SECRET` in `.env`
   must equal `/etc/caddy/open-artifacts-proxy-secret`, which is not in the backup.
-- **Caddy:** `Caddyfile` here is the block in `/etc/caddy/Caddyfile`. It also adds the desktop app and
-  the daemons' web UI to `frame-ancestors`, which upstream limits to https origins. Both hosts need the
+- **Caddy:** `Caddyfile` here is the block in `/etc/caddy/Caddyfile`. It puts the desktop app and the
+  daemons' web UI into `frame-ancestors`, which upstream limits to https origins. `OA_FRAME_ANCESTORS`
+  holds an address of ours that shows no page. Caddy searches for it and replaces it, so change both
+  together. The bridge has its own list, `BRIDGE_ALLOWED_ORIGINS` in `.env`. Both hosts need the
   list: an editor's frame on `*.artifact-pages` has its own, and a page has none, so a page that works
   proves nothing about the editors. `caddy reload` lets running requests finish.
 - **Tools for agents:** `bifrost.py check|add|remove`, then a ToolHive restart.

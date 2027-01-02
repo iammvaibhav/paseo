@@ -1,4 +1,6 @@
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
+import History from "lucide-react-native/icons/rotate-ccw-clock";
+import { Button } from "@/components/ui/button";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useProviderIcon } from "@/components/provider-icons";
@@ -8,7 +10,7 @@ import { ProviderUsageBalanceBar } from "./balance-bar";
 import { providerUsageCopy } from "./copy";
 import { formatAgo, formatIn } from "./format";
 import { ProviderUsageResetCredits } from "./reset-credits";
-import type { ProviderUsage } from "./types";
+import type { HistoryTarget, ProviderUsage } from "./types";
 import { ProviderUsageWindowBar } from "./window-bar";
 
 interface ProviderUsageIconProps {
@@ -103,6 +105,32 @@ function RefreshFailure({ usage }: { usage: ProviderUsage }) {
   );
 }
 
+function CardHistory({
+  usage,
+  serverId,
+  onHistory,
+}: {
+  usage: ProviderUsage;
+  serverId?: string | null;
+  onHistory?: (target: HistoryTarget) => void;
+}) {
+  const { historyId } = usage;
+  const open = useCallback(() => {
+    if (serverId && historyId) onHistory?.({ serverId, historyId, usage });
+  }, [serverId, historyId, usage, onHistory]);
+  if (!serverId || !historyId || !onHistory) return null;
+  return (
+    <Button
+      size="sm"
+      variant="ghost"
+      leftIcon={History}
+      testID="plan-history-open"
+      accessibilityLabel={`View ${usage.displayName} history`}
+      onPress={open}
+    />
+  );
+}
+
 export function ProviderUsageCard({
   usage,
   active = false,
@@ -111,7 +139,9 @@ export function ProviderUsageCard({
   listFetchedAt,
   title,
   serverId,
+  onHistory,
 }: {
+  onHistory?: (target: HistoryTarget) => void;
   usage: ProviderUsage;
   active?: boolean;
   compact?: boolean;
@@ -177,6 +207,7 @@ export function ProviderUsageCard({
           ) : null}
         </View>
         {usage.planLabel ? <StatusBadge label={usage.planLabel} variant="muted" /> : null}
+        <CardHistory usage={usage} serverId={serverId} onHistory={onHistory} />
         <View style={styles.headerSpacer} />
         {status ? (
           <View style={styles.statusRow}>

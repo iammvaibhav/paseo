@@ -172,6 +172,7 @@ import type {
   GetProvidersSnapshotResponseMessage,
   RefreshProvidersSnapshotResponseMessage,
   ProviderDiagnosticResponseMessage,
+  ProviderUsageHistory,
   ProviderUsageListResponseMessage,
   ProviderUsageRedeemResetResponseMessage,
   ProviderInstallationInspectResponseMessage,
@@ -9193,6 +9194,18 @@ export class DaemonClientCore {
       { type: "provider.installation.update.subscribe.request", provider },
       options,
     );
+  }
+
+  async getProviderUsageHistory(historyId: string): Promise<ProviderUsageHistory> {
+    if (!this.hostFeatures()?.providerUsageHistory) {
+      throw new Error("Update the host to see plan history.");
+    }
+    const result =
+      await this.sendNamespacedCorrelatedSessionRequest<"provider.usage.get_history.response">({
+        message: { type: "provider.usage.get_history.request", historyId },
+        timeout: 15_000,
+      });
+    return result.history;
   }
 
   async listProviderUsage(options?: {

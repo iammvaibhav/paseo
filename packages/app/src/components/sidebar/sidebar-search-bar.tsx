@@ -84,6 +84,7 @@ export function SidebarSearchArchivedSection(): ReactElement | null {
       void openAgentFromHistory({
         serverId: match.serverId,
         agentId: match.agentId,
+        title: match.title ?? match.name,
         archived: true,
       });
     },

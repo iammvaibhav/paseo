@@ -317,19 +317,20 @@ function openAssistantFileLink(input: {
   formatNoFileFoundMessage: (token: string) => string;
   openFailedMessage: string;
 }): void {
-  // History Ask citations: [Title](paseo://h/{serverId}/agent/{agentId}).
-  // Must not go through openExternalUrl (http/https only) — open like History rows.
+  // Chat citations carry History's restore intent; opening an external URL does not.
   // Dynamic import keeps this module free of expo-router for unit tests.
   const href = input.source.href?.trim() ?? "";
   const text = input.source.text?.trim() ?? "";
-  if (parseHistoryAskAgentOpenUrl(href) || (text.length > 0 && parseHistoryAskAgentOpenUrl(text))) {
-    const openUrl = parseHistoryAskAgentOpenUrl(href) ? href : text;
-    void import("@/history-ask/open-agent-link")
-      .then(({ openHistoryAskAgentLink }) => {
-        openHistoryAskAgentLink(openUrl);
+  const agent = parseHistoryAskAgentOpenUrl(href) ?? parseHistoryAskAgentOpenUrl(text);
+  if (agent) {
+    void import("@/workspace/open-agent-from-history")
+      .then(({ openAgentFromHistory }) => {
+        openAgentFromHistory({ ...agent, title: input.source.title });
         return undefined;
       })
-      .catch(() => undefined);
+      .catch(() => {
+        input.context.configRef.current.toast?.show(input.openFailedMessage, { variant: "error" });
+      });
     return;
   }
 

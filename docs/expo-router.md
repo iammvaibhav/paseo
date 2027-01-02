@@ -122,11 +122,12 @@ Do not collapse this topology with a catch-all, `getId`, or
 ## Agent Targets
 
 Notifications and agent URLs name a host and agent. Both use
-`navigateToAgent()`, which reads the agent's current workspace from the store
-or routes through `/h/[serverId]/agent/[agentId]`. The agent route waits for
-the named host, demands its directory, and waits for workspace and layout
-hydration before opening the tab. Keep the stable agent URL free of a workspace
-hint. [Notifications](notifications.md) owns tap delivery and native lifecycle
+`navigateToAgent()`. For a cold chat, `/h/[serverId]/agent/[agentId]` shows
+the target while its host connects and its latest messages load. Only the
+focused route can hand off to a workspace after its directory and layout
+hydrate. Keep workspace hints and History's restore intent out of the URL:
+opening a shared URL must not restore an archived project.
+[Notifications](notifications.md) owns tap delivery and native lifecycle
 constraints.
 
 When a workspace target cannot open yet, `navigateToWorkspace()` records a

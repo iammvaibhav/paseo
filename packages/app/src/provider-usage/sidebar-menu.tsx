@@ -18,7 +18,8 @@ import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useHosts } from "@/runtime/host-runtime";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { providerUsageCopy } from "./copy";
-import { ProviderUsageList } from "./list";
+import { HistoryOverlay, ProviderUsageList } from "./list";
+import type { HistoryTarget } from "./types";
 import {
   cleanProviderUsageDisplayName,
   groupProviderUsage,
@@ -141,7 +142,9 @@ const hostOfUsage = (usage: HostedProviderUsage) => usage.serverId;
 function SelectedGroupCards({
   group,
   isCompact,
+  onHistory,
 }: {
+  onHistory: (target: HistoryTarget) => void;
   group: ProviderUsageGroup<HostedProviderUsage>;
   isCompact: boolean;
 }) {
@@ -150,6 +153,7 @@ function SelectedGroupCards({
       providers={group.providers}
       titleForUsage={cleanProviderUsageDisplayName}
       serverIdForUsage={hostOfUsage}
+      onHistory={onHistory}
       summarizeRefresh
     />
   );
@@ -178,6 +182,7 @@ export function SidebarProviderUsageMenu({
   const isCompact = useIsCompactFormFactor();
   const serverIds = useMemo(() => hosts.map((host) => host.serverId), [hosts]);
   const [open, setOpen] = useState(false);
+  const [history, setHistory] = useState<HistoryTarget | null>(null);
   const openRef = useRef(open);
   openRef.current = open;
   const [tooltipOpen, setTooltipOpen] = useState(false);
@@ -240,6 +245,15 @@ export function SidebarProviderUsageMenu({
     setTooltipOpen(nextOpen && !openRef.current);
   }, []);
 
+  const openHistory = useCallback(
+    (target: HistoryTarget) => {
+      handleMenuOpenChange(false);
+      setHistory(target);
+    },
+    [handleMenuOpenChange],
+  );
+
+  const closeHistory = useCallback(() => setHistory(null), []);
   let emptyState: string | null = null;
   if (hosts.length === 0) emptyState = providerUsageCopy.hostUnavailable;
   else if (!selectedGroup && status.loading > 0) emptyState = providerUsageCopy.loading;
@@ -247,74 +261,83 @@ export function SidebarProviderUsageMenu({
   else if (!selectedGroup) emptyState = providerUsageCopy.empty;
 
   return (
-    <DropdownMenu open={open} onOpenChange={handleMenuOpenChange} compactMode="sheet">
-      {hosts.map((host) => (
-        <HostProviderUsageCollector
-          key={host.serverId}
-          serverId={host.serverId}
-          menuOpen={open}
-          onReport={handleReport}
-        />
-      ))}
+    <>
+      <DropdownMenu open={open} onOpenChange={handleMenuOpenChange} compactMode="sheet">
+        {hosts.map((host) => (
+          <HostProviderUsageCollector
+            key={host.serverId}
+            serverId={host.serverId}
+            menuOpen={open}
+            onReport={handleReport}
+          />
+        ))}
 
-      <Tooltip
-        open={tooltipOpen && !open}
-        onOpenChange={handleTooltipOpenChange}
-        delayDuration={300}
-        enabledOnDesktop={!open}
-      >
-        <TooltipTrigger asChild>
-          <View>
-            <DropdownMenuTrigger
-              style={inCapsule ? capsuleButtonStyle : styles.trigger}
-              hitSlop={inCapsule ? iconButtonChromeHitSlop("floating") : undefined}
-              testID="sidebar-provider-usage"
-              nativeID="sidebar-provider-usage"
-              accessibilityRole="button"
-              accessibilityLabel={providerUsageCopy.title}
-            >
-              {({ hovered, open: triggerOpen }) => (
-                <ThemedGauge
-                  size={inCapsule ? capsuleGlyphSize : ICON_SIZE.md}
-                  uniProps={inCapsule || hovered || triggerOpen ? foregroundMapping : mutedMapping}
+        <Tooltip
+          open={tooltipOpen && !open}
+          onOpenChange={handleTooltipOpenChange}
+          delayDuration={300}
+          enabledOnDesktop={!open}
+        >
+          <TooltipTrigger asChild>
+            <View>
+              <DropdownMenuTrigger
+                style={inCapsule ? capsuleButtonStyle : styles.trigger}
+                hitSlop={inCapsule ? iconButtonChromeHitSlop("floating") : undefined}
+                testID="sidebar-provider-usage"
+                nativeID="sidebar-provider-usage"
+                accessibilityRole="button"
+                accessibilityLabel={providerUsageCopy.title}
+              >
+                {({ hovered, open: triggerOpen }) => (
+                  <ThemedGauge
+                    size={inCapsule ? capsuleGlyphSize : ICON_SIZE.md}
+                    uniProps={
+                      inCapsule || hovered || triggerOpen ? foregroundMapping : mutedMapping
+                    }
+                  />
+                )}
+              </DropdownMenuTrigger>
+            </View>
+          </TooltipTrigger>
+          <TooltipContent side="top" align="center" offset={8}>
+            <Text style={styles.tooltipText}>{providerUsageCopy.title}</Text>
+          </TooltipContent>
+        </Tooltip>
+
+        <DropdownMenuContent
+          side="top"
+          align="end"
+          offset={8}
+          width={360}
+          sheetTitle={providerUsageCopy.title}
+          testID="sidebar-provider-usage-menu"
+        >
+          <View style={[styles.content, !isCompact && styles.popoverContent]}>
+            <View style={styles.header}>
+              {!isCompact ? <Text style={styles.title}>{providerUsageCopy.title}</Text> : null}
+              {selectedGroup ? (
+                <ProviderGroupChips
+                  groups={groups}
+                  selectedGroupId={selectedGroup.id}
+                  onSelect={setSelectedGroupId}
                 />
-              )}
-            </DropdownMenuTrigger>
-          </View>
-        </TooltipTrigger>
-        <TooltipContent side="top" align="center" offset={8}>
-          <Text style={styles.tooltipText}>{providerUsageCopy.title}</Text>
-        </TooltipContent>
-      </Tooltip>
-
-      <DropdownMenuContent
-        side="top"
-        align="end"
-        offset={8}
-        width={360}
-        sheetTitle={providerUsageCopy.title}
-        testID="sidebar-provider-usage-menu"
-      >
-        <View style={[styles.content, !isCompact && styles.popoverContent]}>
-          <View style={styles.header}>
-            {!isCompact ? <Text style={styles.title}>{providerUsageCopy.title}</Text> : null}
+              ) : null}
+              {statusText ? <Text style={styles.hostStatus}>{statusText}</Text> : null}
+            </View>
             {selectedGroup ? (
-              <ProviderGroupChips
-                groups={groups}
-                selectedGroupId={selectedGroup.id}
-                onSelect={setSelectedGroupId}
+              <SelectedGroupCards
+                group={selectedGroup}
+                isCompact={isCompact}
+                onHistory={openHistory}
               />
-            ) : null}
-            {statusText ? <Text style={styles.hostStatus}>{statusText}</Text> : null}
+            ) : (
+              <Text style={styles.stateText}>{emptyState}</Text>
+            )}
           </View>
-          {selectedGroup ? (
-            <SelectedGroupCards group={selectedGroup} isCompact={isCompact} />
-          ) : (
-            <Text style={styles.stateText}>{emptyState}</Text>
-          )}
-        </View>
-      </DropdownMenuContent>
-    </DropdownMenu>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <HistoryOverlay target={history} onClose={closeHistory} />
+    </>
   );
 }
 
