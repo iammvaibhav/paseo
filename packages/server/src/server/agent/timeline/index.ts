@@ -37,6 +37,7 @@ export {
   type TimelineWalkBackOptions,
 } from "./internal/agent-timeline.js";
 export { timelineSchema } from "./internal/sqlite-backend.js";
+export { countMessageMatches, createTimelineSearchPattern } from "./internal/search.js";
 
 /**
  * The daemon's timeline, stored in the daemon database. Open the database with `timelineSchema`.

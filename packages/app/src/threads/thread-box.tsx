@@ -221,15 +221,19 @@ function ThreadMessages({
       scrollEventThrottle={32}
       testID="thread-messages"
     >
-      {messages.map((message) => (
-        <Fragment key={`${message.author}:${message.ts}`}>
-          {message.kind === "fork" ? <ForkLine /> : null}
-          <ThreadMessage message={message} />
-        </Fragment>
-      ))}
+      <ThreadTranscript messages={messages} />
       {progress ? <ThreadProgressRow progress={progress} onSendAgain={onSendAgain} /> : null}
     </ScrollView>
   );
+}
+
+export function ThreadTranscript({ messages }: { messages: readonly ThreadBoxMessage[] }) {
+  return messages.map((message) => (
+    <Fragment key={`${message.author}:${message.ts}`}>
+      {message.kind === "fork" ? <ForkLine /> : null}
+      <ThreadMessage message={message} />
+    </Fragment>
+  ));
 }
 
 /** The agent answered above it, a fork answers below. */
@@ -245,10 +249,12 @@ function ForkLine() {
   );
 }
 
+const MESSAGE_TEXT = { messageText: "true" };
+
 function ThreadMessage({ message }: { message: ThreadBoxMessage }) {
   if (message.author === "user") {
     return (
-      <View style={styles.bubble} testID="thread-message-user">
+      <View style={styles.bubble} testID="thread-message-user" dataSet={MESSAGE_TEXT}>
         <Text selectable style={styles.bubbleText}>
           {message.body}
         </Text>
@@ -256,7 +262,7 @@ function ThreadMessage({ message }: { message: ThreadBoxMessage }) {
     );
   }
   return (
-    <View testID="thread-message-agent">
+    <View testID="thread-message-agent" dataSet={MESSAGE_TEXT}>
       <MarkdownRenderer text={message.body} compact />
     </View>
   );

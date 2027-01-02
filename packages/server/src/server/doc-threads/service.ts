@@ -12,6 +12,8 @@ import type {
   DocThreadSubject,
 } from "@getpaseo/protocol/doc-threads/types";
 import { expandTilde } from "../../utils/path.js";
+import { DocThreadSubjectSchema } from "@getpaseo/protocol/doc-threads/types";
+import { countMessageMatches, createTimelineSearchPattern } from "../agent/timeline/index.js";
 import type { SessionInboundMessage } from "../messages.js";
 import {
   describePlace,
@@ -180,6 +182,33 @@ export class DocThreadsService {
         this.logger.warn({ err: error }, "Doc threads change listener failed");
       }
     }
+  }
+
+  /** One location per thread. The box verifies the count in reading order, including late replies. */
+  searchChat(agentId: string, query: string, epoch: string) {
+    const hits = new Map<
+      string,
+      { threadId: string; itemId: string; seq?: number; count: number }
+    >();
+    if (!query.trim()) return [];
+    const pattern = createTimelineSearchPattern(query);
+    for (const message of this.store.chatMessages(agentId)) {
+      const count = countMessageMatches(message.body, message.author === "agent", pattern);
+      if (!count) continue;
+      const hit = hits.get(message.id);
+      if (hit) {
+        hit.count += count;
+        continue;
+      }
+      const { itemId, cursor } = DocThreadSubjectSchema.parse(JSON.parse(message.subject));
+      hits.set(message.id, {
+        threadId: message.id,
+        itemId,
+        count,
+        ...(cursor?.epoch === epoch && cursor.seq >= 0 ? { seq: cursor.seq } : {}),
+      });
+    }
+    return [...hits.values()];
   }
 
   async listThreads(input: ListDocThreadsInput): Promise<DocThread[]> {

@@ -33,7 +33,7 @@ The fork is a [background agent](agent-lifecycle.md#background-visibility) with 
 
 Which boxes are open is known only to the device (`open-threads.ts`). A thread that is open on another device is therefore archived when nothing else keeps it. Its box stays there, closed, with the button to reopen the thread.
 
-The only way back in the app is the toast's **Undo**, which also brings back the marks; no list shows closed threads.
+The toast's **Undo** brings back the threads and their marks. No list shows closed threads, but you can still read them with Find.
 
 It starts with the model, effort, mode and options the original has at that moment, or with the provider the user has picked in the message field and not sent anything to yet. After that the two are independent.
 
@@ -62,6 +62,8 @@ Only omp reports a tool's arguments while the model writes them, so only there t
 A thread is one row like a tool call's ("Answered in thread" and the question), grouped with its neighbours. The daemon stores that row instead of the prompt (`agent-messages/envelope.ts`), so search, live voice, transcripts and notifications never see the prompt. The app does the rest in `agent-stream/presentation.ts`: it hides the `reply_to_thread` call, folds follow-ups into the first row, and, in a turn that a thread started, leaves out what the agent writes up to each reply. Anything else the agent says or does in that turn shows, however short: the user can ask in a thread for something in the main chat. The same rule keeps such a turn from the agent's standing notify targets (`thread-turn.ts`). The prompt asks for "Done" at the end because omp retries a turn that ends without text. That word shows nowhere (`doc-threads/closing.ts` in the protocol), also when the agent writes a note or a status report between its reply and the word. For notifications and other agents, the last message is what the agent said before it in the same turn, or none. The stored history keeps it.
 
 A comment on an [artifact](open-artifacts.md) is such a row too, with the same message kind. Its thread lives on the artifact, so the row opens the artifact there, and the row keeps the newest question itself. In such a turn the agent often reads or changes the artifact first. Those calls show, and what the agent says up to its reply, with one short closing line after it, still stays out of the chat (`threads/artifact-thread.ts`).
+
+Cmd+F (Ctrl+F elsewhere) searches the current chat, including questions and answers in its open and closed threads. Matches in a thread follow its message or page. Threads on the whole chat come last. **Thread** beside the count means you are looking at a read-only preview. Moving on or closing Find restores your boxes without reopening the thread or marking the answer read.
 
 ### Shortcuts
 

@@ -33,6 +33,10 @@ export class DocThreadsSession {
     this.logger = options.logger;
   }
 
+  searchChat(agentId: string, query: string, epoch: string) {
+    return this.service?.searchChat(agentId, query, epoch);
+  }
+
   dispatch(message: SessionInboundMessage): Promise<void> | undefined {
     return isRequest(message) ? this.handle(message) : undefined;
   }
