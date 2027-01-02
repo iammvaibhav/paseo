@@ -1,17 +1,38 @@
 import type { TFunction } from "i18next";
 import type { ComposerTrackPillSegment } from "@/composer/tracks";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
-import { deriveSidebarStateBucket, STATUS_BUCKET_ORDER } from "@/utils/sidebar-agent-state";
-import type { SubagentRow } from "./select";
+import { deriveAgentStateBucket } from "@getpaseo/protocol/agent-state-bucket";
+import type { AgentLifecycleStatus } from "@getpaseo/protocol/agent-lifecycle";
+import { STATUS_BUCKET_ORDER } from "@/utils/sidebar-agent-state";
+import type { PaseoSubagentRow, SubagentRow } from "./select";
 import { isFinishedSubagent } from "./archive-finished";
 import { providerSubagentLifecycleStatus } from "./provider-store";
 
 function presentationStatus(row: SubagentRow) {
   if (row.kind === "paseo") {
-    if (row.turn.phase === "open") return "running";
+    if (row.turn.phase !== "idle") return "running";
     return row.status === "running" ? "idle" : row.status;
   }
   return providerSubagentLifecycleStatus(row.status);
+}
+
+/**
+ * A child's mark reports what it is doing, not whether anyone read it: the track is where a
+ * failed child stays visible after the parent's own attention is cleared.
+ */
+export function deriveSubagentStatusBucket(
+  status: AgentLifecycleStatus,
+  waiting?: Partial<Pick<PaseoSubagentRow, "backgroundWork" | "waitingOn" | "hasBusyDescendant">>,
+): SidebarStateBucket {
+  if (status === "error") return "failed";
+  // Running, waiting and done come from the shared rule, so the track cannot disagree with the
+  // sidebar about a child that has ended its turn with background work still alive.
+  const bucket = deriveAgentStateBucket({
+    status,
+    backgroundWork: waiting?.backgroundWork,
+    waitingOn: waiting?.waitingOn,
+  });
+  return bucket === "done" && waiting?.hasBusyDescendant ? "waiting" : bucket;
 }
 
 export interface SubagentRowPresentationData {
@@ -38,10 +59,7 @@ export function buildSubagentRowPresentationData(row: SubagentRow): SubagentRowP
     label: label ?? "",
     subtitle: subtitle ?? "",
     titleState: label ? "ready" : "loading",
-    statusBucket: deriveSidebarStateBucket({
-      status,
-      requiresAttention: false,
-    }),
+    statusBucket: deriveSubagentStatusBucket(status, row.kind === "paseo" ? row : undefined),
   };
 }
 
@@ -72,8 +90,8 @@ export interface SubagentPillPresentation {
  * "1 failed" over a child that is still working says the fan-out has stopped. Every state present
  * gets its own mark and its own count, in the order the sidebar's status groups list them.
  *
- * It stays one line because subagent rows only ever reach three states — see
- * `buildSubagentRowPresentationData`, which reports no attention of its own — so the pill is two
+ * It stays one line because subagent rows only ever reach four states — see
+ * `buildSubagentRowPresentationData`, which reports no attention of its own — so the pill is three
  * segments at worst, and falls back to naming what it opens once nothing is happening.
  */
 export function buildSubagentPillPresentation(
@@ -98,6 +116,8 @@ function statusLabel(t: TFunction, bucket: ActiveStatusBucket, count: number): s
   switch (bucket) {
     case "running":
       return t("subagents.pillLabelWorking", { count });
+    case "waiting":
+      return t("subagents.pillLabelWaiting", { count });
     case "failed":
       return t("subagents.pillLabelFailed", { count });
     case "needs_input":

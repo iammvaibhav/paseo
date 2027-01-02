@@ -1,6 +1,4 @@
 import stripAnsi from "strip-ansi";
-import type { TerminalCell } from "@getpaseo/protocol/messages";
-import type { TerminalSession } from "./terminal.js";
 
 export interface CaptureTerminalLinesOptions {
   start?: number;
@@ -11,14 +9,6 @@ export interface CaptureTerminalLinesOptions {
 export interface CaptureTerminalLinesResult {
   lines: string[];
   totalLines: number;
-}
-
-function cellsToPlainText(cells: TerminalCell[], options: { stripAnsi: boolean }): string {
-  const text = cells
-    .map((cell) => cell.char)
-    .join("")
-    .trimEnd();
-  return options.stripAnsi ? stripAnsi(text) : text;
 }
 
 function resolveCaptureLineIndex(
@@ -45,15 +35,24 @@ function resolveCaptureLineIndex(
   return resolvedIndex;
 }
 
+/**
+ * Where capture reads its text from, so one policy decides which rows a capture returns.
+ */
+export interface TerminalRowSource {
+  /** Rows in history plus the screen. */
+  readonly totalRows: number;
+  /**
+   * Plain text of rows `startRow` to `endRow` (0-based, inclusive) with trailing spaces trimmed.
+   * May leave out trailing blank rows.
+   */
+  readRows(startRow: number, endRow: number): string[];
+}
+
 export function captureTerminalLines(
-  terminal: TerminalSession,
+  source: TerminalRowSource,
   options: CaptureTerminalLinesOptions = {},
 ): CaptureTerminalLinesResult {
-  const state = terminal.getState();
-  const allLines = [...state.scrollback, ...state.grid].map((cells) =>
-    cellsToPlainText(cells, { stripAnsi: options.stripAnsi ?? true }),
-  );
-  const totalLines = allLines.length;
+  const totalLines = source.totalRows;
   const startIndex = resolveCaptureLineIndex(options.start, totalLines, "start");
   const endIndex = resolveCaptureLineIndex(options.end, totalLines, "end");
 
@@ -64,8 +63,25 @@ export function captureTerminalLines(
     };
   }
 
+  const lines = source.readRows(startIndex, endIndex);
+  while (lines.length < endIndex - startIndex + 1) {
+    lines.push("");
+  }
   return {
-    lines: allLines.slice(startIndex, endIndex + 1),
+    lines: options.stripAnsi === false ? lines : lines.map((line) => stripAnsi(line)),
     totalLines,
   };
+}
+
+/** The last `limit` of `logicalLines`, after dropping blank lines at both ends. */
+export function lastOutputLines(logicalLines: readonly string[], limit: number): string[] {
+  let first = 0;
+  let last = logicalLines.length;
+  while (first < last && logicalLines[first].trim().length === 0) {
+    first += 1;
+  }
+  while (last > first && logicalLines[last - 1].trim().length === 0) {
+    last -= 1;
+  }
+  return logicalLines.slice(first, last).slice(-limit);
 }

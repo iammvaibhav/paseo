@@ -10,18 +10,24 @@ export interface ComboboxOptionModel {
   id: string;
   label: string;
   description?: string;
+  /** Additional text to match without displaying it in the option row. */
+  searchText?: string;
   kind?: ComboboxOptionKind;
+  /** Stays above the other options, set apart by a divider, even while searching. */
+  pinned?: boolean;
 }
 
-const DESCRIPTION_FALLBACK_TIER = 99;
+const SECONDARY_TEXT_FALLBACK_TIER = 99;
 
 function scoreOption(opt: ComboboxOptionModel, search: string): MatchScore | null {
   const best = scoreTextFields(search, [opt.label, opt.id]);
   if (best) return best;
-  if (!opt.description) return null;
-  const descriptionScore = scoreTextFields(search, [opt.description]);
-  if (!descriptionScore) return null;
-  return { ...descriptionScore, tier: descriptionScore.tier + DESCRIPTION_FALLBACK_TIER };
+  const secondaryFields = opt.searchText
+    ? [opt.label, opt.id, opt.description ?? "", opt.searchText]
+    : [opt.description ?? ""];
+  const secondaryScore = scoreTextFields(search, secondaryFields);
+  if (!secondaryScore) return null;
+  return { ...secondaryScore, tier: secondaryScore.tier + SECONDARY_TEXT_FALLBACK_TIER };
 }
 
 export interface BuildVisibleComboboxOptionsInput {
@@ -46,9 +52,7 @@ export function shouldShowCustomComboboxOption(input: {
   }
 
   return !input.options.some(
-    (opt) =>
-      opt.id.toLowerCase() === sanitizedSearchValue.toLowerCase() ||
-      opt.label.toLowerCase() === sanitizedSearchValue.toLowerCase(),
+    (opt) => opt.id === sanitizedSearchValue || opt.label === sanitizedSearchValue,
   );
 }
 
@@ -63,6 +67,8 @@ export function filterAndRankComboboxOptions(
     if (score) scored.push({ opt, score });
   }
   scored.sort((a, b) => {
+    const pinnedFirst = Number(Boolean(b.opt.pinned)) - Number(Boolean(a.opt.pinned));
+    if (pinnedFirst !== 0) return pinnedFirst;
     const cmp = compareMatchScores(a.score, b.score);
     if (cmp !== 0) return cmp;
     return a.opt.label.localeCompare(b.opt.label);

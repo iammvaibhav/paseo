@@ -1,4 +1,5 @@
 import { Command } from "commander";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { connectToDaemon } from "../../utils/client.js";
 import type {
   CommandOptions,
@@ -6,7 +7,8 @@ import type {
   OutputSchema,
   CommandError,
 } from "../../output/index.js";
-import { fetchAgentTimelineItems, formatAgentActivityTranscript } from "./logs.js";
+import { curateAgentActivity } from "@getpaseo/server/agent-activity";
+import { fetchAgentTimelineItems } from "./logs.js";
 import { parseDuration } from "../../utils/duration.js";
 
 /** Result type for agent wait command */
@@ -42,15 +44,16 @@ function appendRecentActivity(message: string, transcript: string | null): strin
   return `${message}\nLast ${WAIT_ACTIVITY_PREVIEW_COUNT} activity items:\n${transcript}`;
 }
 
-async function getRecentActivityTranscript(
-  client: Awaited<ReturnType<typeof connectToDaemon>>,
+export async function getRecentActivityTranscript(
+  client: Pick<DaemonClient, "fetchAgentTimeline">,
   agentId: string,
 ): Promise<string | null> {
   try {
     const timelineItems = await fetchAgentTimelineItems(client, agentId, {
+      limit: WAIT_ACTIVITY_PREVIEW_COUNT,
       timeoutMs: WAIT_ACTIVITY_PREVIEW_TIMEOUT_MS,
     });
-    return formatAgentActivityTranscript(timelineItems, WAIT_ACTIVITY_PREVIEW_COUNT);
+    return curateAgentActivity(timelineItems, { maxItems: WAIT_ACTIVITY_PREVIEW_COUNT });
   } catch {
     return null;
   }
@@ -86,7 +89,12 @@ type WaitFinishState = Awaited<
   ReturnType<Awaited<ReturnType<typeof connectToDaemon>>["waitForFinish"]>
 >;
 
-function buildWaitResult(args: {
+/**
+ * Turn the daemon's wait reply into the command result. Throws AGENT_NOT_FOUND when the
+ * daemon resolved no agent: it answers an unknown identifier with an error and no agent
+ * payload, while an agent that finished in error always comes with its payload.
+ */
+export function buildWaitResult(args: {
   state: WaitFinishState;
   resolvedAgentId: string;
   recentActivity: string | null;
@@ -117,6 +125,13 @@ function buildWaitResult(args: {
   }
 
   if (state.status === "error") {
+    if (state.final === null) {
+      throw {
+        code: "AGENT_NOT_FOUND",
+        message: state.error ?? `Agent not found: ${resolvedAgentId}`,
+        details: "Use `paseo ls` to list available agents",
+      } satisfies CommandError;
+    }
     return {
       agentId: resolvedAgentId,
       status: "error",
@@ -131,11 +146,15 @@ function buildWaitResult(args: {
   };
 }
 
+const waitBlockingHelp =
+  "\nWaiting holds the calling shell and can delay replies. To receive a notification instead, use subscribe_agent and end your turn.\n";
+
 export function addWaitOptions(cmd: Command): Command {
   return cmd
     .description("Wait for an agent to become idle")
     .argument("<id>", "Agent ID (or prefix)")
-    .option("--timeout <seconds>", "Maximum wait time (default: no limit)");
+    .option("--timeout <seconds>", "Maximum wait time (default: no limit)")
+    .addHelpText("after", waitBlockingHelp);
 }
 
 export async function runWaitCommand(
@@ -155,6 +174,7 @@ export async function runWaitCommand(
 
   const client = await connectToDaemon({ target: options.daemonTarget });
 
+  let reply: Omit<Parameters<typeof buildWaitResult>[0], "timeoutLabel">;
   try {
     try {
       const state = await client.waitForFinish(agentIdArg, timeoutMs);
@@ -166,11 +186,7 @@ export async function runWaitCommand(
 
       await client.close();
 
-      return {
-        type: "single",
-        data: buildWaitResult({ state, resolvedAgentId, recentActivity, timeoutLabel }),
-        schema: agentWaitSchema,
-      };
+      reply = { state, resolvedAgentId, recentActivity };
     } catch (waitErr) {
       await client.close().catch(() => {});
 
@@ -198,4 +214,10 @@ export async function runWaitCommand(
     };
     throw error;
   }
+
+  return {
+    type: "single",
+    data: buildWaitResult({ ...reply, timeoutLabel }),
+    schema: agentWaitSchema,
+  };
 }

@@ -179,3 +179,30 @@ export function decrypt(sharedKey: SharedKey, data: ArrayBuffer): ArrayBuffer {
 
   return toArrayBuffer(opened);
 }
+
+/**
+ * Seals text so only the holder of the recipient's secret key can read it: base64 of
+ *   [sender's one-use public key (32)] [nonce (24)] [ciphertext...]
+ * It says nothing about who sealed it; the channel that carries it does that.
+ */
+export function sealToPublicKey(recipientPublicKey: Uint8Array, text: string): string {
+  const sender = generateKeyPair();
+  const bundle = encrypt(deriveSharedKey(sender.secretKey, recipientPublicKey), text);
+  sender.secretKey.fill(0);
+  const out = new Uint8Array(sender.publicKey.byteLength + bundle.byteLength);
+  out.set(sender.publicKey, 0);
+  out.set(new Uint8Array(bundle), sender.publicKey.byteLength);
+  return encodeBase64(out);
+}
+
+/** Opens what {@link sealToPublicKey} sealed to this key pair. Throws when it was not. */
+export function openSealed(recipient: KeyPair, sealed: string): string {
+  const bytes = decodeBase64(sealed);
+  const senderPublicKey = bytes.slice(0, nacl.box.publicKeyLength);
+  const bundle = bytes.slice(nacl.box.publicKeyLength);
+  const opened = decrypt(
+    deriveSharedKey(recipient.secretKey, senderPublicKey),
+    toArrayBuffer(bundle),
+  );
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(opened);
+}

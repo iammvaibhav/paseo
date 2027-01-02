@@ -1,6 +1,16 @@
-import type { MarkdownFenceRendererProps } from "../types";
+import { DeferredMedia } from "@/components/deferred-media";
+import { withUnistyles } from "react-native-unistyles";
+import { fencedCodeStyles } from "../code-block";
+import type { CodeFenceRenderer } from "../registry";
 import { MermaidFenceHost } from "./host";
 
-export function MermaidFence(props: MarkdownFenceRendererProps) {
-  return <MermaidFenceHost {...props} />;
-}
+const ThemedHost = withUnistyles(MermaidFenceHost);
+export const mermaidCodeFenceRenderer: CodeFenceRenderer = {
+  languages: ["mermaid"],
+  priority: "builtin",
+  render: ({ code, phase }) => (
+    <DeferredMedia title="Mermaid">
+      <ThemedHost code={code} phase={phase} uniProps={fencedCodeStyles} />
+    </DeferredMedia>
+  ),
+};

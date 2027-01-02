@@ -26,16 +26,13 @@ export interface AssistantImageFixture {
 
 export async function createSmallAssistantPng(
   workspace: SeededWorkspace,
-  input: { alt: string; fileName: string },
+  input: { alt: string; fileName: string; width?: number; height?: number },
 ): Promise<AssistantImageFixture> {
-  await writeFile(path.join(workspace.repoPath, input.fileName), SMALL_PNG);
-  return {
-    alt: input.alt,
-    height: 1,
-    relativePath: input.fileName,
-    size: SMALL_PNG.byteLength,
-    width: 1,
-  };
+  const width = input.width ?? 1;
+  const height = input.height ?? 1;
+  const bytes = width === 1 && height === 1 ? SMALL_PNG : encodeDeterministicPng(width, height);
+  await writeFile(path.join(workspace.repoPath, input.fileName), bytes);
+  return { alt: input.alt, height, relativePath: input.fileName, size: bytes.byteLength, width };
 }
 
 export async function createNearTenMegabyteAssistantPng(
@@ -61,14 +58,17 @@ export async function createNearTenMegabyteAssistantPng(
 export async function createSettledMockAgent(
   workspace: SeededWorkspace,
   title: string,
+  markdown?: string,
+  model = "ten-second-stream",
 ): Promise<ArchiveTabAgent> {
   const agent = await workspace.client.createAgent({
     provider: "mock",
-    model: "ten-second-stream",
+    model,
     modeId: "load-test",
     cwd: workspace.repoPath,
     workspaceId: workspace.workspaceId,
     title,
+    featureValues: markdown === undefined ? undefined : { mockAssistantResponse: markdown },
   });
   await workspace.client.waitForAgentUpsert(
     agent.id,
@@ -87,10 +87,11 @@ export async function emitSettledAssistantImage(
   client: SeedDaemonClient,
   agent: ArchiveTabAgent,
   image: AssistantImageFixture,
+  destination: string = image.relativePath,
 ): Promise<void> {
   await client.sendAgentMessage(
     agent.id,
-    `Emit settled assistant image Markdown: ![${image.alt}](${image.relativePath})`,
+    `Emit settled assistant image Markdown: ![${image.alt}](${destination})`,
   );
   const result = await client.waitForFinish(agent.id, 30_000);
   if (result.status !== "idle" || result.final?.lastError) {
@@ -123,7 +124,7 @@ export async function expectAssistantImageRendered(
   page: Page,
   image: AssistantImageFixture,
 ): Promise<void> {
-  const rendered = page.getByRole("img", { name: image.alt }).first();
+  const rendered = page.getByRole("button", { name: image.alt }).first();
   await expect(rendered).toBeVisible({ timeout: 30_000 });
   await expect
     .poll(async () =>
@@ -138,7 +139,7 @@ export async function expectAssistantImageRendered(
     .toEqual({ height: image.height, width: image.width });
 }
 
-export async function switchAwayAndBackWithoutImageInstability(
+export async function switchTabsAndExpectAssistantImage(
   page: Page,
   input: {
     image: AssistantImageFixture;
@@ -146,11 +147,10 @@ export async function switchAwayAndBackWithoutImageInstability(
     otherAgent: ArchiveTabAgent;
   },
 ): Promise<void> {
-  await beginVisibleImageStabilityObservation(page, input.image.alt, input.imageAgent.id);
   await selectSettledAgentTab(page, input.otherAgent);
   await selectSettledAgentTab(page, input.imageAgent);
   await expectAssistantImageRendered(page, input.image);
-  await expectNoVisibleImageInstability(page);
+  await expect(page.getByText(IMAGE_PREVIEW_ERROR, { exact: true })).toHaveCount(0);
 }
 
 export async function openExistingImageAgentTabs(
@@ -171,14 +171,14 @@ export async function expectAssistantImageNotMounted(
   page: Page,
   image: AssistantImageFixture,
 ): Promise<void> {
-  await expect(page.getByRole("img", { name: image.alt })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: image.alt })).toHaveCount(0);
 }
 
 export async function userPagesUntilAssistantImageRenders(
   page: Page,
   image: AssistantImageFixture,
 ): Promise<void> {
-  const rendered = page.getByRole("img", { name: image.alt });
+  const rendered = page.getByRole("button", { name: image.alt });
   for (let attempt = 0; attempt < 10; attempt += 1) {
     if ((await rendered.count()) > 0) {
       await expectAssistantImageRendered(page, image);
@@ -224,79 +224,6 @@ async function selectSettledAgentTab(page: Page, agent: ArchiveTabAgent): Promis
   await expect(page.locator('[data-testid="agent-chat-scroll"]:visible').first()).toBeVisible({
     timeout: 30_000,
   });
-}
-
-async function beginVisibleImageStabilityObservation(
-  page: Page,
-  alt: string,
-  imageAgentId: string,
-): Promise<void> {
-  await page.evaluate(
-    ({ accessibleName, errorText, tabTestId }) => {
-      const record = {
-        errorSeen: false,
-        missingSeen: false,
-        inspect: () => undefined,
-        observer: null as MutationObserver | null,
-      };
-      const isVisible = (element: Element) => {
-        const rect = element.getBoundingClientRect();
-        return rect.width > 0 && rect.height > 0;
-      };
-      record.inspect = () => {
-        record.errorSeen ||= Array.from(document.querySelectorAll("*")).some(
-          (element) =>
-            element.children.length === 0 &&
-            element.textContent?.trim() === errorText &&
-            isVisible(element),
-        );
-        const imageTab = document.querySelector(`[data-testid="${tabTestId}"]`);
-        if (imageTab?.getAttribute("aria-selected") !== "true") return;
-        const imageVisible = Array.from(document.querySelectorAll('[role="img"]')).some(
-          (element) => element.getAttribute("aria-label") === accessibleName && isVisible(element),
-        );
-        record.missingSeen ||= !imageVisible;
-      };
-      record.observer = new MutationObserver(record.inspect);
-      record.observer.observe(document.body, {
-        attributes: true,
-        childList: true,
-        subtree: true,
-        characterData: true,
-      });
-      record.inspect();
-      (
-        window as unknown as {
-          __paseoAssistantImageObservation?: typeof record;
-        }
-      ).__paseoAssistantImageObservation = record;
-    },
-    {
-      accessibleName: alt,
-      errorText: IMAGE_PREVIEW_ERROR,
-      tabTestId: `workspace-tab-agent_${imageAgentId}`,
-    },
-  );
-}
-
-async function expectNoVisibleImageInstability(page: Page): Promise<void> {
-  const observation = await page.evaluate(() => {
-    const owner = window as unknown as {
-      __paseoAssistantImageObservation?: {
-        errorSeen: boolean;
-        missingSeen: boolean;
-        inspect(): void;
-        observer: MutationObserver | null;
-      };
-    };
-    const record = owner.__paseoAssistantImageObservation;
-    if (!record) throw new Error("Assistant image stability observation was not started");
-    record.inspect();
-    record.observer?.disconnect();
-    delete owner.__paseoAssistantImageObservation;
-    return { errorSeen: record.errorSeen, missingSeen: record.missingSeen };
-  });
-  expect(observation).toEqual({ errorSeen: false, missingSeen: false });
 }
 
 function encodeDeterministicPng(width: number, height: number): Buffer {

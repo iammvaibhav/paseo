@@ -79,6 +79,7 @@ describe("applyLegacyDaemonWorkspaceOwnership", () => {
     store.updateSessionServerInfo(SERVER_ID, {
       serverId: SERVER_ID,
       hostname: null,
+      missionControlHostAlias: null,
       version: "0.1.96",
     });
     const cachedAgent = getSnapshotAgent(snapshot, "agent-running");
@@ -97,8 +98,9 @@ describe("applyLegacyDaemonWorkspaceOwnership", () => {
       serverId: SERVER_ID,
       agent: oldDaemonUpdate,
     });
+    useSessionStore.getState().setAgents(SERVER_ID, new Map([[stampedUpdate.id, stampedUpdate]]));
     const visibility = deriveWorkspaceAgentVisibility({
-      sessionAgents: new Map([[stampedUpdate.id, stampedUpdate]]),
+      session: useSessionStore.getState().sessions[SERVER_ID],
       workspaceId: "/repo/app",
     });
 

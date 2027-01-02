@@ -1,6 +1,10 @@
+import { DiffSubscriptions } from "./diff/index.js";
+import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
+import { createAgentMessageDeliveryStub } from "./test-utils/session-stubs.js";
 import {
   createMessageReceiptsStub,
   createTestCreationService,
+  createTestProjectConfigResources,
 } from "./test-utils/session-stubs.js";
 import os from "node:os";
 import path from "node:path";
@@ -9,8 +13,12 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { Session } from "./session.js";
 import type { SessionOptions } from "./session.js";
+import { ProjectIconStore } from "../utils/project-custom-icon.js";
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
+import { countRecordWrites } from "./test-utils/record-writes.js";
+import { toStoredAgentRecord } from "./agent/agent-projections.js";
+import { isFallbackAgentTitle } from "./agent/create-agent-title.js";
 import { asInternals, createStub } from "./test-utils/class-mocks.js";
 import { createProviderSnapshotManagerStub } from "./test-utils/session-stubs.js";
 
@@ -18,8 +26,13 @@ interface SessionInternals {
   archiveAgentForClose(agentId: string): Promise<{ archivedAt: string }>;
   handleUpdateAgentRequest(
     agentId: string,
-    title: string,
-    labels: Record<string, string>,
+    name: string | undefined,
+    title: string | undefined,
+    shortDescription: string | undefined,
+    labels: Record<string, string> | undefined,
+    provider: string | undefined,
+    model: string | null | undefined,
+    modeId: string | undefined,
     requestId: string,
   ): Promise<unknown>;
 }
@@ -29,31 +42,111 @@ describe("snapshot mutation ownership boundary", () => {
     vi.restoreAllMocks();
   });
 
-  test("daemon live mutations write one durable snapshot through the manager-owned path", async () => {
+  test("each live agent change writes its stored record once", async () => {
     const daemonHandle = await createTestPaseoDaemon();
     const cwd = mkdtempSync(path.join(os.tmpdir(), "snapshot-owner-live-"));
+    const { agentManager, agentStorage } = daemonHandle.daemon;
+    const writesDuring = countRecordWrites(agentManager, agentStorage);
+    // Every field the live agent holds must be on disk, however few writes put it there. The title
+    // is the one that was asked for.
+    async function expectStoredRecordToMatchLiveAgent(
+      agentId: string,
+      title: string | null,
+    ): Promise<void> {
+      const live = agentManager.getAgent(agentId)!;
+      expect(await agentStorage.get(agentId)).toEqual({
+        ...toStoredAgentRecord(live, { title, internal: live.internal }),
+        resumeOnStartup: false,
+      });
+    }
 
     try {
-      const snapshot = await daemonHandle.daemon.agentManager.createAgent(
-        {
-          provider: "codex",
-          cwd,
-          model: "gpt-5.2-codex",
-        },
-        undefined,
-        { workspaceId: undefined },
+      let agentId = "";
+      const createWrites = await writesDuring(async () => {
+        const snapshot = await agentManager.createAgent(
+          { provider: "codex", cwd, model: "gpt-5.4" },
+          undefined,
+          { workspaceId: undefined },
+        );
+        agentId = snapshot.id;
+      });
+      // The fork stores a derived stub for an agent nobody named, never a null title.
+      const storedTitle = (await agentStorage.get(agentId))!.title!;
+      expect(isFallbackAgentTitle(storedTitle)).toBe(true);
+      await expectStoredRecordToMatchLiveAgent(agentId, storedTitle);
+      // The first turn also stores the session's slash commands, once per session.
+      await writesDuring(() => agentManager.runAgent(agentId, "hello"));
+      const titleWrites = await writesDuring(() =>
+        agentManager.updateAgentMetadata(agentId, { title: "Renamed" }),
       );
-      await daemonHandle.daemon.agentManager.flush();
+      await expectStoredRecordToMatchLiveAgent(agentId, "Renamed");
 
-      const applySnapshotSpy = vi.spyOn(daemonHandle.daemon.agentStorage, "applySnapshot");
+      const changes: Array<{ name: string; apply: () => Promise<unknown>; stored: object }> = [
+        {
+          name: "turn",
+          apply: () => agentManager.runAgent(agentId, "hello again"),
+          // In the fork a finished turn does not ask for attention.
+          stored: { lastStatus: "idle", requiresAttention: false, attentionReason: null },
+        },
+        {
+          name: "mark unread",
+          apply: () => agentManager.markAgentUnread(agentId),
+          stored: { requiresAttention: true, attentionReason: "finished" },
+        },
+        {
+          name: "mark read",
+          apply: () => agentManager.clearAgentAttention(agentId),
+          stored: { requiresAttention: false, attentionReason: null },
+        },
+        {
+          name: "labels",
+          apply: () => agentManager.setLabels(agentId, { lane: "phase-1" }),
+          stored: { labels: { lane: "phase-1" } },
+        },
+        {
+          name: "metadata",
+          apply: () => agentManager.setMetadata(agentId, { "plugin.key": "value" }),
+          stored: { metadata: { "plugin.key": "value" } },
+        },
+        {
+          name: "model, mode and thinking",
+          apply: () =>
+            agentManager.applyAgentConfig(agentId, {
+              modelId: "gpt-5.4-mini",
+              modeId: "full-access",
+              thinkingOptionId: "high",
+            }),
+          stored: {
+            lastModeId: "full-access",
+            config: { model: "gpt-5.4-mini", modeId: "full-access", thinkingOptionId: "high" },
+          },
+        },
+      ];
+      const writesPerChange: Record<string, number> = { create: createWrites, title: titleWrites };
+      for (const change of changes) {
+        writesPerChange[change.name] = await writesDuring(change.apply);
+        expect(await agentStorage.get(agentId)).toMatchObject(change.stored);
+        await expectStoredRecordToMatchLiveAgent(agentId, "Renamed");
+      }
 
-      await daemonHandle.daemon.agentManager.setAgentModel(snapshot.id, "gpt-5.4");
-      await daemonHandle.daemon.agentManager.flush();
+      const beforeClose = await agentStorage.get(agentId);
+      writesPerChange.close = await writesDuring(() => agentManager.closeAgent(agentId));
+      expect(await agentStorage.get(agentId)).toEqual({ ...beforeClose, lastStatus: "closed" });
 
-      expect(applySnapshotSpy.mock.calls.length).toBeGreaterThanOrEqual(1);
-
-      const persisted = await daemonHandle.daemon.agentStorage.get(snapshot.id);
-      expect(persisted?.config?.model).toBe("gpt-5.4");
+      expect(writesPerChange).toEqual({
+        // Registration stores the agent before publishing it and again once its session settles.
+        create: 2,
+        // Running and finished.
+        turn: 2,
+        "mark read": 1,
+        // Mission Control publishes the agent's new board state, which stores it once more.
+        "mark unread": 2,
+        title: 1,
+        labels: 1,
+        metadata: 1,
+        "model, mode and thinking": 1,
+        close: 1,
+      });
     } finally {
       rmSync(cwd, { recursive: true, force: true });
       await daemonHandle.close();
@@ -78,14 +171,11 @@ describe("snapshot mutation ownership boundary", () => {
       attentionReason: null,
       attentionTimestamp: null,
     };
-    const archiveSnapshot = vi.fn(async (_agentId: string, archivedAt: string) => {
+    const archiveAgentForClient = vi.fn(async (_agentId: string) => {
+      const archivedAt = new Date().toISOString();
       storedRecord.archivedAt = archivedAt;
       storedRecord.updatedAt = archivedAt;
-      return {
-        ...storedRecord,
-        archivedAt,
-        updatedAt: archivedAt,
-      };
+      return { archivedAt };
     });
     const updateAgentMetadata = vi.fn(async () => undefined);
     const directStorageWrite = vi.fn(async () => {
@@ -103,8 +193,18 @@ describe("snapshot mutation ownership boundary", () => {
 
     const session = asInternals<SessionInternals>(
       new Session({
+        checkoutDiffManager: createStub<SessionOptions["checkoutDiffManager"]>({
+          streams: new DiffSubscriptions({
+            async requestWorkingTreeWatch() {
+              throw new Error("Unexpected diff observation");
+            },
+          }),
+        }),
+        workspaceRuntimeStore: createWorkspaceRuntimeStore(),
         messageReceipts: createMessageReceiptsStub(),
+        agentMessages: createAgentMessageDeliveryStub(),
         creationService: createTestCreationService(),
+        ...createTestProjectConfigResources(),
         clientId: "test-client",
         permissions: OWNER_PERMISSIONS,
         onMessage,
@@ -112,14 +212,16 @@ describe("snapshot mutation ownership boundary", () => {
         downloadTokenStore: createStub<SessionOptions["downloadTokenStore"]>({}),
         pushNotifications: createStub<SessionOptions["pushNotifications"]>({}),
         paseoHome: "/tmp/paseo-test",
+        projectIconStore: new ProjectIconStore({ paseoHome: "/tmp/paseo-test" }),
         agentManager: createStub<SessionOptions["agentManager"]>({
           subscribe: () => () => {},
           listAgents: () => [],
           getAgent: () => null,
-          archiveSnapshot,
+          archiveAgentForClient,
           updateAgentMetadata,
         }),
         agentStorage: createStub<SessionOptions["agentStorage"]>({
+          onRecordChange: () => () => {},
           list: async () => [],
           get: async () => storedRecord,
           applySnapshot: directStorageWrite,
@@ -156,13 +258,18 @@ describe("snapshot mutation ownership boundary", () => {
     );
 
     const archiveResult = await session.archiveAgentForClose("agent-1");
-    expect(archiveSnapshot).toHaveBeenCalledTimes(1);
+    expect(archiveAgentForClient).toHaveBeenCalledExactlyOnceWith("agent-1");
     expect(archiveResult.archivedAt).toBeTruthy();
 
     await session.handleUpdateAgentRequest(
       "agent-1",
+      undefined,
       "Renamed agent",
+      undefined,
       { lane: "phase-1a" },
+      undefined,
+      undefined,
+      undefined,
       "req-1",
     );
     expect(updateAgentMetadata).toHaveBeenCalledWith("agent-1", {

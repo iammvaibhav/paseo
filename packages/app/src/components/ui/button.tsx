@@ -1,15 +1,16 @@
+import { AppearanceText as Text } from "@/appearance/text";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { useContainedControlSize } from "@/components/ui/control-size";
 import {
   default as React,
   useCallback,
   useMemo,
-  useState,
   type ComponentType,
   type PropsWithChildren,
   type ReactElement,
   type ReactNode,
 } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, View } from "react-native";
 import type {
   PressableProps,
   PressableStateCallbackType,
@@ -19,14 +20,14 @@ import type {
 } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
-  buttonIconSize,
+  controlIconSize,
   createControlGeometry,
-  type ButtonControlSize,
+  type ControlSize,
 } from "@/components/ui/control-geometry";
+import { ShortcutToneProvider, type ShortcutTone } from "@/components/ui/shortcut";
 import type { Theme } from "@/styles/theme";
 
 type ButtonVariant = "default" | "secondary" | "outline" | "ghost" | "destructive";
-type ButtonSize = ButtonControlSize;
 
 type LeftIcon =
   | ReactElement
@@ -42,10 +43,23 @@ interface ButtonIconProps {
 }
 
 function ButtonIcon({ loading, leftIcon, iconSize, iconColor }: ButtonIconProps) {
+  const slotStyle = useMemo(
+    () =>
+      leftIcon
+        ? {
+            width: iconSize,
+            height: iconSize,
+            alignItems: "center" as const,
+            justifyContent: "center" as const,
+          }
+        : undefined,
+    [iconSize, leftIcon],
+  );
   if (loading) {
+    // Match the icon slot dimensions so swapping to a spinner keeps the button width locked.
     return (
-      <View>
-        <LoadingSpinner size="small" color={iconColor} />
+      <View style={slotStyle}>
+        <LoadingSpinner size={leftIcon ? iconSize : "small"} color={iconColor} />
       </View>
     );
   }
@@ -61,12 +75,14 @@ function ButtonIcon({ loading, leftIcon, iconSize, iconColor }: ButtonIconProps)
     !leftIcon.prototype?.isReactComponent &&
     leftIcon.length > 0
   ) {
-    return <View>{(leftIcon as (color: string) => ReactElement)(iconColor)}</View>;
+    return (
+      <View style={slotStyle}>{(leftIcon as (color: string) => ReactElement)(iconColor)}</View>
+    );
   }
 
   const Icon = leftIcon as ComponentType<{ color: string; size: number }>;
   return (
-    <View>
+    <View style={slotStyle}>
       <Icon color={iconColor} size={iconSize} />
     </View>
   );
@@ -101,34 +117,49 @@ const styles = StyleSheet.create((theme) => {
     md: {
       ...geometry.buttonMd,
     },
-    xs: {
-      ...geometry.buttonXs,
-    },
     sm: {
       ...geometry.buttonSm,
     },
-    lg: {
-      ...geometry.buttonLg,
-    },
+    iconOnlySm: geometry.buttonIconOnlySm,
+    iconOnlyMd: geometry.buttonIconOnlyMd,
     default: {
       backgroundColor: theme.colors.accent,
       borderColor: theme.colors.accent,
+    },
+    defaultHovered: {
+      backgroundColor: theme.colors.accentHover,
+      borderColor: theme.colors.accentHover,
     },
     secondary: {
       backgroundColor: theme.colors.surface3,
       borderColor: theme.colors.surface3,
     },
+    secondaryHovered: {
+      backgroundColor: theme.colors.surface4,
+      borderColor: theme.colors.surface4,
+    },
     outline: {
       backgroundColor: "transparent",
       borderColor: theme.colors.borderAccent,
+    },
+    outlineHovered: {
+      backgroundColor: theme.colors.interactionHighlight,
+      borderColor: theme.colors.borderFocus,
     },
     ghost: {
       backgroundColor: "transparent",
       borderColor: "transparent",
     },
+    ghostHovered: {
+      backgroundColor: theme.colors.interactionHighlight,
+    },
     destructive: {
       backgroundColor: theme.colors.destructive,
       borderColor: theme.colors.destructive,
+    },
+    destructiveHovered: {
+      backgroundColor: theme.colors.destructiveHover,
+      borderColor: theme.colors.destructiveHover,
     },
     pressed: {
       opacity: 0.85,
@@ -138,11 +169,11 @@ const styles = StyleSheet.create((theme) => {
     },
     text: {
       color: theme.colors.foreground,
-      ...geometry.buttonText,
-      fontWeight: theme.fontWeight.normal,
+      ...geometry.buttonTextMd,
+      fontWeight: theme.fontWeight.medium,
     },
-    textXs: {
-      ...geometry.buttonTextXs,
+    textSm: {
+      ...geometry.buttonTextSm,
     },
     textDefault: {
       color: theme.colors.accentForeground,
@@ -159,14 +190,34 @@ const styles = StyleSheet.create((theme) => {
   };
 });
 
+function shortcutToneFor(variant: ButtonVariant): ShortcutTone {
+  if (variant === "default") return "accent";
+  if (variant === "destructive") return "destructive";
+  return "neutral";
+}
+
+function resolveIconMapping(variant: ButtonVariant, isGhostHovered: boolean) {
+  if (variant === "default") {
+    return accentForegroundIconMapping;
+  }
+  if (variant === "destructive") {
+    return destructiveForegroundIconMapping;
+  }
+  if (variant === "ghost") {
+    return isGhostHovered ? foregroundIconMapping : foregroundMutedIconMapping;
+  }
+  return foregroundIconMapping;
+}
+
 export function Button({
   children,
   variant = "secondary",
-  size = "md",
+  size: sizeProp,
   leftIcon,
   trailing,
   style,
   textStyle,
+  numberOfLines,
   disabled,
   loading = false,
   accessibilityRole,
@@ -174,69 +225,75 @@ export function Button({
   ...props
 }: PropsWithChildren<
   Omit<PressableProps, "style"> & {
+    ref?: React.Ref<View>;
     variant?: ButtonVariant;
-    size?: ButtonSize;
+    size?: ControlSize;
     leftIcon?: LeftIcon;
     trailing?: ReactNode;
     style?: StyleProp<ViewStyle>;
     textStyle?: StyleProp<TextStyle>;
+    numberOfLines?: number;
     loading?: boolean;
   }
 >) {
-  const [hovered, setHovered] = useState(false);
+  const containedSize = useContainedControlSize();
+  const size = sizeProp ?? containedSize ?? "md";
   const isDisabled = disabled || loading;
 
   let variantStyle: ViewStyle;
+  let hoverVariantStyle: ViewStyle;
   if (variant === "default") {
     variantStyle = styles.default;
+    hoverVariantStyle = styles.defaultHovered;
   } else if (variant === "secondary") {
     variantStyle = styles.secondary;
+    hoverVariantStyle = styles.secondaryHovered;
   } else if (variant === "outline") {
     variantStyle = styles.outline;
+    hoverVariantStyle = styles.outlineHovered;
   } else if (variant === "ghost") {
     variantStyle = styles.ghost;
+    hoverVariantStyle = styles.ghostHovered;
   } else {
     variantStyle = styles.destructive;
+    hoverVariantStyle = styles.destructiveHovered;
   }
 
-  let sizeStyle: ViewStyle;
-  if (size === "xs") {
-    sizeStyle = styles.xs;
-  } else if (size === "sm") {
-    sizeStyle = styles.sm;
-  } else if (size === "lg") {
-    sizeStyle = styles.lg;
-  } else {
-    sizeStyle = styles.md;
-  }
-  const isGhostHovered = hovered && variant === "ghost";
-
-  const handleHoverIn = useCallback(() => setHovered(true), []);
-  const handleHoverOut = useCallback(() => setHovered(false), []);
+  const isIconOnly = children == null && leftIcon != null;
+  const sizeStyle = size === "sm" ? styles.sm : styles.md;
+  const iconOnlyStyle = size === "sm" ? styles.iconOnlySm : styles.iconOnlyMd;
 
   const pressableStyle = useCallback(
-    ({ pressed }: PressableStateCallbackType): StyleProp<ViewStyle> => [
+    ({
+      pressed,
+      hovered = false,
+    }: PressableStateCallbackType & { hovered?: boolean }): StyleProp<ViewStyle> => [
       styles.base,
       sizeStyle,
+      isIconOnly ? iconOnlyStyle : null,
       variantStyle,
-      pressed ? styles.pressed : null,
+      !isDisabled && hovered ? hoverVariantStyle : null,
+      !isDisabled && pressed ? styles.pressed : null,
       isDisabled ? styles.disabled : null,
       style,
     ],
-    [sizeStyle, variantStyle, isDisabled, style],
+    [sizeStyle, isIconOnly, iconOnlyStyle, variantStyle, hoverVariantStyle, isDisabled, style],
   );
 
   const resolvedTextStyle = useMemo(
     () => [
       styles.text,
-      size === "xs" ? styles.textXs : null,
+      size === "sm" ? styles.textSm : null,
       variant === "default" ? styles.textDefault : null,
       variant === "destructive" ? styles.textDestructive : null,
       variant === "ghost" ? styles.textGhost : null,
       textStyle,
-      isGhostHovered ? styles.textGhostHovered : null,
     ],
-    [size, variant, textStyle, isGhostHovered],
+    [size, variant, textStyle],
+  );
+  const hoveredGhostTextStyle = useMemo(
+    () => [...resolvedTextStyle, styles.textGhostHovered],
+    [resolvedTextStyle],
   );
 
   const accessibilityState = useMemo(
@@ -244,18 +301,45 @@ export function Button({
     [accessibilityStateProp, isDisabled, loading],
   );
 
-  function resolveIconMapping() {
-    if (variant === "default") {
-      return accentForegroundIconMapping;
-    }
-    if (variant === "destructive") {
-      return destructiveForegroundIconMapping;
-    }
-    if (variant === "ghost") {
-      return isGhostHovered ? foregroundIconMapping : foregroundMutedIconMapping;
-    }
-    return foregroundIconMapping;
-  }
+  const shortcutTone = shortcutToneFor(variant);
+
+  const renderChildren = useCallback(
+    ({ hovered = false }: PressableStateCallbackType & { hovered?: boolean }) => {
+      const isGhostHovered = !isDisabled && hovered && variant === "ghost";
+      return (
+        <ShortcutToneProvider tone={shortcutTone}>
+          <ThemedButtonIcon
+            loading={loading}
+            leftIcon={leftIcon}
+            iconSize={controlIconSize[size]}
+            uniProps={resolveIconMapping(variant, isGhostHovered)}
+          />
+          {children != null ? (
+            <Text
+              numberOfLines={numberOfLines}
+              style={isGhostHovered ? hoveredGhostTextStyle : resolvedTextStyle}
+            >
+              {children}
+            </Text>
+          ) : null}
+          {trailing}
+        </ShortcutToneProvider>
+      );
+    },
+    [
+      children,
+      hoveredGhostTextStyle,
+      isDisabled,
+      leftIcon,
+      loading,
+      numberOfLines,
+      resolvedTextStyle,
+      shortcutTone,
+      size,
+      trailing,
+      variant,
+    ],
+  );
 
   return (
     <Pressable
@@ -263,18 +347,9 @@ export function Button({
       accessibilityRole={accessibilityRole ?? "button"}
       accessibilityState={accessibilityState}
       disabled={isDisabled}
-      onHoverIn={handleHoverIn}
-      onHoverOut={handleHoverOut}
       style={pressableStyle}
     >
-      <ThemedButtonIcon
-        loading={loading}
-        leftIcon={leftIcon}
-        iconSize={buttonIconSize[size]}
-        uniProps={resolveIconMapping()}
-      />
-      {children != null ? <Text style={resolvedTextStyle}>{children}</Text> : null}
-      {trailing}
+      {renderChildren}
     </Pressable>
   );
 }

@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useHostQuery } from "@/data/host-query";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
@@ -9,6 +9,7 @@ import type {
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useCheckoutPrStatusQuery } from "@/git/use-pr-status-query";
 import type { Forge } from "@/git/forge";
+import { readPullRequestNumber } from "@/git/pr-hint";
 import { i18n } from "@/i18n/i18next";
 import { mapPrPaneData, type PrPaneData } from "./data";
 import { prPaneTimelineQueryKey } from "./query-keys";
@@ -20,7 +21,7 @@ type PullRequestTimeline = PullRequestTimelineResponse["payload"];
 export interface UsePrPaneDataOptions {
   serverId: string;
   cwd: string;
-  enabled?: boolean;
+  enabled: boolean;
   timelineEnabled?: boolean;
 }
 
@@ -42,7 +43,7 @@ export interface PrRepoIdentity {
 }
 
 export function extractPrRepoIdentity(status: CheckoutPrStatus | null): PrRepoIdentity {
-  const prNumber = status?.number ?? null;
+  const prNumber = status ? readPullRequestNumber(status) : null;
   const repoOwner = status?.repoOwner && status.repoOwner.length > 0 ? status.repoOwner : null;
   const repoName = status?.repoName && status.repoName.length > 0 ? status.repoName : null;
   return { prNumber, repoOwner, repoName };
@@ -165,10 +166,12 @@ export interface SelectPrPaneStateInput {
 
 export function selectPrPaneState(input: SelectPrPaneStateInput): UsePrPaneDataResult {
   const identity = extractPrRepoIdentity(input.status);
-  const data =
-    identity.prNumber === null || !input.timelineEnabled
-      ? null
-      : mapPrPaneData(input.status, input.timelinePayload, undefined, input.forge ?? "github");
+  const data = mapPrPaneData(
+    input.status,
+    input.timelinePayload,
+    undefined,
+    input.forge ?? "github",
+  );
   const statusRefreshing = input.statusIsFetching && !input.statusIsLoading;
   const timelineRefreshing = input.timelineIsFetching && !input.timelineIsLoading;
   const timelinePending =
@@ -198,7 +201,7 @@ export function selectPrPaneState(input: SelectPrPaneStateInput): UsePrPaneDataR
 export function usePrPaneData({
   serverId,
   cwd,
-  enabled = true,
+  enabled,
   timelineEnabled = enabled,
 }: UsePrPaneDataOptions): UsePrPaneDataResult {
   const { t } = useTranslation();
@@ -224,22 +227,18 @@ export function usePrPaneData({
     timelineUnsupported,
   });
 
-  const timelineQuery = useQuery<PullRequestTimeline>({
+  const timelineQuery = useHostQuery<PullRequestTimeline>({
+    serverId,
     queryKey: useMemo(
       () => prPaneTimelineQueryKey({ serverId, cwd, prNumber: identity.prNumber }),
       [serverId, cwd, identity.prNumber],
     ),
-    queryFn: async () => {
-      if (
-        !daemonClient ||
-        identity.prNumber === null ||
-        identity.repoOwner === null ||
-        identity.repoName === null
-      ) {
+    read: async (hostClient) => {
+      if (identity.prNumber === null || identity.repoOwner === null || identity.repoName === null) {
         throw new Error(t("common.errors.daemonClientUnavailable"));
       }
       return fetchPrPaneTimelinePage({
-        client: daemonClient,
+        client: hostClient,
         registry,
         serverId,
         cwd,
@@ -249,13 +248,11 @@ export function usePrPaneData({
       });
     },
     enabled: shouldFetchTimeline,
-    staleTime: Infinity,
+    dataShape: "list",
+    staleTimeMs: "untilInvalidated",
     // Refetch on mount only after explicit invalidation (reconnect, or a pushed PR status
     // change) — see useCheckoutStatusQuery for the rationale.
     refetchOnMount: true,
-    refetchOnReconnect: false,
-    refetchOnWindowFocus: false,
-    placeholderData: keepPreviousData,
     retry: (failureCount, error) => !isUnsupportedTimelineError(error) && failureCount < 3,
   });
 

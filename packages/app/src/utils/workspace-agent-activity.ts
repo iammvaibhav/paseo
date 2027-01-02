@@ -1,4 +1,8 @@
+import { getWorkspaceStateBucketPriority } from "@getpaseo/protocol/agent-state-bucket";
 import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
+// The leaf module, not the barrel: the session store imports this file, and the barrel pulls in
+// navigation and the plugin registry.
+import { isHistoryAskAgent } from "@/history-ask/labels";
 import { isWorkspaceRootAgent } from "@/subagents/policies";
 import { deriveSidebarStateBucket } from "./sidebar-agent-state";
 
@@ -9,36 +13,43 @@ export interface WorkspaceAgentActivity {
 }
 
 function workspaceAgentStatus(agent: Agent): Agent["status"] {
-  if (agent.turn.phase === "open") return "running";
+  if (agent.turn.phase !== "idle") return "running";
   return agent.status === "running" ? "idle" : agent.status;
 }
 
+// eslint-disable-next-line complexity -- the fork's History Ask filter and bucket beside upstream's change detection
 export function buildWorkspaceAgentActivityIndex(
   agents: ReadonlyMap<string, Agent>,
   previous?: ReadonlyMap<string, WorkspaceAgentActivity>,
 ): Map<string, WorkspaceAgentActivity> {
   const activityByWorkspaceId = new Map<string, WorkspaceAgentActivity>();
-  const latestActivityAtByWorkspaceId = new Map<string, Date>();
 
   for (const agent of agents.values()) {
     const parentAgent = agent.parentAgentId ? agents.get(agent.parentAgentId) : undefined;
-    if (agent.archivedAt || !agent.workspaceId || !isWorkspaceRootAgent(agent, parentAgent)) {
+    if (
+      agent.archivedAt ||
+      agent.background ||
+      !agent.workspaceId ||
+      !isWorkspaceRootAgent(agent, parentAgent) ||
+      isHistoryAskAgent(agent.labels)
+    ) {
       continue;
     }
 
     const enteredAt = agent.attentionTimestamp ?? agent.updatedAt;
-    const latestActivityAt = latestActivityAtByWorkspaceId.get(agent.workspaceId);
-    if (latestActivityAt && enteredAt <= latestActivityAt) {
+    const status = deriveSidebarStateBucket({
+      bucket: agent.bucket,
+      status: workspaceAgentStatus(agent),
+      backgroundWork: agent.backgroundWork,
+      waitingOn: agent.waitingOn,
+      pendingPermissionCount: agent.pendingPermissions.length,
+      attentionReason: agent.attentionReason,
+      stoppedBy: agent.stoppedBy,
+    });
+    const current = activityByWorkspaceId.get(agent.workspaceId);
+    if (!outranks(status, enteredAt, current)) {
       continue;
     }
-    latestActivityAtByWorkspaceId.set(agent.workspaceId, enteredAt);
-
-    const status = deriveSidebarStateBucket({
-      status: workspaceAgentStatus(agent),
-      pendingPermissionCount: agent.pendingPermissions.length,
-      requiresAttention: agent.requiresAttention,
-      attentionReason: agent.attentionReason,
-    });
     activityByWorkspaceId.set(agent.workspaceId, {
       agentId: agent.id,
       status,
@@ -48,11 +59,19 @@ export function buildWorkspaceAgentActivityIndex(
 
   for (const [workspaceId, activity] of activityByWorkspaceId) {
     const previousActivity = previous?.get(workspaceId);
-    if (
-      previousActivity?.agentId === activity.agentId &&
-      previousActivity.status === activity.status
-    ) {
+    if (previousActivity?.status !== activity.status) continue;
+    if (previousActivity.agentId === activity.agentId) {
       activityByWorkspaceId.set(workspaceId, previousActivity);
+      continue;
+    }
+    // A working agent bumps `updatedAt` on every usage update, so with two of them in one
+    // workspace the latest one alternates. Only an attention event is a new entry time; an
+    // `updatedAt` bump keeps the time the workspace entered this status.
+    if (!agents.get(activity.agentId)?.attentionTimestamp) {
+      activityByWorkspaceId.set(workspaceId, {
+        ...activity,
+        enteredAt: previousActivity.enteredAt,
+      });
     }
   }
 
@@ -60,6 +79,20 @@ export function buildWorkspaceAgentActivityIndex(
     return previous instanceof Map ? previous : new Map(previous);
   }
   return activityByWorkspaceId;
+}
+
+function outranks(
+  status: WorkspaceAgentActivity["status"],
+  enteredAt: Date,
+  current: WorkspaceAgentActivity | undefined,
+): boolean {
+  if (!current) return true;
+  const priorityDifference =
+    getWorkspaceStateBucketPriority(status) - getWorkspaceStateBucketPriority(current.status);
+  return (
+    priorityDifference < 0 ||
+    (priorityDifference === 0 && (!current.enteredAt || enteredAt > current.enteredAt))
+  );
 }
 
 function areWorkspaceAgentActivityIndexesIdentical(

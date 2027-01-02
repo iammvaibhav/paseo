@@ -1,239 +1,319 @@
-import { describe, it, expect } from "vitest";
-import { highlightCode, highlightLine } from "../highlighter.js";
+import { setImmediate } from "node:timers/promises";
+import { describe, expect, it } from "vitest";
+import {
+  highlightCodeWithBudget,
+  highlightCode,
+  isLanguageSupported,
+  getSupportedExtensions,
+  HIGHLIGHT_MAX_SOURCE_BYTES,
+  type HighlightStyle,
+  type HighlightToken,
+} from "../index.js";
+import PIERRE_SCOPE_NAMES from "../generated/pierre-scopes.json";
+import { PLAIN_SCOPES, ROLE_SCOPES } from "../scope-roles.js";
 
-describe("highlightCode", () => {
-  it("highlights JavaScript code with correct token styles", () => {
-    const code = "const x = 42;";
-    const result = highlightCode(code, "test.js");
+function styleOf(lines: HighlightToken[][], text: string): HighlightStyle | null | undefined {
+  return lines.flat().find((token) => token.text === text)?.style;
+}
 
-    expect(result).toHaveLength(1);
-    const tokens = result[0];
-    expect(tokens.length).toBeGreaterThan(1);
+function textOf(lines: HighlightToken[][]): string {
+  return lines.map((line) => line.map((token) => token.text).join("")).join("\n");
+}
 
-    const keywordToken = tokens.find((t) => t.text === "const");
-    expect(keywordToken?.style).toBe("keyword");
+const RUBY_FILE_NAMES = [
+  "Gemfile",
+  "Rakefile",
+  "Guardfile",
+  "Capfile",
+  "Podfile",
+  "Vagrantfile",
+  "Brewfile",
+  "Berksfile",
+  "Thorfile",
+  "Fastfile",
+  "Appfile",
+  "Dangerfile",
+];
 
-    const numberToken = tokens.find((t) => t.text === "42");
-    expect(numberToken?.style).toBe("number");
+describe("language lookup", () => {
+  it("lists the extensions it highlights, Paseo's aliases included", () => {
+    const extensions = getSupportedExtensions();
+
+    expect(extensions).toEqual(expect.arrayContaining(["ts", "tsx", "rs", "rake", "conf", "tf"]));
+    expect(extensions.filter((extension) => !isLanguageSupported(`a.${extension}`))).toEqual([]);
   });
 
-  it("highlights Python code", () => {
-    const code = 'def hello():\n    print("world")';
-    const result = highlightCode(code, "test.py");
+  it.each(["rbw", "rake", "gemspec", "ru", "jbuilder", "podspec", "thor"])(
+    "highlights .%s as Ruby",
+    (extension) => {
+      const code = 'def greet\n  "hi"\nend';
 
-    expect(result).toHaveLength(2);
+      expect(highlightCode(code, `a.${extension}`)).toEqual(highlightCode(code, "a.rb"));
+    },
+  );
 
-    const defToken = result[0].find((t) => t.text === "def");
-    expect(defToken?.style).toBe("keyword");
+  it.each(RUBY_FILE_NAMES)("highlights a file named %s as Ruby", (name) => {
+    const code = 'gem "rails" # web';
 
-    const stringToken = result[1].find((t) => t.text.includes("world"));
-    expect(stringToken?.style).toBe("string");
+    expect(highlightCode(code, `app/${name}`)).toEqual(highlightCode(code, "a.rb"));
+    expect(highlightCode(code, name)).toEqual(highlightCode(code, "a.rb"));
   });
 
-  it("highlights Swift code", () => {
-    const code = 'struct Greeter {\n    let message = "hello"\n}';
-    const result = highlightCode(code, "test.swift");
-
-    expect(result).toHaveLength(3);
-
-    const structToken = result[0].find((t) => t.text === "struct");
-    expect(structToken?.style).toBe("keyword");
-
-    const typeToken = result[0].find((t) => t.text === "Greeter");
-    expect(typeToken?.style).toBe("definition");
-
-    const stringToken = result[1].find((t) => t.text.includes("hello"));
-    expect(stringToken?.style).toBe("string");
+  it.each([
+    ["config/service.conf", "a.ini", "[db]\nhost = localhost"],
+    ["paper.sty", "a.tex", "\\usepackage{x} % c"],
+    ["article.cls", "a.tex", "\\usepackage{x} % c"],
+    ["app/CMakeLists.txt", "a.cmake", "project(Paseo) # c"],
+    ["docker/DOCKERFILE", "a.dockerfile", "FROM alpine"],
+    ["src/Makefile", "a.makefile", "all: build # c"],
+    ["GNUmakefile", "a.makefile", "all: build # c"],
+  ])("highlights %s like %s", (file, sameAs, code) => {
+    expect(highlightCode(code, file)).toEqual(highlightCode(code, sameAs));
+    expect(
+      highlightCode(code, file)
+        .flat()
+        .some((token) => token.style !== null),
+    ).toBe(true);
   });
 
-  it("highlights Dart code", () => {
-    const code = 'class Greeter {\n  final String message = "hello";\n}';
-    const result = highlightCode(code, "test.dart");
+  it.each([
+    "test.xyz",
+    "test.txt",
+    "notes.text",
+    "src/ts",
+    "bin/bash",
+    "gemfile",
+    "Gemfile.lock",
+    "cmakelists.txt",
+    "notes.constructor",
+    "notes.__proto__",
+    "noext",
+  ])("leaves %s plain", (file) => {
+    expect(isLanguageSupported(file)).toBe(false);
+    expect(highlightCode("const a = 1;\nb", file)).toEqual([
+      [{ text: "const a = 1;", style: null }],
+      [{ text: "b", style: null }],
+    ]);
+  });
+});
 
-    expect(result).toHaveLength(3);
+describe("syntax roles", () => {
+  it.each<[string, string, [string, HighlightStyle | null][]]>([
+    [
+      "view.tsx",
+      'const el = <HeaderBadge title="x"><div className="a">hi</div></HeaderBadge>;',
+      [
+        ["const", "keyword"],
+        ["HeaderBadge", "class"],
+        ["div", "tag"],
+        ["title", "attribute"],
+        ['"x"', "string"],
+        ["hi", null],
+      ],
+    ],
+    [
+      "a.ts",
+      '// note\nexport function greet(name: string) { return Math.max(name.length, 42); }\nclass A {}\nconst r = /a+/g; const t = "a\\n"; const ok = true;',
+      [
+        ["// note", "comment"],
+        ["export", "keyword"],
+        ["greet", "function"],
+        ["name", "variable"],
+        ["string", "type"],
+        ["return", "keyword"],
+        ["length", "property"],
+        ["42", "number"],
+        ["(", "punctuation"],
+        ["A", "class"],
+        ["=", "operator"],
+        ["/a+/g", "regexp"],
+        ["\\n", "escape"],
+        ["true", "literal"],
+      ],
+    ],
+    [
+      "a.py",
+      "def hello():\n    pass",
+      [
+        ["def", "keyword"],
+        ["hello", "definition"],
+      ],
+    ],
+    [
+      "README.md",
+      "# Head\n[x](http://a.b)",
+      [
+        ["# Head", "heading"],
+        ["x", "link"],
+        ["http://a.b", "link"],
+      ],
+    ],
+    [
+      "a.css",
+      ".a > #b:hover { color: red; }",
+      [
+        [".a", "class"],
+        ["#b", "attribute"],
+        [":hover", "meta"],
+        ["color", "property"],
+      ],
+    ],
+  ])("colors %s", (file, code, expected) => {
+    const lines = highlightCode(code, file);
 
-    const classToken = result[0].find((t) => t.text === "class");
-    expect(classToken?.style).toBe("keyword");
-
-    const finalToken = result[1].find((t) => t.text === "final");
-    expect(finalToken?.style).toBe("keyword");
-
-    const stringToken = result[1].find((t) => t.text.includes("hello"));
-    expect(stringToken?.style).toBe("string");
+    for (const [text, style] of expected) {
+      expect([text, styleOf(lines, text)]).toEqual([text, style]);
+    }
   });
 
-  it("highlights C# code", () => {
-    const code = 'class Greeter {\n    string message = "hello";\n}';
-    const result = highlightCode(code, "test.cs");
-
-    expect(result).toHaveLength(3);
-
-    const classToken = result[0].find((t) => t.text === "class");
-    expect(classToken?.style).toBe("keyword");
-
-    const stringToken = result[1].find((t) => t.text.includes("hello"));
-    expect(stringToken?.style).toBe("string");
+  it("leaves whitespace between code tokens unstyled", () => {
+    expect(highlightCode("const a = 1;", "a.ts")[0].slice(0, 3)).toEqual([
+      { text: "const", style: "keyword" },
+      { text: " ", style: null },
+      { text: "a", style: "variable" },
+    ]);
   });
 
-  it("highlights Nix code", () => {
-    const code = 'let message = "hello"; in message';
-    const result = highlightCode(code, "default.nix");
+  it("decides a role for every scope Pierre can emit", () => {
+    const listed = [...Object.values(ROLE_SCOPES).flat(), ...PLAIN_SCOPES];
 
-    const letToken = result[0].find((token) => token.text === "let");
-    expect(letToken?.style).toBe("keyword");
-
-    const stringToken = result[0].find((token) => token.text.includes("hello"));
-    expect(stringToken?.style).toBe("string");
+    expect(listed.sort()).toEqual([...PIERRE_SCOPE_NAMES].sort());
   });
+});
 
-  it("highlights Svelte components across script, markup, and style", () => {
-    const code = [
-      '<script lang="ts">',
-      "  let count: number = 1;",
-      "</script>",
-      "",
-      "{#if count > 0}",
-      '  <span class="badge">{count}</span>',
-      "{/if}",
-      "",
-      "<style>",
-      "  .badge {",
-      "    color: red;",
-      "  }",
-      "</style>",
-    ].join("\n");
-    const result = highlightCode(code, "Counter.svelte");
-
-    expect(result[1].find((t) => t.text === "let")?.style).toBe("keyword");
-    expect(result[1].find((t) => t.text === "number")?.style).toBe("type");
-
-    expect(result[4].find((t) => t.text === "if")?.style).toBe("keyword");
-    expect(result[4].find((t) => t.text === "count")?.style).toBe("variable");
-
-    expect(result[5].find((t) => t.text === "span")?.style).toBe("tag");
-    expect(result[5].find((t) => t.text === "class")?.style).toBe("attribute");
-    expect(result[5].find((t) => t.text === "count")?.style).toBe("variable");
-
-    expect(result[9].find((t) => t.text === "badge")?.style).toBe("class");
-    expect(result[10].find((t) => t.text === "color")?.style).toBe("property");
+describe("new languages", () => {
+  it.each<[string, string, string, HighlightStyle]>([
+    ["main.zig", 'const std = @import("std");', "const", "keyword"],
+    ["schema.graphql", "query User { id }", "query", "keyword"],
+    ["schema.prisma", "model User {\n  id Int @id\n}", "@id", "attribute"],
+    ["Makefile", "all: build", "all", "function"],
+  ])("highlights %s", (file, code, text, style) => {
+    expect(styleOf(highlightCode(code, file), text)).toBe(style);
   });
+});
 
-  it("highlights Astro components across frontmatter, markup, and style", () => {
-    const code = `---
-const title = "Hello";
----
-<main class="page">
-  <h1>{title}</h1>
-</main>
-<style>
-  .page { color: red; }
-</style>`;
+describe("C headers", () => {
+  it("highlights C++ declarations in .h files", () => {
+    const lines = highlightCode("namespace a { class Foo { public: virtual ~Foo(); }; }", "foo.h");
 
-    const tokens = highlightCode(code, "Page.astro").flat();
-
-    expect(tokens).toEqual(
-      expect.arrayContaining([
-        { text: "const", style: "keyword" },
-        { text: '"Hello"', style: "string" },
-        { text: "main", style: "tag" },
-        { text: "class", style: "attribute" },
-        { text: "title", style: "variable" },
-        { text: "page", style: "class" },
-        { text: "color", style: "property" },
-      ]),
-    );
+    for (const keyword of ["namespace", "class", "public", "virtual"]) {
+      expect([keyword, styleOf(lines, keyword)]).toEqual([keyword, "keyword"]);
+    }
   });
+});
 
-  it("highlights TSX code with correct dialect", () => {
-    const code = 'const el = <div className="test">hello</div>;';
-    const result = highlightCode(code, "test.tsx");
+describe("text round-trip", () => {
+  const awkward = [
+    "const a = 1;\r",
+    "let b\rc = `multi",
+    "\tline`; // é 😀 \uD800 \u0000 end",
+    "\uFEFF",
+    "",
+    "   ",
+    `x = "${"y".repeat(5000)}"`,
+    "",
+  ].join("\n");
 
-    expect(result).toHaveLength(1);
-    const tokens = result[0];
+  it.each([
+    "a.ts",
+    "a.tsx",
+    "a.py",
+    "a.rs",
+    "a.go",
+    "a.html",
+    "a.md",
+    "a.sql",
+    "a.yaml",
+    "a.json",
+    "a.rb",
+    "a.diff",
+    "a.vue",
+    "a.svelte",
+    "a.astro",
+    "a.tf",
+    "a.xyz",
+  ])("returns the source text of %s unchanged", (file) => {
+    const lines = highlightCode(awkward, file);
 
-    const constToken = tokens.find((t) => t.text === "const");
-    expect(constToken?.style).toBe("keyword");
-
-    const tagToken = tokens.find((t) => t.text === "div");
-    expect(tagToken).toBeDefined();
-  });
-
-  it("returns unhighlighted tokens for unsupported extensions", () => {
-    const code = "hello world\nsecond line";
-    const result = highlightCode(code, "test.xyz");
-
-    expect(result).toHaveLength(2);
-    expect(result[0]).toEqual([{ text: "hello world", style: null }]);
-    expect(result[1]).toEqual([{ text: "second line", style: null }]);
-  });
-
-  it("splits multi-line code into separate line arrays", () => {
-    const code = "line1\nline2\nline3";
-    const result = highlightCode(code, "test.txt");
-
-    expect(result).toHaveLength(3);
-  });
-
-  it("handles empty lines", () => {
-    const code = "const a = 1;\n\nconst b = 2;";
-    const result = highlightCode(code, "test.js");
-
-    expect(result).toHaveLength(3);
-    expect(result[1]).toEqual([{ text: "", style: null }]);
+    expect(lines).toHaveLength(awkward.split("\n").length);
+    expect(textOf(lines)).toBe(awkward);
+    expect(lines.every((line) => line.length > 0)).toBe(true);
   });
 
   it("returns a single empty line for empty input", () => {
     expect(highlightCode("", "test.ts")).toEqual([[{ text: "", style: null }]]);
   });
+});
 
-  it("returns valid HighlightStyle values for all tokens", () => {
-    const validStyles = new Set([
-      "keyword",
-      "comment",
-      "string",
-      "number",
-      "literal",
-      "function",
-      "definition",
-      "class",
-      "type",
-      "tag",
-      "attribute",
-      "property",
-      "variable",
-      "operator",
-      "punctuation",
-      "regexp",
-      "escape",
-      "meta",
-      "heading",
-      "link",
-      null,
-    ]);
+describe("highlightCodeInSteps", () => {
+  it("keeps a multi-line token across steps", () => {
+    // The leading line puts a comment across every even-numbered step boundary.
+    const code = [
+      "const first = 0;",
+      ...Array.from({ length: 1000 }, (_, index) => `/* block ${index}\n comment */`),
+    ].join("\n");
+    const result = highlightCode(code, "large.ts");
 
-    const code = '// comment\nconst x: number = 42;\nfunction foo() { return "bar"; }';
-    const result = highlightCode(code, "test.ts");
-
-    for (const line of result) {
-      for (const token of line) {
-        expect(validStyles.has(token.style)).toBe(true);
-      }
-    }
+    const continuations = result.filter((_, index) => index > 0 && index % 2 === 0);
+    expect(continuations).toEqual(
+      continuations.map(() => [{ text: " comment */", style: "comment" }]),
+    );
+    expect(textOf(result)).toBe(code);
   });
 });
 
-describe("highlightLine", () => {
-  it("highlights a single line", () => {
-    const tokens = highlightLine("const x = 1;", "test.js");
+/** A clock on which every reading is a whole time slice later than the one before. */
+function clockSpendingASlicePerReading() {
+  let time = 0;
+  return () => (time += 1000);
+}
 
-    expect(tokens.length).toBeGreaterThan(1);
-    const keywordToken = tokens.find((t) => t.text === "const");
-    expect(keywordToken?.style).toBe("keyword");
+describe("highlightCodeWithBudget", () => {
+  // Several bounded steps, so there is work left after the first one.
+  const source = "const value = Math.max(42, 7);\n".repeat(1000);
+
+  it("yields to the event loop while producing identical output", async () => {
+    const expected = JSON.stringify(highlightCode(source, "file.ts"));
+    let turns = 0;
+
+    const actual = await highlightCodeWithBudget(source, "file.ts", {
+      now: clockSpendingASlicePerReading(),
+      yieldToEventLoop: async () => {
+        turns++;
+        await setImmediate();
+      },
+    });
+
+    expect(turns).toBeGreaterThan(0);
+    expect(JSON.stringify(actual)).toBe(expected);
   });
 
-  it("returns unhighlighted token for unsupported files", () => {
-    const tokens = highlightLine("hello", "test.xyz");
+  it("budgets UTF-8 bytes before parsing, including multibyte text", async () => {
+    for (const code of [
+      "é".repeat(HIGHLIGHT_MAX_SOURCE_BYTES / 2 + 1),
+      "a".repeat(HIGHLIGHT_MAX_SOURCE_BYTES + 1),
+    ]) {
+      expect(
+        await highlightCodeWithBudget(code, "file.ts", { yieldToEventLoop: setImmediate }),
+      ).toBeNull();
+    }
+  });
 
-    expect(tokens).toEqual([{ text: "hello", style: null }]);
+  it("stops when cancelled between event-loop turns", async () => {
+    const controller = new AbortController();
+
+    let turns = 0;
+
+    const result = await highlightCodeWithBudget(source, "file.ts", {
+      yieldToEventLoop: async () => {
+        turns++;
+        controller.abort();
+      },
+      signal: controller.signal,
+      now: clockSpendingASlicePerReading(),
+    });
+
+    expect(turns).toBe(1);
+    expect(result).toBeNull();
   });
 });

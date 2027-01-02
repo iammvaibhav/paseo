@@ -2,7 +2,7 @@ import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { readPluginManifest } from "./manifest.js";
 
 const directories: string[] = [];
@@ -24,7 +24,69 @@ describe("plugin manifest", () => {
     });
   });
 
-  it("reads and validates requirements before any plugin code runs", async () => {
+  it("reads display metadata and ignores future top-level fields", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-manifest-"));
+    directories.push(directory);
+    const manifest = {
+      id: "review",
+      name: "Review tools",
+      icon: "assets/icon.png",
+      media: ["assets/screenshot.webp", "demo.mp4", "https://example.com/media?id=1"],
+    };
+    await writeFile(
+      path.join(directory, "paseo-plugin.json"),
+      JSON.stringify({ ...manifest, futureField: { enabled: true } }),
+    );
+    await expect(readPluginManifest(directory)).resolves.toEqual(manifest);
+  });
+
+  it.each([
+    { name: "   " },
+    { name: 42 },
+    { icon: "" },
+    { icon: 42 },
+    { icon: "icon.svg" },
+    { icon: "/icon.png" },
+    { icon: "../icon.png" },
+    { icon: "assets/../../icon.png" },
+    { icon: "https://example.com/icon.png" },
+    { icon: "C:/icon.png" },
+    { icon: "assets\\icon.png" },
+    { icon: "icon.png?query" },
+    { media: "screenshot.png" },
+    { media: [42] },
+    { media: [""] },
+    { media: ["../demo.mp4"] },
+    { media: ["/demo.mp4"] },
+    { media: ["http://example.com/demo.mp4"] },
+    { media: ["https://"] },
+    { media: ["//example.com/demo.mp4"] },
+    { media: ["file:///demo.mp4"] },
+    { media: ["data:image/png;base64,abc"] },
+    { media: ["."] },
+    { media: ["assets/"] },
+    { id: "INVALID" },
+    { description: 42 },
+  ])("rejects invalid known fields: %j", async (fields) => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-manifest-"));
+    directories.push(directory);
+    await writeFile(
+      path.join(directory, "paseo-plugin.json"),
+      JSON.stringify({ id: "example", futureField: true, ...fields }),
+    );
+    await expect(readPluginManifest(directory)).rejects.toThrow();
+  });
+
+  it("accepts omitted metadata and empty media", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-manifest-"));
+    directories.push(directory);
+    for (const manifest of [{ id: "example" }, { id: "example", media: [] }]) {
+      await writeFile(path.join(directory, "paseo-plugin.json"), JSON.stringify(manifest));
+      await expect(readPluginManifest(directory)).resolves.toEqual(manifest);
+    }
+  });
+
+  it("reads and validates requirements before any plugin code runs, stripping unknown requirement keys with a warning", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-manifest-"));
     directories.push(directory);
     const manifest = path.join(directory, "paseo-plugin.json");
@@ -33,13 +95,31 @@ describe("plugin manifest", () => {
       id: "example",
       requirements: { paseo: "^0.8.0" },
     });
-    for (const requirements of [
-      { paseo: "latest" },
-      { paseo: "" },
-      { paseo: 8 },
-      { node: ">=20" },
-      "0.8.0",
-    ]) {
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await writeFile(
+        manifest,
+        JSON.stringify({ id: "example", requirements: { paseo: "^0.8.0", node: ">=20" } }),
+      );
+      await expect(readPluginManifest(directory)).resolves.toEqual({
+        id: "example",
+        requirements: { paseo: "^0.8.0" },
+      });
+      await writeFile(
+        manifest,
+        JSON.stringify({ id: "example", requirements: { paseoo: ">=0.11.0" } }),
+      );
+      await expect(readPluginManifest(directory)).resolves.toEqual({
+        id: "example",
+        requirements: {},
+      });
+      expect(warn).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+    }
+
+    for (const requirements of [{ paseo: "latest" }, { paseo: "" }, { paseo: 8 }, "0.8.0"]) {
       await writeFile(manifest, JSON.stringify({ id: "example", requirements }));
       await expect(readPluginManifest(directory)).rejects.toThrow();
     }
@@ -63,6 +143,23 @@ describe("plugin manifest", () => {
       JSON.stringify({ id: "described", description: "   " }),
     );
     await expect(readPluginManifest(directory)).rejects.toThrow();
+  });
+
+  // Listing translations are read by the registry when it publishes, never by the daemon, so a
+  // value the registry would refuse must not stop a plugin from installing.
+  it.each([
+    { "zh-cn": { name: "示例" } },
+    { "zh-CN": { desc: "示例" } },
+    { "zh-CN": { media: ["assets/zh-CN.png", "../outside.png"] } },
+    "zh-CN",
+  ])("ignores listing translations: %j", async (translations) => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-manifest-"));
+    directories.push(directory);
+    await writeFile(
+      path.join(directory, "paseo-plugin.json"),
+      JSON.stringify({ id: "described", translations }),
+    );
+    await expect(readPluginManifest(directory)).resolves.toEqual({ id: "described" });
   });
 
   it("accepts only non-empty argv arrays for build commands", async () => {

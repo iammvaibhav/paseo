@@ -1,0 +1,244 @@
+diff --git a/packages/protocol/src/editor-watch.ts b/packages/protocol/src/editor-watch.ts
+new file mode 100644
+index 0000000..6af1bf0
+--- /dev/null
++++ b/packages/protocol/src/editor-watch.ts
+@@ -0,0 +1,9 @@
++/**
++ * Goes into an editor's page on a site. An editor that breaks while it draws has often said that it is ready, so the
++ * Shell cannot tell; what is left is an error and an empty page.
++ */
++export const EDITOR_WATCH =
++  "<script>(()=>{let told=false;const look=()=>setTimeout(()=>{const b=document.body;" +
++  "if(told||!b||b.innerText.trim()||b.querySelector('canvas,svg,img,button,input,textarea'))return;" +
++  "told=true;parent.postMessage({openArtifacts:'editor_broken'},'*')},1500);" +
++  "addEventListener('error',(e)=>e.error&&look());addEventListener('unhandledrejection',look)})()</script>";
+diff --git a/packages/protocol/src/index.ts b/packages/protocol/src/index.ts
+index 242f216..bcf9d68 100644
+--- a/packages/protocol/src/index.ts
++++ b/packages/protocol/src/index.ts
+@@ -82,6 +82,7 @@ export * from './skill.ts';
+ export * from './settings.ts';
+ export * from './mcp.ts';
+ export * from './mcp-card.ts';
++export * from './editor-watch.ts';
+ export * from './scrollbars.ts';
+ export * from './mcp-modern.ts';
+ export * from './mcp-events.ts';
+diff --git a/packages/protocol/src/shell.ts b/packages/protocol/src/shell.ts
+index 01a627b..32d024f 100644
+--- a/packages/protocol/src/shell.ts
++++ b/packages/protocol/src/shell.ts
+@@ -611,6 +611,8 @@ export type SamplePermissionState = 'granted' | 'prompt' | 'denied';
+ 
+ /** Page → Shell. */
+ export type PageToShell =
++  /** An editor broke down and shows nothing ({@link EDITOR_WATCH}). */
++  | { openArtifacts: 'editor_broken' }
+   | { openArtifacts: 'sheet_page' | 'copy_sheet_link'; page: string | null }
+   /**
+    * The page a design canvas shows; `hash`, a {@link DESIGN_PLACE_FRAGMENT}, while an artboard is shown on its own (and
+diff --git a/packages/shell/src/lib/i18n.ts b/packages/shell/src/lib/i18n.ts
+index 34da3d5..ab6aa28 100644
+--- a/packages/shell/src/lib/i18n.ts
++++ b/packages/shell/src/lib/i18n.ts
+@@ -533,6 +533,7 @@ const EN = {
+   bootFailed: 'The page did not open: {error}',
+   frameNotOpen: 'The page is not open any more (its server may have restarted), and opening it again did not work.',
+   frameNotGranted: 'This page is not open to you here any more.',
++  editorSilent: 'The editor did not load.',
+ 
+   // ---- the home page
+   homeTitle: 'Open Artifacts',
+@@ -1777,6 +1778,7 @@ const ZH: Partial<Record<MessageKey, string>> = {
+   bootFailed: '页面没有打开：{error}',
+   frameNotOpen: '页面已经不在打开状态（它的服务可能重启过），重新打开也没成功。',
+   frameNotGranted: '这个页面在这里已经不对你开放了。',
++  editorSilent: '编辑器没有加载。',
+   homeTitle: 'Open Artifacts',
+   untitledArtifact: '未命名{type}',
+   artifacts: '作品',
+diff --git a/packages/shell/src/shell/actions.ts b/packages/shell/src/shell/actions.ts
+index 048b0bc..105c0a2 100644
+--- a/packages/shell/src/shell/actions.ts
++++ b/packages/shell/src/shell/actions.ts
+@@ -183,6 +183,12 @@ export async function startBlank(): Promise<string | null> {
+   return null;
+ }
+ 
++/** A site's editor never said anything ({@link EDITOR_SILENT_MS}), or broke down: says so instead of showing its blank frame. */
++export function editorSilent(): void {
++  const boot = useShell.getState().boot;
++  if (boot && !boot.pending) useShell.getState().setBoot(problemBoot(boot, t('editorSilent')), null, true);
++}
++
+ /** The frame was refused once already and has not shown its page since. */
+ let deniedAgain = false;
+ 
+diff --git a/packages/shell/src/shell/bridge.ts b/packages/shell/src/shell/bridge.ts
+index a602cda..20cdca5 100644
+--- a/packages/shell/src/shell/bridge.ts
++++ b/packages/shell/src/shell/bridge.ts
+@@ -30,8 +30,9 @@
+  *   prompt or comment text, links or saved files (`toHostMessage`). A Shell
+  *   opened as a top-level view (`?oa_view=<ticket>`, no parent) speaks the
+  *   same protocol through the daemon instead (`view-channel.ts`);
+- * - **portal**, one way: a site's artifact tells the listed portal that frames it which artifact it shows
+- *   (`shell_hello`, to that origin only), and hears nothing from it;
++ * - **portal**, one way: a site's artifact tells the app that frames it which artifact it shows (`shell_hello`), and
++ *   hears nothing from it. The browser lets only listed apps frame it, so the message names no origin: the list here
++ *   takes https origins only, and a proxy may allow others;
+  * - **embed**, with a page artifact that shows this Shell inside one of its elements (`open_artifacts_embed=1`, framed,
+  *   no view ticket): its `embed_input` goes on to the page frame, and the page frame's `embed_size` and `embed_emit`
+  *   back to its origin (`embed-relay.ts`). The page's offer of a board port goes nowhere then. A site's Shell opens it
+@@ -46,7 +47,7 @@
+  * read as `openArtifacts` (`legacy-wire.ts`).
+  */
+ 
+-import { copyShellLink, frameDenied } from './actions.ts';
++import { copyShellLink, editorSilent, frameDenied } from './actions.ts';
+ import {
+   BOARD_PAGE_FRAGMENT,
+   DESIGN_PLACE_FRAGMENT,
+@@ -73,14 +74,13 @@ import { toast } from '@openartifactsai/ui';
+ import { mayComment, roleOf } from '../lib/cloud.ts';
+ import { hostsForHellos } from '../lib/host-origins.ts';
+ import { t } from '../lib/i18n.ts';
+-import { portalTargets } from '../lib/portal.ts';
+ import { call as brokerCall, setSavedFileListener, want as brokerWant, type PagePost } from './broker.ts';
+ import { browserClipboard, createClipboardRelay } from './clipboard.ts';
+ import { createEmbedOverlays } from './embed-overlay.ts';
+ import { createOverlayView } from './embed-overlay-view.ts';
+ import { createEmbedRelay, embedChannelOpen, parentOnOwnOrigin, type EmbedRelay } from './embed-relay.ts';
+ import {
+-  FRAME_READY_FALLBACK_MS, RENAME_TIMEOUT_MS, actionOf, browserAddress, designShownFragment, exportRequestId, frameDeniedReason,
++  EDITOR_NOT_READY_MS, EDITOR_SILENT_MS, FRAME_READY_FALLBACK_MS, RENAME_TIMEOUT_MS, actionOf, browserAddress, designShownFragment, exportRequestId, frameDeniedReason,
+   hostOf, hostVerdict, inlineView, normalizeReport, readyOnLoad, renameAnswer, sheetPageFragment, showsComments,
+   savedMessage, shownTitle, toHostMessage, unansweredRename, type ExportEntry, type HostInfo,
+ } from './model.ts';
+@@ -254,6 +254,7 @@ export function frameLoaded(): void {
+     showPage();
+   };
+   if (showsOnLoad) showUnreportedPage();
++  else if (store.boot?.cloud) readyTimer = setTimeout(editorSilent, EDITOR_SILENT_MS);
+   else readyTimer = setTimeout(showUnreportedPage, FRAME_READY_FALLBACK_MS);
+ }
+ 
+@@ -590,6 +591,9 @@ function onPageMessage(message: PageToShell, event: MessageEvent): void {
+       if (reason) frameDenied(reason);
+       break;
+     }
++    case 'editor_broken':
++      if (store.boot?.cloud) editorSilent();
++      break;
+     case 'chrome_report':
+       // From the document the Shell is reloading away from: the new one answers the next `chrome_hello`.
+       if (leaving) break;
+@@ -603,7 +607,7 @@ function onPageMessage(message: PageToShell, event: MessageEvent): void {
+         if (message.report.ready !== false || shown) showPage();
+         else {
+           store.setPageReady(false);
+-          coverTimer ??= setTimeout(showPage, CHROME_READY_TIMEOUT_MS);
++          coverTimer ??= store.boot?.cloud ? setTimeout(editorSilent, EDITOR_NOT_READY_MS) : setTimeout(showPage, CHROME_READY_TIMEOUT_MS);
+         }
+         if (helloOnFirstReport) {
+           helloOnFirstReport = false;
+@@ -785,17 +789,14 @@ function onBeforeUnload(event: BeforeUnloadEvent): void {
+ /** Tells the portal that frames a site's artifact which one it shows: on load, and when its title changes. */
+ function tellPortal(): () => void {
+   const { boot } = useShell.getState();
+-  const portals = embedded ? boot?.cloud?.portals : undefined;
+-  if (!boot || !portals) return () => {};
+-  // Not every browser has `ancestorOrigins`.
+-  const targets = portalTargets(portals, location.ancestorOrigins?.[0]);
++  if (!boot?.cloud?.portals || !embedded || embedRelay) return () => {};
+   let told: string | null = null;
+   const tell = (): void => {
+     const title = shownTitle(useShell.getState());
+     if (title === told) return;
+     told = title;
+     const hello: ShellToHost = { openArtifacts: 'shell_hello', version: boot.version, protocol: HOST_PROTOCOL, artifact: boot.url, id: boot.id, title, type: boot.type };
+-    for (const origin of targets) window.parent.postMessage(hello, origin);
++    window.parent.postMessage(hello, '*');
+   };
+   tell();
+   return useShell.subscribe(tell);
+diff --git a/packages/shell/src/shell/components/Stage.tsx b/packages/shell/src/shell/components/Stage.tsx
+index 349b644..3aef08d 100644
+--- a/packages/shell/src/shell/components/Stage.tsx
++++ b/packages/shell/src/shell/components/Stage.tsx
+@@ -4,13 +4,13 @@
+  */
+ 
+ import { SHELL_FRAME_NAME, builtinStartOf } from '@openartifactsai/protocol';
+-import { Copy, FilePlus, LoaderCircle, MessageSquare, Play, RotateCw, TriangleAlert } from 'lucide-react';
++import { Copy, ExternalLink, FilePlus, LoaderCircle, MessageSquare, Play, RotateCw, TriangleAlert } from 'lucide-react';
+ import { useCallback, useEffect, useMemo, useState } from 'react';
+ import { Button, cn } from '@openartifactsai/ui';
+ import { copyText } from '../../lib/format.ts';
+ import { t } from '../../lib/i18n.ts';
+ import { chosenLanguage, viewerLanguage } from '../../lib/language.ts';
+-import { attachEmbedLayer, attachFrame, embedded, frameLoaded } from '../bridge.ts';
++import { attachEmbedLayer, attachFrame, embedded, frameLoaded, openInBrowser } from '../bridge.ts';
+ import { ask, checkWritten, frameShown, markPhase, newSession, retryBoot, startBlank } from '../actions.ts';
+ import { placeToastsOver } from '../frame-toasts.ts';
+ import { useAgentName, useCloud, useMayAsk, useRole } from '../hooks.ts';
+@@ -313,6 +313,11 @@ export function ProblemState() {
+             {t('tryAgain')}
+           </Button>
+         ) : null}
++        {cloud && embedded ? (
++          <Button size="lg" icon={<ExternalLink className="size-3.5" />} onClick={openInBrowser}>
++            {t('openInBrowser')}
++          </Button>
++        ) : null}
+         {askable ? (
+           <Button size="lg" icon={<MessageSquare className="size-3.5" />} onClick={() => void ask(t('problemAsk', { problem }), agent)}>
+             {t('askToLook', { agent })}
+diff --git a/packages/shell/src/shell/model.ts b/packages/shell/src/shell/model.ts
+index d2eff6c..2a1b3ef 100644
+--- a/packages/shell/src/shell/model.ts
++++ b/packages/shell/src/shell/model.ts
+@@ -879,6 +879,14 @@ export function readyOnLoad(pageKind: ShellBoot['pageKind']): boolean {
+ 
+ /** The longest the cover stays after the frame's `load` when its page has not said it is ready. */
+ export const FRAME_READY_FALLBACK_MS = 1_500;
++/**
++ * How long a site's editor may stay silent after the frame's `load` before the Shell says that it did not open. A
++ * browser that refuses the frame (its `frame-ancestors` misses an app around the Shell) fires `load` too, and shows a
++ * blank page.
++ */
++export const EDITOR_SILENT_MS = 10_000;
++/** The same for a site's editor that said it is not ready yet, then stopped: a slow one is given longer. */
++export const EDITOR_NOT_READY_MS = 30_000;
+ /** How long the cover takes to fade. */
+ export const COVER_FADE_MS = 150;
+ 
+diff --git a/packages/type-server/src/server.ts b/packages/type-server/src/server.ts
+index c6e146d..1b2c593 100644
+--- a/packages/type-server/src/server.ts
++++ b/packages/type-server/src/server.ts
+@@ -34,7 +34,7 @@
+  * loopback listener `listen()` opens, behind the Bearer secret.
+  */
+ 
+-import { ARTIFACT_ID, ARTIFACT_INFO_MAX_LINKS, DATA_REFRESH_ACTION, EDITOR_SCROLLBARS, mediaMetadata, OpenArtifactsError, PREVIEW_ACTION, SHELL_PARAMS, shellComputer, shellPath, withCardPageReady, type ShellBoot, type TypeApiArtifactInfo } from '@openartifactsai/protocol';
++import { ARTIFACT_ID, ARTIFACT_INFO_MAX_LINKS, DATA_REFRESH_ACTION, EDITOR_SCROLLBARS, EDITOR_WATCH, mediaMetadata, OpenArtifactsError, PREVIEW_ACTION, SHELL_PARAMS, shellComputer, shellPath, withCardPageReady, type ShellBoot, type TypeApiArtifactInfo } from '@openartifactsai/protocol';
+ import { loopbackHostPort } from '@openartifactsai/protocol/local-names';
+ import { MAX_TITLE_CHARS as MAX_FILM_TITLE } from '@openartifactsai/motion-core';
+ import { dataPeerState, refreshDataSnapshot } from './data.ts';
+@@ -3255,11 +3255,12 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
+           `The ${artifact.type} editor is missing from this Open Artifacts installation. Rebuild or reinstall Open Artifacts.`,
+         );
+       }
+-      const page = withStableAssets(html, artifact.type).replace('</head>', () => `${EDITOR_SCROLLBARS}</head>`);
++      const page = withStableAssets(html, artifact.type).replace('</head>', () => `${EDITOR_SCROLLBARS}${hosting && !snapshot ? EDITOR_WATCH : ''}</head>`);
+       const pageHeaders: Record<string, string> = { 'content-security-policy': `${pageAncestors ? `frame-ancestors ${pageAncestors}; ` : ''}object-src 'none'` };
+       // A guest's page is plain http at a LAN address: not a secure context (see `withShim`).
+       if (who.role !== 'owner') return send(res, 200, withShim(framed ? withCardPageReady(page) : page), mimeOf(file), { ...pageHeaders, 'cache-control': 'private, no-store', vary: 'Cookie' });
+-      return send(res, 200, page, mimeOf(file), pageHeaders);
++      // On a site the owner's page may stand in an app served over plain http, which is no secure context either.
++      return send(res, 200, hosting ? withShim(page) : page, mimeOf(file), pageHeaders);
+     }
+     // The page of an earlier load (or one kept elsewhere) still asks for its files here.
+     return serveFile(res, inside(dir, file), rest[0] === 'assets' ? assetHeaders(file) : {});

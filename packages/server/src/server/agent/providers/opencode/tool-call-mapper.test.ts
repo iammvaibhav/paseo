@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { buildToolCallDisplayModel } from "@getpaseo/protocol/tool-call-display";
 import { mapOpencodeToolCall } from "./tool-call-mapper.js";
 
 function expectMapped<T>(item: T | null): T {
@@ -11,6 +12,33 @@ function expectMapped<T>(item: T | null): T {
 }
 
 describe("opencode tool-call mapper", () => {
+  // OpenCode reports a tool part as `pending` with `input: {}` before the running part carries input.
+  it.each([
+    { toolName: "bash", input: { command: "echo hi" }, title: "Run" },
+    { toolName: "read", input: { filePath: "/tmp/a.ts" }, title: "Read" },
+    { toolName: "grep", input: { pattern: "foo" }, title: "Search" },
+  ])("keeps the $toolName title and detail kind from the pending part", (tool) => {
+    const stages = [
+      { status: "pending", input: {} },
+      { status: "running", input: tool.input },
+    ].map((stage) =>
+      expectMapped(
+        mapOpencodeToolCall({
+          toolName: tool.toolName,
+          callId: "opencode-stream-1",
+          ...stage,
+          output: null,
+        }),
+      ),
+    );
+
+    expect(stages.map((item) => buildToolCallDisplayModel(item).displayName)).toEqual([
+      tool.title,
+      tool.title,
+    ]);
+    expect(new Set(stages.map((item) => item.detail.type)).size).toBe(1);
+  });
+
   it("maps running shell calls", () => {
     const item = expectMapped(
       mapOpencodeToolCall({
@@ -275,6 +303,41 @@ describe("opencode tool-call mapper", () => {
     });
   });
 
+  // Every OpenCode version calls the tool `websearch`. V2 prints hits as linked headings; v1 passes
+  // through the text of whichever search service it used.
+  it.each([
+    {
+      source: "v2",
+      output:
+        "## [Changelog](https://example.com/changelog)\nPublished: 2026-07-25T00:00:00.000Z\n\nAll releases.\n\n## [8.0.0](https://example.com/compare/v7...v8)\n\nA heading from the page, not a hit.",
+    },
+    {
+      source: "v1 with Exa",
+      output: "Title: Changelog\nURL: https://example.com/changelog\nHighlights:\nAll releases.",
+    },
+    {
+      source: "v1 with Parallel",
+      output: '{"results":[{"url":"https://example.com/changelog","title":"Changelog"}]}',
+    },
+  ])("maps $source websearch calls to a web search with the printed results", ({ output }) => {
+    const item = expectMapped(
+      mapOpencodeToolCall({
+        toolName: "websearch",
+        callId: "opencode-websearch-1",
+        status: "completed",
+        input: { query: "changelog" },
+        output,
+      }),
+    );
+
+    expect(item.detail).toEqual({
+      type: "search",
+      query: "changelog",
+      toolName: "web_search",
+      content: output,
+    });
+  });
+
   it("maps completed write calls with OpenCode success text into canonical detail", () => {
     const item = expectMapped(
       mapOpencodeToolCall({
@@ -387,6 +450,34 @@ describe("opencode tool-call mapper", () => {
     });
   });
 
+  it("maps OpenCode v2 patch payloads from GPT models into edit detail", () => {
+    const item = expectMapped(
+      mapOpencodeToolCall({
+        toolName: "patch",
+        callId: "opencode-v2-patch-1",
+        status: "completed",
+        input: {
+          patchText:
+            "*** Begin Patch\n*** Update File: patch.txt\n@@\n-north south\n+NORTH south\n*** End Patch",
+        },
+        output: "Success. Updated the following files:\nM patch.txt",
+      }),
+    );
+
+    expect(item.detail).toEqual({
+      type: "edit",
+      filePath: "patch.txt",
+      unifiedDiff: [
+        "diff --git a/patch.txt b/patch.txt",
+        "--- a/patch.txt",
+        "+++ b/patch.txt",
+        "@@",
+        "-north south",
+        "+NORTH south",
+      ].join("\n"),
+    });
+  });
+
   it("maps unknown tools to unknown detail with raw payloads", () => {
     const item = expectMapped(
       mapOpencodeToolCall({
@@ -432,7 +523,7 @@ describe("opencode tool-call mapper", () => {
     });
   });
 
-  it("maps completed task calls with final output log to sub_agent detail", () => {
+  it("maps completed task calls to sub_agent detail", () => {
     const item = expectMapped(
       mapOpencodeToolCall({
         toolName: "task",
@@ -452,7 +543,7 @@ describe("opencode tool-call mapper", () => {
       type: "sub_agent",
       subAgentType: "explore",
       description: "Explore agent-tools codebase",
-      log: "Found the CLI entrypoint and provider registry.",
+      log: "",
       actions: [],
     });
   });
@@ -477,12 +568,12 @@ describe("opencode tool-call mapper", () => {
       subAgentType: "explore",
       description: "Explore current directory",
       childSessionId: "ses_2268db431ffe299vL1bbot8R7Z",
-      log: '<task id="ses_2268db431ffe299vL1bbot8R7Z">done</task>',
+      log: "",
       actions: [],
     });
   });
 
-  it("maps aborted task calls with preserved error log to sub_agent detail", () => {
+  it("maps aborted task calls to sub_agent detail", () => {
     const item = expectMapped(
       mapOpencodeToolCall({
         toolName: "task",
@@ -503,7 +594,7 @@ describe("opencode tool-call mapper", () => {
       type: "sub_agent",
       subAgentType: "explore",
       description: "Explore agent-tools codebase",
-      log: "Tool execution aborted",
+      log: "",
       actions: [],
     });
   });

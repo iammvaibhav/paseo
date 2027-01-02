@@ -14,7 +14,7 @@ import { GrokQuotaProvider } from "./providers/grok.js";
 import { KimiQuotaProvider } from "./providers/kimi.js";
 import { MiniMaxQuotaProvider } from "./providers/minimax.js";
 import { ZaiQuotaProvider } from "./providers/zai.js";
-import { ProviderUsageService } from "./service.js";
+import { ProviderUsageService, type ProviderUsageListResult } from "./service.js";
 
 function writeClaudeCredentials(
   dir: string,
@@ -214,6 +214,10 @@ describe("ProviderUsageService", () => {
           displayName: "GLM coding plan",
           status: "available",
           planLabel: "GLM coding plan",
+          fetchedAt: "2026-06-19T00:00:00.000Z",
+          headroomTone: "ready",
+          headroomPercent: 77,
+          resetCountdown: null,
           windows: [
             {
               id: "biweekly",
@@ -226,6 +230,38 @@ describe("ProviderUsageService", () => {
         },
       ],
     });
+  });
+
+  it("keeps a fetcher's own fetchedAt so cached provider data never reads as fresh", async () => {
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      now: () => Date.parse("2026-11-30T16:30:00.000Z"),
+      fetchers: [
+        usageFetcher({
+          providerId: "omp-claude",
+          displayName: "Claude",
+          status: "available",
+          planLabel: null,
+          windows: [],
+          fetchedAt: "2026-11-30T12:51:01.000Z",
+        }),
+        usageFetcher({
+          providerId: "glm",
+          displayName: "GLM",
+          status: "available",
+          planLabel: null,
+          windows: [],
+        }),
+      ],
+    });
+
+    const { providers } = await service.listUsage();
+
+    expect(providers.map(({ providerId, fetchedAt }) => ({ providerId, fetchedAt }))).toEqual([
+      { providerId: "omp-claude", fetchedAt: "2026-11-30T12:51:01.000Z" },
+      { providerId: "glm", fetchedAt: "2026-11-30T16:30:00.000Z" },
+    ]);
+    service.dispose();
   });
 
   it("caches usage until forced to refresh", async () => {
@@ -256,11 +292,38 @@ describe("ProviderUsageService", () => {
     const first = await service.listUsage();
     now += 30_000;
     const cached = await service.listUsage();
-    const refreshed = await service.listUsage({ forceRefresh: true });
+    // forceRefresh serves the cached snapshot instantly and revalidates in the
+    // background; the fresh card streams in via the per-provider push.
+    const providerUpdates: { providers: { windows: { usedPct?: number | null }[] }[] }[] = [];
+    const refresher = new ProviderUsageService({
+      logger: createLogger(),
+      now: () => now,
+      cacheTtlMs: 60_000,
+      onProviderRefreshed: (result) => {
+        providerUpdates.push(result);
+      },
+      fetchers: [
+        {
+          providerId: "claude",
+          displayName: "Claude",
+          fetchUsage: async () => ({
+            providerId: "claude",
+            displayName: "Claude",
+            status: "available",
+            planLabel: "Max 20x",
+            windows: [{ id: "session", label: "Session", usedPct: 99 }],
+          }),
+        },
+      ],
+    });
+    await refresher.listUsage();
+    const refreshed = await refresher.listUsage({ forceRefresh: true });
 
-    expect(calls).toBe(2);
+    expect(calls).toBe(1);
     expect(cached).toBe(first);
-    expect(refreshed.providers[0]?.windows[0]?.usedPct).toBe(2);
+    expect(refreshed.providers[0]?.windows[0]?.usedPct).toBe(99);
+    await vi.waitFor(() => expect(providerUpdates).toHaveLength(1));
+    expect(providerUpdates[0]?.providers[0]?.windows[0]?.usedPct).toBe(99);
   });
 
   it("deduplicates concurrent cache misses", async () => {
@@ -299,6 +362,156 @@ describe("ProviderUsageService", () => {
     expect(firstResult).toBe(secondResult);
     expect(calls).toBe(1);
   });
+  it("filters fetchers based on isFetcherEnabled resolver and refreshes on enablement change", async () => {
+    let claudeCalls = 0;
+    let codexCalls = 0;
+    let ompCalls = 0;
+
+    const enabledProviders = new Set(["omp"]);
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      now: () => Date.parse("2026-06-19T00:00:00.000Z"),
+      isFetcherEnabled: (fetcher) => {
+        const ids = fetcher.agentProviderIds ?? [fetcher.providerId];
+        return ids.some((id) => enabledProviders.has(id));
+      },
+      fetchers: [
+        {
+          providerId: "claude",
+          agentProviderIds: ["claude"],
+          displayName: "Claude",
+          fetchUsage: async () => {
+            claudeCalls += 1;
+            return {
+              providerId: "claude",
+              displayName: "Claude",
+              status: "available",
+              planLabel: "Pro",
+              windows: [],
+              balances: [],
+              details: [],
+              error: null,
+            };
+          },
+        },
+        {
+          providerId: "codex",
+          agentProviderIds: ["codex"],
+          displayName: "Codex",
+          fetchUsage: async () => {
+            codexCalls += 1;
+            return {
+              providerId: "codex",
+              displayName: "Codex",
+              status: "available",
+              planLabel: "Plus",
+              windows: [],
+              balances: [],
+              details: [],
+              error: null,
+            };
+          },
+        },
+        {
+          providerId: "omp",
+          agentProviderIds: ["omp"],
+          displayName: "OMP",
+          fetchUsage: async () => {
+            ompCalls += 1;
+            return {
+              providerId: "omp-claude",
+              groupId: "omp-claude",
+              displayName: "Claude",
+              status: "available",
+              planLabel: "Pro",
+              windows: [],
+              balances: [],
+              details: [],
+              error: null,
+              sourceLabel: "via OMP",
+            };
+          },
+        },
+      ],
+    });
+
+    const result = await service.listUsage();
+    expect(claudeCalls).toBe(0);
+    expect(codexCalls).toBe(0);
+    expect(ompCalls).toBe(1);
+    expect(result.providers).toHaveLength(1);
+    expect(result.providers[0]).toMatchObject({
+      providerId: "omp-claude",
+      displayName: "Claude",
+      sourceLabel: "via OMP",
+    });
+
+    // Dynamically enable codex, notify enablement changed, and re-fetch
+    enabledProviders.add("codex");
+    service.notifyProviderEnablementChanged();
+
+    const updated = await service.listUsage();
+    expect(claudeCalls).toBe(0);
+    expect(codexCalls).toBe(1);
+    expect(ompCalls).toBe(2);
+    expect(updated.providers).toHaveLength(2);
+    expect(updated.providers.map((p) => p.providerId).sort()).toEqual(["codex", "omp-claude"]);
+  });
+
+  it("reports every completed fresh fetch to onUsageRefreshed", async () => {
+    const refreshed: ProviderUsageListResult[] = [];
+    let calls = 0;
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      now: () => Date.parse("2026-06-19T00:00:00.000Z"),
+      onUsageRefreshed: (result) => {
+        refreshed.push(result);
+      },
+      fetchers: [
+        {
+          providerId: "claude",
+          displayName: "Claude",
+          fetchUsage: async () => {
+            calls += 1;
+            return {
+              providerId: "claude",
+              displayName: "Claude",
+              status: "available",
+              planLabel: "Max 20x",
+              windows: [],
+            };
+          },
+        },
+      ],
+    });
+
+    // A client connecting with an empty cache triggers a refresh that reports
+    // the fresh result (the owner broadcasts it to every client).
+    service.notifyClientConnected();
+    await vi.waitFor(() => expect(refreshed).toHaveLength(1));
+    expect(refreshed[0]).toEqual({
+      fetchedAt: "2026-06-19T00:00:00.000Z",
+      providers: [
+        {
+          providerId: "claude",
+          displayName: "Claude",
+          status: "available",
+          planLabel: "Max 20x",
+          windows: [],
+          fetchedAt: "2026-06-19T00:00:00.000Z",
+          headroomTone: "unknown",
+          headroomPercent: null,
+          resetCountdown: null,
+        },
+      ],
+    });
+
+    // A fresh cache means a later client connect does not refetch or rebroadcast.
+    service.notifyClientConnected();
+    await Promise.resolve();
+    expect(calls).toBe(1);
+    expect(refreshed).toHaveLength(1);
+  });
 
   it("isolates one provider error without dropping other providers", async () => {
     const service = new ProviderUsageService({
@@ -334,12 +547,20 @@ describe("ProviderUsageService", () => {
           balances: [],
           details: [],
           error: "Claude auth expired",
+          fetchedAt: "2026-06-19T00:00:00.000Z",
+          headroomTone: "unknown",
+          headroomPercent: null,
+          resetCountdown: null,
         },
         {
           providerId: "codex",
           displayName: "Codex",
           status: "available",
           planLabel: "Pro 20x",
+          fetchedAt: "2026-06-19T00:00:00.000Z",
+          headroomTone: "ready",
+          headroomPercent: 71,
+          resetCountdown: null,
           windows: [{ id: "weekly", label: "Weekly", usedPct: 29 }],
         },
       ],
@@ -472,7 +693,7 @@ describe("real provider usage fetchers", () => {
       ]),
     );
 
-    const result = await service().listUsage();
+    const result = await service().listUsage({ forceRefresh: true });
     const claude = findProvider(result, "claude");
 
     expect(claude).toMatchObject({
@@ -505,7 +726,7 @@ describe("real provider usage fetchers", () => {
       ]),
     );
 
-    const result = await service().listUsage();
+    const result = await service().listUsage({ forceRefresh: true });
     const claude = findProvider(result, "claude");
 
     expect(claude).toMatchObject({
@@ -517,10 +738,49 @@ describe("real provider usage fetchers", () => {
     });
   });
 
+  it.each(["3517", "Sun, 03 Jan 2027 00:58:37 GMT"])(
+    "keeps native Claude passive and observes Retry-After %s",
+    async (retry) => {
+      const now = Date.parse("2027-01-03T00:00:00Z");
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      const api = vi.fn(
+        async () => new Response(null, { status: 429, headers: { "retry-after": retry } }),
+      );
+      writeClaudeCredentials(claudeHome, "fixture");
+      const reader = new ProviderUsageService({
+        logger: createLogger(),
+        fetchers: [
+          new ClaudeQuotaProvider({
+            logger: createLogger(),
+            claudeHome,
+            fetch: api as typeof fetch,
+          }),
+        ],
+      });
+      try {
+        reader.notifyClientConnected();
+        await reader.listUsage();
+        await reader.readUsage({ fresh: false });
+        expect(api).not.toHaveBeenCalled();
+        const first = await reader.readUsage({ fresh: true });
+        expect(first.providers[0]?.checkAvailableAt).toBe("2027-01-03T00:58:37.000Z");
+        clock.mockReturnValue(now + 3_516_999);
+        await reader.readUsage({ fresh: true });
+        expect(api).toHaveBeenCalledTimes(1);
+        clock.mockReturnValue(now + 3_517_000);
+        await reader.readUsage({ fresh: false });
+        expect(api).toHaveBeenCalledTimes(1);
+      } finally {
+        reader.dispose();
+        clock.mockRestore();
+      }
+    },
+  );
+
   it("returns unavailable Claude usage when credentials are missing", async () => {
     fetchApi = vi.fn() as never;
 
-    const result = await service().listUsage();
+    const result = await service().listUsage({ forceRefresh: true });
     const claude = findProvider(result, "claude");
 
     expect(claude.status).toBe("unavailable");
@@ -542,7 +802,7 @@ describe("real provider usage fetchers", () => {
       throw new Error(`Unmocked: ${endpoint}`);
     }) as never;
 
-    const result = await service().listUsage();
+    const result = await service().listUsage({ forceRefresh: true });
 
     expect(findProvider(result, "claude").status).toBe("unavailable");
     expect(usageCalls).toBe(1);
@@ -562,7 +822,7 @@ describe("real provider usage fetchers", () => {
           refreshToken: "rt_valid",
         },
       }),
-    }).listUsage();
+    }).listUsage({ forceRefresh: true });
 
     expect(findProvider(result, "claude").status).toBe("unavailable");
     expect(usageFetch).toHaveBeenCalledTimes(1);
@@ -872,10 +1132,18 @@ describe("real provider usage fetchers", () => {
       new Map([
         [
           "https://cli-chat-proxy.grok.com/v1/billing?format=credits",
+          () => jsonResponse({ config: {} }),
+        ],
+        [
+          "https://cli-chat-proxy.grok.com/v1/billing",
           () =>
             jsonResponse({
               config: { monthlyLimit: { val: 0 }, used: { val: 0 } },
             }),
+        ],
+        [
+          "https://cli-chat-proxy.grok.com/v1/billing?format=credits",
+          () => jsonResponse({ config: {} }, 404),
         ],
       ]),
     );
@@ -901,6 +1169,10 @@ describe("real provider usage fetchers", () => {
       new Map([
         [
           "https://cli-chat-proxy.grok.com/v1/billing?format=credits",
+          () => jsonResponse({ config: {} }),
+        ],
+        [
+          "https://cli-chat-proxy.grok.com/v1/billing",
           () =>
             jsonResponse({
               config: {
@@ -910,6 +1182,10 @@ describe("real provider usage fetchers", () => {
                 billingPeriodEnd: "2026-08-01T00:00:00+00:00",
               },
             }),
+        ],
+        [
+          "https://cli-chat-proxy.grok.com/v1/billing?format=credits",
+          () => jsonResponse({ config: {} }, 404),
         ],
       ]),
     );
@@ -930,20 +1206,88 @@ describe("real provider usage fetchers", () => {
     });
   });
 
+  it("fetches Grok SuperGrok weekly credits via format=credits", async () => {
+    process.env["GROK_API_KEY"] = "grok_test_token";
+    fetchApi = mockFetch(
+      new Map([
+        [
+          "https://cli-chat-proxy.grok.com/v1/billing?format=credits",
+          () =>
+            jsonResponse({
+              config: {
+                currentPeriod: {
+                  type: "USAGE_PERIOD_TYPE_WEEKLY",
+                  start: "2026-08-04T17:56:58.122Z",
+                  end: "2026-08-11T17:56:58.122Z",
+                },
+                creditUsagePercent: 23,
+                productUsage: [{ product: "GrokBuild", usagePercent: 23 }],
+                isUnifiedBillingUser: true,
+              },
+            }),
+        ],
+        [
+          "https://cli-chat-proxy.grok.com/v1/billing",
+          () =>
+            jsonResponse({
+              config: {
+                monthlyLimit: { val: 15000 },
+                used: { val: 1066 },
+                billingPeriodStart: "2026-08-01T00:00:00+00:00",
+                billingPeriodEnd: "2026-09-01T00:00:00+00:00",
+              },
+            }),
+        ],
+      ]),
+    );
+
+    const grok = findProvider(await service().listUsage(), "grok");
+
+    expect(grok).toMatchObject({
+      status: "available",
+      planLabel: "SuperGrok (unified)",
+      windows: [
+        expect.objectContaining({
+          id: "weekly_credits",
+          label: "SuperGrok Weekly Credits",
+          usedPct: 23,
+          remainingPct: 77,
+          resetsAt: "2026-08-11T17:56:58.122Z",
+        }),
+      ],
+      balances: [],
+    });
+  });
+
   it("fetches Grok usage with nested ~/.grok/auth.json key token", async () => {
     writeGrokAuth(homeDir, {
       "https://auth.x.ai::test-user-id": {
         key: "nested_jwt_token",
         refresh_token: "rt_nested",
-        expires_at: "2026-08-01T00:00:00Z",
+        expires_at: new Date(Date.now() + 3_600_000).toISOString(),
         user_id: "test-user-id",
         email: "user@example.com",
       },
     });
 
     let authorization: string | null = null;
-    fetchApi = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+    const requestedUrls: string[] = [];
+    fetchApi = (async (url: RequestInfo | URL, init?: RequestInit) => {
+      requestedUrls.push(url.toString());
       authorization = (init?.headers as Record<string, string> | undefined)?.Authorization ?? null;
+      if (url.toString().includes("format=credits")) {
+        return jsonResponse({
+          config: {
+            currentPeriod: {
+              type: "USAGE_PERIOD_TYPE_WEEKLY",
+              start: "2026-07-28T00:00:00Z",
+              end: "2026-08-04T00:00:00Z",
+            },
+            creditUsagePercent: 41,
+            isUnifiedBillingUser: true,
+          },
+        });
+      }
       return jsonResponse({
         config: {
           monthlyLimit: { val: 100 },
@@ -955,16 +1299,22 @@ describe("real provider usage fetchers", () => {
     const grok = findProvider(await service().listUsage(), "grok");
 
     expect(authorization).toBe("Bearer nested_jwt_token");
+    expect(requestedUrls).toEqual(
+      expect.arrayContaining([
+        "https://cli-chat-proxy.grok.com/v1/billing?format=credits",
+        "https://cli-chat-proxy.grok.com/v1/billing",
+      ]),
+    );
     expect(grok).toMatchObject({
       status: "available",
-      balances: [
+      planLabel: "SuperGrok (unified)",
+      windows: [
         expect.objectContaining({
-          id: "monthly_credits",
-          used: 25,
-          remaining: 75,
-          limit: 100,
+          id: "weekly_credits",
+          usedPct: 41,
         }),
       ],
+      balances: [],
     });
   });
 
@@ -974,11 +1324,19 @@ describe("real provider usage fetchers", () => {
       new Map([
         [
           "https://cli-chat-proxy.grok.com/v1/billing?format=credits",
+          () => jsonResponse({ config: {} }),
+        ],
+        [
+          "https://cli-chat-proxy.grok.com/v1/billing",
           () =>
             jsonResponse({
               config: { monthlyLimit: { val: 50 } },
               usage: { creditUsage: 10 },
             }),
+        ],
+        [
+          "https://cli-chat-proxy.grok.com/v1/billing?format=credits",
+          () => jsonResponse({ config: {} }, 404),
         ],
       ]),
     );
@@ -995,48 +1353,6 @@ describe("real provider usage fetchers", () => {
           limit: 50,
         }),
       ],
-    });
-  });
-
-  it("fetches Grok unified-billing usage as a weekly window", async () => {
-    process.env["GROK_API_KEY"] = "grok_test_token";
-    fetchApi = mockFetch(
-      new Map([
-        [
-          "https://cli-chat-proxy.grok.com/v1/billing?format=credits",
-          () =>
-            jsonResponse({
-              config: {
-                currentPeriod: {
-                  type: "USAGE_PERIOD_TYPE_WEEKLY",
-                  start: "2026-08-24T09:41:40.001370+00:00",
-                  end: "2026-08-31T09:41:40.001370+00:00",
-                },
-                creditUsagePercent: 76.0,
-                isUnifiedBillingUser: true,
-                billingPeriodStart: "2026-08-24T09:41:40.001370+00:00",
-                billingPeriodEnd: "2026-08-31T09:41:40.001370+00:00",
-              },
-            }),
-        ],
-      ]),
-    );
-
-    const grok = findProvider(await service().listUsage(), "grok");
-
-    expect(grok).toMatchObject({
-      status: "available",
-      windows: [
-        {
-          id: "weekly",
-          label: "Weekly",
-          usedPct: 76,
-          remainingPct: 24,
-          resetsAt: "2026-08-31T09:41:40.001370+00:00",
-          tone: "warning",
-        },
-      ],
-      balances: [],
     });
   });
 
@@ -1346,7 +1662,7 @@ describe("usage bars escalate as they fill", () => {
           ],
         ]),
       ),
-    }).fetchUsage();
+    }).fetchUsage({ fresh: true });
   }
 
   it.each([
@@ -1427,7 +1743,7 @@ describe("ClaudeQuotaProvider scoped weekly limits", () => {
         new Map([["https://api.anthropic.com/api/oauth/usage", () => jsonResponse(body)]]),
       ),
     });
-    return { provider, logger };
+    return { provider: { fetchUsage: () => provider.fetchUsage({ fresh: true }) }, logger };
   }
 
   it("renders a scoped weekly limit as its own window", async () => {
@@ -1534,6 +1850,403 @@ describe("ClaudeQuotaProvider scoped weekly limits", () => {
     );
   });
 });
+
+describe("ProviderUsageService refresh status", () => {
+  const claudeCard = (overrides: Partial<ProviderUsage> = {}): ProviderUsage => ({
+    providerId: "omp-claude",
+    groupId: "omp-claude",
+    accountEmail: "user@example.com",
+    displayName: "Claude",
+    status: "available",
+    planLabel: null,
+    windows: [{ id: "five_hour", label: "5 Hour", usedPct: 10 }],
+    ...overrides,
+  });
+
+  it("backs off a rate-limited fetcher in the background, boundedly, and still runs it when forced", async () => {
+    let now = Date.parse("2026-12-17T06:00:00.000Z");
+    let calls = 0;
+    let upstreamFailing = false;
+    const refreshes: Array<{ providers: ProviderUsage[] }> = [];
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      now: () => now,
+      cacheTtlMs: 60_000,
+      onProviderRefreshed: (result) => refreshes.push(result),
+      fetchers: [
+        {
+          providerId: "omp",
+          displayName: "OMP",
+          fetchUsage: async () => {
+            calls += 1;
+            if (upstreamFailing) throw new Error("Reader offline");
+            return [
+              claudeCard({ providerId: "omp-codex", groupId: "omp-codex", displayName: "Codex" }),
+            ];
+          },
+        },
+      ],
+    });
+    await service.listUsage();
+    expect(calls).toBe(1);
+
+    // Ordinary reader failures still get background retries.
+    upstreamFailing = true;
+    now += 6 * 60_000;
+    await service.listUsage();
+    await vi.waitFor(() => expect(refreshes).toHaveLength(1));
+    expect(calls).toBe(2);
+    expect(refreshes[0]!.providers[0]).toMatchObject({
+      refreshError: "Reader offline",
+      nextRefreshAt: new Date(now + 10 * 60_000).toISOString(),
+    });
+
+    // Inside the backoff a background refresh adds no probe (it would call fetchUsage
+    // synchronously inside listUsage).
+    now += 6 * 60_000;
+    await service.listUsage();
+    expect(calls).toBe(2);
+
+    // Opening Plan usage forces a refresh even inside the backoff.
+    await service.listUsage({ forceRefresh: true });
+    await vi.waitFor(() => expect(refreshes).toHaveLength(2));
+    expect(calls).toBe(3);
+
+    // The backoff doubles per failure (10, then 20 minutes) and background refreshes resume
+    // once it passes; the third failure would wait 40 minutes but is capped at 30.
+    now += 21 * 60_000;
+    await service.listUsage();
+    await vi.waitFor(() => expect(refreshes).toHaveLength(3));
+    expect(calls).toBe(4);
+    expect(refreshes[2]!.providers[0]!.nextRefreshAt).toBe(
+      new Date(now + 30 * 60_000).toISOString(),
+    );
+    service.dispose();
+  });
+
+  it("marks cards refreshing while a forced refresh runs and clears it with the push", async () => {
+    let finish: (cards: ProviderUsage[]) => void = () => {};
+    let first = true;
+    const refreshes: Array<{ providers: ProviderUsage[] }> = [];
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      onProviderRefreshed: (result) => refreshes.push(result),
+      fetchers: [
+        {
+          providerId: "omp",
+          displayName: "OMP",
+          fetchUsage: () => {
+            if (first) {
+              first = false;
+              return Promise.resolve([claudeCard()]);
+            }
+            return new Promise<ProviderUsage[]>((resolve) => {
+              finish = resolve;
+            });
+          },
+        },
+      ],
+    });
+    await service.listUsage();
+
+    const opened = await service.listUsage({ forceRefresh: true });
+    expect(opened.providers).toEqual([expect.objectContaining({ refreshing: true })]);
+
+    finish([claudeCard({ windows: [{ id: "five_hour", label: "5 Hour", usedPct: 40 }] })]);
+    await vi.waitFor(() => expect(refreshes).toHaveLength(1));
+    expect(refreshes[0]!.providers[0]!.refreshing).toBeUndefined();
+    await vi.waitFor(async () => {
+      const after = await service.listUsage();
+      expect(after.providers[0]).toMatchObject({
+        windows: [expect.objectContaining({ usedPct: 40 })],
+      });
+      expect(after.providers[0]!.refreshing).toBeUndefined();
+    });
+    service.dispose();
+  });
+
+  it("keeps the last cards with the error when a refresh fails, and pushes them", async () => {
+    let failure: Error | null = null;
+    const refreshes: Array<{ providers: ProviderUsage[] }> = [];
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      onProviderRefreshed: (result) => refreshes.push(result),
+      fetchers: [
+        {
+          providerId: "omp",
+          displayName: "OMP",
+          fetchUsage: async () => {
+            if (failure) throw failure;
+            return [claudeCard({ fetchedAt: "2026-12-16T06:53:00.000Z" })];
+          },
+        },
+      ],
+    });
+    await service.listUsage();
+
+    failure = new Error("omp usage failed: spawn omp ENOENT");
+    await service.listUsage({ forceRefresh: true });
+    await vi.waitFor(() => expect(refreshes).toHaveLength(1));
+    // The Claude card stays, with the time of its last good data and why it is not newer;
+    // no bare OMP placeholder replaces it.
+    expect(refreshes[0]!.providers).toEqual([
+      expect.objectContaining({
+        providerId: "omp-claude",
+        fetchedAt: "2026-12-16T06:53:00.000Z",
+        refreshError: "omp usage failed: spawn omp ENOENT",
+      }),
+    ]);
+    expect(refreshes[0]!.providers[0]?.nextRefreshAt).toBeUndefined();
+    expect((await service.listUsage()).providers).toEqual([
+      expect.objectContaining({ refreshError: "omp usage failed: spawn omp ENOENT" }),
+    ]);
+
+    // The next good refresh clears the error.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    failure = null;
+    await service.listUsage({ forceRefresh: true });
+    await vi.waitFor(() => expect(refreshes).toHaveLength(2));
+    expect(refreshes[1]!.providers[0]!.refreshError).toBeUndefined();
+    service.dispose();
+  });
+
+  it("answers readUsage with the numbers of its own read, shared by calls at the same moment", async () => {
+    const reads: Array<{ fresh: boolean; finish: (usedPct: number) => void }> = [];
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      cacheTtlMs: 0,
+      fetchers: [
+        {
+          providerId: "omp",
+          displayName: "OMP",
+          fetchUsage: (options) => {
+            if (reads.length === 0) {
+              reads.push({ fresh: options?.fresh === true, finish: () => {} });
+              return Promise.resolve([claudeCard()]);
+            }
+            return new Promise<ProviderUsage[]>((resolve) => {
+              reads.push({
+                fresh: options?.fresh === true,
+                finish: (usedPct) =>
+                  resolve([claudeCard({ windows: [{ id: "5h", label: "5 Hour", usedPct }] })]),
+              });
+            });
+          },
+        },
+      ],
+    });
+    await service.listUsage();
+    // A background refresh is under way: its answer may come from a cache.
+    await service.listUsage();
+    const first = service.readUsage({ fresh: true });
+    const second = service.readUsage({ fresh: true, providerId: "omp-claude" });
+    reads[1]!.finish(40);
+    await vi.waitFor(() => expect(reads).toHaveLength(3));
+    reads[2]!.finish(55);
+
+    for (const result of [await first, await second]) {
+      expect(result.providers[0]!.windows).toEqual([expect.objectContaining({ usedPct: 55 })]);
+    }
+    expect(reads.map((read) => read.fresh)).toEqual([false, false, true]);
+    service.dispose();
+  });
+
+  it("keeps an account's last numbers when only that account cannot be read", async () => {
+    let failing = false;
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      fetchers: [
+        {
+          providerId: "omp",
+          displayName: "OMP",
+          fetchUsage: async () => [
+            failing
+              ? claudeCard({ status: "unavailable", windows: [], error: "rate-limited" })
+              : claudeCard({ fetchedAt: "2026-12-16T06:53:00.000Z" }),
+          ],
+        },
+      ],
+    });
+    const before = (await service.listUsage()).providers[0]!;
+    failing = true;
+    const { providers } = await service.readUsage({ fresh: true });
+    expect(providers).toEqual([
+      expect.objectContaining({
+        status: "available",
+        windows: before.windows,
+        fetchedAt: "2026-12-16T06:53:00.000Z",
+        refreshError: "rate-limited",
+      }),
+    ]);
+    service.dispose();
+  });
+
+  // Regression for a stuck in-flight lock: a fetch that never settles must not block every
+  // later refresh of that provider.
+  it("times out a hung fetch, reports it, and lets the next forced refresh run", async () => {
+    let calls = 0;
+    const refreshes: Array<{ providers: ProviderUsage[] }> = [];
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      onProviderRefreshed: (result) => refreshes.push(result),
+      fetchers: [
+        {
+          providerId: "omp",
+          displayName: "OMP",
+          fetchTimeoutMs: 20,
+          fetchUsage: () => {
+            calls += 1;
+            if (calls === 1)
+              return Promise.resolve([
+                claudeCard({ fetchedAt: new Date(Date.now() - 3_600_000).toISOString() }),
+                claudeCard({
+                  providerId: "omp-claude:active",
+                  accountEmail: "active@example.com",
+                  sourceLabel: "Claude replies",
+                }),
+              ]);
+            return new Promise<ProviderUsage[]>(() => {});
+          },
+        },
+      ],
+    });
+    await service.listUsage();
+
+    await service.listUsage({ forceRefresh: true });
+    await vi.waitFor(() => expect(refreshes).toHaveLength(1));
+    expect(refreshes[0]!.providers[0]).toMatchObject({
+      providerId: "omp-claude",
+      refreshError: "Provider usage fetch timed out after 20ms",
+    });
+    expect(refreshes[0]!.providers[1]!.refreshError).toBeUndefined();
+    // Let the timed-out run release its in-flight slot.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    await service.listUsage({ forceRefresh: true });
+    await vi.waitFor(() => expect(refreshes).toHaveLength(2));
+    expect(calls).toBe(3);
+    service.dispose();
+  });
+});
+
+describe("ProviderUsageService removed logins", () => {
+  const card = (accountEmail: string): ProviderUsage => ({
+    providerId: `omp-antigravity:${accountEmail}`,
+    groupId: "omp-antigravity",
+    accountEmail,
+    displayName: "Antigravity",
+    status: "available",
+    planLabel: null,
+    windows: [{ id: "weekly", label: "Weekly", usedPct: 10 }],
+  });
+
+  it("drops a card its fetcher stopped reporting once the grace passes, not on one failure", async () => {
+    let now = Date.parse("2026-11-30T16:00:00.000Z");
+    let response: ProviderUsage[] | Error = [card("kept@example.com"), card("removed@example.com")];
+    const refreshes: unknown[] = [];
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      now: () => now,
+      cacheTtlMs: 60_000,
+      onProviderRefreshed: (result) => refreshes.push(result),
+      fetchers: [
+        {
+          providerId: "omp",
+          displayName: "OMP",
+          fetchUsage: async () => {
+            if (response instanceof Error) throw response;
+            return response;
+          },
+        },
+      ],
+    });
+    const ids = async () =>
+      (await service.listUsage()).providers.map((usage) => usage.accountEmail ?? usage.providerId);
+    const refresh = async () => {
+      const before = refreshes.length;
+      await service.listUsage({ forceRefresh: true });
+      await vi.waitFor(() => expect(refreshes.length).toBe(before + 1));
+    };
+    await service.listUsage();
+
+    // The login is gone, but within the grace one missing run keeps the card.
+    response = [card("kept@example.com")];
+    now += 60_000;
+    await refresh();
+    expect((await ids()).sort()).toEqual(["kept@example.com", "removed@example.com"]);
+
+    // A failed fetch evicts nothing, even past the grace; the kept cards say why they are old.
+    response = new Error("omp usage timed out");
+    now += 10 * 60_000;
+    await refresh();
+    expect((await ids()).sort()).toEqual(["kept@example.com", "removed@example.com"]);
+    expect((await service.listUsage()).providers.map((usage) => usage.refreshError)).toEqual([
+      "omp usage timed out",
+      "omp usage timed out",
+    ]);
+
+    // The next successful fetch drops the ghost.
+    response = [card("kept@example.com")];
+    now += 60_000;
+    await refresh();
+    expect(await ids()).toEqual(["kept@example.com"]);
+    service.dispose();
+  });
+});
+
+describe("ProviderUsageService saved resets", () => {
+  // Mocked fetchers only: a real redeem forfeits a saved reset.
+  it("sends a redeem to the fetcher that produced the card, not to another provider", async () => {
+    const claudeCard: ProviderUsage = {
+      providerId: "omp-claude",
+      groupId: "omp-claude",
+      accountEmail: "user@example.com",
+      displayName: "Claude",
+      status: "available",
+      planLabel: null,
+      windows: [],
+    };
+    const ompRedeem = vi.fn(async () => ({ redeemed: true, message: "done", error: null }));
+    const otherRedeem = vi.fn(async () => ({ redeemed: true, message: "wrong", error: null }));
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      fetchers: [
+        {
+          ...usageFetcher({ ...claudeCard, providerId: "codex", groupId: undefined }),
+          redeemResetCredit: otherRedeem,
+        },
+        {
+          providerId: "omp",
+          displayName: "OMP",
+          fetchUsage: async () => [claudeCard],
+          redeemResetCredit: ompRedeem,
+        },
+      ],
+    });
+    await service.listUsage({ forceRefresh: true });
+
+    const result = await service.redeemResetCredit({
+      providerId: "omp-claude",
+      accountEmail: "user@example.com",
+      creditId: "full-reset-2611",
+    });
+    const unknown = await service.redeemResetCredit({
+      providerId: "omp-claude",
+      accountEmail: "someone-else@example.com",
+      creditId: "full-reset-2611",
+    });
+
+    expect(result).toEqual({ redeemed: true, message: "done", error: null });
+    expect(ompRedeem).toHaveBeenCalledTimes(1);
+    expect(ompRedeem).toHaveBeenCalledWith(
+      expect.objectContaining({ creditId: "full-reset-2611" }),
+    );
+    expect(otherRedeem).not.toHaveBeenCalled();
+    expect(unknown.redeemed).toBe(false);
+    service.dispose();
+  });
+});
+
 /**
  * The reconciliation matrix.
  *
@@ -1578,7 +2291,7 @@ describe("ClaudeQuotaProvider scoped limit reconciliation", () => {
       fetch: mockFetch(
         new Map([["https://api.anthropic.com/api/oauth/usage", () => jsonResponse(body)]]),
       ),
-    }).fetchUsage();
+    }).fetchUsage({ fresh: true });
     return usage.windows;
   }
 

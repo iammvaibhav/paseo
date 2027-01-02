@@ -2,6 +2,7 @@ import type { ParsedDiffFile } from "@getpaseo/protocol/messages";
 import { describe, expect, it } from "vitest";
 import {
   characterOffsetAtPoint,
+  graphemeOffsetAtPoint,
   hitTestDiffDocument,
   orderedSelection,
   selectAllSource,
@@ -41,6 +42,49 @@ describe("diff hit testing", () => {
         lineHeight: 18,
       }),
     ).toBe(combining?.end);
+  });
+
+  it("keeps the nearest caret for character drags but hits the grapheme under word gestures", () => {
+    const cell = changedCell(buildModel("call(foo)", { wrapLines: false, viewportWidth: 300 }));
+    const graphemes = cell.fragments[0]!.graphemes;
+    const lastOfWord = graphemes[3]!;
+    const punctuation = graphemes[4]!;
+    const beforeLastOfWord = graphemes
+      .slice(0, 3)
+      .reduce((width, grapheme) => width + grapheme.width, 0);
+    const rightHalfOfWord = beforeLastOfWord + lastOfWord.width * 0.75;
+    const leftHalfOfPunctuation = beforeLastOfWord + lastOfWord.width + punctuation.width * 0.1;
+
+    expect(characterOffsetAtPoint({ cell, x: rightHalfOfWord, y: 0, lineHeight: 18 })).toBe(
+      punctuation.start,
+    );
+    expect(graphemeOffsetAtPoint({ cell, x: rightHalfOfWord, y: 0, lineHeight: 18 })).toBe(
+      lastOfWord.start,
+    );
+    expect(characterOffsetAtPoint({ cell, x: leftHalfOfPunctuation, y: 0, lineHeight: 18 })).toBe(
+      punctuation.start,
+    );
+    expect(graphemeOffsetAtPoint({ cell, x: leftHalfOfPunctuation, y: 0, lineHeight: 18 })).toBe(
+      punctuation.start,
+    );
+  });
+
+  it("keeps wrapped fragment boundaries from stealing the grapheme under the pointer", () => {
+    const cell = changedCell(buildModel("abcdef", { viewportWidth: 90 }));
+    const firstFragment = cell.fragments[0]!;
+    expect(cell.fragments.length).toBeGreaterThan(1);
+    const lastGrapheme = firstFragment.graphemes.at(-1)!;
+    const beforeLastGrapheme = firstFragment.graphemes
+      .slice(0, -1)
+      .reduce((width, grapheme) => width + grapheme.width, 0);
+    const rightHalfOfLastGrapheme = beforeLastGrapheme + lastGrapheme.width * 0.75;
+
+    expect(characterOffsetAtPoint({ cell, x: rightHalfOfLastGrapheme, y: 0, lineHeight: 18 })).toBe(
+      firstFragment.end,
+    );
+    expect(graphemeOffsetAtPoint({ cell, x: rightHalfOfLastGrapheme, y: 0, lineHeight: 18 })).toBe(
+      lastGrapheme.start,
+    );
   });
 
   it("normalizes backwards selection and copies exact source including empty lines", () => {
@@ -105,6 +149,94 @@ describe("diff hit testing", () => {
         horizontalOffset: 0,
       }),
     ).toBeNull();
+  });
+
+  it("hits the pinned file header, not the line it covers", () => {
+    const content = "covered line that wraps below the pinned header";
+    const model = buildModel(content, {
+      reviewActions: { ...reviewActionsForFirstAddition(), editor: null },
+    });
+    const file = model.files[0]!;
+    const covered = model.rows.find(
+      (row) => row.kind === "line" && row.cells[0]?.content === content,
+    );
+    const visible = model.rows.find(
+      (row) => row.kind === "line" && row.cells[0]?.content === "tail",
+    );
+    expect(covered?.kind).toBe("line");
+    expect(visible?.kind).toBe("line");
+    const scrollTop = covered!.top;
+    expect(scrollTop + file.headerHeight).toBeLessThanOrEqual(file.bottom);
+    expect(visible!.top).toBeGreaterThanOrEqual(scrollTop + file.headerHeight);
+    const coveredPoint = { model, x: 20, documentY: covered!.top + 1, horizontalOffset: 0 };
+
+    expect(hitTestDiffDocument(coveredPoint)).toMatchObject({
+      kind: "cell",
+      target: { filePath: file.path },
+    });
+    expect(hitTestDiffDocument({ ...coveredPoint, scrollTop })).toEqual({
+      kind: "header",
+      path: file.path,
+    });
+    expect(
+      hitTestDiffDocument({ ...coveredPoint, documentY: visible!.top + 1, scrollTop }),
+    ).toMatchObject({ kind: "cell", position: { rowIndex: visible!.index } });
+  });
+
+  it("hits the active pinned header while an incoming header slides underneath it", () => {
+    const fileAInput = singleAdditionFile("src/a.ts", "first line");
+    const fileBInput = singleAdditionFile("src/b.ts", "second line");
+    const model = buildModel("unused", { files: [fileAInput, fileBInput], wrapLines: false });
+    const fileA = model.files[0]!;
+    const fileB = model.files[1]!;
+    // Scroll so fileB's header is halfway underneath fileA's stationary pinned header (overlap = 15px).
+    const scrollTop = fileB.top - 15;
+    expect(scrollTop).toBeGreaterThan(fileA.top);
+    expect(scrollTop).toBeLessThan(fileA.bottom);
+
+    // Upper half (0..15) hits the active pinned fileA.
+    expect(
+      hitTestDiffDocument({
+        model,
+        x: 20,
+        documentY: scrollTop + 5,
+        horizontalOffset: 0,
+        scrollTop,
+      }),
+    ).toEqual({ kind: "header", path: fileA.path });
+
+    // Lower half (15..30) is still covered by fileA on top, so it hits fileA (NOT fileB underneath).
+    expect(
+      hitTestDiffDocument({
+        model,
+        x: 20,
+        documentY: scrollTop + 20,
+        horizontalOffset: 0,
+        scrollTop,
+      }),
+    ).toEqual({ kind: "header", path: fileA.path });
+
+    // Exposed portion below the pinned header (30..45) hits fileB's inline header.
+    expect(
+      hitTestDiffDocument({
+        model,
+        x: 20,
+        documentY: scrollTop + 35,
+        horizontalOffset: 0,
+        scrollTop,
+      }),
+    ).toEqual({ kind: "header", path: fileB.path });
+
+    // At scrollTop === fileB.top, fileB swaps in as the sole active pinned header.
+    expect(
+      hitTestDiffDocument({
+        model,
+        x: 20,
+        documentY: fileB.top + 5,
+        horizontalOffset: 0,
+        scrollTop: fileB.top,
+      }),
+    ).toEqual({ kind: "header", path: fileB.path });
   });
 
   it("selects one source line for context-menu copy", () => {
@@ -247,6 +379,28 @@ function position(
   };
 }
 
+function singleAdditionFile(path: string, content: string): ParsedDiffFile {
+  return {
+    path,
+    isNew: false,
+    isDeleted: false,
+    additions: 1,
+    deletions: 0,
+    hunks: [
+      {
+        oldStart: 1,
+        oldCount: 0,
+        newStart: 1,
+        newCount: 1,
+        lines: [
+          { type: "header", content: "@@ -1,0 +1,1 @@" },
+          { type: "add", content },
+        ],
+      },
+    ],
+  };
+}
+
 function splitFile(): ParsedDiffFile {
   return {
     path: "src/split.ts",
@@ -315,6 +469,7 @@ function reviewActionsForFirstAddition(): NonNullable<
     commentsByTarget: new Map(),
     editor: { target, commentId: null, body: "" },
     onStartComment() {},
+    onChangeEditorBody() {},
     onCancelEditor() {},
     onSaveEditor() {},
     onEditComment() {},

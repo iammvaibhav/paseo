@@ -2,18 +2,10 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useTranslation } from "react-i18next";
 import type { ViewStyle } from "react-native";
 import { DomOverlayScrollbar } from "@/components/ui/overlay-scrollbar/dom-overlay-scrollbar";
-import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuSeparator,
-  ContextMenuTrigger,
-} from "@/components/ui/context-menu";
-import { useToast } from "@/contexts/toast-context";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { InlineReviewAddButton, InlineReviewThread } from "@/review";
-import { copyToClipboard } from "@/utils/copy-to-clipboard";
 import type { ReviewableDiffTarget } from "@/utils/diff-layout";
+import { useWorkspaceScreenModel } from "@/workspace/context";
 import { DocumentFileHeader } from "./document-file-header";
 import {
   diffInteractionWindowTop,
@@ -28,20 +20,41 @@ import {
 } from "./hit-testing";
 import { retainHorizontalOffsetMapForPaths } from "./horizontal-offsets";
 import { HorizontalScroll } from "./horizontal-scroll.web";
-import { buildDiffDocumentModel, FILE_HEADER_HEIGHT, resolveRelayoutScrollTop } from "./model";
+import {
+  buildDiffDocumentModel,
+  captureScrollAnchor,
+  FILE_HEADER_HEIGHT,
+  resolveRelayoutScrollTop,
+} from "./model";
 import { paintWebFileHeader, paintWebViewport } from "./paint.web";
-import { hasPointerDragStarted } from "./pointer-gesture";
-import { createMeasuredAdvances } from "./text-measurement";
-import { retainDiffViewport } from "./viewport";
+import {
+  hasPointerDragStarted,
+  lineSelectionForDrag,
+  wordSelectionForDrag,
+  type LineAtPosition,
+  type WordAtPosition,
+} from "./pointer-gesture";
+import { DiffSourceContextMenu, useCopySourceText } from "./source-context-menu";
+import {
+  createMeasuredAdvances,
+  createAdditiveAdvances,
+  createChunkedWidthMeasurer,
+  requiresShaping,
+} from "./text-measurement";
+import { maxDiffScrollTop, retainDiffViewport } from "./viewport";
 import type {
+  DiffCell,
+  DiffCharacterPosition,
   DiffHit,
   DiffFileSection,
+  DiffScrollState,
   DiffSelection,
   DiffSurfaceProps,
   DiffTypography,
   TextMeasurer,
 } from "./types";
-import { useDiffDocumentWorkspaceCache } from "./workspace-cache";
+import { useDiffFocusRequest } from "./use-focus-request";
+import { wordRangeAtOffset } from "./word-boundaries";
 
 const DEFAULT_MONO_STACK = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
 const RESIZE_SETTLE_DELAY_MS = 120;
@@ -55,6 +68,99 @@ interface StickyHeaderCanvasSlot {
   ratio: number;
   palette: DiffSurfaceProps["palette"] | null;
   typography: DiffSurfaceProps["headerTypography"] | null;
+}
+
+const DIFF_LAYER = {
+  canvas: 1,
+  inlineStickyCanvas: 2,
+  inlineHeaderSection: 3,
+  reviewThread: 4,
+  pinnedStickyCanvas: 5,
+  pinnedHeaderSection: 6,
+} as const;
+
+function headerSectionHeight(
+  file: Pick<DiffFileSection, "top" | "bottom" | "headerHeight">,
+  documentHeight: number,
+): number {
+  return Math.min(documentHeight, file.bottom + file.headerHeight) - file.top;
+}
+
+function applyHeaderSectionLayer(section: HTMLDivElement, isPinned: boolean): void {
+  section.style.zIndex = String(
+    isPinned ? DIFF_LAYER.pinnedHeaderSection : DIFF_LAYER.inlineHeaderSection,
+  );
+}
+
+function updatePinnedSectionOrder(input: {
+  sections: Map<string, HTMLDivElement>;
+  pinnedPathRef: React.MutableRefObject<string | null>;
+  nextPath: string | null;
+}): void {
+  if (input.pinnedPathRef.current === input.nextPath) return;
+  const previous = input.pinnedPathRef.current
+    ? input.sections.get(input.pinnedPathRef.current)
+    : undefined;
+  if (previous) applyHeaderSectionLayer(previous, false);
+  const next = input.nextPath ? input.sections.get(input.nextPath) : undefined;
+  if (next) applyHeaderSectionLayer(next, true);
+  input.pinnedPathRef.current = input.nextPath;
+}
+
+function paintStickyHeaderSlot(input: {
+  slot: StickyHeaderCanvasSlot;
+  file: DiffFileSection | null;
+  isPinned: boolean;
+  documentHeight: number;
+  viewportWidth: number;
+  ratio: number;
+  palette: DiffSurfaceProps["palette"];
+  typography: DiffSurfaceProps["headerTypography"];
+  activePath: string | null;
+}): void {
+  const { slot, file, viewportWidth, ratio, palette, typography, activePath } = input;
+  const { section, canvas } = slot;
+  if (!section || !canvas) return;
+  if (!file) {
+    section.style.display = "none";
+    slot.file = null;
+    return;
+  }
+
+  section.style.display = "block";
+  section.style.top = `${file.top}px`;
+  section.style.height = `${headerSectionHeight(file, input.documentHeight)}px`;
+  section.style.zIndex = String(
+    input.isPinned ? DIFF_LAYER.pinnedStickyCanvas : DIFF_LAYER.inlineStickyCanvas,
+  );
+  section.dataset.diffStickyHeaderPath = file.path;
+  const active = activePath === file.path;
+  const canReusePaint =
+    slot.file === file &&
+    slot.active === active &&
+    slot.width === viewportWidth &&
+    slot.ratio === ratio &&
+    slot.palette === palette &&
+    slot.typography === typography;
+  if (canReusePaint) return;
+
+  const pixelWidth = Math.ceil(viewportWidth * ratio);
+  const pixelHeight = Math.ceil(FILE_HEADER_HEIGHT * ratio);
+  if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+  if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+  canvas.style.width = `${viewportWidth}px`;
+  canvas.style.height = `${FILE_HEADER_HEIGHT}px`;
+  const context = canvas.getContext("2d");
+  if (!context) return;
+  context.setTransform(ratio, 0, 0, ratio, 0, 0);
+  context.clearRect(0, 0, viewportWidth, FILE_HEADER_HEIGHT);
+  paintWebFileHeader({ context, file, palette, typography, viewportWidth, y: 0, activePath });
+  slot.file = file;
+  slot.active = active;
+  slot.width = viewportWidth;
+  slot.ratio = ratio;
+  slot.palette = palette;
+  slot.typography = typography;
 }
 
 function emptyStickyHeaderCanvasSlot(): StickyHeaderCanvasSlot {
@@ -72,28 +178,37 @@ function emptyStickyHeaderCanvasSlot(): StickyHeaderCanvasSlot {
 
 export function DiffSurface(props: DiffSurfaceProps) {
   const { t } = useTranslation();
-  const toast = useToast();
-  const workspaceCache = useDiffDocumentWorkspaceCache();
+  const workspaceCache = useWorkspaceScreenModel().diffDocuments;
   const rootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stickyHeaderSlotsRef = useRef<[StickyHeaderCanvasSlot, StickyHeaderCanvasSlot]>([
     emptyStickyHeaderCanvasSlot(),
     emptyStickyHeaderCanvasSlot(),
   ]);
+  const headerSectionsRef = useRef(new Map<string, HTMLDivElement>());
+  const pinnedSectionPathRef = useRef<string | null>(null);
   const canvasScratchRef = useRef<HTMLCanvasElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const modelRef = useRef<ReturnType<typeof buildDiffDocumentModel> | null>(null);
   const previousModelRef = useRef<ReturnType<typeof buildDiffDocumentModel> | null>(null);
-  const consumedFocusRef = useRef<string | null>(null);
-  const scrollTopRef = useRef(0);
-  const horizontalOffsetsRef = useRef(new Map<string, number>());
+  const scrollTopRef = useRef(readInitialVerticalOffset(props.scrollStateRef));
+  const pendingScrollRestoreRef = useRef<number | null>(
+    readPendingVerticalRestore(props.scrollStateRef),
+  );
+  const horizontalOffsetsRef = useRef(readInitialHorizontalOffsets(props.scrollStateRef));
   const selectionRef = useRef<DiffSelection | null>(null);
+  const suppressNextTouchEndClickRef = useRef(false);
   const dragRef = useRef<{
     anchor: DiffSelection["anchor"];
     startX: number;
     startY: number;
     moved: boolean;
     dismissSelectionOnClick: boolean;
+    granularity:
+      | { kind: "character" }
+      | { kind: "word"; anchor: WordAtPosition }
+      | { kind: "line"; anchor: LineAtPosition };
+    pointerType: string;
   } | null>(null);
   const frameRef = useRef<number | null>(null);
   const activeHeaderPathRef = useRef<string | null>(null);
@@ -183,6 +298,9 @@ export function DiffSurface(props: DiffSurfaceProps) {
         tooLarge: t("workspace.git.diff.tooLarge"),
       },
       materializationWindow: diffMaterializationWindow(fileWindowTop, viewport.height),
+      materializationAnchor: previousModelRef.current
+        ? captureScrollAnchor(previousModelRef.current, scrollTopRef.current)
+        : null,
     });
     return next;
   }, [
@@ -210,63 +328,32 @@ export function DiffSurface(props: DiffSurfaceProps) {
         scrollTop,
         viewportHeight: Math.max(1, viewport.height),
         overscan: 0,
-      }).sticky?.file;
+      }).sticky;
       const pooledFiles = stickyFile
         ? [stickyFile, currentModel.files[stickyFile.fileIndex + 1]].filter(
             (file): file is DiffFileSection => file !== undefined,
           )
         : [];
       const ratio = window.devicePixelRatio || 1;
+      updatePinnedSectionOrder({
+        sections: headerSectionsRef.current,
+        pinnedPathRef: pinnedSectionPathRef,
+        nextPath: stickyFile?.path ?? null,
+      });
 
       for (const [slotIndex, slot] of stickyHeaderSlotsRef.current.entries()) {
         const file = pooledFiles.find((candidate) => candidate.fileIndex % 2 === slotIndex) ?? null;
-        const { section, canvas } = slot;
-        if (!section || !canvas) continue;
-        if (!file) {
-          section.style.display = "none";
-          slot.file = null;
-          continue;
-        }
-
-        section.style.display = "block";
-        section.style.top = `${file.top}px`;
-        section.style.height = `${file.bottom - file.top}px`;
-        section.dataset.diffStickyHeaderPath = file.path;
-        const active = activeHeaderPathRef.current === file.path;
-        const canReusePaint =
-          slot.file === file &&
-          slot.active === active &&
-          slot.width === viewport.width &&
-          slot.ratio === ratio &&
-          slot.palette === props.palette &&
-          slot.typography === props.headerTypography;
-        if (canReusePaint) continue;
-
-        const pixelWidth = Math.ceil(viewport.width * ratio);
-        const pixelHeight = Math.ceil(FILE_HEADER_HEIGHT * ratio);
-        if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
-        if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
-        canvas.style.width = `${viewport.width}px`;
-        canvas.style.height = `${FILE_HEADER_HEIGHT}px`;
-        const context = canvas.getContext("2d");
-        if (!context) continue;
-        context.setTransform(ratio, 0, 0, ratio, 0, 0);
-        context.clearRect(0, 0, viewport.width, FILE_HEADER_HEIGHT);
-        paintWebFileHeader({
-          context,
+        paintStickyHeaderSlot({
+          slot,
           file,
+          isPinned: file !== null && file === stickyFile,
+          documentHeight: currentModel.height,
+          viewportWidth: viewport.width,
+          ratio,
           palette: props.palette,
           typography: props.headerTypography,
-          viewportWidth: viewport.width,
-          y: 0,
           activePath: activeHeaderPathRef.current,
         });
-        slot.file = file;
-        slot.active = active;
-        slot.width = viewport.width;
-        slot.ratio = ratio;
-        slot.palette = props.palette;
-        slot.typography = props.headerTypography;
       }
     },
     [props.headerTypography, props.palette, viewport.height, viewport.width],
@@ -421,22 +508,40 @@ export function DiffSurface(props: DiffSurfaceProps) {
       cancelled = true;
     };
   }, [typographyResource]);
+  const externalScrollStateRef = props.scrollStateRef;
+  const contentInsetBottom = props.contentInsetBottom ?? 0;
   useLayoutEffect(() => {
     const previous = previousModelRef.current;
     const scroll = scrollRef.current;
-    if (previous && scroll && previous !== model) {
+    const pendingRestore = pendingScrollRestoreRef.current;
+    if (pendingRestore !== null && scroll && model.height > 0 && viewport.width > 0) {
+      const target = Math.min(
+        pendingRestore,
+        maxDiffScrollTop(model.height, viewport.height, contentInsetBottom),
+      );
+      scroll.scrollTop = target;
+      scrollTopRef.current = scroll.scrollTop;
+      if (externalScrollStateRef) externalScrollStateRef.current.verticalOffset = scroll.scrollTop;
+      pendingScrollRestoreRef.current = null;
+    } else if (previous && scroll && previous !== model) {
       const nextScrollTop = resolveRelayoutScrollTop(previous, model, scroll.scrollTop);
       scrollTopRef.current = nextScrollTop;
       scroll.scrollTop = nextScrollTop;
+      if (externalScrollStateRef) externalScrollStateRef.current.verticalOffset = nextScrollTop;
     }
     previousModelRef.current = model;
-  }, [model]);
+  }, [contentInsetBottom, externalScrollStateRef, model, viewport.height, viewport.width]);
   useLayoutEffect(() => {
     horizontalOffsetsRef.current = retainHorizontalOffsetMapForPaths(
       horizontalOffsetsRef.current,
       props.files.map((file) => file.path),
     );
-  }, [props.files]);
+    if (externalScrollStateRef) {
+      externalScrollStateRef.current.horizontalOffsets = Object.fromEntries(
+        horizontalOffsetsRef.current,
+      );
+    }
+  }, [externalScrollStateRef, props.files]);
   const updateInteractionFiles = useCallback(
     (scrollTop: number) => {
       const windowTop = diffInteractionWindowTop(scrollTop, viewport.height);
@@ -469,27 +574,32 @@ export function DiffSurface(props: DiffSurfaceProps) {
     },
     [],
   );
-  const mode = props.mode;
-  const collapsedFilePaths = props.collapsedFilePaths;
-  const onToggleFile = props.onToggleFile;
-  useEffect(() => {
-    if (mode.kind !== "working") return;
-    const focusPath = mode.focusPath;
-    if (!focusPath) return;
-    const requestKey = `${mode.focusRequestId ?? "initial"}:${focusPath}`;
-    if (consumedFocusRef.current === requestKey) return;
-    if (collapsedFilePaths.has(focusPath)) onToggleFile(focusPath);
-    const file = model.files.find((entry) => entry.path === focusPath);
-    if (file && scrollRef.current) {
+  const scrollToFile = useCallback(
+    (file: DiffFileSection) => {
+      if (!scrollRef.current) return false;
+      pendingScrollRestoreRef.current = null;
       scrollRef.current.scrollTop = file.top;
-      consumedFocusRef.current = requestKey;
-    }
-  }, [collapsedFilePaths, mode, model.files, onToggleFile]);
+      scrollTopRef.current = scrollRef.current.scrollTop;
+      if (externalScrollStateRef) {
+        externalScrollStateRef.current.verticalOffset = scrollRef.current.scrollTop;
+      }
+      return true;
+    },
+    [externalScrollStateRef],
+  );
+  useDiffFocusRequest({
+    mode: props.mode,
+    files: model.files,
+    collapsedFilePaths: props.collapsedFilePaths,
+    onToggleFile: props.onToggleFile,
+    scrollToFile,
+  });
 
   const handleVerticalScroll = useCallback(
     (scrollElement: HTMLDivElement) => {
       const scrollTop = scrollElement.scrollTop;
       scrollTopRef.current = scrollTop;
+      if (externalScrollStateRef) externalScrollStateRef.current.verticalOffset = scrollTop;
       const clearedActiveHeader = activeHeaderPathRef.current !== null;
       if (clearedActiveHeader) {
         activeHeaderPathRef.current = null;
@@ -521,7 +631,13 @@ export function DiffSurface(props: DiffSurfaceProps) {
       const nextTop = Math.round(requestedTop * ratio) / ratio;
       if (nextTop !== currentWindow.top) schedulePaint(false);
     },
-    [paintStickyHeaderPool, schedulePaint, updateInteractionFiles, viewport.height],
+    [
+      externalScrollStateRef,
+      paintStickyHeaderPool,
+      schedulePaint,
+      updateInteractionFiles,
+      viewport.height,
+    ],
   );
   useEffect(() => {
     const scroll = scrollRef.current;
@@ -533,9 +649,14 @@ export function DiffSurface(props: DiffSurfaceProps) {
   const handleHorizontalScroll = useCallback(
     (path: string, offset: number) => {
       horizontalOffsetsRef.current.set(path, offset);
+      if (externalScrollStateRef) {
+        externalScrollStateRef.current.horizontalOffsets = Object.fromEntries(
+          horizontalOffsetsRef.current,
+        );
+      }
       schedulePaint();
     },
-    [schedulePaint],
+    [externalScrollStateRef, schedulePaint],
   );
   const pointHitAt = useCallback((clientX: number, clientY: number) => {
     const currentModel = modelRef.current;
@@ -552,6 +673,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
       x,
       documentY,
       horizontalOffset: file ? (horizontalOffsetsRef.current.get(file.path) ?? 0) : 0,
+      scrollTop: scrollTopRef.current,
     });
   }, []);
   const pointHit = useCallback(
@@ -578,8 +700,34 @@ export function DiffSurface(props: DiffSurfaceProps) {
     desiredTypography,
     setSelection,
   ]);
+  const cellAt = useCallback((position: DiffCharacterPosition): DiffCell | null => {
+    const currentModel = modelRef.current;
+    if (!currentModel) return null;
+    const row = currentModel.rows[position.rowIndex];
+    return row?.kind === "line" ? row.cells[position.cellIndex] : null;
+  }, []);
+  const wordAt = useCallback(
+    (hit: Extract<DiffHit, { kind: "cell" }>): WordAtPosition | null => {
+      const cell = cellAt(hit.position);
+      if (!cell) return null;
+      return {
+        position: { ...hit.position, sourceOffset: hit.graphemeOffset },
+        word: wordRangeAtOffset(cell.content, hit.graphemeOffset),
+      };
+    },
+    [cellAt],
+  );
+  const lineAt = useCallback(
+    (hit: Extract<DiffHit, { kind: "cell" }>): LineAtPosition | null => {
+      const cell = cellAt(hit.position);
+      if (!cell) return null;
+      return { position: hit.position, end: cell.content.length };
+    },
+    [cellAt],
+  );
   const pointerDown = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
+      suppressNextTouchEndClickRef.current = false;
       if (event.button !== 0) return;
       const target = event.target;
       if (
@@ -589,24 +737,56 @@ export function DiffSurface(props: DiffSurfaceProps) {
         )
       )
         return;
-      const dismissSelectionOnClick = selectionRef.current !== null;
-      if (dismissSelectionOnClick) {
-        setSelection(null);
-      }
       const hit = pointHit(event);
+      const hadSelection = selectionRef.current !== null;
+      if (hadSelection) setSelection(null);
       if (hit?.kind !== "cell") return;
       dragRef.current = {
         anchor: hit.position,
         startX: event.clientX,
         startY: event.clientY,
         moved: false,
-        dismissSelectionOnClick,
+        dismissSelectionOnClick: hadSelection,
+        granularity: { kind: "character" },
+        pointerType: event.pointerType,
       };
       setSelection({ anchor: hit.position, focus: hit.position });
       event.currentTarget.focus();
       event.currentTarget.setPointerCapture(event.pointerId);
     },
     [pointHit, setSelection],
+  );
+  // The native click count honors the OS double-click setting and arrives on the
+  // second mousedown, after pointerdown has opened the character drag.
+  const mouseDown = useCallback(
+    (event: React.MouseEvent<HTMLDivElement>) => {
+      const drag = dragRef.current;
+      if (!drag || event.button !== 0 || event.detail < 2 || drag.pointerType === "touch") return;
+      const target = event.target;
+      if (
+        target instanceof Element &&
+        target.closest(
+          '[data-diff-header="true"], [data-diff-review="true"], [role="menuitem"], button, input, textarea',
+        )
+      )
+        return;
+      const hit = pointHitAt(event.clientX, event.clientY);
+      if (hit?.kind !== "cell") return;
+      if (event.detail >= 3) {
+        const lineAnchor = lineAt(hit);
+        if (!lineAnchor) return;
+        drag.granularity = { kind: "line", anchor: lineAnchor };
+        drag.dismissSelectionOnClick = false;
+        setSelection(lineSelectionForDrag({ anchor: lineAnchor, focus: lineAnchor }));
+        return;
+      }
+      const wordAnchor = wordAt(hit);
+      if (!wordAnchor) return;
+      drag.granularity = { kind: "word", anchor: wordAnchor };
+      drag.dismissSelectionOnClick = false;
+      setSelection(wordSelectionForDrag({ anchor: wordAnchor, focus: wordAnchor }));
+    },
+    [lineAt, pointHitAt, setSelection, wordAt],
   );
   const updateActiveHeader = useCallback(
     (target: EventTarget | null) => {
@@ -620,6 +800,32 @@ export function DiffSurface(props: DiffSurfaceProps) {
       schedulePaint();
     },
     [paintStickyHeaderPool, schedulePaint],
+  );
+  const updateHoveredAffordance = useCallback(
+    (hit: Extract<DiffHit, { kind: "cell" }>, clientX: number) => {
+      const row = modelRef.current?.rows[hit.position.rowIndex];
+      const file = modelRef.current?.files[hit.position.fileIndex];
+      const sideIndex =
+        row?.kind === "line" && row.cells.length === 2 && hit.position.side === "new" ? 1 : 0;
+      if (row && file) {
+        const columnWidth = viewport.width / (row.kind === "line" ? row.cells.length : 1);
+        const gutterBorder = sideIndex * columnWidth + file.gutterWidth;
+        const rootBounds = rootRef.current?.getBoundingClientRect();
+        const pointerX = rootBounds ? clientX - rootBounds.left : Number.NaN;
+        if (hit.target && Number.isFinite(pointerX)) {
+          hasHoveredAffordanceRef.current = true;
+          setHoveredAffordance({
+            hit,
+            left: gutterBorder - 12,
+            top: row.top - scrollTopRef.current + (modelRef.current!.lineHeight - 22) / 2,
+          });
+          return;
+        }
+      }
+      hasHoveredAffordanceRef.current = false;
+      setHoveredAffordance(null);
+    },
+    [viewport.width],
   );
   const pointerMove = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
@@ -636,35 +842,29 @@ export function DiffSurface(props: DiffSurfaceProps) {
       }
       const hit = pointHit(event);
       if (hit?.kind === "cell") {
-        const row = modelRef.current?.rows[hit.position.rowIndex];
-        const file = modelRef.current?.files[hit.position.fileIndex];
-        const sideIndex =
-          row?.kind === "line" && row.cells.length === 2 && hit.position.side === "new" ? 1 : 0;
-        if (row && file) {
-          const columnWidth = viewport.width / (row.kind === "line" ? row.cells.length : 1);
-          const gutterBorder = sideIndex * columnWidth + file.gutterWidth;
-          const rootBounds = rootRef.current?.getBoundingClientRect();
-          const pointerX = rootBounds ? event.clientX - rootBounds.left : Number.NaN;
-          if (hit.target && Number.isFinite(pointerX)) {
-            hasHoveredAffordanceRef.current = true;
-            setHoveredAffordance({
-              hit,
-              left: gutterBorder - 12,
-              top: row.top - scrollTopRef.current + (modelRef.current!.lineHeight - 22) / 2,
-            });
-          } else {
-            hasHoveredAffordanceRef.current = false;
-            setHoveredAffordance(null);
-          }
-        }
+        updateHoveredAffordance(hit, event.clientX);
       } else {
         hasHoveredAffordanceRef.current = false;
         setHoveredAffordance(null);
       }
       if (!drag || hit?.kind !== "cell") return;
+      if (drag.granularity.kind === "word") {
+        const focusWord = wordAt(hit);
+        if (focusWord) {
+          setSelection(wordSelectionForDrag({ anchor: drag.granularity.anchor, focus: focusWord }));
+        }
+        return;
+      }
+      if (drag.granularity.kind === "line") {
+        const focusLine = lineAt(hit);
+        if (focusLine) {
+          setSelection(lineSelectionForDrag({ anchor: drag.granularity.anchor, focus: focusLine }));
+        }
+        return;
+      }
       setSelection({ anchor: drag.anchor, focus: hit.position });
     },
-    [pointHit, setSelection, updateActiveHeader, viewport.width],
+    [lineAt, pointHit, setSelection, updateActiveHeader, updateHoveredAffordance, wordAt],
   );
   const pointerUp = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
@@ -695,13 +895,27 @@ export function DiffSurface(props: DiffSurfaceProps) {
         hit.target &&
         reviewActions
       ) {
+        // Prevent the browser's delayed compatibility click from landing on a review sheet
+        // mounted above the diff before the touch gesture finishes.
+        suppressNextTouchEndClickRef.current = true;
         setSelection(null);
         reviewActions.onStartComment(hit.target);
       }
     },
     [pointHit, reviewActions, setSelection],
   );
+  const touchEnd = useCallback((event: React.TouchEvent<HTMLDivElement>) => {
+    if (!suppressNextTouchEndClickRef.current) return;
+    suppressNextTouchEndClickRef.current = false;
+    if (event.cancelable) {
+      event.preventDefault();
+    }
+  }, []);
   const cancelPointer = useCallback(() => {
+    dragRef.current = null;
+  }, []);
+  const abortTouch = useCallback(() => {
+    suppressNextTouchEndClickRef.current = false;
     dragRef.current = null;
   }, []);
   const pointerLeave = useCallback(() => updateActiveHeader(null), [updateActiveHeader]);
@@ -720,14 +934,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
     },
     [pointHitAt],
   );
-  const writeSourceText = useCallback(
-    (text: string) => {
-      void copyToClipboard(text)
-        .then(() => toast.copied(t("common.states.copied")))
-        .catch(() => toast.error(t("common.errors.unableToCopy")));
-    },
-    [t, toast],
-  );
+  const writeSourceText = useCopySourceText();
   const copySelectedSource = useCallback(() => {
     const currentModel = modelRef.current;
     const selection = selectionRef.current;
@@ -772,7 +979,6 @@ export function DiffSurface(props: DiffSurfaceProps) {
     () => ({ ...ROOT_STYLE, background: props.palette.surface }),
     [props.palette.surface],
   );
-  const contentInsetBottom = props.contentInsetBottom ?? 0;
   const contentStyle = useMemo<React.CSSProperties>(
     () => ({
       ...CONTENT_STYLE,
@@ -809,9 +1015,12 @@ export function DiffSurface(props: DiffSurfaceProps) {
         data-overlay-scrollbar="true"
         tabIndex={0}
         onPointerDown={pointerDown}
+        onMouseDown={mouseDown}
         onPointerMove={pointerMove}
         onPointerUp={pointerUp}
-        onPointerCancel={cancelPointer}
+        onTouchEnd={touchEnd}
+        onPointerCancel={abortTouch}
+        onTouchCancel={abortTouch}
         onLostPointerCapture={cancelPointer}
         onPointerLeave={pointerLeave}
         onContextMenu={prepareContextMenu}
@@ -824,7 +1033,13 @@ export function DiffSurface(props: DiffSurfaceProps) {
           <StickyHeaderCanvasSlotView slotsRef={stickyHeaderSlotsRef} slotIndex={0} />
           <StickyHeaderCanvasSlotView slotsRef={stickyHeaderSlotsRef} slotIndex={1} />
           {interactionFiles.map((file) => (
-            <WebFileHeaderSection key={file.path} file={file}>
+            <WebFileHeaderSection
+              key={file.path}
+              file={file}
+              documentHeight={model.height}
+              sectionsRef={headerSectionsRef}
+              pinnedPathRef={pinnedSectionPathRef}
+            >
               <DocumentFileHeader
                 file={file}
                 selectedPath={props.selectedPath}
@@ -882,31 +1097,15 @@ export function DiffSurface(props: DiffSurfaceProps) {
   );
 
   return (
-    <ContextMenu>
-      <ContextMenuTrigger contextOnly style={CONTEXT_TRIGGER_STYLE}>
-        {surface}
-      </ContextMenuTrigger>
-      <ContextMenuContent align="start" minWidth={180} testID="diff-source-context-menu">
-        <ContextMenuItem
-          disabled={!hasSelection}
-          onSelect={copySelectedSource}
-          testID="diff-source-copy-selection"
-        >
-          {t("common.actions.copy")}
-        </ContextMenuItem>
-        <ContextMenuItem
-          disabled={!contextHit}
-          onSelect={copyContextLine}
-          testID="diff-source-copy-line"
-        >
-          {t("common.actions.copyLine")}
-        </ContextMenuItem>
-        <ContextMenuSeparator />
-        <ContextMenuItem onSelect={selectAll} testID="diff-source-select-all">
-          {t("common.actions.selectAll")}
-        </ContextMenuItem>
-      </ContextMenuContent>
-    </ContextMenu>
+    <DiffSourceContextMenu
+      canCopy={hasSelection}
+      canCopyLine={contextHit !== null}
+      onCopy={copySelectedSource}
+      onCopyLine={copyContextLine}
+      onSelectAll={selectAll}
+    >
+      {surface}
+    </DiffSourceContextMenu>
   );
 }
 
@@ -966,6 +1165,9 @@ function shiftCanvasPixels(input: {
   scratchContext.globalCompositeOperation = "copy";
   scratchContext.drawImage(input.canvas, 0, 0);
   input.context.setTransform(1, 0, 0, 1, 0, 0);
+  // A glass theme's surface is transparent, so drawing the shifted rows over the old ones would
+  // keep both. "copy" replaces the canvas; the caller paints the strip it leaves empty.
+  input.context.globalCompositeOperation = "copy";
   if (delta > 0) {
     input.context.drawImage(
       input.scratch,
@@ -978,6 +1180,7 @@ function shiftCanvasPixels(input: {
       input.pixelWidth,
       overlapPixels,
     );
+    input.context.globalCompositeOperation = "source-over";
     return { paintTop: input.canvasHeight - Math.abs(delta), paintHeight: Math.abs(delta) };
   }
   input.context.drawImage(
@@ -991,22 +1194,51 @@ function shiftCanvasPixels(input: {
     input.pixelWidth,
     overlapPixels,
   );
+  input.context.globalCompositeOperation = "source-over";
   return { paintTop: 0, paintHeight: Math.abs(delta) };
 }
 
 function WebFileHeaderSection({
   file,
+  documentHeight,
+  sectionsRef,
+  pinnedPathRef,
   children,
 }: {
   file: ReturnType<typeof buildDiffDocumentModel>["files"][number];
+  documentHeight: number;
+  sectionsRef: React.RefObject<Map<string, HTMLDivElement>>;
+  pinnedPathRef: React.RefObject<string | null>;
   children: React.ReactNode;
 }) {
+  const registerSection = useCallback(
+    (node: HTMLDivElement | null) => {
+      if (node) {
+        sectionsRef.current.set(file.path, node);
+        applyHeaderSectionLayer(node, pinnedPathRef.current === file.path);
+      } else {
+        sectionsRef.current.delete(file.path);
+      }
+    },
+    [file.path, pinnedPathRef, sectionsRef],
+  );
   const style = useMemo<React.CSSProperties>(
-    () => ({ ...FILE_SECTION_STYLE, top: file.top, height: file.bottom - file.top }),
-    [file.bottom, file.top],
+    () => ({
+      ...FILE_SECTION_STYLE,
+      top: file.top,
+      height: headerSectionHeight(file, documentHeight),
+    }),
+    [documentHeight, file],
+  );
+  const bodyMarkerStyle = useMemo<React.CSSProperties>(
+    () => ({
+      ...BODY_MARKER_STYLE,
+      height: Math.max(0, file.bottom - file.bodyTop),
+    }),
+    [file.bodyTop, file.bottom],
   );
   return (
-    <div style={style} onContextMenu={stopContextMenuPropagation}>
+    <div ref={registerSection} style={style} onContextMenu={stopContextMenuPropagation}>
       <div
         data-diff-header="true"
         data-diff-header-path={file.path}
@@ -1015,7 +1247,7 @@ function WebFileHeaderSection({
       >
         {children}
       </div>
-      <div data-testid={`diff-file-${file.fileIndex}-body`} style={BODY_MARKER_STYLE} />
+      <div data-testid={`diff-file-${file.fileIndex}-body`} style={bodyMarkerStyle} />
     </div>
   );
 }
@@ -1072,7 +1304,6 @@ const ROOT_STYLE: React.CSSProperties = {
   minHeight: 0,
   overflow: "hidden",
 };
-const CONTEXT_TRIGGER_STYLE: ViewStyle = { flex: 1, minHeight: 0 };
 const SCROLL_STYLE: React.CSSProperties = {
   position: "absolute",
   inset: 0,
@@ -1082,6 +1313,21 @@ const SCROLL_STYLE: React.CSSProperties = {
   scrollbarWidth: "none",
   cursor: "text",
 };
+
+function readInitialVerticalOffset(scrollStateRef?: { current: DiffScrollState }): number {
+  return scrollStateRef?.current.verticalOffset ?? 0;
+}
+
+function readPendingVerticalRestore(scrollStateRef?: { current: DiffScrollState }): number | null {
+  const offset = scrollStateRef?.current.verticalOffset ?? 0;
+  return offset > 0 ? offset : null;
+}
+
+function readInitialHorizontalOffsets(scrollStateRef?: {
+  current: DiffScrollState;
+}): Map<string, number> {
+  return new Map<string, number>(Object.entries(scrollStateRef?.current.horizontalOffsets ?? {}));
+}
 
 function noop(): void {}
 const CONTENT_STYLE: React.CSSProperties = {
@@ -1093,7 +1339,7 @@ const FILE_SECTION_STYLE: React.CSSProperties = {
   position: "absolute",
   left: 0,
   right: 0,
-  zIndex: 3,
+  zIndex: DIFF_LAYER.inlineHeaderSection,
   pointerEvents: "none",
   userSelect: "none",
 };
@@ -1102,7 +1348,7 @@ const STICKY_CANVAS_SECTION_STYLE: React.CSSProperties = {
   display: "none",
   left: 0,
   right: 0,
-  zIndex: 2,
+  zIndex: DIFF_LAYER.inlineStickyCanvas,
   pointerEvents: "none",
 };
 const STICKY_CANVAS_STYLE: React.CSSProperties = {
@@ -1120,17 +1366,20 @@ const STICKY_HEADER_STYLE: React.CSSProperties = {
 const BODY_MARKER_STYLE: React.CSSProperties = {
   position: "absolute",
   top: FILE_HEADER_HEIGHT,
-  bottom: 0,
   left: 0,
   right: 0,
   pointerEvents: "none",
 };
-const REVIEW_STYLE: React.CSSProperties = { position: "absolute", zIndex: 4, userSelect: "text" };
+const REVIEW_STYLE: React.CSSProperties = {
+  position: "absolute",
+  zIndex: DIFF_LAYER.reviewThread,
+  userSelect: "text",
+};
 const CANVAS_STYLE: React.CSSProperties = {
   position: "absolute",
   top: 0,
   left: 0,
-  zIndex: 1,
+  zIndex: DIFF_LAYER.canvas,
   pointerEvents: "none",
 };
 const AFFORDANCE_STYLE: ViewStyle = {
@@ -1166,5 +1415,13 @@ function createWebTextMeasurer(typography: DiffTypography): TextMeasurer {
   };
   // Canvas exposes no glyph coverage, so `requiresShaping` alone decides which
   // runs a shaper has to see -- there is no `glyphIds` to fall back on.
-  return { measure, measureAdvances: createMeasuredAdvances((text) => measure(text)) };
+  const additive = createAdditiveAdvances(measure);
+  return {
+    measure,
+    measureAdvances: createMeasuredAdvances(measure),
+    measureWidth: createChunkedWidthMeasurer((graphemes) => {
+      const text = graphemes.join("");
+      return requiresShaping(text) ? measure(text) : (additive(graphemes).at(-1) ?? 0);
+    }),
+  };
 }

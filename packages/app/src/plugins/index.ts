@@ -1,10 +1,13 @@
-export { PluginCatalogSync } from "./catalog-sync";
 export { buildLegacyPluginSurfaceRedirectRoute } from "./routes";
 export { PluginSurfaceScreen } from "./surface-screen";
 export { usePluginAttachmentPicker } from "./attachments/picker";
-export { PluginResourceAttachmentPill } from "./attachments/pill";
 export {
   PluginComposerPills,
   PluginHeaderButtons,
   useHasPluginComposerPills,
+  usePluginWorkspaceMenu,
+  useWidePluginHeaderButtonsMaxWidth,
 } from "./buttons/view";
+export { PluginComposerPillItems, useHasPluginComposerPillItems } from "./composer-pill-items";
+export { PluginChatFooterItems, useInsidePluginChatFooter } from "./chat-footer-items";
+export { PluginPageItems } from "./page-items";

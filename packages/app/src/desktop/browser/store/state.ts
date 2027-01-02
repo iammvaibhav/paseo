@@ -1,22 +1,55 @@
 import { z } from "zod";
+import { DEFAULT_BROWSER_PROFILE_SLUG, isNamedBrowserProfileSlug } from "../profiles";
+
+export type BrowserChromeMode = "full" | "embedded" | "embedded-transient";
 
 export type BrowserViewport =
   | { mode: "responsive" }
   | { mode: "fixed"; width: number; height: number };
 
+export type BrowserRoutingMode = "host" | "local";
+
 export const RESPONSIVE_BROWSER_VIEWPORT: BrowserViewport = { mode: "responsive" };
 
 export interface BrowserRecord {
+  profileSlug: string;
   browserId: string;
   url: string;
   title: string;
+  /**
+   * `full` shows the in-pane toolbar + URL bar.
+   * `embedded` is chrome-less and uses the persistent webview lifecycle
+   *   (VS Code Web / code-server — one webview per origin, never detached).
+   * `embedded-transient` is chrome-less with normal create/destroy lifecycle.
+   */
+  chrome: BrowserChromeMode;
   isLoading: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
   faviconUrl: string | null;
   lastError: string | null;
   viewport: BrowserViewport;
+  routingMode?: BrowserRoutingMode;
   createdAt: number;
+}
+
+export function resolveBrowserChromeMode(
+  value: BrowserChromeMode | null | undefined,
+): BrowserChromeMode {
+  if (value === "embedded" || value === "embedded-transient") {
+    return value;
+  }
+  return "full";
+}
+
+/** Persistent origin-bound webview (VS Code Web). */
+export function isPersistentEmbeddedChrome(chrome: BrowserChromeMode): boolean {
+  return chrome === "embedded";
+}
+
+/** Any chrome-less mode (no toolbar / URL bar). */
+export function isChromeLessMode(chrome: BrowserChromeMode): boolean {
+  return chrome === "embedded" || chrome === "embedded-transient";
 }
 
 export type BrowserRecordPatch = Partial<Omit<BrowserRecord, "browserId" | "createdAt">>;
@@ -34,16 +67,37 @@ const BrowserViewportSchema = z.discriminatedUnion("mode", [
   }),
 ]);
 
+const BrowserChromeModeSchema = z.enum(["full", "embedded", "embedded-transient"]);
+
+const BrowserRoutingModeSchema = z.enum(["host", "local"]);
+
+function normalizeProfileSlug(value: string | undefined): string {
+  if (!value || value === DEFAULT_BROWSER_PROFILE_SLUG) {
+    return DEFAULT_BROWSER_PROFILE_SLUG;
+  }
+  return isNamedBrowserProfileSlug(value) ? value : DEFAULT_BROWSER_PROFILE_SLUG;
+}
+
+const BrowserProfileSlugSchema = z
+  .string()
+  .refine((value) => value === DEFAULT_BROWSER_PROFILE_SLUG || isNamedBrowserProfileSlug(value))
+  .optional()
+  .default(DEFAULT_BROWSER_PROFILE_SLUG)
+  .catch(DEFAULT_BROWSER_PROFILE_SLUG);
+
 const BrowserRecordSchema = z.strictObject({
+  profileSlug: BrowserProfileSlugSchema,
   browserId: z.string(),
   url: z.string(),
   title: z.string(),
+  chrome: BrowserChromeModeSchema.optional().default("full"),
   isLoading: z.boolean(),
   canGoBack: z.boolean(),
   canGoForward: z.boolean(),
   faviconUrl: z.string().nullable(),
   lastError: z.string().nullable(),
   viewport: BrowserViewportSchema.optional().default(RESPONSIVE_BROWSER_VIEWPORT),
+  routingMode: BrowserRoutingModeSchema.optional(),
   createdAt: z.number(),
 });
 
@@ -104,21 +158,38 @@ export function normalizeBrowserUrl(value: string | null | undefined): string {
   return `https://${trimmed}`;
 }
 
+export function resolveBrowserRoutingMode(
+  record: Pick<BrowserRecord, "routingMode"> | null | undefined,
+  isRemoteHost: boolean,
+): BrowserRoutingMode {
+  if (!isRemoteHost) {
+    return "local";
+  }
+  return record?.routingMode === "local" ? "local" : "host";
+}
+
 export function createBrowserRecord(input: {
   browserId: string;
   initialUrl: string | null | undefined;
+  routingMode?: BrowserRoutingMode;
+  profileSlug?: string;
   now: number;
+  chrome?: BrowserChromeMode | null;
 }): BrowserRecord {
+  const url = input.initialUrl == null ? "about:blank" : normalizeBrowserUrl(input.initialUrl);
   return {
     browserId: input.browserId,
-    url: normalizeBrowserUrl(input.initialUrl),
+    profileSlug: normalizeProfileSlug(input.profileSlug),
+    url,
     title: "",
+    chrome: resolveBrowserChromeMode(input.chrome),
     isLoading: false,
     canGoBack: false,
     canGoForward: false,
     faviconUrl: null,
     lastError: null,
     viewport: RESPONSIVE_BROWSER_VIEWPORT,
+    ...(input.routingMode ? { routingMode: input.routingMode } : {}),
     createdAt: input.now,
   };
 }
@@ -140,21 +211,30 @@ export function applyBrowserPatch<S extends BrowserIndexState>(
   const nextViewport = patch.viewport
     ? normalizeBrowserViewport(patch.viewport)
     : existing.viewport;
+  const nextProfileSlug =
+    patch.profileSlug !== undefined
+      ? normalizeProfileSlug(patch.profileSlug)
+      : existing.profileSlug;
   const nextRecord: BrowserRecord = {
     ...existing,
     ...patch,
+    profileSlug: nextProfileSlug,
     viewport: nextViewport,
     url: normalizeBrowserUrl(patch.url ?? existing.url),
+    chrome: resolveBrowserChromeMode(patch.chrome ?? existing.chrome),
   };
 
   if (
     nextRecord.url === existing.url &&
+    nextRecord.profileSlug === existing.profileSlug &&
     nextRecord.title === existing.title &&
+    nextRecord.chrome === resolveBrowserChromeMode(existing.chrome) &&
     nextRecord.isLoading === existing.isLoading &&
     nextRecord.canGoBack === existing.canGoBack &&
     nextRecord.canGoForward === existing.canGoForward &&
     nextRecord.faviconUrl === existing.faviconUrl &&
     nextRecord.lastError === existing.lastError &&
+    nextRecord.routingMode === existing.routingMode &&
     browserViewportsEqual(nextRecord.viewport, existing.viewport)
   ) {
     return state;
@@ -192,7 +272,12 @@ export function sanitizeBrowsersForPersist(state: BrowserIndexState): {
     browsersById: Object.fromEntries(
       Object.entries(state.browsersById).map(([browserId, browser]) => [
         browserId,
-        { ...browser, isLoading: false, lastError: null },
+        {
+          ...browser,
+          chrome: resolveBrowserChromeMode(browser.chrome),
+          isLoading: false,
+          lastError: null,
+        },
       ]),
     ),
   };

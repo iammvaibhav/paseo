@@ -1,0 +1,7 @@
+{
+  "extends": "../deploy/tsconfig.json",
+  "compilerOptions": {
+    "typeRoots": ["../../packages/server/node_modules/@types"]
+  },
+  "include": ["bridge"]
+}

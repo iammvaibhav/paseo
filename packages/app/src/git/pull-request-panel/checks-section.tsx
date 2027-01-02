@@ -1,9 +1,13 @@
+import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import { useCallback, useMemo } from "react";
-import { Pressable, ScrollView, Text, View, type GestureResponderEvent } from "react-native";
+import { Pressable, Text, View, type GestureResponderEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { ChevronDown, ChevronRight, MessageSquarePlus } from "lucide-react-native";
+import { useTranslation } from "react-i18next";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import MessageSquarePlus from "lucide-react-native/icons/message-square-plus";
 import { Button } from "@/components/ui/button";
-import { openExternalUrl } from "@/utils/open-external-url";
+import { openForgeUrl } from "@/git/open-forge-url";
 import { ICON_SIZE } from "@/styles/theme";
 import { classifyCheck, type CheckPresentation } from "@/git/check-presentation";
 import { CheckPresentationIcon } from "@/git/check-presentation.view";
@@ -16,12 +20,6 @@ import { useCheckGroupState } from "./check-group-state";
 
 const ThemedChevronDown = withUnistyles(ChevronDown);
 const ThemedChevronRight = withUnistyles(ChevronRight);
-
-/**
- * Roughly eight rows. A repo with thirty checks would otherwise push the activity
- * timeline off the pane entirely, so past this height the list scrolls in place.
- */
-const LIST_MAX_HEIGHT = 268;
 
 /**
  * The three statuses the pane has always labelled for tests. Skipped has no id because
@@ -71,8 +69,17 @@ export function ChecksSection({
   loadingCheckKeys,
   onAddLogsToChat,
 }: ChecksSectionProps) {
-  const summary = useMemo(() => summarizeChecks(checks), [checks]);
+  const { t } = useTranslation();
+  const surfaceStyles = useSidebarSurfaceStyles();
+  const summary = useMemo(() => summarizeChecks(checks, t), [checks, t]);
   const { collapsedGroups, toggle: handleToggleGroup } = useCheckGroupState();
+  const headerPressableStyle = useCallback(
+    ({ hovered }: { hovered?: boolean }) => [
+      styles.header,
+      Boolean(hovered) && surfaceStyles.hover,
+    ],
+    [surfaceStyles.hover],
+  );
 
   return (
     <View testID="pr-pane-checks">
@@ -91,13 +98,14 @@ export function ChecksSection({
           </Text>
           {summary.parts.length > 0 ? (
             <Text style={styles.detail} numberOfLines={1} testID="pr-pane-check-summary">
+              {summary.detailLead}
               {summary.parts.map((part, index) => (
                 <Text key={part.status}>
                   {index > 0 ? ", " : ""}
                   <Text testID={PART_TEST_ID[part.status]}>{part.text}</Text>
                 </Text>
               ))}
-              {` ${summary.countNoun}`}
+              {summary.detailTrail}
             </Text>
           ) : null}
         </View>
@@ -109,11 +117,7 @@ export function ChecksSection({
       </Pressable>
 
       {open && summary.groups.length > 0 ? (
-        <ScrollView
-          style={styles.list}
-          contentContainerStyle={styles.listContent}
-          nestedScrollEnabled
-        >
+        <View style={styles.list}>
           {summary.groups.map((group) => (
             <CheckGroup
               key={group.status}
@@ -125,7 +129,7 @@ export function ChecksSection({
               onAddLogsToChat={onAddLogsToChat}
             />
           ))}
-        </ScrollView>
+        </View>
       ) : null}
     </View>
   );
@@ -186,8 +190,17 @@ function CheckRow({
   isAddingLogsToChat: boolean;
   onAddLogsToChat: (check: PrPaneCheck) => void;
 }) {
+  const { t } = useTranslation();
+  const surfaceStyles = useSidebarSurfaceStyles();
+  const rowPressableStyle = useCallback(
+    ({ hovered }: { hovered?: boolean }) => [
+      sectionKitStyles.checkRow,
+      Boolean(hovered) && surfaceStyles.hover,
+    ],
+    [surfaceStyles.hover],
+  );
   const handlePress = useCallback(() => {
-    void openExternalUrl(check.url);
+    void openForgeUrl(check.url);
   }, [check.url]);
   const handleAddLogsToChat = useCallback(
     (event: GestureResponderEvent) => {
@@ -211,27 +224,21 @@ function CheckRow({
         {attachEnabled && canAddPullRequestCheckLogsToChat(check) ? (
           <Button
             variant="ghost"
-            size="xs"
+            size="sm"
             leftIcon={MessageSquarePlus}
             loading={isAddingLogsToChat}
             onPress={handleAddLogsToChat}
             style={styles.addButton}
           >
-            {isAddingLogsToChat ? "Adding..." : "Add to chat"}
+            {isAddingLogsToChat
+              ? t("workspace.git.pr.actions.addingToChat")
+              : t("workspace.git.pr.actions.addToChat")}
           </Button>
         ) : null}
         {check.timing && <Text style={sectionKitStyles.checkDuration}>{check.timing}</Text>}
       </View>
     </Pressable>
   );
-}
-
-function headerPressableStyle({ hovered }: { hovered?: boolean }) {
-  return [styles.header, Boolean(hovered) && styles.hoverable];
-}
-
-function rowPressableStyle({ hovered }: { hovered?: boolean }) {
-  return [sectionKitStyles.checkRow, Boolean(hovered) && styles.hoverable];
 }
 
 const styles = StyleSheet.create((theme) => ({
@@ -257,9 +264,6 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
   },
   list: {
-    maxHeight: LIST_MAX_HEIGHT,
-  },
-  listContent: {
     paddingBottom: theme.spacing[2],
   },
   groupHeader: {
@@ -274,9 +278,6 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.medium,
     color: theme.colors.foregroundMuted,
-  },
-  hoverable: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
   },
   addButton: {
     paddingHorizontal: theme.spacing[1],

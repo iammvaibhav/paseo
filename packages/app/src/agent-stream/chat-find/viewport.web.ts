@@ -21,9 +21,8 @@ export function createFindViewport({
     clear() {
       CSS.highlights.delete(highlightName);
     },
-    // A message renders as one row per Markdown block, so an occurrence can sit in
-    // any of them and the chosen one decides where the viewport lands.
-    reveal(messageId, query, occurrence, signal) {
+    // The source message owns navigation; the rendered occurrence owns its position.
+    reveal(messageId, query, occurrence, signal, threadId) {
       return new Promise((resolve, reject) => {
         let frame = 0;
         let started = false;
@@ -46,6 +45,29 @@ export function createFindViewport({
             reject(new Error("Could not reveal this match; retry"));
             return;
           }
+          if (threadId) {
+            const box = getRoot()?.querySelector<HTMLElement>(
+              `[data-find-thread="${CSS.escape(threadId)}"]`,
+            );
+            if (!box?.clientHeight || box.querySelector('[aria-busy="true"]')) {
+              frame = requestAnimationFrame(poll);
+              return;
+            }
+            const ranges = findRenderedMatches(box, query);
+            const index =
+              occurrence < 0 ? ranges.length - 1 : Math.min(occurrence, ranges.length - 1);
+            const range = ranges[index];
+            cleanup();
+            if (range) {
+              CSS.highlights.set(highlightName, new Highlight(range));
+              box.scrollTop +=
+                range.getBoundingClientRect().top -
+                box.getBoundingClientRect().top -
+                box.clientHeight / 3;
+            }
+            resolve({ occurrence: Math.max(index, 0), count: ranges.length });
+            return;
+          }
           const current = getBindings();
           if (!current.visibleMessageIds.has(messageId)) {
             current.revealLoadedMessage(messageId);
@@ -58,6 +80,10 @@ export function createFindViewport({
           }
           const rows = findMessageRows(getRoot(), messageId);
           if (!rows.some((row) => row.getBoundingClientRect().height)) {
+            frame = requestAnimationFrame(poll);
+            return;
+          }
+          if (rows.some((row) => row.querySelector('[aria-busy="true"]'))) {
             frame = requestAnimationFrame(poll);
             return;
           }

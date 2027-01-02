@@ -9,9 +9,11 @@ import { useTranslation } from "react-i18next";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { FileDropZone } from "@/components/file-drop/file-drop-zone";
 import { Composer } from "@/composer";
+import type { DictationTarget } from "@/dictation";
 import { ProjectIconView } from "@/components/project-icon-view";
 import { ICON_SIZE } from "@/styles/theme";
 import { useToast } from "@/contexts/toast-context";
+import { draftCreationKey } from "@/composer/draft/creation-key";
 import { useAgentInputDraft } from "@/composer/draft/input-draft";
 import { useProjectIcon } from "@/projects/icons";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
@@ -22,8 +24,14 @@ import {
 } from "@/stores/session-store";
 import { useWorkspaceSetupStore } from "@/stores/workspace-setup-store";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
+import {
+  beginPendingAgentLoaderSpan,
+  clearPendingAgentLoaderSpan,
+  resolvePendingAgentLoaderSpan,
+} from "@/utils/agent-loader-span";
+import { generateMessageId } from "@/types/stream";
 import { applyLegacyDaemonWorkspaceOwnership } from "@/workspace/legacy-daemon-workspaces";
-import { encodeImages } from "@/utils/encode-images";
+import { prepareImageAttachmentsForSend } from "@/attachments/service";
 import { toErrorMessage } from "@/utils/error-messages";
 import {
   resolveComposerAttachmentSubmitFormat,
@@ -96,13 +104,16 @@ async function callWorkspaceCreation({
   worktreeSlug: string;
   input: { cwd: string; agent?: CreateWorkspaceRequestOptions["agent"] };
 }) {
-  return connectedClient.createWorkspace({
-    idempotencyKey: creationId,
+  const request: Omit<CreateWorkspaceRequestOptions, "idempotencyKey"> = {
     agent: input.agent,
     source:
       creationMethod === "create_worktree"
         ? { kind: "worktree", cwd: input.cwd, worktreeSlug }
         : { kind: "directory", path: input.cwd },
+  };
+  return connectedClient.createWorkspace({
+    ...request,
+    idempotencyKey: draftCreationKey(creationId, request),
   });
 }
 
@@ -118,45 +129,39 @@ function failureMessageForCreationMethod(
 function buildCreateAgentOptions({
   composerState,
   text,
+  images,
   attachments,
-  encodedImages,
   workspaceDirectory,
   workspaceId,
   provider,
 }: {
   composerState: {
-    modeOptions: { id: string }[];
-    selectedMode: string;
+    effectiveModeId: string;
     effectiveModelId: string | null;
     effectiveThinkingOptionId: string | null;
+    selectedSystemPrompt: string;
   };
   text: string;
+  images?: CreateAgentRequestOptions["images"];
   attachments: NonNullable<CreateAgentRequestOptions["attachments"]>;
-  encodedImages: NonNullable<CreateAgentRequestOptions["images"]> | null;
   workspaceDirectory: string;
   workspaceId: string;
   provider: CreateAgentRequestOptions["provider"];
 }): CreateAgentRequestOptions {
-  // Reconcile the selected mode against the discovered modes. The mode picker
-  // shows modeOptions[0] when the stored mode isn't in the list (e.g. a stale
-  // globally-remembered mode this workspace's provider config no longer
-  // defines), so the submitted mode must match that display rather than send a
-  // stale mode the provider would reject.
-  const modeOptionIds = composerState.modeOptions.map((mode) => mode.id);
-  const reconciledMode = modeOptionIds.includes(composerState.selectedMode)
-    ? composerState.selectedMode
-    : (modeOptionIds[0] ?? "");
   return {
     provider,
     cwd: workspaceDirectory,
     workspaceId,
-    ...(reconciledMode !== "" ? { modeId: reconciledMode } : {}),
+    ...(composerState.effectiveModeId ? { modeId: composerState.effectiveModeId } : {}),
     ...(composerState.effectiveModelId ? { model: composerState.effectiveModelId } : {}),
     ...(composerState.effectiveThinkingOptionId
       ? { thinkingOptionId: composerState.effectiveThinkingOptionId }
       : {}),
+    ...(composerState.selectedSystemPrompt
+      ? { systemPrompt: composerState.selectedSystemPrompt }
+      : {}),
     ...(text.trim() ? { initialPrompt: text.trim() } : {}),
-    ...(encodedImages && encodedImages.length > 0 ? { images: encodedImages } : {}),
+    ...(images && images.length > 0 ? { images } : {}),
     ...(attachments.length > 0 ? { attachments } : {}),
   };
 }
@@ -174,6 +179,10 @@ export function WorkspaceSetupDialog() {
   );
   const setHasHydratedWorkspaces = useSessionStore((state) => state.setHasHydratedWorkspaces);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const composerError = useMemo(
+    () => (errorMessage ? { message: errorMessage, dismiss: () => setErrorMessage(null) } : null),
+    [errorMessage],
+  );
   const [createdWorkspace, setCreatedWorkspace] = useState<ReturnType<
     typeof normalizeWorkspaceDescriptor
   > | null>(null);
@@ -188,8 +197,14 @@ export function WorkspaceSetupDialog() {
   const workspace = createdWorkspace;
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
+  const draftKey = `workspace-setup:${serverId}:${sourceDirectory}`;
+  // Nothing reopens this dialog, so its dictation has nowhere to return to.
+  const dictationTarget = useMemo<DictationTarget>(
+    () => ({ key: draftKey, sendsTo: draftKey, open: null }),
+    [draftKey],
+  );
   const chatDraft = useAgentInputDraft({
-    draftKey: `workspace-setup:${serverId}:${sourceDirectory}`,
+    draftKey,
     composer: buildChatDraftComposerArgs({
       serverId,
       workspaceDirectory: workspace?.workspaceDirectory,
@@ -332,31 +347,55 @@ export function WorkspaceSetupDialog() {
             supportsForgeAttachments: supportsForgeSearch,
           }),
         });
-        const encodedImages = await encodeImages(wirePayload.images);
+        const imagePayload =
+          wirePayload.images.length > 0
+            ? await prepareImageAttachmentsForSend({
+                client: withConnectedClient(),
+                images: wirePayload.images,
+              })
+            : {};
         if (!pendingWorkspaceSetup) throw new Error(t("workspaceSetup.errors.pendingRequired"));
         let createdAgent: AgentSnapshotPayload | undefined;
         const { workspaceId: _workspaceId, ...agentInput } = buildCreateAgentOptions({
           composerState,
           text,
-          attachments: wirePayload.attachments,
-          encodedImages: encodedImages ?? null,
+          images: imagePayload.images,
+          attachments: [...wirePayload.attachments, ...(imagePayload.attachments ?? [])],
           workspaceDirectory: cwd,
           workspaceId: "",
           provider: composerState.selectedProvider,
         });
-        const ensuredWorkspace = await ensureWorkspace({
-          cwd,
-          attachments,
-          agent: {
-            ...agentInput,
-            clientMessageId: `${pendingWorkspaceSetup.creationId}:initial-message`,
-          },
-          onAgentCreated: (value) => {
-            createdAgent = value;
-          },
-        });
+        // The loader span starts at the create request (not the dialog open) so
+        // the measured window is click-to-running for this surface, matching
+        // the composer draft flow. Resolved onto the real agent id on success,
+        // cleared on failure so a dead span never lingers.
+        const pendingSpanId = generateMessageId();
+        beginPendingAgentLoaderSpan(serverId, pendingSpanId, "create");
+        let ensuredWorkspace: Awaited<ReturnType<typeof ensureWorkspace>>;
+        try {
+          ensuredWorkspace = await ensureWorkspace({
+            cwd,
+            attachments,
+            agent: {
+              ...agentInput,
+              clientMessageId: `${pendingWorkspaceSetup.creationId}:initial-message`,
+            },
+            onAgentCreated: (value) => {
+              createdAgent = value;
+            },
+          });
+        } catch (error) {
+          clearPendingAgentLoaderSpan(serverId, pendingSpanId);
+          throw error;
+        }
         if (!createdAgent) throw new Error("The daemon did not create the requested agent");
         const agent = createdAgent;
+        resolvePendingAgentLoaderSpan(
+          serverId,
+          pendingSpanId,
+          agent.id,
+          agent.status === "running",
+        );
 
         if (!getIsStillActive()) {
           return;
@@ -373,7 +412,9 @@ export function WorkspaceSetupDialog() {
       } catch (error) {
         const message = toErrorMessage(error);
         setErrorMessage(message);
-        toast.error(message);
+        if (!getIsStillActive()) {
+          toast.error(message);
+        }
       } finally {
         if (getIsStillActive()) {
           setPendingAction(null);
@@ -387,6 +428,7 @@ export function WorkspaceSetupDialog() {
       navigateAfterCreation,
       serverId,
       ensureWorkspace,
+      withConnectedClient,
       t,
       toast,
       supportsForgeSearch,
@@ -446,9 +488,10 @@ export function WorkspaceSetupDialog() {
       desktopMaxWidth={640}
     >
       <FileDropZone style={styles.section}>
-        <KeyboardTranslateView>
+        <KeyboardTranslateView style={styles.composerSlot}>
           <Composer
-            agentId={`workspace-setup:${serverId}:${sourceDirectory}`}
+            agentId={draftKey}
+            dictationTarget={dictationTarget}
             serverId={serverId}
             isPaneFocused={true}
             onSubmitMessage={handleCreateChatAgent}
@@ -460,16 +503,16 @@ export function WorkspaceSetupDialog() {
             attachments={chatDraft.attachments}
             onChangeAttachments={chatDraft.setAttachments}
             cwd={sourceDirectory}
+            getDraftRevision={chatDraft.getRevision}
             clearDraft={chatDraft.clear}
             autoFocus
-            commandDraftConfig={composerState?.commandDraftConfig}
+            commandDraft={composerState?.commandDraft}
             agentControls={agentControlsWithDisabled}
             inputWrapperStyle={styles.composerInputWrapper}
+            error={composerError}
           />
         </KeyboardTranslateView>
       </FileDropZone>
-
-      {errorMessage ? <Text style={styles.errorText}>{errorMessage}</Text> : null}
     </AdaptiveModalSheet>
   );
 }
@@ -492,10 +535,8 @@ const styles = StyleSheet.create((theme) => ({
     marginHorizontal: -theme.spacing[6],
     marginVertical: -theme.spacing[2],
   },
-  errorText: {
-    fontSize: theme.fontSize.base,
-    color: theme.colors.destructive,
-    lineHeight: 20,
+  composerSlot: {
+    paddingBottom: theme.spacing[4],
   },
   composerInputWrapper: {
     backgroundColor: theme.colors.surface2,

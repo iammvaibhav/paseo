@@ -83,6 +83,26 @@ test("cancellation before the ID waits for bootstrap and releases exactly that I
   expect(c.released).toEqual(["cancelled"]);
 });
 
+test("a release right after the host accepts still reports the subscription as accepted", async () => {
+  const c = connection();
+  const handle = c.observe();
+  c.requests[0]!("closing");
+  const released = handle.release();
+  await expect(handle.ready).resolves.toMatchObject({ subscriptionId: "closing" });
+  await released;
+  expect(c.released).toEqual(["closing"]);
+});
+
+test("a release before the host accepts rejects ready", async () => {
+  const c = connection();
+  const handle = c.observe();
+  const released = handle.release();
+  await expect(handle.ready).rejects.toThrow("Subscription released");
+  c.requests[0]!("late");
+  await released;
+  expect(c.released).toEqual(["late"]);
+});
+
 test("surviving handles use new remote IDs after reconnect and released handles stay gone", async () => {
   const c = connection();
   const a = c.observe();
@@ -126,4 +146,41 @@ test("a late listener after bounded replay overflow gets a fresh snapshot", asyn
   expect(first).toEqual(["old", "fresh"]);
   expect(late).toEqual(["fresh", "update"]);
   await handle.release();
+});
+
+test.each(["release", "abort", "refusal"])("closed settles once %s ends it", async (ending) => {
+  const c = connection();
+  const controller = new AbortController();
+  const subscription =
+    ending === "refusal"
+      ? c.subscriptions.observe<Snapshot>(async () => {
+          throw new Error("Refused");
+        })
+      : c.observe(controller.signal);
+
+  if (ending === "release") void subscription.release();
+  if (ending === "abort") controller.abort();
+  if (ending !== "refusal") c.requests[0]!("a");
+
+  await expect(subscription.closed).resolves.toBeUndefined();
+  expect(c.released).toEqual(ending === "refusal" ? [] : ["a"]);
+});
+
+test("closed settles even when the host refuses the release", async () => {
+  const subscriptions = new OwnedSubscriptions({
+    release: async () => {
+      throw new Error("Release refused");
+    },
+    failed: () => {},
+  });
+  subscriptions.restore();
+  const subscription = subscriptions.observe<Snapshot>(async (accept) => {
+    const snapshot = { subscriptionId: "a", requestId: "r" };
+    accept(snapshot);
+    return snapshot;
+  });
+  await subscription.ready;
+
+  await expect(subscription.release()).rejects.toThrow("Release refused");
+  await expect(subscription.closed).resolves.toBeUndefined();
 });

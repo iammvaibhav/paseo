@@ -1,0 +1,108 @@
+import { useCallback, useMemo, type MutableRefObject, type ReactElement } from "react";
+import type { GestureType } from "react-native-gesture-handler";
+import { SortableList, type SortableListRenderItemInfo } from "@/dnd";
+import { useSidebarDisplayModel } from "@/components/sidebar/workspaces";
+import type { LifecycleRow } from "@/mission-control/lifecycle";
+import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
+import { useSidebarAgentViewStore } from "@/stores/sidebar-agent-view-store";
+import { getFocusedAgentId, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { hasVisibleOrderChanged, mergeWithRemainder } from "@/utils/sidebar-reorder";
+import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
+import { agentKey } from "./model";
+import { SidebarAgentViewRow } from "./row";
+
+/** `serverId:agentId` of the open workspace's focused agent tab. */
+export function useSelectedSidebarAgentKey(): string | null {
+  const selection = useActiveWorkspaceSelection();
+  const workspaceKey = selection ? buildWorkspaceTabPersistenceKey(selection) : null;
+  const focusedAgentId = useWorkspaceLayoutStore((state) =>
+    workspaceKey ? getFocusedAgentId(state.layoutByWorkspace[workspaceKey]) : null,
+  );
+  return selection && focusedAgentId ? `${selection.serverId}:${focusedAgentId}` : null;
+}
+
+/**
+ * Resolves an agent row to the projects-view project holding its workspace. "Show project" can
+ * only reveal a project the projects view lists, so this reads the same (filtered) project list
+ * that view renders.
+ */
+export function useResolveAgentProjectViewKey(): (row: LifecycleRow) => string | null {
+  const { projects } = useSidebarDisplayModel();
+  const projectViewKeyByWorkspaceKey = useMemo(() => {
+    const byWorkspaceKey = new Map<string, string>();
+    for (const project of projects) {
+      for (const workspace of project.workspaces) {
+        byWorkspaceKey.set(workspace.workspaceKey, project.viewKey);
+      }
+    }
+    return byWorkspaceKey;
+  }, [projects]);
+  return useCallback(
+    (row: LifecycleRow) =>
+      row.agent.workspaceId
+        ? (projectViewKeyByWorkspaceKey.get(`${row.agent.serverId}:${row.agent.workspaceId}`) ??
+          null)
+        : null,
+    [projectViewKeyByWorkspaceKey],
+  );
+}
+
+export interface SidebarPinnedAgentRowsProps {
+  rows: LifecycleRow[];
+  onAgentPress?: () => void;
+  parentGestureRef?: MutableRefObject<GestureType | undefined>;
+  testID?: string;
+}
+
+/**
+ * The pinned agents as a drag-reorderable list, without a header. The agent view and the
+ * workspaces view both render it, so a pinned agent shows in whichever view is open and a drag in
+ * either one reorders both.
+ */
+export function SidebarPinnedAgentRows({
+  rows,
+  onAgentPress,
+  parentGestureRef,
+  testID = "sidebar-agent-view-pinned-list",
+}: SidebarPinnedAgentRowsProps): ReactElement {
+  const selectedKey = useSelectedSidebarAgentKey();
+  const resolveProjectViewKey = useResolveAgentProjectViewKey();
+  const pinnedAgentOrder = useSidebarAgentViewStore((state) => state.pinnedAgentOrder);
+  const setPinnedAgentOrder = useSidebarAgentViewStore((state) => state.setPinnedAgentOrder);
+  const handleDragEnd = useCallback(
+    (reordered: LifecycleRow[]) => {
+      const reorderedVisibleKeys = reordered.map(agentKey);
+      if (!hasVisibleOrderChanged({ currentOrder: pinnedAgentOrder, reorderedVisibleKeys })) return;
+      setPinnedAgentOrder(
+        mergeWithRemainder({ currentOrder: pinnedAgentOrder, reorderedVisibleKeys }),
+      );
+    },
+    [pinnedAgentOrder, setPinnedAgentOrder],
+  );
+  const renderRow = useCallback(
+    ({ item, isDragging }: SortableListRenderItemInfo<LifecycleRow>) => (
+      <SidebarAgentViewRow
+        row={item}
+        projectViewKey={resolveProjectViewKey(item)}
+        selected={agentKey(item) === selectedKey}
+        onAgentPress={onAgentPress}
+        draggable
+        isDragging={isDragging}
+      />
+    ),
+    [onAgentPress, resolveProjectViewKey, selectedKey],
+  );
+
+  return (
+    <SortableList
+      testID={testID}
+      data={rows}
+      keyExtractor={agentKey}
+      renderItem={renderRow}
+      onReorder={handleDragEnd}
+      handleOnly
+      simultaneousGestureRef={parentGestureRef}
+      retainedGestureHost
+    />
+  );
+}

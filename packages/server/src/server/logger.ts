@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import pino from "pino";
 import pretty from "pino-pretty";
+import { createStream as createRotatingFileStream } from "rotating-file-stream";
 import { resolveDaemonVersion } from "./daemon-version.js";
 import type { PersistedConfig } from "./persisted-config.js";
 import { resolvePaseoHome } from "./paseo-home.js";
@@ -18,7 +19,14 @@ export interface ResolvedLogConfig {
   file?: {
     level: LogLevel;
     path: string;
+    rotate: LogFileRotation;
   };
+}
+
+export interface LogFileRotation {
+  /** A size such as `10m`; a bare number means megabytes. */
+  maxSize: string;
+  maxFiles: number;
 }
 
 interface LegacyLogConfig {
@@ -46,6 +54,8 @@ const DEFAULT_CONSOLE_LEVEL: LogLevel = "info";
 const DEFAULT_CONSOLE_FORMAT: LogFormat = "json";
 const DEFAULT_FILE_LEVEL: LogLevel = "info";
 const DEFAULT_DAEMON_LOG_FILENAME = "daemon.log";
+export const DEFAULT_LOG_ROTATE_SIZE = "10m";
+export const DEFAULT_LOG_ROTATE_MAX_FILES = 3;
 const REDACT_PATHS = [
   "authorization",
   "Authorization",
@@ -149,6 +159,10 @@ export function resolveLogConfig(
       ? {
           level: fileLevel ?? DEFAULT_FILE_LEVEL,
           path: resolveFilePath(paseoHome, persistedLog.file.path),
+          rotate: {
+            maxSize: persistedLog.file.rotate?.maxSize ?? DEFAULT_LOG_ROTATE_SIZE,
+            maxFiles: persistedLog.file.rotate?.maxFiles ?? DEFAULT_LOG_ROTATE_MAX_FILES,
+          },
         }
       : undefined;
 
@@ -167,19 +181,19 @@ export function createRootLogger(
   options?: ResolveLogConfigOptions,
 ): pino.Logger {
   const config = resolveLogConfig(configInput, options);
-  if (config.file) {
-    mkdirSync(path.dirname(config.file.path), { recursive: true });
-  }
+  const fileStream = config.file ? openRotatingLogFile(config.file) : null;
 
-  const stream =
-    config.console.format === "pretty"
-      ? pretty({
-          colorize: true,
-          singleLine: true,
-          ignore: "pid,hostname",
-          destination: config.file?.path ?? 1,
-        })
-      : pino.destination({ dest: config.file?.path ?? 1, sync: false });
+  let stream: pino.DestinationStream;
+  if (config.console.format === "pretty") {
+    stream = pretty({
+      colorize: true,
+      singleLine: true,
+      ignore: "pid,hostname",
+      destination: fileStream ?? 1,
+    });
+  } else {
+    stream = fileStream ?? pino.destination({ dest: 1, sync: false });
+  }
 
   const logger = pino(
     {
@@ -190,6 +204,32 @@ export function createRootLogger(
   );
 
   return logger.child({ daemonVersion: resolveDaemonVersion() });
+}
+
+/**
+ * The daemon worker writes daemon.log itself, so the size cap has to live in this stream: the
+ * supervisor's rotating stream only counts the supervisor's own lines and rotated daemon.log
+ * only when it restarted (77 MB on a Mac after a week).
+ */
+function openRotatingLogFile(file: { path: string; rotate: LogFileRotation }) {
+  mkdirSync(path.dirname(file.path), { recursive: true });
+  return createRotatingFileStream(path.basename(file.path), {
+    path: path.dirname(file.path),
+    size: toRotatingFileStreamSize(file.rotate.maxSize),
+    maxFiles: file.rotate.maxFiles,
+  });
+}
+
+/** `rotating-file-stream` wants an upper-case unit; a bare number means megabytes. */
+export function toRotatingFileStreamSize(size: string): string {
+  const trimmed = size.trim();
+  const match = trimmed.match(/^(\d+)\s*([bBkKmMgG])?$/);
+  if (!match) {
+    return trimmed;
+  }
+  const value = match[1];
+  const unit = (match[2] ?? "M").toUpperCase();
+  return `${value}${unit}`;
 }
 
 export function createChildLogger(parent: pino.Logger, name: string): pino.Logger {

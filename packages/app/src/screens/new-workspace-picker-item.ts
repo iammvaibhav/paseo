@@ -31,6 +31,15 @@ export type PickerCheckoutRequest = Pick<
   "action" | "refName" | "checkoutSource" | "githubPrNumber"
 >;
 
+/** What a new worktree does with the picked ref: start a new branch from it, or work on it. */
+export type RefAction = "branch-off" | "checkout";
+
+/** A branch is a base to branch off by default; a pull request is checked out. */
+export const DEFAULT_REF_ACTION: Record<PickerItem["kind"], RefAction> = {
+  branch: "branch-off",
+  "github-pr": "checkout",
+};
+
 const BRANCH_OPTION_PREFIX = "branch:";
 const PR_OPTION_PREFIX = "github-pr:";
 const REMOTE_TRACKING_PREFIX = "refs/remotes/";
@@ -127,12 +136,18 @@ export function buildBranchPickerItems(details: readonly BranchPickerDetail[]): 
 
 export interface BaseRefCheckoutStatus {
   currentBranch: string | null;
+  baseRef?: string | null;
   upstreamRef?: string | null;
+  hasRemote?: boolean;
+  defaultBaseRef?: string | null;
 }
+
+/** A fresh workspace starts from the repository default; a fork continues the source agent's branch. */
+export type WorkspaceStart = "fresh" | "fork";
 
 // Display only. The exact ref is what every request carries; this is just how a ref reads in
 // a row label, so "refs/remotes/origin/other-name" shows as "other-name".
-function branchNameFromRef(refName: string): string {
+export function branchNameFromRef(refName: string): string {
   if (refName.startsWith("refs/heads/")) return refName.slice("refs/heads/".length);
   if (refName.startsWith(REMOTE_TRACKING_PREFIX)) {
     const remainder = refName.slice(REMOTE_TRACKING_PREFIX.length);
@@ -152,7 +167,6 @@ function refQualifier(refName: string): string | null {
   }
   return null;
 }
-
 // The one owner of "what do we branch off when the user picked nothing". The checkmarked
 // row, the trigger label, and the created ref all read this; computing it twice is how the
 // picker once showed local main while branching off something else.
@@ -160,36 +174,132 @@ function refQualifier(refName: string): string | null {
 // The upstream wins when the branch has one, because branching off the local ref silently
 // carries unpushed commits into the new workspace. The daemon sends the resolved ref rather
 // than a remote name, so a fork tracking upstream/main branches from upstream/main.
-export function defaultBasePickerItem(status: BaseRefCheckoutStatus): PickerItem | null {
-  const currentBranch = status.currentBranch;
-  if (!currentBranch) return null;
-  // COMPAT(checkoutUpstreamRef): added in v0.2.6, remove after 2027-02-01 once the daemon
-  // floor sends upstreamRef. Daemons that predate it omit the field, which lands on the
-  // local ref — the base those daemons always used.
-  const refName = status.upstreamRef ?? `refs/heads/${currentBranch}`;
-  // The upstream branch can be named differently from the local one, so the row reads the
-  // ref rather than the branch the user happens to be on.
-  const name = branchNameFromRef(refName);
+function resolveBareBranchRef(
+  baseBranchName: string,
+  status: BaseRefCheckoutStatus,
+  branchDetails?: readonly BranchPickerDetail[],
+): { name: string; refName: string; accessibilityLabel: string } {
+  const name = branchNameFromRef(baseBranchName);
+  const detail = branchDetails?.find((b) => b.name === baseBranchName);
+
+  if (detail) {
+    return detail.hasRemote
+      ? {
+          name,
+          refName: `refs/remotes/origin/${baseBranchName}`,
+          accessibilityLabel: `${name}, origin branch`,
+        }
+      : {
+          name,
+          refName: `refs/heads/${baseBranchName}`,
+          accessibilityLabel: `${name}, branch`,
+        };
+  }
+
+  if (status.upstreamRef?.startsWith(REMOTE_TRACKING_PREFIX)) {
+    const remoteMatch = status.upstreamRef.match(/^refs\/remotes\/([^/]+)\//);
+    const remote = remoteMatch ? remoteMatch[1] : "origin";
+    return {
+      name,
+      refName: `refs/remotes/${remote}/${baseBranchName}`,
+      accessibilityLabel: `${name}, ${remote} branch`,
+    };
+  }
+
+  if (status.hasRemote) {
+    return {
+      name,
+      refName: `refs/remotes/origin/${baseBranchName}`,
+      accessibilityLabel: `${name}, origin branch`,
+    };
+  }
+
   return {
-    kind: "branch",
     name,
-    refName,
-    accessibilityLabel: status.upstreamRef ? `${name}, upstream branch` : `${name}, local branch`,
+    refName: `refs/heads/${baseBranchName}`,
+    accessibilityLabel: `${name}, branch`,
   };
+}
+
+// A fresh workspace starts from the branch the user prefers for new workspaces when one is set,
+// else from the base the daemon creates worktrees from when none is named, whatever branch the
+// checkout happens to be on, so the app and MCP and CLI agree. A fork starts from the source
+// agent's local branch, so it keeps the agent's unpushed commits.
+export function defaultBasePickerItem(
+  status: BaseRefCheckoutStatus,
+  start: WorkspaceStart,
+  options?: {
+    preferredBaseBranch?: string | null;
+    branchDetails?: readonly BranchPickerDetail[];
+  },
+): PickerItem | null {
+  if (start === "fork") {
+    if (!status.currentBranch) return null;
+    return branchPickerItem(`refs/heads/${status.currentBranch}`, "local branch");
+  }
+  const preferred = options?.preferredBaseBranch?.trim();
+  if (preferred) return namedBasePickerItem(preferred, status, options?.branchDetails);
+  if (status.defaultBaseRef) {
+    return branchPickerItem(status.defaultBaseRef, "default branch");
+  }
+  return legacyDefaultBasePickerItem(status, options?.branchDetails);
+}
+
+function branchPickerItem(refName: string, description: string): PickerItem {
+  // The row reads the ref, which can name a different branch than the one checked out.
+  const name = branchNameFromRef(refName);
+  return { kind: "branch", name, refName, accessibilityLabel: `${name}, ${description}` };
+}
+
+// COMPAT(checkoutDefaultBaseRef): added in v0.19.2, remove after 2027-06-05 once the daemon floor
+// sends defaultBaseRef. Older daemons report no default, so the base follows the checkout's base
+// branch, else the current branch.
+function legacyDefaultBasePickerItem(
+  status: BaseRefCheckoutStatus,
+  branchDetails?: readonly BranchPickerDetail[],
+): PickerItem | null {
+  const baseBranchName = status.baseRef || status.currentBranch;
+  if (!baseBranchName) return null;
+  return namedBasePickerItem(baseBranchName, status, branchDetails);
+}
+
+/** A branch named by the user or the checkout, resolved to the ref the new workspace starts from. */
+function namedBasePickerItem(
+  baseBranchName: string,
+  status: BaseRefCheckoutStatus,
+  branchDetails?: readonly BranchPickerDetail[],
+): PickerItem {
+  if (baseBranchName === status.currentBranch && status.upstreamRef) {
+    return branchPickerItem(status.upstreamRef, "upstream branch");
+  }
+  if (baseBranchName.startsWith("refs/") || baseBranchName.startsWith("origin/")) {
+    const refName = baseBranchName.startsWith("origin/")
+      ? `refs/remotes/${baseBranchName}`
+      : baseBranchName;
+    return branchPickerItem(
+      refName,
+      refName.startsWith(REMOTE_TRACKING_PREFIX) ? "origin branch" : "branch",
+    );
+  }
+  return { kind: "branch", ...resolveBareBranchRef(baseBranchName, status, branchDetails) };
 }
 
 export function pickerItemToCheckoutRequest(
   item: PickerItem | null,
+  action: RefAction = item ? DEFAULT_REF_ACTION[item.kind] : "branch-off",
 ): PickerCheckoutRequest | undefined {
   if (!item) return undefined;
   switch (item.kind) {
     case "branch":
-      return { action: "branch-off", refName: item.refName };
+      // A checkout works on the local branch; both the origin row and the local row stand for it.
+      return action === "checkout"
+        ? { action, refName: branchNameFromRef(item.refName) }
+        : { action, refName: item.refName };
     case "github-pr": {
       const headRefName = item.item.headRefName?.trim();
       const forge = item.item.forge ?? "github";
       return {
-        action: "checkout",
+        action,
         ...(headRefName ? { refName: headRefName } : {}),
         checkoutSource: {
           kind: "change_request",
@@ -208,6 +318,43 @@ export function pickerItemToCheckoutRequest(
       };
     }
   }
+}
+
+/**
+ * Whether creating a worktree from this request cuts a new branch. No request at all (a detached
+ * HEAD gives the screen no default base) cuts one from the repository's default branch. A request
+ * with no action is read as the daemon reads it: a change request is checked out.
+ */
+export function startsNewBranch(request: PickerCheckoutRequest | undefined): boolean {
+  if (!request) return true;
+  if (request.action) return request.action === "branch-off";
+  return !request.checkoutSource && request.githubPrNumber === undefined;
+}
+
+/**
+ * The rows of one ref list. Checking out works on the local branch, so the origin and local rows
+ * of a branch are one choice there: one row per branch, named by the branch, keeping the selected
+ * row's id so its checkmark stays.
+ */
+export function refListOptions(input: {
+  options: readonly ComboboxOptionModel[];
+  itemById: ReadonlyMap<string, PickerItem>;
+  selectedOptionId: string;
+  kind: PickerItem["kind"];
+  action: RefAction;
+}): ComboboxOptionModel[] {
+  const { options, itemById, selectedOptionId, kind, action } = input;
+  const ofKind = options.filter((option) => itemById.get(option.id)?.kind === kind);
+  if (kind !== "branch" || action !== "checkout") return ofKind;
+  const rowByBranch = new Map<string, ComboboxOptionModel>();
+  for (const option of ofKind) {
+    const item = itemById.get(option.id);
+    if (item?.kind !== "branch") continue;
+    const branchName = branchNameFromRef(item.refName);
+    if (rowByBranch.has(branchName) && option.id !== selectedOptionId) continue;
+    rowByBranch.set(branchName, { ...option, label: branchName });
+  }
+  return [...rowByBranch.values()];
 }
 
 export function prPickerOptionId(number: number): string {
@@ -264,7 +411,10 @@ export function buildPickerOptionData(input: {
     itemById.set(id, { kind: "github-pr", item: pr });
     const updatedAtMs = pr.updatedAt ? Date.parse(pr.updatedAt) : 0;
     const timestamp = Number.isNaN(updatedAtMs) ? 0 : Math.floor(updatedAtMs / 1000);
-    timedOptions.push({ option: { id, label: formatPrLabel(pr) }, timestamp });
+    timedOptions.push({
+      option: { id, label: formatPrLabel(pr), searchText: pr.body ?? undefined },
+      timestamp,
+    });
   }
 
   const baseItem = input.baseItem;
@@ -279,7 +429,13 @@ export function buildPickerOptionData(input: {
     const labeledItem = disambiguate(baseItem, timedOptions);
     itemById.set(selectedOptionId, labeledItem);
     timedOptions.push({
-      option: { id: selectedOptionId, label: pickerItemLabel(labeledItem) },
+      option: {
+        id: selectedOptionId,
+        label: pickerItemLabel(labeledItem),
+        ...(labeledItem.kind === "github-pr"
+          ? { searchText: labeledItem.item.body ?? undefined }
+          : {}),
+      },
       // The base sorts first: it is what a workspace is created from unless you pick something.
       timestamp: Number.POSITIVE_INFINITY,
     });

@@ -1,7 +1,14 @@
 import { afterEach, expect, it } from "vitest";
+import {
+  mountPromptRow,
+  pillsIn,
+  selectsExactly,
+  unmountPromptRows,
+} from "./prompt-row.browser-support";
 import { findMessageMatches, findRenderedMatches } from "./ranges.web";
 
 afterEach(() => {
+  unmountPromptRows();
   document.body.replaceChildren();
 });
 function content(html: string) {
@@ -64,4 +71,138 @@ it("matches whitespace across text nodes without inspecting hidden link destinat
   expect(findRenderedMatches(row, "world line").map((range) => range.toString())).toEqual([
     "world\nline",
   ]);
+});
+
+it("keeps semantic Markdown paragraphs separate while finding inline matches", () => {
+  const row = content(
+    "<p>İ😀hello <strong>world</strong>; hello <em>world</em>.</p><p>another paragraph</p>",
+  );
+  expect(findRenderedMatches(row, "hello world").map((range) => range.toString())).toEqual([
+    "hello world",
+    "hello world",
+  ]);
+  expect(findRenderedMatches(row, ".another")).toEqual([]);
+});
+
+function pluginRow(html: string) {
+  const row = document.createElement("div");
+  row.dataset.pluginRow = "true";
+  row.dataset.messageId = "message-1";
+  row.innerHTML = html;
+  document.body.append(row);
+  return row;
+}
+
+it("searches a plugin row that sets no text marker, bounding matches by view", () => {
+  const row = pluginRow(
+    "<div><div>Prompt</div><div>find <span>this</span> needle</div><div>needle</div><button>needle</button></div>",
+  );
+  expect(findRenderedMatches(row, "needle").map((range) => range.toString())).toEqual([
+    "needle",
+    "needle",
+  ]);
+  expect(findRenderedMatches(row, "Promptfind")).toEqual([]);
+  expect(findRenderedMatches(row, "find this needle")).toHaveLength(1);
+  expect(findMessageMatches(row.parentElement, "message-1", "needle")).toHaveLength(2);
+});
+
+it("leaves rows without the plugin marker limited to marked message text", () => {
+  const row = document.createElement("div");
+  row.innerHTML = "<div>needle</div>";
+  document.body.append(row);
+  expect(findRenderedMatches(row, "needle")).toEqual([]);
+});
+
+it("counts only drawn text in a plugin row, including an opened popover", () => {
+  const row = pluginRow(
+    '<div><span>visible needle</span><div hidden>hidden needle</div><div style="display:none">display needle</div><span style="visibility:hidden">visibility needle</span><span style="opacity:0">transparent needle</span><div popover="manual">popover needle</div></div>',
+  );
+  expect(findRenderedMatches(row, "needle").map((range) => range.toString())).toEqual(["needle"]);
+  row.querySelector<HTMLElement>("[popover]")!.showPopover();
+  expect(findRenderedMatches(row, "needle")).toHaveLength(2);
+});
+
+it("keeps text around nested plugin blocks in separate occurrences", () => {
+  const row = pluginRow("<div>alpha <div>details</div>beta</div><div>gamma <div></div>delta</div>");
+  expect(findRenderedMatches(row, "alpha beta")).toEqual([]);
+  expect(findRenderedMatches(row, "gamma delta")).toEqual([]);
+  expect(findRenderedMatches(row, "details").map((range) => range.toString())).toEqual(["details"]);
+  expect(findRenderedMatches(row, "beta").map((range) => range.toString())).toEqual(["beta"]);
+});
+
+it("ignores KaTeX MathML and annotations while keeping block math as a boundary", () => {
+  const row = content(
+    [
+      "<p>Before ",
+      '<span role="math" aria-label="alpha" data-display="inline" data-math-source="$alpha$">',
+      '<span class="katex">',
+      '<span class="katex-mathml"><math><semantics><mrow><mi>alpha</mi></mrow><annotation encoding="application/x-tex">alpha</annotation><annotation-xml encoding="MathML-Content"><ci>alpha</ci></annotation-xml></semantics></math></span>',
+      '<span class="katex-html" aria-hidden="true"><span>alpha</span></span>',
+      "</span>",
+      "</span>",
+      " after</p>",
+      '<span role="math" aria-label="x^2" data-display="block" data-math-source="$$\nx^2\n$$">block fallback</span>',
+      "<p>next</p>",
+    ].join(""),
+  );
+
+  expect(findRenderedMatches(row, "alpha")).toEqual([]);
+  expect(findRenderedMatches(row, "Before").map((range) => range.toString())).toEqual(["Before"]);
+  expect(findRenderedMatches(row, "after").map((range) => range.toString())).toEqual(["after"]);
+  expect(findRenderedMatches(row, "fallbacknext")).toEqual([]);
+  expect(findRenderedMatches(row, "after fallbacknext")).toEqual([]);
+});
+
+function promptRow(source: string, parent: HTMLElement = document.body) {
+  return mountPromptRow(parent, { messageId: "message-1", rowId: "message-1", source });
+}
+
+it.each(["docs/release", "release notes", "DOCS/RELEASE", '@"docs/'])(
+  "finds %s in the path a sent file pill abbreviates",
+  (query) => {
+    const { row } = promptRow('Read @"docs/release notes.md" today');
+
+    const matches = findRenderedMatches(row, query);
+
+    expect(matches).toHaveLength(1);
+    expect(selectsExactly(matches[0]!, pillsIn(row)[0]!)).toBe(true);
+  },
+);
+
+it("orders a sent prompt's matches among the rest of its message", () => {
+  const root = message("message-1", "needle before");
+  promptRow('@"needle/a.ts" then needle', root);
+  const after = root.appendChild(root.firstElementChild!.cloneNode(true) as HTMLElement);
+  after.querySelector('[data-message-text="true"]')!.textContent = "needle after";
+
+  const matches = findMessageMatches(root, "message-1", "needle");
+
+  expect(matches.map((range) => range.toString())).toEqual(["needle", "a.ts", "needle", "needle"]);
+  expect(selectsExactly(matches[1]!, pillsIn(root)[0]!)).toBe(true);
+});
+
+it("maps matches onto the elements a remounted row draws", () => {
+  const source = 'open @"docs/a.ts"';
+  const first = promptRow(source);
+  expect(findRenderedMatches(first.row, "docs")).toHaveLength(1);
+  first.unmount();
+  const second = promptRow(source);
+
+  const matches = findRenderedMatches(second.row, "docs");
+
+  expect(matches).toHaveLength(1);
+  expect(selectsExactly(matches[0]!, pillsIn(second.row)[0]!)).toBe(true);
+});
+
+it("counts matches that a collapsed preview clips away", () => {
+  const preview = document.body.appendChild(document.createElement("div"));
+  Object.assign(preview.style, { maxHeight: "20px", overflow: "hidden" });
+  const { row } = promptRow('first line\n\n\n\nlast @"docs/release/a.ts"', preview);
+
+  const matches = findRenderedMatches(row, "docs/release");
+
+  expect(matches).toHaveLength(1);
+  expect(matches[0]!.getBoundingClientRect().top).toBeGreaterThan(
+    preview.getBoundingClientRect().bottom,
+  );
 });

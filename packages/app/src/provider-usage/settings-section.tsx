@@ -1,5 +1,5 @@
-import { RefreshCw } from "lucide-react-native";
-import { useMemo } from "react";
+import RefreshCw from "lucide-react-native/icons/refresh-cw";
+import { useCallback, useMemo } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { Alert } from "@/components/ui/alert";
@@ -8,12 +8,15 @@ import { settingsStyles } from "@/styles/settings";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { providerUsageCopy } from "./copy";
 import { ProviderUsageList } from "./list";
+import { hasProviderLogin } from "./sidebar-menu-data";
 import type { ProviderUsageView } from "./types";
 
 export function ProviderUsageSettingsSection({
+  serverId,
   view,
   onRefresh,
 }: {
+  serverId: string;
   view: ProviderUsageView;
   onRefresh: () => void;
 }) {
@@ -41,18 +44,22 @@ export function ProviderUsageSettingsSection({
       testID="provider-usage-card"
       trailing={refreshButton}
     >
-      <ProviderUsageBody view={view} onRefresh={onRefresh} />
+      <ProviderUsageBody serverId={serverId} view={view} onRefresh={onRefresh} />
     </SettingsSection>
   );
 }
 
 function ProviderUsageBody({
+  serverId,
   view,
   onRefresh,
 }: {
+  serverId: string;
   view: ProviderUsageView;
   onRefresh: () => void;
 }) {
+  const hostOfUsage = useCallback(() => serverId, [serverId]);
+
   if (view.kind === "loading") {
     return (
       <View style={[settingsStyles.card, styles.emptyCard]}>
@@ -71,7 +78,8 @@ function ProviderUsageBody({
     );
   }
 
-  if (view.payload.providers.length === 0) {
+  const providers = view.payload.providers.filter(hasProviderLogin);
+  if (providers.length === 0) {
     return (
       <View style={[settingsStyles.card, styles.emptyCard]}>
         <Text style={styles.emptyText}>{providerUsageCopy.empty}</Text>
@@ -79,7 +87,13 @@ function ProviderUsageBody({
     );
   }
 
-  return <ProviderUsageList providers={view.payload.providers} />;
+  return (
+    <ProviderUsageList
+      providers={providers}
+      listFetchedAt={view.payload.fetchedAt}
+      serverIdForUsage={hostOfUsage}
+    />
+  );
 }
 
 const styles = StyleSheet.create((theme) => ({

@@ -1,8 +1,6 @@
 import type { Logger } from "pino";
-import { z } from "zod";
 
-import type { AgentCapabilityFlags } from "../agent-sdk-types.js";
-import { checkProviderLaunchAvailable, resolveProviderLaunch } from "../provider-launch-config.js";
+import type { ResolvedProviderLaunch } from "../provider-launch-config.js";
 import {
   ACPAgentClient,
   type ACPCatalogModelResolver,
@@ -10,6 +8,7 @@ import {
   type ACPConfigFeatureOption,
   DEFAULT_ACP_CAPABILITIES,
   type ACPExtensionCommandsParser,
+  type ACPProcessSpawner,
 } from "./acp-agent.js";
 import {
   buildBinaryDiagnosticRows,
@@ -18,32 +17,13 @@ import {
   toDiagnosticErrorMessage,
 } from "./diagnostic-utils.js";
 
-export const GenericACPProviderParamsSchema = z
-  .object({
-    supportsMcpServers: z.boolean().optional(),
-    clientCapabilities: z
-      .object({
-        fs: z
-          .object({
-            readTextFile: z.boolean().optional(),
-            writeTextFile: z.boolean().optional(),
-          })
-          .optional(),
-        terminal: z.boolean().optional(),
-      })
-      .optional(),
-  })
-  .passthrough();
-
-type GenericACPProviderParams = z.infer<typeof GenericACPProviderParamsSchema>;
-
 interface GenericACPAgentClientOptions {
   logger: Logger;
   command: [string, ...string[]];
   env?: Record<string, string>;
   providerId?: string;
   label?: string;
-  providerParams?: unknown;
+  usageProvider?: string;
   waitForInitialCommands?: boolean;
   initialCommandsWaitTimeoutMs?: number;
   diagnosticPhaseTimeoutMs?: number;
@@ -51,65 +31,60 @@ interface GenericACPAgentClientOptions {
   configFeatureOptions?: ACPConfigFeatureOption[];
   extensionCommandsParser?: ACPExtensionCommandsParser;
   catalogModelResolver?: ACPCatalogModelResolver;
+  spawnProcess?: ACPProcessSpawner;
   now?: () => number;
 }
 
 export class GenericACPAgentClient extends ACPAgentClient {
-  private readonly command: [string, ...string[]];
   private readonly providerId?: string;
   private readonly label?: string;
   private readonly diagnosticPhaseTimeoutMs?: number;
 
   constructor(options: GenericACPAgentClientOptions) {
-    const providerParams = parseGenericACPProviderParams(options.providerParams);
     super({
       provider: "acp",
+      usageProvider: options.usageProvider,
       logger: options.logger,
       runtimeSettings: {
         env: options.env,
       },
       defaultCommand: options.command,
-      capabilities: buildGenericACPCapabilities(providerParams),
-      waitForInitialCommands: options.waitForInitialCommands,
+      capabilities: DEFAULT_ACP_CAPABILITIES,
+      // ACP agents advertise slash commands with available_commands_update after
+      // session/new, so the first listCommands() waits for that batch.
+      waitForInitialCommands: options.waitForInitialCommands ?? true,
       initialCommandsWaitTimeoutMs: options.initialCommandsWaitTimeoutMs,
-      clientCapabilities: providerParams.clientCapabilities,
       clientCapabilityMeta: options.clientCapabilityMeta,
       configFeatureOptions: options.configFeatureOptions,
       extensionCommandsParser: options.extensionCommandsParser,
+      // Generic ACP agents (Cursor included) have no native unattended mode,
+      // so the daemon offers its own Allow All mode that auto-approves
+      // permission requests (see getpaseo/paseo#1926).
+      syntheticAllowAllMode: true,
       catalogModelResolver: options.catalogModelResolver,
+      spawnProcess: options.spawnProcess,
       now: options.now,
     });
 
-    this.command = options.command;
     this.providerId = options.providerId;
     this.label = options.label;
     this.diagnosticPhaseTimeoutMs = options.diagnosticPhaseTimeoutMs;
   }
 
-  protected override async resolveLaunchCommand(): Promise<{ command: string; args: string[] }> {
-    return {
-      command: this.command[0],
-      args: this.command.slice(1),
-    };
-  }
-
-  override async isAvailable(): Promise<boolean> {
-    const launch = await this.resolveConfiguredLaunch();
-    const availability = await checkProviderLaunchAvailable(launch);
-    return availability.available;
+  protected override async missingCommandError(launch: ResolvedProviderLaunch): Promise<Error> {
+    return new Error(`${this.providerId ?? this.provider} command '${launch.command}' not found`);
   }
 
   async getDiagnostic(): Promise<{ diagnostic: string }> {
     const providerName = formatProviderName(this.label, this.providerId);
     const entries: DiagnosticEntry[] = [
       { label: "Provider ID", value: this.providerId ?? "unknown" },
-      { label: "Configured command", value: this.command.join(" ") },
+      { label: "Configured command", value: this.defaultCommand.join(" ") },
     ];
-    const versionProbe = buildVersionProbeCommand(this.command);
+    const versionProbe = buildVersionProbeCommand(this.defaultCommand);
 
     try {
-      const launch = await this.resolveConfiguredLaunch();
-      const availability = await checkProviderLaunchAvailable(launch);
+      const { launch, availability } = await this.checkLaunch();
       entries.push(
         ...(await buildBinaryDiagnosticRows(launch, availability, {
           binaryLabel: "Launcher binary",
@@ -140,13 +115,6 @@ export class GenericACPAgentClient extends ACPAgentClient {
     };
   }
 
-  private async resolveConfiguredLaunch() {
-    return resolveProviderLaunch({
-      commandConfig: { mode: "replace", argv: this.command },
-      defaultBinary: this.command[0],
-    });
-  }
-
   private async getACPProbeRowsForDiagnostic() {
     try {
       return await this.buildACPProbeDiagnosticRows({
@@ -161,17 +129,6 @@ export class GenericACPAgentClient extends ACPAgentClient {
       ];
     }
   }
-}
-
-function buildGenericACPCapabilities(params: GenericACPProviderParams): AgentCapabilityFlags {
-  return {
-    ...DEFAULT_ACP_CAPABILITIES,
-    supportsMcpServers: params.supportsMcpServers ?? DEFAULT_ACP_CAPABILITIES.supportsMcpServers,
-  };
-}
-
-function parseGenericACPProviderParams(params: unknown): GenericACPProviderParams {
-  return GenericACPProviderParamsSchema.parse(params ?? {});
 }
 
 export interface CommandInvocation {

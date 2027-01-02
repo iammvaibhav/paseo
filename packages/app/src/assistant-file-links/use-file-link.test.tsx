@@ -2,18 +2,28 @@
  * @vitest-environment jsdom
  */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, renderHook, screen, waitFor } from "@testing-library/react";
 import React, { useCallback, useMemo, useState, type ReactNode } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ToastApi } from "@/components/toast-host";
 import type { InlinePathTarget } from "./parse";
 import { AssistantFileLinkResolverProvider } from "./provider";
 import type { DirectorySuggestionResult } from "./resolver";
-import { useFileLink } from "./use-file-link";
+import { useAssistantFileLinkActions, useFileLink } from "./use-file-link";
 import type { OpenFileDisposition } from "@/workspace/file-open";
 
 vi.mock("@/utils/open-external-url", () => ({
   openExternalUrl: vi.fn(async () => {}),
+}));
+
+vi.mock("@/components/adaptive-modal-sheet", () => ({
+  AdaptiveModalSheet: ({ children, testID }: { children: ReactNode; testID?: string }) => (
+    <div data-testid={testID}>{children}</div>
+  ),
+}));
+
+vi.mock("@/components/material-file-icon", () => ({
+  MaterialFileIcon: () => null,
 }));
 
 const SOURCE = {
@@ -39,6 +49,21 @@ function createDeferred<T>() {
   return { promise, resolve, reject };
 }
 
+/**
+ * Resolves a pending lookup and waits until React Query has delivered the result. It delivers on a
+ * timer, which would otherwise fire after the test, when jsdom is gone.
+ */
+async function resolveLookupAndDeliver(
+  lookup: ReturnType<typeof createDeferred<DirectorySuggestionResult>>,
+  result: DirectorySuggestionResult,
+): Promise<void> {
+  await act(async () => {
+    lookup.resolve(result);
+    await lookup.promise;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
 interface OpenedFile {
   target: InlinePathTarget;
   disposition: OpenFileDisposition;
@@ -51,8 +76,10 @@ interface TestClient {
     includeFiles: true;
     includeDirectories: false;
     matchMode: "suffix";
+    lineHint?: number;
     limit: number;
   }) => Promise<DirectorySuggestionResult>;
+  listDirectory?: (root: string, path: string) => Promise<unknown>;
 }
 
 function createQueryClient(): QueryClient {
@@ -99,6 +126,12 @@ function createWrapper(input: { client: TestClient; openedFiles: OpenedFile[]; t
 }
 
 describe("useFileLink", () => {
+  // Lookups resolve after a test's last assertion; an unmounted hook cannot re-render
+  // once jsdom is torn down.
+  afterEach(() => {
+    cleanup();
+  });
+
   it("returns the same object across no-op parent rerenders", () => {
     const getDirectorySuggestions = vi.fn(async () => resolvedSuggestions([]));
     const queryClient = createQueryClient();
@@ -243,6 +276,51 @@ describe("useFileLink", () => {
     });
   });
 
+  it("asks which file to open when several match, then opens the choice at the line", async () => {
+    const getDirectorySuggestions = vi.fn(async () =>
+      resolvedSuggestions([
+        { path: "portal/app/api/tasks.py", kind: "file" },
+        { path: "portal/app/portal/tasks.py", kind: "file" },
+      ]),
+    );
+    const openedFiles: OpenedFile[] = [];
+    const { result } = renderHook(
+      () => useFileLink({ href: "tasks.py:82", text: "tasks.py:82", sourceType: "inline-code" }),
+      { wrapper: createWrapper({ client: { getDirectorySuggestions }, openedFiles }) },
+    );
+
+    act(() => {
+      result.current.onPress();
+    });
+    const rows = await screen.findAllByTestId("file-link-picker-row");
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "portal/app/api/tasks.py:82",
+      "portal/app/portal/tasks.py:82",
+    ]);
+    expect(getDirectorySuggestions).toHaveBeenCalledWith(
+      expect.objectContaining({ query: "tasks.py", lineHint: 82 }),
+    );
+    expect(openedFiles).toEqual([]);
+
+    act(() => {
+      fireEvent.click(rows[1]!);
+    });
+    await waitFor(() => {
+      expect(openedFiles).toEqual([
+        {
+          target: {
+            raw: "tasks.py:82",
+            path: "/Users/test/project/portal/app/portal/tasks.py",
+            lineStart: 82,
+            lineEnd: undefined,
+          },
+          disposition: "preferred",
+        },
+      ]);
+    });
+    expect(screen.queryByTestId("file-link-picker-row")).toBeNull();
+  });
+
   it("hover then click uses the prefetched result", async () => {
     const getDirectorySuggestions = vi.fn(async () =>
       resolvedSuggestions([{ path: "docs/dumm.md", kind: "file" }]),
@@ -316,12 +394,89 @@ describe("useFileLink", () => {
     act(() => {
       result.current.setWorkspaceRoot("/Users/test/other");
     });
-    deferred.resolve(resolvedSuggestions([{ path: "docs/dumm.md", kind: "file" }]));
+    await resolveLookupAndDeliver(
+      deferred,
+      resolvedSuggestions([{ path: "docs/dumm.md", kind: "file" }]),
+    );
 
-    await waitFor(() => {
-      expect(getDirectorySuggestions).toHaveBeenCalledTimes(1);
-    });
+    expect(getDirectorySuggestions).toHaveBeenCalledTimes(1);
     expect(openedFiles).toEqual([]);
+  });
+});
+
+describe("inspecting a link before acting on it", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  /** A workspace holding `docs/notes.md` and the folder `src/utils`. */
+  function inspectLinks(toast?: ToastApi) {
+    const client: TestClient = {
+      getDirectorySuggestions: async ({ query }) =>
+        resolvedSuggestions(query === "notes.md" ? [{ path: "docs/notes.md", kind: "file" }] : []),
+      listDirectory: async (_root, path) => {
+        if (path !== "src/utils") throw new Error("not a directory");
+        return {};
+      },
+    };
+    return renderHook(() => useAssistantFileLinkActions(), {
+      wrapper: createWrapper({ client, openedFiles: [], toast }),
+    }).result.current;
+  }
+
+  function pathInspection(inspection: ReturnType<ReturnType<typeof inspectLinks>["inspect"]>) {
+    if (inspection?.kind !== "path") throw new Error("Expected a path link");
+    return inspection;
+  }
+
+  it("reports a web link by its URL", () => {
+    const links = inspectLinks();
+
+    expect(links.inspect({ href: "https://example.test/doc" })).toEqual({
+      kind: "url",
+      url: "https://example.test/doc",
+    });
+  });
+
+  it("finds the file a bare name refers to without opening it", async () => {
+    const links = inspectLinks();
+    const report = pathInspection(
+      links.inspect({ href: "notes.md", text: "notes.md", markup: "linkify" }),
+    );
+
+    expect(report.written.kind).toBe("file");
+    await expect(report.lookup()).resolves.toEqual({ path: "docs/notes.md", kind: "file" });
+  });
+
+  it("tells a folder from a file by asking the host", async () => {
+    const links = inspectLinks();
+
+    await expect(pathInspection(links.inspect({ href: "src/utils" })).lookup()).resolves.toEqual({
+      path: "src/utils",
+      kind: "directory",
+    });
+  });
+
+  it("knows a trailing slash names a folder before asking", () => {
+    const links = inspectLinks();
+
+    expect(pathInspection(links.inspect({ href: "src/utils/" })).written.kind).toBe("directory");
+  });
+
+  it("says a name was not found only when asked to", async () => {
+    const toast = createToast();
+    const missing = pathInspection(
+      inspectLinks(toast).inspect({ href: "gone.md", text: "gone.md", markup: "linkify" }),
+    );
+
+    await expect(missing.lookup()).resolves.toBeNull();
+    expect(toast.show).not.toHaveBeenCalled();
+
+    missing.reportNotFound();
+    expect(toast.show).toHaveBeenCalledWith(expect.stringContaining("gone.md"), {
+      variant: "error",
+      testID: "assistant-file-link-not-found-toast",
+    });
   });
 });
 

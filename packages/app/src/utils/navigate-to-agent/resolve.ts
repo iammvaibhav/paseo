@@ -5,14 +5,21 @@ import type { NavigateToWorkspaceInput } from "@/stores/navigation-active-worksp
 export interface NavigateToAgentInput {
   serverId: string;
   agentId: string;
-  // Used as the workspace target when the agent is not yet in the session store
-  // (cold deep-links). Otherwise the workspace is read from the store.
+  // A hint only. A cold target must still be checked on its owning host.
   workspaceId?: string | null;
   pin?: boolean;
+  /** Opens the agent with its composer, where a compact layout would show a sheet without one. */
+  asTab?: boolean;
+  /** Show the agent's watches beside its chat, including after a cold route handoff. */
+  showWatches?: boolean;
+  /** History opens restore an archived target. An external URL never grants this intent. */
+  fromHistory?: boolean;
+  title?: string | null;
 }
 
 export interface AgentNavTarget {
   agentWorkspaceId: string | null | undefined;
+  needsAgentRoute?: boolean;
 }
 
 export interface NavigateToAgentDeps {
@@ -25,12 +32,10 @@ export function resolveNavigateToAgent(
   input: NavigateToAgentInput,
   deps: NavigateToAgentDeps,
 ): string {
-  const agentWorkspaceId =
-    input.workspaceId ??
-    deps.readAgentNavTarget({ serverId: input.serverId, agentId: input.agentId }).agentWorkspaceId;
-  const workspaceId = normalizeWorkspaceOpaqueId(agentWorkspaceId);
+  const target = deps.readAgentNavTarget({ serverId: input.serverId, agentId: input.agentId });
+  const workspaceId = normalizeWorkspaceOpaqueId(target.agentWorkspaceId ?? input.workspaceId);
 
-  if (!workspaceId) {
+  if (!workspaceId || target.needsAgentRoute) {
     const route = buildHostAgentDetailRoute(input.serverId, input.agentId);
     deps.navigateToHostAgent(route);
     return route;
@@ -41,5 +46,7 @@ export function resolveNavigateToAgent(
     workspaceId,
     target: { kind: "agent", agentId: input.agentId },
     pin: input.pin,
+    asTab: input.showWatches || input.asTab,
+    explorerView: input.showWatches ? { kind: "watches", agentId: input.agentId } : undefined,
   });
 }

@@ -1,44 +1,44 @@
 import { memo, useCallback } from "react";
 import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import { ThemedChevron, chevronColorMapping } from "@/git/themed-chevron";
 import type { ClassifiedCheckoutCommit } from "@/git/use-commits-query";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
-import { formatTimeAgo } from "@/utils/time";
+import { useTimeAgo } from "@/hooks/use-time-ago";
 import { CommitGraphNode } from "./commit-graph-node";
 
 interface CommitRowProps {
   commit: ClassifiedCheckoutCommit;
   isFirst: boolean;
   isLast: boolean;
-  now: Date;
   onCommitPress: (sha: string) => void;
-}
-
-function commitRowPressableStyle({
-  hovered,
-  pressed,
-}: PressableStateCallbackType & { hovered?: boolean }) {
-  return [styles.row, (Boolean(hovered) || pressed) && styles.rowActive];
 }
 
 export const CommitRow = memo(function CommitRow({
   commit,
   isFirst,
   isLast,
-  now,
   onCommitPress,
 }: CommitRowProps) {
+  const surfaceStyles = useSidebarSurfaceStyles();
   const handlePress = useCallback(() => {
     onCommitPress(commit.sha);
   }, [commit.sha, onCommitPress]);
+  const rowStyle = useCallback(
+    ({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
+      styles.row,
+      (Boolean(hovered) || pressed) && surfaceStyles.hover,
+    ],
+    [surfaceStyles.hover],
+  );
 
   return (
     <Pressable
       accessibilityRole="button"
       testID={`commit-row-${commit.shortSha}`}
       onPress={handlePress}
-      style={commitRowPressableStyle}
+      style={rowStyle}
     >
       <CommitGraphNode commit={commit} isFirst={isFirst} isLast={isLast} />
       <View style={styles.commitDetails}>
@@ -49,13 +49,18 @@ export const CommitRow = memo(function CommitRow({
           {commit.subject}
         </Text>
       </View>
-      <Text style={styles.timestamp}>{formatTimeAgo(new Date(commit.authorDate), now)}</Text>
+      <CommitTimestamp authorDate={commit.authorDate} />
       <View style={styles.caret}>
         <ThemedChevron size={14} uniProps={chevronColorMapping} />
       </View>
     </Pressable>
   );
 });
+
+function CommitTimestamp({ authorDate }: { authorDate: string }) {
+  const label = useTimeAgo(new Date(authorDate));
+  return <Text style={styles.timestamp}>{label}</Text>;
+}
 
 const styles = StyleSheet.create((theme) => ({
   row: {
@@ -65,9 +70,6 @@ const styles = StyleSheet.create((theme) => ({
     paddingLeft: theme.spacing[2],
     paddingRight: theme.spacing[2],
     paddingVertical: theme.spacing[1],
-  },
-  rowActive: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
   },
   commitDetails: {
     flex: 1,

@@ -24,13 +24,17 @@ export function resolveAgentRoute(input: {
   cachedWorkspaceId: string | null | undefined;
   connectionStatus: HostRuntimeConnectionStatus;
   lookup: AgentRouteLookup;
+  hasHydratedWorkspaces: boolean;
+  hasHydratedLayout: boolean;
 }): AgentRouteResolution {
   if (!input.serverId || !input.agentId) {
     return { kind: "invalid" };
   }
 
+  const hydrationPending = !input.hasHydratedWorkspaces || !input.hasHydratedLayout;
+
   const cachedWorkspaceId = normalizeWorkspaceOpaqueId(input.cachedWorkspaceId);
-  if (cachedWorkspaceId) {
+  if (cachedWorkspaceId && !hydrationPending) {
     return { kind: "resolved", workspaceId: cachedWorkspaceId };
   }
 
@@ -40,9 +44,8 @@ export function resolveAgentRoute(input: {
 
   if (input.lookup.kind === "found") {
     const fetchedWorkspaceId = normalizeWorkspaceOpaqueId(input.lookup.workspaceId);
-    return fetchedWorkspaceId
-      ? { kind: "resolved", workspaceId: fetchedWorkspaceId }
-      : { kind: "notFound" };
+    if (!fetchedWorkspaceId) return { kind: "notFound" };
+    if (!hydrationPending) return { kind: "resolved", workspaceId: fetchedWorkspaceId };
   }
 
   if (input.lookup.kind === "failed") {

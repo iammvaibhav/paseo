@@ -1,17 +1,14 @@
+import { useSidebarSurfaceStyles } from "@/components/sidebar-surface";
 import { memo, type ReactElement, useCallback, useMemo, useState } from "react";
-import {
-  Text,
-  View,
-  type GestureResponderEvent,
-  type PressableStateCallbackType,
-} from "react-native";
+import { Text, View, type GestureResponderEvent, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { useWorkspaceFileDragSource } from "@/attachments/use-workspace-file-drag-source";
+import { WorkspaceFileDraggable } from "@/attachments/workspace-file-dnd";
 import { DiffStat } from "@/components/diff-stat";
 import { FileActionsContextMenuContent } from "@/components/file-actions-menu";
 import { FileChangeIcon } from "@/components/file-change-icon";
 import { MaterialFileIcon } from "@/components/material-file-icon";
 import {
+  TreeIndentGuides,
   treeRowPaddingLeft,
   workspaceTreeRowStyles,
   WORKSPACE_PANE_TRAILING_GLYPH_RAIL,
@@ -21,6 +18,7 @@ import {
 } from "@/components/tree-primitives";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import type { WorkingDiffWorkspaceFileDragScope } from "@/git/diff-document";
 import { useFileHeaderInteraction } from "@/git/file-header-interaction";
 import {
   diffFileChangeKind,
@@ -28,12 +26,12 @@ import {
   fileNameForPath,
   formatDiffCount,
 } from "@/git/file-header-presentation";
-import type { ParsedDiffFile } from "@/git/use-diff-query";
+import type { DiffFileHeader } from "@/git/diff-snapshot";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 
 export interface FileHeaderProps {
-  file: ParsedDiffFile;
-  workspaceFileDragScope?: { serverId: string; workspaceId: string };
+  file: DiffFileHeader;
+  workspaceFileDragScope?: WorkingDiffWorkspaceFileDragScope;
   bodyVisible: boolean;
   showsBodyState?: boolean;
   isSelected?: boolean;
@@ -43,6 +41,9 @@ export interface FileHeaderProps {
   onActivate?: (path: string) => void;
   onSelect?: (path: string) => void;
   onOpenFile?: (path: string) => void;
+  onOpenDiff?: (path: string) => void;
+  onOpenDiffInVsCode?: (path: string) => void;
+  onOpenFileInVsCode?: (path: string) => void;
   onOpenToSide?: (path: string) => void;
   onAddToChat?: (path: string) => void;
   onCopyPath?: (path: string) => void;
@@ -73,7 +74,7 @@ function expandedAriaValue(showsBodyState: boolean, bodyVisible: boolean): boole
   return showsBodyState ? bodyVisible : undefined;
 }
 
-function fileHeaderAccessibilityLabel(canvasRendered: boolean, file: ParsedDiffFile) {
+function fileHeaderAccessibilityLabel(canvasRendered: boolean, file: DiffFileHeader) {
   if (!canvasRendered) return undefined;
   return `${file.path}, +${formatDiffCount(file.additions)}, -${formatDiffCount(file.deletions)}`;
 }
@@ -92,28 +93,32 @@ function useFileHeaderHover(enabled: boolean, onActiveChange?: (active: boolean)
   return { isHovered, handlePointerEnter, handlePointerLeave };
 }
 
+// Press feedback is the pressable's `highlightStyle`, so it is not part of the active fill.
 function fileHeaderIsActive(input: {
   isHovered: boolean;
-  pressed: boolean;
   showsBodyState: boolean;
   isSelected: boolean;
 }): boolean {
-  return input.isHovered || input.pressed || (!input.showsBodyState && input.isSelected);
+  return input.isHovered || (!input.showsBodyState && input.isSelected);
 }
 
 function fileHeaderInteractionStyle(input: {
   isHovered: boolean;
-  pressed: boolean;
   showsBodyState: boolean;
   isSelected: boolean;
+  hoverStyle: ViewStyle;
 }) {
   if (!fileHeaderIsActive(input)) return null;
-  return input.showsBodyState ? styles.documentActive : workspaceTreeRowStyles.active;
+  return input.showsBodyState ? styles.documentActive : input.hoverStyle;
 }
 
-function fileHeaderPressFeedbackStyle(showsBodyState: boolean, canvasRendered: boolean) {
+function fileHeaderPressFeedbackStyle(
+  showsBodyState: boolean,
+  canvasRendered: boolean,
+  hoverStyle: ViewStyle,
+) {
   if (canvasRendered) return undefined;
-  return showsBodyState ? styles.documentPressFeedback : workspaceTreeRowStyles.active;
+  return showsBodyState ? styles.documentPressFeedback : hoverStyle;
 }
 
 function fileHeaderContainerStyle(showsBodyState: boolean) {
@@ -130,13 +135,16 @@ function fileHeaderNameStyle(showsBodyState: boolean, isHovered: boolean) {
   ];
 }
 
-function fileChange(file: ParsedDiffFile): "added" | "deleted" | "modified" {
+function fileChange(file: DiffFileHeader): "added" | "deleted" | "modified" {
   return diffFileChangeKind(file);
 }
 
 function FileHeaderMenu({
   file,
   onOpenFile,
+  onOpenDiff,
+  onOpenDiffInVsCode,
+  onOpenFileInVsCode,
   onOpenToSide,
   onAddToChat,
   onCopyPath,
@@ -149,6 +157,15 @@ function FileHeaderMenu({
   testID,
 }: FileHeaderProps) {
   const openFile = useCallback(() => onOpenFile?.(file.path), [file.path, onOpenFile]);
+  const openDiff = useCallback(() => onOpenDiff?.(file.path), [file.path, onOpenDiff]);
+  const openDiffInVsCode = useCallback(
+    () => onOpenDiffInVsCode?.(file.path),
+    [file.path, onOpenDiffInVsCode],
+  );
+  const openFileInVsCode = useCallback(
+    () => onOpenFileInVsCode?.(file.path),
+    [file.path, onOpenFileInVsCode],
+  );
   const openToSide = useCallback(() => onOpenToSide?.(file.path), [file.path, onOpenToSide]);
   const addToChat = useCallback(() => onAddToChat?.(file.path), [file.path, onAddToChat]);
   const copyPath = useCallback(() => onCopyPath?.(file.path), [file.path, onCopyPath]);
@@ -168,6 +185,9 @@ function FileHeaderMenu({
       fileKind="file"
       fileExists={!file.isDeleted}
       onOpenFile={onOpenFile ? openFile : undefined}
+      onOpenDiff={onOpenDiff ? openDiff : undefined}
+      onOpenDiffInVsCode={onOpenDiffInVsCode ? openDiffInVsCode : undefined}
+      onOpenFileInVsCode={onOpenFileInVsCode ? openFileInVsCode : undefined}
       onOpenToSide={onOpenToSide ? openToSide : undefined}
       onCopyPath={onCopyPath ? copyPath : undefined}
       onCopyRelativePath={onCopyRelativePath ? copyRelativePath : undefined}
@@ -182,80 +202,25 @@ function FileHeaderMenu({
   );
 }
 
-export const FileHeader = memo(function FileHeader({
+function FileHeaderBody({
   file,
-  workspaceFileDragScope,
-  bodyVisible,
-  showsBodyState = true,
-  isSelected = false,
-  depth = 0,
-  showDir = true,
-  interactive = true,
-  onActivate,
-  onSelect,
-  onHeaderHeightChange,
+  fileName,
+  showDir,
+  showsBodyState,
+  isHovered,
   testID,
-  canvasRendered = false,
-  onActiveChange,
-  ...actions
-}: FileHeaderProps) {
-  const hover = useFileHeaderHover(interactive, onActiveChange);
-  const dragSourceRef = useWorkspaceFileDragSource({
-    enabled: interactive,
-    disabled: file.isDeleted,
-    workspaceId: null,
-    path: file.path,
-    ...workspaceFileDragScope,
-  });
-  const interaction = useFileHeaderInteraction({
-    path: file.path,
-    enabled: interactive,
-    onSelect,
-    onActivate,
-    onLayout: useCallback(
-      (height: number) => onHeaderHeightChange?.(file.path, height),
-      [file.path, onHeaderHeightChange],
-    ),
-  });
-  const pressableStyle = useCallback(
-    ({ pressed }: PressableStateCallbackType) => [
-      styles.header,
-      !showsBodyState && workspaceTreeRowStyles.row,
-      showsBodyState && styles.documentHeader,
-      depth > 0
-        ? inlineUnistylesStyle({
-            paddingLeft: treeRowPaddingLeft(depth),
-          })
-        : null,
-      fileHeaderInteractionStyle({
-        isHovered: hover.isHovered,
-        pressed,
-        showsBodyState,
-        isSelected,
-      }),
-    ],
-    [depth, hover.isHovered, isSelected, showsBodyState],
-  );
-  const canvasPressableStyle = useCallback(
-    (state: PressableStateCallbackType) => [
-      pressableStyle(state),
-      canvasRendered && styles.canvasInteraction,
-    ],
-    [canvasRendered, pressableStyle],
-  );
-  const accessibilityState = useMemo(
-    () => fileHeaderAccessibilityState({ showsBodyState, bodyVisible, isSelected }),
-    [bodyVisible, isSelected, showsBodyState],
-  );
-  const fileName = fileNameForPath(file.path);
-  const nameStyle = fileHeaderNameStyle(showsBodyState, hover.isHovered);
-  const changeIcon = <FileChangeIcon change={fileChange(file)} />;
-  const content = (
-    <View
-      style={[styles.content, showsBodyState && styles.documentContent]}
-      testID={testID ? `${testID}-header-content` : undefined}
-    >
-      <View ref={dragSourceRef} style={showDir ? styles.left : [styles.left, styles.leftTree]}>
+}: {
+  file: DiffFileHeader;
+  fileName: string;
+  showDir: boolean;
+  showsBodyState: boolean;
+  isHovered: boolean;
+  testID?: string;
+}) {
+  const nameStyle = fileHeaderNameStyle(showsBodyState, isHovered);
+  return (
+    <>
+      <View style={showDir ? styles.left : [styles.left, styles.leftTree]}>
         {showDir ? null : (
           <View style={styles.icon}>
             <MaterialFileIcon fileName={fileName} size={WORKSPACE_TREE_ICON_SIZE} />
@@ -278,14 +243,108 @@ export const FileHeader = memo(function FileHeader({
           deletions={file.deletions}
           testID={testID ? `${testID}-stat` : undefined}
         />
-        {changeIcon}
+        <FileChangeIcon change={fileChange(file)} />
       </View>
-    </View>
+    </>
   );
-  const renderedContent = canvasRendered ? (
-    <View ref={dragSourceRef} style={styles.canvasInteractionContent} />
-  ) : (
-    content
+}
+
+function resolveWorkspaceFileDragInput(input: {
+  file: DiffFileHeader;
+  interactive: boolean;
+  workspaceFileDragScope?: WorkingDiffWorkspaceFileDragScope;
+}) {
+  const { file, interactive, workspaceFileDragScope } = input;
+  return {
+    disabled: !interactive || workspaceFileDragScope === undefined || file.isDeleted,
+    serverId: workspaceFileDragScope?.serverId,
+    workspaceId: workspaceFileDragScope?.workspaceId ?? null,
+    path: workspaceFileDragScope?.resolvePath(file.path) ?? "",
+  };
+}
+
+export const FileHeader = memo(function FileHeader({
+  file,
+  workspaceFileDragScope,
+  bodyVisible,
+  showsBodyState = true,
+  isSelected = false,
+  depth = 0,
+  showDir = true,
+  interactive = true,
+  onActivate,
+  onSelect,
+  onHeaderHeightChange,
+  testID,
+  canvasRendered = false,
+  onActiveChange,
+  ...actions
+}: FileHeaderProps) {
+  const hover = useFileHeaderHover(interactive, onActiveChange);
+  const surfaceStyles = useSidebarSurfaceStyles();
+  const dragInput = resolveWorkspaceFileDragInput({ file, interactive, workspaceFileDragScope });
+  const interaction = useFileHeaderInteraction({
+    path: file.path,
+    enabled: interactive,
+    onSelect,
+    onActivate,
+    onLayout: useCallback(
+      (height: number) => onHeaderHeightChange?.(file.path, height),
+      [file.path, onHeaderHeightChange],
+    ),
+  });
+  const pressableStyle = useMemo(
+    () => [
+      styles.header,
+      !showsBodyState && workspaceTreeRowStyles.row,
+      showsBodyState && styles.documentHeader,
+      depth > 0
+        ? inlineUnistylesStyle({
+            paddingLeft: treeRowPaddingLeft(depth),
+          })
+        : null,
+      fileHeaderInteractionStyle({
+        isHovered: hover.isHovered,
+        showsBodyState,
+        isSelected,
+        hoverStyle: surfaceStyles.hover,
+      }),
+    ],
+    [depth, hover.isHovered, isSelected, showsBodyState, surfaceStyles.hover],
+  );
+  const canvasPressableStyle = useMemo(
+    () => [pressableStyle, canvasRendered && styles.canvasInteraction],
+    [canvasRendered, pressableStyle],
+  );
+  const accessibilityState = useMemo(
+    () => fileHeaderAccessibilityState({ showsBodyState, bodyVisible, isSelected }),
+    [bodyVisible, isSelected, showsBodyState],
+  );
+  const fileName = fileNameForPath(file.path);
+  const contentStyle = canvasRendered
+    ? styles.canvasInteractionContent
+    : [styles.content, showsBodyState && styles.documentContent];
+  const contentTestID = !canvasRendered && testID ? `${testID}-header-content` : undefined;
+  const renderedContent = (
+    <WorkspaceFileDraggable
+      disabled={dragInput.disabled}
+      serverId={dragInput.serverId}
+      workspaceId={dragInput.workspaceId}
+      path={dragInput.path}
+      style={contentStyle}
+      testID={contentTestID}
+    >
+      {canvasRendered ? null : (
+        <FileHeaderBody
+          file={file}
+          fileName={fileName}
+          showDir={showDir}
+          showsBodyState={showsBodyState}
+          isHovered={hover.isHovered}
+          testID={testID}
+        />
+      )}
+    </WorkspaceFileDraggable>
   );
   const accessibilityLabel = fileHeaderAccessibilityLabel(canvasRendered, file);
   const handlePressIn = useCallback(
@@ -307,7 +366,11 @@ export const FileHeader = memo(function FileHeader({
       <ContextMenuTrigger
         testID={testID ? `${testID}-toggle` : undefined}
         style={canvasPressableStyle}
-        highlightStyle={fileHeaderPressFeedbackStyle(showsBodyState, canvasRendered)}
+        highlightStyle={fileHeaderPressFeedbackStyle(
+          showsBodyState,
+          canvasRendered,
+          surfaceStyles.hover,
+        )}
         onPressIn={handlePressIn}
         onPressOut={handlePressOut}
         onLongPress={interaction.onLongPress}
@@ -318,15 +381,17 @@ export const FileHeader = memo(function FileHeader({
         aria-expanded={expandedAriaValue(showsBodyState, bodyVisible)}
         aria-selected={isSelected}
       >
+        <TreeIndentGuides depth={depth} />
         {renderedContent}
       </ContextMenuTrigger>
     );
   } else {
     trigger = (
       <View
-        style={[pressableStyle({ pressed: false }), canvasRendered && styles.canvasInteraction]}
+        style={[pressableStyle, canvasRendered && styles.canvasInteraction]}
         accessibilityLabel={accessibilityLabel}
       >
+        <TreeIndentGuides depth={depth} />
         {renderedContent}
       </View>
     );
@@ -398,15 +463,15 @@ const styles = StyleSheet.create((theme) => ({
     paddingLeft: theme.spacing[3],
     paddingRight: WORKSPACE_PANE_TRAILING_GLYPH_RAIL,
   },
-  documentActive: { backgroundColor: theme.colors.surface1 },
-  documentPressFeedback: { backgroundColor: theme.colors.surface1 },
+  documentActive: { backgroundColor: theme.colors.surfaceHover },
+  documentPressFeedback: { backgroundColor: theme.colors.surfaceSelected },
   canvasInteraction: {
     backgroundColor: "transparent",
     borderColor: "transparent",
     elevation: 0,
     shadowOpacity: 0,
   },
-  canvasInteractionContent: { flex: 1, minWidth: 0 },
+  canvasInteractionContent: { flex: 1, minWidth: 0, alignSelf: "stretch" },
   left: {
     flexDirection: "row",
     alignItems: "center",

@@ -10,6 +10,58 @@ export interface DesktopFrameStyleInput {
   availableHeight: number | undefined;
 }
 
+export function resolveIsDesktopAboveSearch(input: {
+  isMobile: boolean;
+  usesDesktopComboboxPlacement: boolean;
+  effectiveOptionsPosition: "below-search" | "above-search";
+}): boolean {
+  return (
+    !input.isMobile &&
+    input.usesDesktopComboboxPlacement &&
+    input.effectiveOptionsPosition === "above-search"
+  );
+}
+
+type ComboboxDesktopPlacement = "top-start" | "bottom-start" | "bottom-end";
+
+export function resolveDesktopFloatingPlacement(input: {
+  usesDesktopComboboxPlacement: boolean;
+  desktopPlacement: ComboboxDesktopPlacement;
+}): ComboboxDesktopPlacement {
+  return input.usesDesktopComboboxPlacement ? input.desktopPlacement : "bottom-start";
+}
+
+export function shouldUseMeasuredTopStart(input: {
+  isDesktopAboveSearch: boolean;
+  usesDesktopComboboxPlacement: boolean;
+  isMobile: boolean;
+  desktopPlacement: ComboboxDesktopPlacement;
+  referenceTop: number | null;
+  referenceLeft: number | null;
+  desktopContentWidth: number | null;
+}): boolean {
+  return (
+    !input.isDesktopAboveSearch &&
+    input.usesDesktopComboboxPlacement &&
+    !input.isMobile &&
+    input.desktopPlacement === "top-start" &&
+    input.referenceTop !== null &&
+    input.referenceLeft !== null &&
+    input.desktopContentWidth !== null
+  );
+}
+
+function resolveFixedHeight(
+  desktopFixedHeight: number | undefined,
+  availableHeight: number | undefined,
+): number | null {
+  if (desktopFixedHeight == null) return null;
+  if (typeof availableHeight === "number") {
+    return Math.min(availableHeight, desktopFixedHeight);
+  }
+  return desktopFixedHeight;
+}
+
 export function buildDesktopFrameStyle(input: DesktopFrameStyleInput): StyleProp<ViewStyle> {
   const {
     desktopMinWidth,
@@ -20,14 +72,15 @@ export function buildDesktopFrameStyle(input: DesktopFrameStyleInput): StyleProp
     shouldHideDesktopContent,
     availableHeight,
   } = input;
+  const resolvedFixedHeight = resolveFixedHeight(desktopFixedHeight, availableHeight);
   const fixedHeightStyle =
-    desktopFixedHeight != null
-      ? { minHeight: desktopFixedHeight, maxHeight: desktopFixedHeight }
+    resolvedFixedHeight != null
+      ? { minHeight: resolvedFixedHeight, maxHeight: resolvedFixedHeight }
       : null;
   const hiddenStyle = shouldHideDesktopContent ? { opacity: 0 } : null;
   const availableHeightStyle =
-    typeof availableHeight === "number"
-      ? { maxHeight: Math.min(availableHeight, desktopFixedHeight ?? 400) }
+    resolvedFixedHeight == null && typeof availableHeight === "number"
+      ? { maxHeight: Math.min(availableHeight, 400) }
       : null;
   const floor = Math.max(desktopMinWidth ?? 0, referenceWidth ?? 200);
   const widthStyle = desktopLockWidth

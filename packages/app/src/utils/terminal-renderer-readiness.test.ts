@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import {
   applyTerminalRendererReadyChange,
   resolveTerminalStreamTarget,
-  shouldReplayTerminalSnapshotForRenderer,
   shouldShowTerminalLoadingOverlay,
 } from "./terminal-renderer-readiness";
 
@@ -12,6 +11,7 @@ describe("terminal-renderer-readiness", () => {
     expect(
       shouldShowTerminalLoadingOverlay({
         isWorkspaceFocused: true,
+        isReconnecting: false,
         hasStreamError: false,
         isAttaching: true,
         rendererReadyStreamKey: "scope:terminal-1",
@@ -24,6 +24,7 @@ describe("terminal-renderer-readiness", () => {
     expect(
       shouldShowTerminalLoadingOverlay({
         isWorkspaceFocused: true,
+        isReconnecting: false,
         hasStreamError: false,
         isAttaching: false,
         rendererReadyStreamKey: null,
@@ -36,6 +37,7 @@ describe("terminal-renderer-readiness", () => {
     expect(
       shouldShowTerminalLoadingOverlay({
         isWorkspaceFocused: true,
+        isReconnecting: false,
         hasStreamError: false,
         isAttaching: false,
         rendererReadyStreamKey: "scope:terminal-1",
@@ -48,8 +50,22 @@ describe("terminal-renderer-readiness", () => {
     expect(
       shouldShowTerminalLoadingOverlay({
         isWorkspaceFocused: true,
+        isReconnecting: false,
         hasStreamError: true,
         isAttaching: true,
+        rendererReadyStreamKey: null,
+        terminalStreamKey: "scope:terminal-1",
+      }),
+    ).toBe(false);
+  });
+
+  it("does not cover the last output while the host reconnects", () => {
+    expect(
+      shouldShowTerminalLoadingOverlay({
+        isWorkspaceFocused: true,
+        isReconnecting: true,
+        hasStreamError: false,
+        isAttaching: false,
         rendererReadyStreamKey: null,
         terminalStreamKey: "scope:terminal-1",
       }),
@@ -74,27 +90,6 @@ describe("terminal-renderer-readiness", () => {
     expect(current).toBeNull();
   });
 
-  it("replays snapshots only for ready events from the current renderer", () => {
-    expect(
-      shouldReplayTerminalSnapshotForRenderer({
-        change: { streamKey: "scope:terminal-1", isReady: true },
-        terminalStreamKey: "scope:terminal-1",
-      }),
-    ).toBe(true);
-    expect(
-      shouldReplayTerminalSnapshotForRenderer({
-        change: { streamKey: "scope:terminal-1", isReady: false },
-        terminalStreamKey: "scope:terminal-1",
-      }),
-    ).toBe(false);
-    expect(
-      shouldReplayTerminalSnapshotForRenderer({
-        change: { streamKey: "scope:terminal-1", isReady: true },
-        terminalStreamKey: "scope:terminal-2",
-      }),
-    ).toBe(false);
-  });
-
   it("does not attach the stream before the matching renderer is ready", () => {
     expect(
       resolveTerminalStreamTarget({
@@ -102,6 +97,18 @@ describe("terminal-renderer-readiness", () => {
         terminalStreamKey: "scope:terminal-1",
         rendererReadyStreamKey: null,
         isWorkspaceFocused: true,
+      }),
+    ).toBeNull();
+  });
+
+  it("does not attach the stream while creation is still pending", () => {
+    expect(
+      resolveTerminalStreamTarget({
+        terminalId: "terminal-1",
+        terminalStreamKey: "scope:terminal-1",
+        rendererReadyStreamKey: "scope:terminal-1",
+        isWorkspaceFocused: true,
+        isCreationPending: true,
       }),
     ).toBeNull();
   });

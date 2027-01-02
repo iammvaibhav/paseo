@@ -1,16 +1,24 @@
 import {
+  replayTerminal,
+  type TerminalReplaySink,
+  type TerminalReplayMetadata,
+  type TerminalReplayOptions,
+} from "./terminal-replay.js";
+import {
   createTerminal,
+  type LocalTerminalSession,
   type TerminalActivityTransition,
   type TerminalSession,
-  type TerminalStateSnapshot,
-  type TerminalStateSnapshotOptions,
 } from "./terminal.js";
-import { captureTerminalLines, type CaptureTerminalLinesResult } from "./terminal-capture.js";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createTerminalId } from "@getpaseo/protocol/terminal-id";
+import { TerminalIdInUseError } from "./terminal-id-in-use-error.js";
+import { type CaptureTerminalLinesResult } from "./terminal-capture.js";
 import { resolve, sep } from "node:path";
 import { assertAbsolutePath, isSameOrDescendantPath } from "../server/path-utils.js";
+import type { TerminalDefaultColors } from "@getpaseo/protocol/messages";
 import type { TerminalActivity, TerminalActivityState } from "@getpaseo/protocol/terminal-activity";
 import { deriveTerminalActivityStatusBucket } from "@getpaseo/protocol/terminal-activity";
+import type { DaemonCaller } from "../server/authorization/index.js";
 
 export interface TerminalListItem {
   id: string;
@@ -49,30 +57,49 @@ export type TerminalWorkspaceContributionChangedListener = (
   event: TerminalWorkspaceContributionChangedEvent,
 ) => void;
 
+/**
+ * Who asked for a terminal: an agent's Paseo tool, a `paseo.json` script or service, or a
+ * `paseo.json` worktree terminal; anything else is a client. `input` is the command Paseo types
+ * into the shell once it starts.
+ */
+export interface TerminalOrigin {
+  source: "client" | "agent" | "script" | "worktree";
+  input?: string;
+  caller?: DaemonCaller;
+}
+
 export interface TerminalManager {
+  /**
+   * Set when this host's terminals cannot be served at all (a worker from a newer Paseo holds
+   * them). Callers that answer terminal requests report it instead of an empty list.
+   */
+  getUnavailableError?(): Error | null;
   getTerminals(cwd: string, options?: { workspaceId?: string }): Promise<TerminalSession[]>;
   createTerminal(options: {
+    /** Where the terminal comes from, for plugins' `terminal.create.before` hooks. */
+    origin?: TerminalOrigin;
     id?: string;
     cwd: string;
     workspaceId: string;
     name?: string;
     title?: string;
     env?: Record<string, string>;
+    defaultColors?: TerminalDefaultColors;
     command?: string;
     args?: string[];
     rows?: number;
     cols?: number;
-    activityToken?: string;
-    activityUrl?: string | null;
+    baseEnv?: Record<string, string>;
+    paseoCliPath?: string | null;
   }): Promise<TerminalSession>;
   registerCwdEnv(options: { cwd: string; env: Record<string, string> }): void;
-  validateTerminalActivityToken(terminalId: string, token: string): "valid" | "unknown" | "invalid";
   getTerminal(id: string): TerminalSession | undefined;
-  getTerminalState(
+  replayTerminal(
     id: string,
-    options?: TerminalStateSnapshotOptions,
-  ): Promise<TerminalStateSnapshot | null>;
-  setTerminalTitle(id: string, title: string): boolean;
+    options: TerminalReplayOptions | undefined,
+    sink: TerminalReplaySink,
+  ): Promise<TerminalReplayMetadata | null>;
+  setTerminalTitle(id: string, title: string): Promise<boolean>;
   setTerminalActivity(id: string, state: TerminalActivityState): Promise<boolean>;
   clearTerminalAttention(id: string): Promise<boolean>;
   killTerminal(id: string): void;
@@ -93,23 +120,22 @@ export interface TerminalManager {
   ): () => void;
 }
 
-export interface TerminalManagerOptions {
-  getTerminalActivityUrl?: () => string | null;
+/** The in-process manager the terminal worker runs: it owns each PTY, so it knows its pid. */
+export interface LocalTerminalManager extends TerminalManager {
+  createTerminal(
+    options: Parameters<TerminalManager["createTerminal"]>[0],
+  ): Promise<LocalTerminalSession>;
+  getTerminal(id: string): LocalTerminalSession | undefined;
+  getTerminalProcessId(id: string): number | null;
 }
 
-function createActivityToken(): string {
-  return randomBytes(32).toString("base64url");
-}
-
-export function createTerminalManager(
-  managerOptions: TerminalManagerOptions = {},
-): TerminalManager {
+export function createTerminalManager(): LocalTerminalManager {
   const terminalsByCwd = new Map<string, TerminalSession[]>();
-  const terminalsById = new Map<string, TerminalSession>();
+  const terminalsById = new Map<string, LocalTerminalSession>();
   const terminalExitUnsubscribeById = new Map<string, () => void>();
   const terminalTitleUnsubscribeById = new Map<string, () => void>();
   const terminalActivityUnsubscribeById = new Map<string, () => void>();
-  const terminalActivityTokenById = new Map<string, string>();
+  const reservedTerminalIds = new Set<string>();
   const terminalsChangedListeners = new Set<TerminalsChangedListener>();
   const terminalActivityListeners = new Set<TerminalActivityListener>();
   const terminalWorkspaceContributionChangedListeners =
@@ -139,7 +165,7 @@ export function createTerminalManager(
     }
 
     terminalsById.delete(id);
-    terminalActivityTokenById.delete(id);
+    reservedTerminalIds.delete(id);
 
     const terminals = terminalsByCwd.get(session.cwd);
     if (terminals) {
@@ -186,7 +212,17 @@ export function createTerminalManager(
     return bestMatchRoot ? defaultEnvByRootCwd.get(bestMatchRoot) : undefined;
   }
 
-  function registerSession(session: TerminalSession): TerminalSession {
+  // An id is held from the start of a creation until the terminal is removed, so this also
+  // sees a creation still in flight.
+  function resolveNewTerminalId(requestedId: string | undefined): string {
+    const terminalId = requestedId ?? createTerminalId();
+    if (reservedTerminalIds.has(terminalId)) {
+      throw new TerminalIdInUseError();
+    }
+    return terminalId;
+  }
+
+  function registerSession(session: LocalTerminalSession): LocalTerminalSession {
     terminalsById.set(session.id, session);
     const unsubscribeExit = session.onExit(() => {
       removeSessionById(session.id, { kill: false });
@@ -315,13 +351,14 @@ export function createTerminalManager(
       name?: string;
       title?: string;
       env?: Record<string, string>;
+      defaultColors?: TerminalDefaultColors;
       command?: string;
       args?: string[];
       rows?: number;
       cols?: number;
-      activityToken?: string;
-      activityUrl?: string | null;
-    }): Promise<TerminalSession> {
+      baseEnv?: Record<string, string>;
+      paseoCliPath?: string | null;
+    }): Promise<LocalTerminalSession> {
       assertAbsolutePath(options.cwd);
 
       const terminals = terminalsByCwd.get(options.cwd) ?? [];
@@ -329,25 +366,16 @@ export function createTerminalManager(
       const inheritedEnv = resolveDefaultEnvForCwd(options.cwd);
       const mergedEnv =
         inheritedEnv || options.env ? { ...inheritedEnv, ...options.env } : undefined;
-      const terminalId = options.id ?? randomUUID();
-      const activityToken = options.activityToken ?? createActivityToken();
-      const terminalActivityUrl =
-        options.activityUrl === undefined
-          ? (managerOptions.getTerminalActivityUrl?.() ?? null)
-          : options.activityUrl;
-      const activityEnv = {
-        PASEO_TERMINAL_ID: terminalId,
-        PASEO_ACTIVITY_TOKEN: activityToken,
-        ...(terminalActivityUrl ? { PASEO_TERMINAL_ACTIVITY_URL: terminalActivityUrl } : {}),
-      };
-      terminalActivityTokenById.set(terminalId, activityToken);
-      let session: TerminalSession;
+      const terminalId = resolveNewTerminalId(options.id);
+      reservedTerminalIds.add(terminalId);
+      let session: LocalTerminalSession;
       try {
         session = registerSession(
           await createTerminal({
             id: terminalId,
             cwd: options.cwd,
             workspaceId: options.workspaceId,
+            defaultColors: options.defaultColors,
             name: options.name ?? defaultName,
             ...(options.title ? { title: options.title } : {}),
             ...(options.command ? { command: options.command } : {}),
@@ -355,11 +383,12 @@ export function createTerminalManager(
             ...(options.rows !== undefined ? { rows: options.rows } : {}),
             ...(options.cols !== undefined ? { cols: options.cols } : {}),
             ...(mergedEnv ? { env: mergedEnv } : {}),
-            activityEnv,
+            ...(options.baseEnv ? { baseEnv: options.baseEnv } : {}),
+            ...(options.paseoCliPath === undefined ? {} : { paseoCliPath: options.paseoCliPath }),
           }),
         );
       } catch (error) {
-        terminalActivityTokenById.delete(terminalId);
+        reservedTerminalIds.delete(terminalId);
         throw error;
       }
 
@@ -375,29 +404,20 @@ export function createTerminalManager(
       defaultEnvByRootCwd.set(resolve(options.cwd), { ...options.env });
     },
 
-    validateTerminalActivityToken(
-      terminalId: string,
-      token: string,
-    ): "valid" | "unknown" | "invalid" {
-      const expected = terminalActivityTokenById.get(terminalId);
-      if (!expected) {
-        return "unknown";
-      }
-      return expected === token ? "valid" : "invalid";
-    },
-
-    getTerminal(id: string): TerminalSession | undefined {
+    getTerminal(id: string): LocalTerminalSession | undefined {
       return terminalsById.get(id);
     },
 
-    async getTerminalState(
-      id: string,
-      options?: TerminalStateSnapshotOptions,
-    ): Promise<TerminalStateSnapshot | null> {
-      return terminalsById.get(id)?.getStateSnapshot(options) ?? null;
+    getTerminalProcessId(id: string): number | null {
+      return terminalsById.get(id)?.pid ?? null;
     },
 
-    setTerminalTitle(id: string, title: string): boolean {
+    async replayTerminal(id, options, sink) {
+      const session = terminalsById.get(id);
+      return session ? replayTerminal(session, options, sink) : null;
+    },
+
+    async setTerminalTitle(id: string, title: string): Promise<boolean> {
       const session = terminalsById.get(id);
       if (!session) {
         return false;
@@ -456,7 +476,7 @@ export function createTerminalManager(
           totalLines: 0,
         };
       }
-      return captureTerminalLines(session, options);
+      return session.captureLines(options);
     },
 
     listDirectories(): string[] {

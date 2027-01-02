@@ -6,6 +6,8 @@ import {
   deriveSharedKey,
   encrypt,
   decrypt,
+  openSealed,
+  sealToPublicKey,
 } from "./crypto.js";
 
 function decryptText(sharedKey: Uint8Array, ciphertext: ArrayBuffer): string {
@@ -172,6 +174,18 @@ describe("crypto", () => {
       // But both should decrypt to same plaintext
       expect(decryptText(sharedKey, ciphertext1)).toBe(plaintext);
       expect(decryptText(sharedKey, ciphertext2)).toBe(plaintext);
+    });
+  });
+
+  describe("sealed text", () => {
+    it("opens with the recipient's key only", () => {
+      const recipient = generateKeyPair();
+      const text = "pä$$ \u{1f511}\nsecond line";
+      const sealed = sealToPublicKey(recipient.publicKey, text);
+
+      expect(openSealed(recipient, sealed)).toBe(text);
+      expect(sealToPublicKey(recipient.publicKey, text)).not.toBe(sealed);
+      expect(openSealed.bind(null, generateKeyPair(), sealed)).toThrow("Decryption failed");
     });
   });
 

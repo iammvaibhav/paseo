@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import type {
   CheckoutPipelineJob,
   CheckoutPrStatusResponse,
@@ -9,14 +9,9 @@ import {
   isPipelineActiveStatus,
   mapPipelineStatus,
 } from "@/git/forges/gitlab";
+import { i18n } from "@/i18n/i18next";
 import { IDENTITY_COLOR_NAMES, identityColor } from "@/styles/identity-colors";
-import {
-  deriveAvatarColor,
-  formatAge,
-  getActivityVerb,
-  getStateLabel,
-  mapPrPaneData,
-} from "./data";
+import { deriveAvatarColor, formatAge, getActivityVerbKey, mapPrPaneData } from "./data";
 
 type CheckoutPrStatus = NonNullable<CheckoutPrStatusResponse["payload"]["status"]>;
 type PullRequestTimeline = PullRequestTimelineResponse["payload"];
@@ -111,6 +106,18 @@ describe("mapPrPaneData", () => {
     expect(mapPrPaneData(status({ isDraft: false, state: "open" }), baseTimeline)?.state).toBe(
       "open",
     );
+  });
+
+  it("names the branch an open pull request conflicts with", () => {
+    const conflicted = { mergeable: "CONFLICTING", baseRefName: "release" } as const;
+
+    expect(mapPrPaneData(status(conflicted), baseTimeline)?.conflictsWith).toBe("release");
+    expect(
+      mapPrPaneData(status({ ...conflicted, mergeable: "MERGEABLE" }), baseTimeline)?.conflictsWith,
+    ).toBeNull();
+    expect(
+      mapPrPaneData(status({ ...conflicted, state: "closed" }), baseTimeline)?.conflictsWith,
+    ).toBeNull();
   });
 
   it("keeps checks with null URLs by linking them to the pull request", () => {
@@ -779,37 +786,27 @@ describe("formatAge", () => {
   });
 });
 
-describe("getStateLabel", () => {
-  it.each([
-    ["open", "Open"],
-    ["draft", "Draft"],
-    ["merged", "Merged"],
-    ["closed", "Closed"],
-  ] as const)("maps %s → %s", (state, expected) => {
-    expect(getStateLabel(state)).toBe(expected);
-  });
+// Fixed translators do not select a language, so request their resources first.
+beforeAll(async () => {
+  await i18n.loadLanguages("fr");
 });
 
-describe("getActivityVerb", () => {
-  it("returns Commented for comment kind", () => {
-    expect(getActivityVerb({ kind: "comment" })).toBe("Commented");
-  });
+const english = i18n.getFixedT("en");
+const french = i18n.getFixedT("fr");
 
-  it("returns Approved for approved review", () => {
-    expect(getActivityVerb({ kind: "review", reviewState: "approved" })).toBe("Approved");
-  });
-
-  it("returns Requested changes for changes_requested review", () => {
-    expect(getActivityVerb({ kind: "review", reviewState: "changes_requested" })).toBe(
+describe("getActivityVerbKey", () => {
+  it.each([
+    [{ kind: "comment" }, "Commented", "A commenté"],
+    [{ kind: "review", reviewState: "approved" }, "Approved", "A approuvé"],
+    [
+      { kind: "review", reviewState: "changes_requested" },
       "Requested changes",
-    );
-  });
-
-  it("returns Reviewed for a commented review with body (generic case)", () => {
-    expect(getActivityVerb({ kind: "review", reviewState: "commented" })).toBe("Reviewed");
-  });
-
-  it("returns Reviewed when reviewState is undefined", () => {
-    expect(getActivityVerb({ kind: "review" })).toBe("Reviewed");
+      "A demandé des modifications",
+    ],
+    [{ kind: "review", reviewState: "commented" }, "Reviewed", "A relu"],
+    [{ kind: "review" }, "Reviewed", "A relu"],
+  ] as const)("labels %o as %s, and %s in French", (item, englishVerb, frenchVerb) => {
+    expect(english(getActivityVerbKey(item))).toBe(englishVerb);
+    expect(french(getActivityVerbKey(item))).toBe(frenchVerb);
   });
 });

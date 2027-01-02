@@ -1,18 +1,23 @@
 import type { TFunction } from "i18next";
 import type { SendBehavior } from "@/hooks/use-settings/storage";
+import type { AlternateSendAction } from "./state";
 
 export function resolveSubmitAccessibilityLabel(input: {
   submitButtonAccessibilityLabel: string | undefined;
   canPressLoadingButton: boolean;
   defaultActionQueues: boolean;
   defaultSendBehavior: SendBehavior;
+  /** Out-of-band commands (fork) run against the live turn without canceling it. */
+  sendsOutOfBand: boolean;
   isAgentRunning: boolean;
   t: TFunction;
 }): string {
   if (input.submitButtonAccessibilityLabel) return input.submitButtonAccessibilityLabel;
   if (input.canPressLoadingButton) return input.t("composer.input.interruptAgent");
   if (input.defaultActionQueues) return input.t("composer.input.queueMessage");
-  if (input.isAgentRunning) {
+  // An out-of-band command runs against the live turn without canceling it, so
+  // "send and interrupt" would be wrong even while the agent is running.
+  if (input.isAgentRunning && !input.sendsOutOfBand) {
     return input.t(
       input.defaultSendBehavior === "steer"
         ? "composer.input.sendAndSteer"
@@ -22,12 +27,32 @@ export function resolveSubmitAccessibilityLabel(input: {
   return input.t("composer.input.sendMessage");
 }
 
+export function resolveSubmitAccessibilityHint(input: {
+  canPressLoadingButton: boolean;
+  alternateSendAction: AlternateSendAction | null;
+  t: TFunction;
+}): string | undefined {
+  if (input.canPressLoadingButton || !input.alternateSendAction) return undefined;
+  return input.t(
+    input.alternateSendAction === "queue"
+      ? "composer.input.longPressToQueue"
+      : "composer.input.longPressToSendNow",
+  );
+}
+
 export function resolveVoiceAccessibilityLabel(input: {
   isRealtimeVoiceForCurrentAgent: boolean;
   isMuted: boolean;
   isDictating: boolean;
+  /** The host runs voice on Gemini Live, so the button is the voice mode button. */
+  isLiveVoice?: boolean;
   t: TFunction;
 }): string {
+  if (input.isLiveVoice && !input.isDictating) {
+    return input.isRealtimeVoiceForCurrentAgent
+      ? input.t("composer.voice.liveStop")
+      : input.t("composer.voice.enableVoiceMode");
+  }
   if (input.isRealtimeVoiceForCurrentAgent) {
     return input.isMuted
       ? input.t("composer.voice.unmuteVoiceMode")
@@ -40,8 +65,15 @@ export function resolveVoiceAccessibilityLabel(input: {
 export function resolveVoiceTooltipText(input: {
   isRealtimeVoiceForCurrentAgent: boolean;
   isMuted: boolean;
+  isLiveVoice?: boolean;
+  isDictating?: boolean;
   t: TFunction;
 }): string {
+  if (input.isLiveVoice && !input.isDictating) {
+    return input.isRealtimeVoiceForCurrentAgent
+      ? input.t("composer.voice.liveStop")
+      : input.t("composer.voice.voiceMode");
+  }
   if (input.isRealtimeVoiceForCurrentAgent) {
     return input.isMuted
       ? input.t("composer.voice.unmuteVoice")

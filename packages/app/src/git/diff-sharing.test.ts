@@ -131,6 +131,8 @@ describe("diff sharing", () => {
     const next = shareCheckoutDiff(previous, { ...structuredClone(previous), requestId: "b" });
     expect(next.requestId).toBe("b");
     expect(next.files).toBe(previous.files);
+    const rebased = { ...structuredClone(previous), comparisonBaseSha: "new-base" };
+    expect(shareCheckoutDiff(previous, rebased).comparisonBaseSha).toBe("new-base");
     const rejected = {
       ...previous,
       files: [],

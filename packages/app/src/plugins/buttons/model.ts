@@ -1,5 +1,7 @@
 import type {
+  PluginText,
   PluginButtonBehavior,
+  PluginButton,
   PluginButtonContext,
   PluginButtonRegistration,
   PluginHeaderButtonContribution,
@@ -23,11 +25,15 @@ export interface RegisteredPluginButton {
   context: PluginButtonContext;
   button: ResolvedPluginButton;
   pending: boolean;
-  open: boolean;
+  /**
+   * The rendered control whose surface is open. One entry can render in more than one place (a
+   * retained workspace keeps its composer mounted while hidden), and only the pressed one opens.
+   */
+  openIn: string | null;
 }
 
 function resolveAction(
-  behavior: PluginButtonBehavior,
+  behavior: PluginButtonBehavior<PluginText>,
   path: readonly string[],
 ): (() => void | Promise<void>) | null {
   if (path.length === 0) return behavior.kind === "action" ? behavior.onPress : null;
@@ -55,8 +61,8 @@ export class PluginButtonStore {
 
   addHeaderButton(
     installation: InstalledPlugin,
-    input: PluginHeaderButtonContribution,
-  ): PluginButtonRegistration {
+    input: PluginHeaderButtonContribution<PluginText>,
+  ): PluginButtonRegistration<PluginText> {
     return this.add(installation, input, "header", {
       context: "workspace",
       workspaceId: input.workspaceId.trim(),
@@ -65,8 +71,8 @@ export class PluginButtonStore {
 
   addComposerPill(
     installation: InstalledPlugin,
-    input: PluginComposerPillContribution,
-  ): PluginButtonRegistration {
+    input: PluginComposerPillContribution<PluginText>,
+  ): PluginButtonRegistration<PluginText> {
     if (!input.agentId.trim()) throw new Error("Plugin composer pill needs an agent");
     return this.add(installation, input, "composer", {
       context: "agent",
@@ -77,10 +83,10 @@ export class PluginButtonStore {
 
   private add(
     installation: InstalledPlugin,
-    input: PluginHeaderButtonContribution,
+    input: PluginHeaderButtonContribution<PluginText>,
     placement: ButtonPlacement,
     context: PluginButtonContext,
-  ): PluginButtonRegistration {
+  ): PluginButtonRegistration<PluginText> {
     const id = requireButtonId(input.id);
     if (!context.workspaceId.trim()) throw new Error("Plugin button needs a workspace");
     const duplicate = this.entries.some(
@@ -94,7 +100,11 @@ export class PluginButtonStore {
     );
     if (duplicate) throw new Error(`Duplicate plugin button: ${id}`);
     const key = this.nextKey++;
-    const initialButton = validateButton(input.button, this.validation);
+    let sourceButton: PluginButton<PluginText> = input.button;
+    const initialButton = validateButton(sourceButton, this.validation, installation.i18n.resolve);
+    if (!initialButton) {
+      return { update() {}, remove() {} };
+    }
     this.publish([
       ...this.entries,
       {
@@ -105,29 +115,50 @@ export class PluginButtonStore {
         context,
         button: initialButton,
         pending: false,
-        open: false,
+        openIn: null,
       },
     ]);
+    const unsubscribe = installation.i18n.subscribe(() => {
+      const button = validateButton(sourceButton, this.validation, installation.i18n.resolve);
+      if (button) {
+        this.replace(key, { button });
+      }
+    });
     return {
       update: (patch) => {
         const entry = this.entries.find((candidate) => candidate.key === key);
         if (!entry) return;
-        const button = validateButton({ ...entry.button, ...patch }, this.validation);
-        const close = !button.visible || button.disabled || patch.behavior !== undefined;
-        this.replace(key, { button, open: close ? false : entry.open });
+        const nextSource = { ...sourceButton, ...patch };
+        const button = validateButton(nextSource, this.validation, installation.i18n.resolve);
+        if (!button) return;
+        sourceButton = nextSource;
+        const keepsOpenPopover =
+          entry.button.behavior.kind === "popover" &&
+          button.behavior.kind === "popover" &&
+          entry.button.behavior.Content === button.behavior.Content;
+        const close =
+          !button.visible || button.disabled || (patch.behavior !== undefined && !keepsOpenPopover);
+        this.replace(key, { button, openIn: close ? null : entry.openIn });
       },
       remove: () => {
+        unsubscribe();
         const next = this.entries.filter((entry) => entry.key !== key);
         if (next.length !== this.entries.length) this.publish(next);
       },
     };
   }
 
-  setOpen(key: number, open: boolean): void {
+  /** Opens or closes the surface of one rendered control, identified by `control`. */
+  setOpen(key: number, control: string, open: boolean): void {
     const entry = this.entries.find((candidate) => candidate.key === key);
     if (!entry) return;
-    if (open && (!entry.button.visible || entry.button.disabled || entry.pending)) return;
-    this.replace(key, { open });
+    if (open) {
+      if (!entry.button.visible || entry.button.disabled || entry.pending) return;
+      this.replace(key, { openIn: control });
+      return;
+    }
+    // Another copy closing (or unmounting) must not close the surface the user opened.
+    if (entry.openIn === control) this.replace(key, { openIn: null });
   }
 
   async run(key: number, path: readonly string[] = []): Promise<void> {
@@ -145,7 +176,7 @@ export class PluginButtonStore {
 
   private replace(
     key: number,
-    patch: Partial<Pick<RegisteredPluginButton, "button" | "open" | "pending">>,
+    patch: Partial<Pick<RegisteredPluginButton, "button" | "openIn" | "pending">>,
   ): void {
     if (!this.entries.some((entry) => entry.key === key)) return;
     this.publish(this.entries.map((entry) => (entry.key === key ? { ...entry, ...patch } : entry)));

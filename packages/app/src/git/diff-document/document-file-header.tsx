@@ -4,13 +4,14 @@ import type { DiffFileSection } from "./types";
 import type { DiffDocumentProps } from "./types";
 
 interface DocumentFileHeaderProps {
-  file: DiffFileSection;
+  file: Pick<DiffFileSection, "file" | "fileIndex" | "path" | "isCollapsed">;
   selectedPath: string | null;
   mode: DiffDocumentProps["mode"];
   onToggleFile: (path: string) => void;
   onSelectPath: (path: string) => void;
   canvasRendered?: boolean;
   onActiveChange?: (active: boolean) => void;
+  testID?: string;
 }
 
 export const DocumentFileHeader = memo(function DocumentFileHeader({
@@ -21,6 +22,7 @@ export const DocumentFileHeader = memo(function DocumentFileHeader({
   onSelectPath,
   canvasRendered = false,
   onActiveChange,
+  testID,
 }: DocumentFileHeaderProps) {
   const activate = useCallback(
     (path: string) => {
@@ -41,6 +43,9 @@ export const DocumentFileHeader = memo(function DocumentFileHeader({
       onActivate={activate}
       onSelect={onSelectPath}
       onOpenFile={working?.onOpenFile}
+      onOpenDiff={working?.onOpenDiff}
+      onOpenDiffInVsCode={working?.onOpenDiffInVsCode}
+      onOpenFileInVsCode={working?.onOpenFileInVsCode}
       onOpenToSide={working?.onOpenToSide}
       onAddToChat={working?.onAddToChat}
       onCopyPath={working?.onCopyPath}
@@ -50,7 +55,7 @@ export const DocumentFileHeader = memo(function DocumentFileHeader({
       onDownload={working?.onDownload}
       onDuplicate={working?.onDuplicate}
       onRevert={working?.onRevert}
-      testID={`diff-file-${file.fileIndex}`}
+      testID={testID ?? `diff-file-${file.fileIndex}`}
       canvasRendered={canvasRendered}
       onActiveChange={onActiveChange}
     />
@@ -67,6 +72,9 @@ function documentFileHeaderPropsEqual(
     previous.mode.onFilePress === next.mode.onFilePress &&
     previous.mode.workspaceFileDragScope === next.mode.workspaceFileDragScope &&
     previous.mode.onOpenFile === next.mode.onOpenFile &&
+    previous.mode.onOpenDiff === next.mode.onOpenDiff &&
+    previous.mode.onOpenDiffInVsCode === next.mode.onOpenDiffInVsCode &&
+    previous.mode.onOpenFileInVsCode === next.mode.onOpenFileInVsCode &&
     previous.mode.onOpenToSide === next.mode.onOpenToSide &&
     previous.mode.onAddToChat === next.mode.onAddToChat &&
     previous.mode.onCopyPath === next.mode.onCopyPath &&
@@ -92,6 +100,7 @@ function documentFileHeaderIdentityMatches(
     previous.onSelectPath !== next.onSelectPath ||
     previous.canvasRendered !== next.canvasRendered ||
     previous.onActiveChange !== next.onActiveChange ||
+    previous.testID !== next.testID ||
     previous.mode.kind !== next.mode.kind
   );
 }

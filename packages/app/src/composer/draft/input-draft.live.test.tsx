@@ -2,13 +2,15 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useDraftStore } from "@/stores/draft-store";
 import type { AttachmentMetadata, ComposerAttachment } from "@/attachments/types";
 import { createWorkspaceFileAttachment } from "@/attachments/workspace-file";
+import type { AgentInputDraft } from "./input-draft";
 
-const { asyncStorage } = vi.hoisted(() => ({
+const { asyncStorage, useAgentFormStateSpy } = vi.hoisted(() => ({
   asyncStorage: new Map<string, string>(),
+  useAgentFormStateSpy: vi.fn(),
 }));
 
 vi.hoisted(() => {
@@ -32,84 +34,89 @@ vi.mock("@/attachments/service", () => ({
 }));
 
 vi.mock("@/hooks/use-agent-form-state", () => ({
-  useAgentFormState: () => ({
-    selectedServerId: "host-1",
-    selectedProvider: "codex",
-    setProviderFromUser: () => undefined,
-    selectedMode: "auto",
-    setModeFromUser: () => undefined,
-    selectedModel: "",
-    setModelFromUser: () => undefined,
-    selectedThinkingOptionId: "",
-    setThinkingOptionFromUser: () => undefined,
-    workingDir: "/repo",
-    providerDefinitions: [{ id: "codex", label: "Codex", modes: [{ id: "auto", label: "Auto" }] }],
-    providerDefinitionMap: new Map(),
-    agentDefinition: undefined,
-    modeOptions: [{ id: "auto", label: "Auto" }],
-    availableModels: [
-      {
-        provider: "codex",
-        id: "gpt-5.4",
-        label: "gpt-5.4",
-        isDefault: true,
-        defaultThinkingOptionId: "high",
-        thinkingOptions: [
-          { id: "medium", label: "Medium" },
-          { id: "high", label: "High", isDefault: true },
-        ],
-      },
-    ],
-    allProviderModels: new Map([
-      [
-        "codex",
-        [
-          {
-            provider: "codex",
-            id: "gpt-5.4",
-            label: "gpt-5.4",
-            isDefault: true,
-            defaultThinkingOptionId: "high",
-            thinkingOptions: [
-              { id: "medium", label: "Medium" },
-              { id: "high", label: "High", isDefault: true },
-            ],
-          },
-        ],
+  useAgentFormState: (...args: unknown[]) => {
+    useAgentFormStateSpy(...args);
+    return {
+      selectedServerId: "host-1",
+      selectedProvider: "codex",
+      setProviderFromUser: () => undefined,
+      selectedMode: "auto",
+      setModeFromUser: () => undefined,
+      selectedModel: "",
+      setModelFromUser: () => undefined,
+      selectedThinkingOptionId: "",
+      setThinkingOptionFromUser: () => undefined,
+      workingDir: "/repo",
+      providerDefinitions: [
+        { id: "codex", label: "Codex", modes: [{ id: "auto", label: "Auto" }] },
       ],
-    ]),
-    modelSelectorProviders: [
-      {
-        id: "codex",
-        label: "Codex",
-        modelSelection: {
-          kind: "models",
-          rows: [
-            {
-              favoriteKey: "codex:gpt-5.4",
-              provider: "codex",
-              providerLabel: "Codex",
-              modelId: "gpt-5.4",
-              modelLabel: "gpt-5.4",
-              isDefault: true,
-            },
+      providerDefinitionMap: new Map(),
+      agentDefinition: undefined,
+      modeOptions: [{ id: "auto", label: "Auto" }],
+      availableModels: [
+        {
+          provider: "codex",
+          id: "gpt-5.4",
+          label: "gpt-5.4",
+          isDefault: true,
+          defaultThinkingOptionId: "high",
+          thinkingOptions: [
+            { id: "medium", label: "Medium" },
+            { id: "high", label: "High", isDefault: true },
           ],
         },
-      },
-    ],
-    isAllModelsLoading: false,
-    isProviderModelsRefreshing: false,
-    availableThinkingOptions: [
-      { id: "medium", label: "Medium" },
-      { id: "high", label: "High", isDefault: true },
-    ],
-    isModelLoading: false,
-    modelError: null,
-    refreshProviderModels: () => undefined,
-    setProviderAndModelFromUser: () => undefined,
-    workingDirIsEmpty: false,
-    persistFormPreferences: async () => undefined,
-  }),
+      ],
+      allProviderModels: new Map([
+        [
+          "codex",
+          [
+            {
+              provider: "codex",
+              id: "gpt-5.4",
+              label: "gpt-5.4",
+              isDefault: true,
+              defaultThinkingOptionId: "high",
+              thinkingOptions: [
+                { id: "medium", label: "Medium" },
+                { id: "high", label: "High", isDefault: true },
+              ],
+            },
+          ],
+        ],
+      ]),
+      modelSelectorProviders: [
+        {
+          id: "codex",
+          label: "Codex",
+          modelSelection: {
+            kind: "models",
+            rows: [
+              {
+                favoriteKey: "codex:gpt-5.4",
+                provider: "codex",
+                providerLabel: "Codex",
+                modelId: "gpt-5.4",
+                modelLabel: "gpt-5.4",
+                isDefault: true,
+              },
+            ],
+          },
+        },
+      ],
+      isAllModelsLoading: false,
+      isProviderModelsRefreshing: false,
+      availableThinkingOptions: [
+        { id: "medium", label: "Medium" },
+        { id: "high", label: "High", isDefault: true },
+      ],
+      isModelLoading: false,
+      modelError: null,
+      refreshProviderModels: () => undefined,
+      setProviderAndModelFromUser: () => undefined,
+      workingDirIsEmpty: false,
+      persistFormPreferences: async () => undefined,
+    };
+  },
 }));
 
 const mountedRoots = new Set<Root>();
@@ -126,21 +133,18 @@ afterEach(async () => {
   });
 });
 
-let useAgentInputDraft: typeof import("./input-draft").useAgentInputDraft;
 type DraftRecordForTest = ReturnType<typeof useDraftStore.getState>["drafts"][string];
 
-beforeAll(async () => {
-  Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", {
-    value: true,
-    configurable: true,
-  });
-
-  ({ useAgentInputDraft } = await import("./input-draft"));
+Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", {
+  value: true,
+  configurable: true,
 });
+const { useAgentInputDraft, useLiveAgentInputDraft } = await import("./input-draft");
 
 describe("useAgentInputDraft live contract", () => {
   beforeEach(() => {
     asyncStorage.clear();
+    useAgentFormStateSpy.mockClear();
     document.body.innerHTML = "<div id='root'></div>";
     localStorage.clear();
 
@@ -148,6 +152,7 @@ describe("useAgentInputDraft live contract", () => {
       drafts: {},
       createModalDraft: null,
       attachmentFocusRequestByDraftKey: {},
+      textReplacementRequestByDraftKey: {},
     });
   });
 
@@ -198,15 +203,21 @@ describe("useAgentInputDraft live contract", () => {
     });
 
     expect(getLatest().composerState?.agentControls.selectedProvider).toBe("codex");
-    expect(getLatest().composerState?.commandDraftConfig).toEqual({
-      provider: "codex",
-      cwd: "/repo",
-      modeId: "auto",
-      model: "gpt-5.4",
-      thinkingOptionId: "high",
+    expect(getLatest().composerState?.commandDraft).toEqual({
+      status: "ready",
+      config: {
+        provider: "codex",
+        cwd: "/repo",
+        modeId: "auto",
+        model: "gpt-5.4",
+        thinkingOptionId: "high",
+      },
     });
 
     const hydratedTextReplacement = getLatest().textReplacement;
+    // The editor applies a retained caret to the hydrated text, so hydration announces itself.
+    expect(hydratedTextReplacement.kind).toBe("hydrated");
+    expect(hydratedTextReplacement.documentKey).toBe("draft:setup");
 
     await act(async () => {
       getLatest().editText("hello world");
@@ -220,6 +231,7 @@ describe("useAgentInputDraft live contract", () => {
     });
 
     expect(getLatest().textReplacement).not.toBe(hydratedTextReplacement);
+    expect(getLatest().textReplacement.kind).toBe("replace");
     expect(getLatest().textReplacement.text).toBe("replacement text");
 
     await act(async () => {
@@ -484,6 +496,84 @@ describe("useAgentInputDraft live contract", () => {
     });
   });
 
+  it("shows text another module put in the draft while the input is retained off screen", async () => {
+    let latest: ReturnType<typeof useAgentInputDraft> | null = null;
+    function getLatest(): ReturnType<typeof useAgentInputDraft> {
+      if (!latest) throw new Error("Expected hook result");
+      return latest;
+    }
+    function Probe() {
+      latest = useAgentInputDraft({ draftKey: "draft:replaced" });
+      return null;
+    }
+    const container = document.getElementById("root");
+    if (!container) throw new Error("Missing root container");
+    const root = createTestRoot(container);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <Probe />
+        </QueryClientProvider>,
+      );
+    });
+    const before = getLatest().textReplacement.key;
+
+    await act(async () => {
+      useDraftStore.getState().replaceDraftText({ draftKey: "draft:replaced", text: "from away" });
+    });
+
+    expect(getLatest().textReplacement).toMatchObject({ kind: "replace", text: "from away" });
+    expect(getLatest().textReplacement.key).not.toBe(before);
+    expect(getLatest().textSource.getSnapshot()).toBe("from away");
+  });
+
+  it("adds to the text of an open draft, and starts over once the draft was sent", () => {
+    const draftKey = "draft:updated";
+    const { stageDraftText, updateDraftText, clearDraftInput } = useDraftStore.getState();
+    const addWord = (current: string) => `${current}|added`;
+    const text = () => useDraftStore.getState().drafts[draftKey].input.text;
+
+    // The input stages its keystrokes, and the update must not lose them.
+    stageDraftText({ draftKey, text: "typed" });
+    updateDraftText({ draftKey, update: addWord });
+    expect(text()).toBe("typed|added");
+
+    clearDraftInput({ draftKey, lifecycle: "sent" });
+    updateDraftText({ draftKey, update: addWord });
+    expect(text()).toBe("|added");
+  });
+
+  it("names the draft its text belongs to from the first render with a new key", async () => {
+    const published: string[] = [];
+    function Probe({ draftKey }: { draftKey: string }) {
+      const { textReplacement } = useAgentInputDraft({ draftKey });
+      published.push(`${textReplacement.kind}:${textReplacement.documentKey}`);
+      return null;
+    }
+
+    const container = document.getElementById("root");
+    if (!container) {
+      throw new Error("Missing root container");
+    }
+    const queryClient = new QueryClient();
+    const root = createTestRoot(container);
+    const show = (draftKey: string) =>
+      act(async () => {
+        root.render(
+          <QueryClientProvider client={queryClient}>
+            <Probe draftKey={draftKey} />
+          </QueryClientProvider>,
+        );
+      });
+
+    await show("draft:first");
+    published.length = 0;
+    await show("draft:second");
+
+    expect(published[0]).toBe("initial:draft:second");
+    expect(published.at(-1)).toBe("hydrated:draft:second");
+  });
+
   it("clear resets text and attachments", async () => {
     let latest: ReturnType<typeof useAgentInputDraft> | null = null;
     const image: AttachmentMetadata = {
@@ -603,5 +693,223 @@ describe("useAgentInputDraft live contract", () => {
       lifecycle: "abandoned",
       input: { text: "", attachments: [] },
     });
+  });
+
+  it("flushes AfterPaintPublication on unmount and draftKey change, and cancels on replace", async () => {
+    let latest: AgentInputDraft | null = null;
+    function getLatest(): AgentInputDraft {
+      if (!latest) throw new Error("Expected hook result");
+      return latest;
+    }
+
+    function Probe({ draftKey }: { draftKey: string }) {
+      latest = useAgentInputDraft({ draftKey });
+      return null;
+    }
+
+    const queryClient = new QueryClient();
+    const container = document.getElementById("root");
+    if (!container) throw new Error("Missing root container");
+
+    let root: Root | null = createTestRoot(container);
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={queryClient}>
+          <Probe draftKey="draft:flush-unmount" />
+        </QueryClientProvider>,
+      );
+    });
+
+    // 1. Stage text and immediately unmount -> flush must write to store
+    await act(async () => {
+      getLatest().editText("unmounted flush text");
+    });
+    await act(async () => {
+      root!.unmount();
+    });
+    root = null;
+
+    expect(useDraftStore.getState().drafts["draft:flush-unmount"]?.input.text).toBe(
+      "unmounted flush text",
+    );
+
+    // 2. Draft key change flushes old key's pending staged text
+    root = createTestRoot(container);
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={queryClient}>
+          <Probe draftKey="draft:key-change-1" />
+        </QueryClientProvider>,
+      );
+    });
+
+    await act(async () => {
+      getLatest().editText("key 1 staged text");
+    });
+
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={queryClient}>
+          <Probe draftKey="draft:key-change-2" />
+        </QueryClientProvider>,
+      );
+    });
+
+    expect(useDraftStore.getState().drafts["draft:key-change-1"]?.input.text).toBe(
+      "key 1 staged text",
+    );
+
+    // 3. Cancel on replace: replacing text cancels staged publication so old staged text is never flushed
+    await act(async () => {
+      getLatest().editText("staged before replace");
+      getLatest().replaceText("clean replacement");
+    });
+
+    await act(async () => {
+      root!.unmount();
+    });
+    root = null;
+
+    expect(useDraftStore.getState().drafts["draft:key-change-2"]?.input.text).toBe(
+      "clean replacement",
+    );
+  });
+
+  it("subscribes to external draft store text changes and pushes textReplacement while preserving cursor on local edits", async () => {
+    let latestA: AgentInputDraft | null = null;
+    let latestB: AgentInputDraft | null = null;
+
+    function ProbeA({ draftKey }: { draftKey: string }) {
+      latestA = useAgentInputDraft({ draftKey });
+      return null;
+    }
+
+    function ProbeB({ draftKey }: { draftKey: string }) {
+      latestB = useAgentInputDraft({ draftKey });
+      return null;
+    }
+
+    const queryClient = new QueryClient();
+    const container = document.getElementById("root");
+    if (!container) throw new Error("Missing root container");
+
+    const rootA = createTestRoot(container);
+    await act(async () => {
+      rootA.render(
+        <QueryClientProvider client={queryClient}>
+          <ProbeA draftKey="draft:shared-sync" />
+        </QueryClientProvider>,
+      );
+    });
+
+    const initialReplacementA = latestA!.textReplacement;
+
+    // Local typing in pane A does NOT push a new textReplacement revision (preserves cursor)
+    await act(async () => {
+      latestA!.editText("local typed text");
+    });
+    expect(latestA!.textReplacement).toBe(initialReplacementA);
+
+    // External pane edits the draft store for the same draftKey
+    await act(async () => {
+      useDraftStore.getState().editDraftText({
+        draftKey: "draft:shared-sync",
+        text: "external pane text",
+      });
+    });
+
+    // Pane A should have synced immediately via a new textReplacement revision
+    expect(latestA!.textReplacement).not.toBe(initialReplacementA);
+    expect(latestA!.textReplacement.text).toBe("external pane text");
+    expect(latestA!.textSource.getSnapshot()).toBe("external pane text");
+
+    const syncedReplacementA = latestA!.textReplacement;
+
+    // Continued local editing in pane A after sync still preserves cursor (no extra textReplacement)
+    await act(async () => {
+      latestA!.editText("external pane text and more");
+    });
+    expect(latestA!.textReplacement).toBe(syncedReplacementA);
+
+    // Newly mounted pane B for the same draftKey receives the synced text immediately
+    const containerB = document.createElement("div");
+    document.body.appendChild(containerB);
+    const rootB = createTestRoot(containerB);
+
+    await act(async () => {
+      rootB.render(
+        <QueryClientProvider client={queryClient}>
+          <ProbeB draftKey="draft:shared-sync" />
+        </QueryClientProvider>,
+      );
+    });
+
+    // Background or newly mounted pane B reflects the draft store text
+    expect(latestB!.textReplacement.text).toBe("external pane text and more");
+    expect(latestB!.textSource.getSnapshot()).toBe("external pane text and more");
+
+    // External pane clears the draft
+    await act(async () => {
+      useDraftStore.getState().clearDraftInput({
+        draftKey: "draft:shared-sync",
+        lifecycle: "sent",
+      });
+    });
+
+    // Both panes sync to empty without destroying sent lifecycle tombstone
+    expect(latestA!.textReplacement.text).toBe("");
+    expect(latestB!.textReplacement.text).toBe("");
+    expect(useDraftStore.getState().drafts["draft:shared-sync"]?.lifecycle).toBe("sent");
+
+    await act(async () => {
+      rootA.unmount();
+      rootB.unmount();
+      containerB.remove();
+    });
+  });
+
+  it("useLiveAgentInputDraft skips useAgentFormState and switches drafts in one synchronous render pass", async () => {
+    const published: string[] = [];
+    let latest: ReturnType<typeof useLiveAgentInputDraft> | null = null;
+    function getLatest(): ReturnType<typeof useLiveAgentInputDraft> {
+      if (!latest) throw new Error("Expected live draft result");
+      return latest;
+    }
+    let rendersDuringSwitch = 0;
+
+    function Probe({ draftKey }: { draftKey: string }) {
+      rendersDuringSwitch += 1;
+      latest = useLiveAgentInputDraft(draftKey);
+      published.push(`${latest.textReplacement.kind}:${latest.textReplacement.documentKey}`);
+      return null;
+    }
+
+    const container = document.getElementById("root");
+    if (!container) {
+      throw new Error("Missing root container");
+    }
+    const root = createTestRoot(container);
+
+    await act(async () => {
+      root.render(<Probe draftKey="agent:first" />);
+    });
+
+    expect(useAgentFormStateSpy).not.toHaveBeenCalled();
+    expect(getLatest().composerState).toBeNull();
+    expect(getLatest().textReplacement.kind).toBe("hydrated");
+
+    // Switching away after hydration must execute a single initial render (no render-phase retry)
+    // before the async hydration effect settles.
+    published.length = 0;
+    rendersDuringSwitch = 0;
+    await act(async () => {
+      root.render(<Probe draftKey="agent:second" />);
+    });
+
+    expect(useAgentFormStateSpy).not.toHaveBeenCalled();
+    expect(published[0]).toBe("initial:agent:second");
+    expect(published.at(-1)).toBe("hydrated:agent:second");
+    // 1 initial switch render + 1 hydration completion render = 2 total (no render-phase retry!).
+    expect(rendersDuringSwitch).toBe(2);
   });
 });

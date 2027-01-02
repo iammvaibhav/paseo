@@ -6,12 +6,13 @@ import { StyleSheet } from "react-native-unistyles";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ProjectIconSource } from "@getpaseo/protocol/messages";
+import { getUploadMaxBytes } from "@/attachments/upload-limit";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { ProjectIconView } from "@/components/project-icon-view";
+import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import type { FieldControlSize } from "@/components/ui/control-geometry";
+import type { ControlSize } from "@/components/ui/control-geometry";
 import { Field, FormTextInput } from "@/components/ui/form-field";
-import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
 import { useFilePicker } from "@/hooks/use-file-picker";
 import {
@@ -30,7 +31,8 @@ export interface ProjectEditSheetProps {
   serverId: string;
   projectId: string;
   projectViewKey: string;
-  client: DaemonClient;
+  client: DaemonClient | null;
+  isOffline?: boolean;
   /** False on hosts that predate custom project icons — the icon field is hidden. */
   supportsCustomIcon: boolean;
   snapshot: ProjectEditFormSnapshot;
@@ -43,6 +45,7 @@ export function ProjectEditSheet({
   projectId,
   projectViewKey,
   client,
+  isOffline = false,
   supportsCustomIcon,
   snapshot,
 }: ProjectEditSheetProps) {
@@ -50,13 +53,18 @@ export function ProjectEditSheet({
   const queryClient = useQueryClient();
   const toast = useToast();
   const { pickFiles } = useFilePicker();
-  const size: FieldControlSize = useIsCompactFormFactor() ? "md" : "sm";
+  const size: ControlSize = "md";
   const [form] = useState(() => openProjectEditForm(snapshot));
   const state = useSyncExternalStore(form.subscribe, form.getState, form.getState);
+  const offline = isOffline || !client;
 
   const mutation = useMutation({
-    mutationFn: (submission: ProjectEditSubmission) =>
-      submitProjectEdit({ client, projectId, submission }),
+    mutationFn: (submission: ProjectEditSubmission) => {
+      if (!client || offline) {
+        throw new Error(t("workspace.terminal.hostDisconnected"));
+      }
+      return submitProjectEdit({ client, projectId, submission });
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["projects"] });
       toast.show(t("settings.project.edit.savedToast"), { variant: "success" });
@@ -72,8 +80,9 @@ export function ProjectEditSheet({
   }, [isSaving, onClose]);
 
   const handleSubmit = useCallback(() => {
+    if (offline) return;
     mutation.mutate(state.submission);
-  }, [mutation, state.submission]);
+  }, [mutation, offline, state.submission]);
 
   const chooseImage = useCallback(async () => {
     const file = (await pickFiles())?.[0];
@@ -81,9 +90,9 @@ export function ProjectEditSheet({
     form.setPickedImage({
       fileName: file.fileName,
       mimeType: file.mimeType,
-      data: Buffer.from(await file.readBytes()).toString("base64"),
+      data: Buffer.from(await file.readBytes(getUploadMaxBytes(client))).toString("base64"),
     });
-  }, [form, pickFiles]);
+  }, [client, form, pickFiles]);
 
   const handleChooseImage = useCallback(() => {
     void chooseImage();
@@ -96,7 +105,6 @@ export function ProjectEditSheet({
       <View style={styles.footer}>
         <Button
           variant="secondary"
-          size="md"
           style={styles.footerButton}
           onPress={handleClose}
           disabled={isSaving}
@@ -105,10 +113,9 @@ export function ProjectEditSheet({
         </Button>
         <Button
           variant="default"
-          size="md"
           style={styles.footerButton}
           onPress={handleSubmit}
-          disabled={!state.canSubmit}
+          disabled={offline || !state.canSubmit}
           loading={isSaving}
           testID="project-edit-save"
         >
@@ -116,7 +123,7 @@ export function ProjectEditSheet({
         </Button>
       </View>
     ),
-    [handleClose, handleSubmit, isSaving, state.canSubmit, t],
+    [handleClose, handleSubmit, isSaving, offline, state.canSubmit, t],
   );
 
   return (
@@ -126,11 +133,16 @@ export function ProjectEditSheet({
       onClose={handleClose}
       footer={footer}
       desktopMaxWidth={440}
-      // Bound the compact scroller to the live snap height so the footer stays
-      // on screen instead of being pushed past the bottom of the sheet.
-      sizeContentToCurrentSnapPoint
       testID="project-edit-sheet"
     >
+      {offline ? (
+        <Alert
+          size="sm"
+          variant="warning"
+          title={t("workspace.terminal.hostDisconnected")}
+          testID="project-edit-offline-alert"
+        />
+      ) : null}
       <Field
         label={t("settings.project.edit.name")}
         error={state.error?.scope === "name" ? state.error.message : null}
@@ -145,6 +157,22 @@ export function ProjectEditSheet({
           editable={!isSaving}
           autoCapitalize="none"
           autoCorrect={false}
+        />
+      </Field>
+
+      <Field
+        label={t("settings.project.edit.description")}
+        error={state.error?.scope === "description" ? state.error.message : null}
+      >
+        <FormTextInput
+          multiline
+          numberOfLines={4}
+          accessibilityLabel={t("settings.project.edit.descriptionLabel")}
+          initialValue={state.description}
+          onChangeText={form.setDescription}
+          editable={!isSaving}
+          placeholder={t("settings.project.edit.descriptionPlaceholder")}
+          testID="project-edit-description"
         />
       </Field>
 
@@ -237,11 +265,16 @@ async function submitProjectEdit(input: {
   submission: ProjectEditSubmission;
 }): Promise<void> {
   const { client, projectId, submission } = input;
-  const { rename, icon } = submission;
+  const { rename, description, icon } = submission;
 
   const source = icon ? await step("icon", () => acquireIconSource(icon)) : null;
   if (rename) {
     await step("name", () => client.renameProject(projectId, rename.customName));
+  }
+  if (description) {
+    await step("description", () =>
+      client.setProjectDescription(projectId, description.description),
+    );
   }
   if (source) {
     await step("icon", () => client.setProjectIcon(projectId, source));

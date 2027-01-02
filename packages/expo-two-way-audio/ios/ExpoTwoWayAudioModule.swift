@@ -4,6 +4,7 @@ let ON_MIC_DATA_EVENT_NAME = "onMicrophoneData"
 let ON_INPUT_VOLUME_LEVEL_EVENT_NAME = "onInputVolumeLevelData"
 let ON_OUTPUT_VOLUME_LEVEL_EVENT_NAME = "onOutputVolumeLevelData"
 let ON_RECORDING_CHANGE_EVENT_NAME = "onRecordingChange"
+let ON_RECORDING_DRAIN_COMPLETE_EVENT_NAME = "onRecordingDrainComplete"
 let ON_AUDIO_INTERRUPTION_EVENT_NAME = "onAudioInterruption"
 
 public class ExpoTwoWayAudioModule: Module {
@@ -59,6 +60,12 @@ public class ExpoTwoWayAudioModule: Module {
             return audioEngine.isRecording
         }
 
+        Function("startDictation") { () -> Bool in
+            let isRecording = self.audioEngine?.toggleRecording(true) ?? false
+            self.sendEvent(ON_RECORDING_CHANGE_EVENT_NAME, ["data": isRecording])
+            return isRecording
+        }
+
         Function("toggleRecording") { (val: Bool) -> Bool in
             guard let audioEngine = self.audioEngine else {
                 print("AudioEngine not initialized")
@@ -71,6 +78,16 @@ public class ExpoTwoWayAudioModule: Module {
                     "data": isRecording
                 ])
             return isRecording
+        }
+
+        Function("beginStopRecording") { (requestId: Int) -> Bool in
+            guard let audioEngine = self.audioEngine else {
+                return false
+            }
+            return audioEngine.stopRecording { [weak self] in
+                self?.sendEvent(ON_RECORDING_CHANGE_EVENT_NAME, ["data": false])
+                self?.sendEvent(ON_RECORDING_DRAIN_COMPLETE_EVENT_NAME, ["requestId": requestId])
+            }
         }
 
         Function("getMicrophoneModeIOS") { () -> String in
@@ -146,7 +163,7 @@ public class ExpoTwoWayAudioModule: Module {
             EXPermissionsMethodsDelegate.getPermissionWithPermissionsManager(
                 self.appContext?.permissions,
                 withRequester: MicrophonePermissionRequester.self,
-                resolve: promise.resolver,
+                resolve: promise.legacyResolver,
                 reject: promise.legacyRejecter
             )
         }
@@ -155,7 +172,7 @@ public class ExpoTwoWayAudioModule: Module {
             EXPermissionsMethodsDelegate.askForPermission(
                 withPermissionsManager: self.appContext?.permissions,
                 withRequester: MicrophonePermissionRequester.self,
-                resolve: promise.resolver,
+                resolve: promise.legacyResolver,
                 reject: promise.legacyRejecter
             )
         }
@@ -166,6 +183,7 @@ public class ExpoTwoWayAudioModule: Module {
             ON_INPUT_VOLUME_LEVEL_EVENT_NAME,
             ON_OUTPUT_VOLUME_LEVEL_EVENT_NAME,
             ON_RECORDING_CHANGE_EVENT_NAME,
+            ON_RECORDING_DRAIN_COMPLETE_EVENT_NAME,
             ON_AUDIO_INTERRUPTION_EVENT_NAME,
         ])
     }

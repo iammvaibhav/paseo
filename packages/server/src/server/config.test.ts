@@ -1,10 +1,16 @@
+import { measureMainThreadWork } from "../test-utils/main-thread-work.js";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, test } from "vitest";
 
-import { loadConfig, resolveBundledWebUiDistDir, resolveConfigFromPersisted } from "./config.js";
+import {
+  loadConfig,
+  resolveBundledWebUiDistDir,
+  resolveConfigFromPersisted,
+  resolveReloadableConfig,
+} from "./config.js";
 import { loadPersistedConfig } from "./persisted-config.js";
 
 const roots: string[] = [];
@@ -13,6 +19,53 @@ describe("server config", () => {
   afterEach(async () => {
     await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
   });
+
+  test("resolves reloadable settings without resolving the startup password", async () => {
+    const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-auth-reload-"));
+    roots.push(paseoHome);
+    const env = { PASEO_PASSWORD: "synthetic-audit-password" };
+    const persisted = loadPersistedConfig(paseoHome);
+    const startup = resolveConfigFromPersisted(paseoHome, persisted, { env });
+    const { result: reloaded, blockingMs } = await measureMainThreadWork(
+      "config resolve main-thread work",
+      () =>
+        resolveReloadableConfig(
+          { ...persisted, daemon: { ...persisted.daemon, browserTools: { enabled: true } } },
+          { env },
+        ),
+    );
+    expect(reloaded).not.toHaveProperty("auth");
+    expect(reloaded.browserToolsEnabled).toBe(true);
+    expect(startup.auth?.password).toBeTypeOf("string");
+    expect(blockingMs).toBeLessThan(50);
+  });
+
+  test("reload resolves the host's composer defaults from config.json", () => {
+    const composerDefaults = { provider: "omp", model: "anthropic/claude-opus-5-5" };
+    const reloaded = resolveReloadableConfig(
+      { version: 1, daemon: { composerDefaults } },
+      { env: {} },
+    );
+    expect(reloaded.composerDefaults).toEqual(composerDefaults);
+  });
+
+  test.each([undefined, false, true])(
+    "restart recovery requires explicit opt-in (%s)",
+    async (enabled) => {
+      const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-recovery-"));
+      roots.push(paseoHome);
+      await writeFile(
+        path.join(paseoHome, "config.json"),
+        JSON.stringify({
+          version: 1,
+          agents: { resumeOnStartup: enabled, resumePrompt: "Continue exactly.\n" },
+        }),
+      );
+      const config = loadConfig(paseoHome, { env: {} });
+      expect(config.resumeOnStartup).toBe(enabled === true);
+      expect(config.resumePrompt).toBe("Continue exactly.\n");
+    },
+  );
 
   test("records when the daemon is managed by Paseo Desktop", async () => {
     const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-desktop-managed-"));
@@ -25,6 +78,17 @@ describe("server config", () => {
 
     expect(desktopConfig.desktopManaged).toBe(true);
     expect(standaloneConfig.desktopManaged).toBe(false);
+  });
+
+  test("idle runtime cleanup defaults on and supports a host-wide opt-out", async () => {
+    const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-idle-cleanup-"));
+    roots.push(paseoHome);
+    expect(loadConfig(paseoHome, { env: {} }).idleRuntimeCleanup).toBe(true);
+    await writeFile(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({ agents: { idleRuntimeCleanup: false } }),
+    );
+    expect(loadConfig(paseoHome, { env: {} }).idleRuntimeCleanup).toBe(false);
   });
 
   test("loads the provider catalog refresh timeout", async () => {
@@ -85,9 +149,31 @@ describe("server config", () => {
       "log.file.path",
     ]);
     expect(config.listen).toBe("127.0.0.1:7000");
+    expect(config.configReload?.listenOverrideSource).toBe("PASEO_LISTEN");
     expect(config.trustedProxies).toBe(true);
     expect(config.log?.file?.path).toBe("custom.log");
     expect(config.voiceLlmProvider).toBe("codex");
+  });
+
+  test("resolves listen address and override source with --listen taking precedence over PASEO_LISTEN", async () => {
+    const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-listen-precedence-"));
+    roots.push(paseoHome);
+
+    const both = loadConfig(paseoHome, {
+      env: { PASEO_LISTEN: "127.0.0.1:7000" },
+      cli: { listen: "127.0.0.1:7001" },
+    });
+    expect(both.listen).toBe("127.0.0.1:7001");
+    expect(both.configReload?.listenOverrideSource).toBe("--listen");
+
+    const envOnly = loadConfig(paseoHome, {
+      env: { PASEO_LISTEN: "127.0.0.1:7000" },
+    });
+    expect(envOnly.listen).toBe("127.0.0.1:7000");
+    expect(envOnly.configReload?.listenOverrideSource).toBe("PASEO_LISTEN");
+
+    const persistedOnly = loadConfig(paseoHome, { env: {} });
+    expect(persistedOnly.configReload?.listenOverrideSource).toBeUndefined();
   });
 
   test.each([
@@ -104,9 +190,13 @@ describe("server config", () => {
       name: "OpenAI speech providers",
       providers: { dictation: "openai", voiceStt: "openai", voiceTts: "openai" },
       expected: [
+        "features.dictation.stt.apiKey",
         "features.dictation.stt.confidenceThreshold",
         "features.dictation.stt.model",
+        "features.voiceMode.stt.apiKey",
+        "features.voiceMode.stt.confidenceThreshold",
         "features.voiceMode.stt.model",
+        "features.voiceMode.tts.apiKey",
         "features.voiceMode.tts.model",
         "features.voiceMode.tts.voice",
       ],
@@ -115,8 +205,9 @@ describe("server config", () => {
       name: "mixed local and OpenAI speech providers",
       providers: { dictation: "local", voiceStt: "openai", voiceTts: "local" },
       expected: [
-        "features.dictation.stt.confidenceThreshold",
         "features.dictation.stt.model",
+        "features.voiceMode.stt.apiKey",
+        "features.voiceMode.stt.confidenceThreshold",
         "features.voiceMode.stt.model",
         "features.voiceMode.tts.model",
       ],
@@ -199,4 +290,19 @@ describe("server config", () => {
       }),
     ).toBe(path.join(packageRoot, "app-dist"));
   });
+});
+
+test("loads private plugin registry settings through the configuration boundary", async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "paseo-registry-config-"));
+  try {
+    const pluginRegistries = { "plugins.example.test": { authorization: "Bearer fixture" } };
+    await writeFile(path.join(home, "config.json"), JSON.stringify({ pluginRegistries }));
+    const config = loadConfig(home, {
+      env: { PASEO_PLUGIN_REGISTRY: "https://plugins.example.test/internal" },
+    });
+    expect(config.pluginRegistryUrl).toBe("https://plugins.example.test/internal");
+    expect(config.pluginRegistries).toEqual(pluginRegistries);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
 });

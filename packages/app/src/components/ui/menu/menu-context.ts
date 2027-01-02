@@ -7,9 +7,11 @@ import {
   goBack as goBackPath,
   MENU_ROOT_PATH,
   openSubPage,
+  pruneMissingPages,
   type MenuPath,
 } from "./menu-navigation";
-import type { Rect } from "./menu-anchor";
+import type { Rect } from "../anchor";
+import { useDismissibleOverlay } from "../overlay-dismissal";
 
 /**
  * How a menu draws itself once it is open.
@@ -40,7 +42,10 @@ export interface MenuContextValue {
   path: MenuPath;
   openSub: (sub: { id: string; depth: number }) => void;
   closeSub: (depth: number) => void;
-  goBack: () => void;
+  /** Pops the open page. False at the root, where Back is the surface's to answer. */
+  goBack: () => boolean;
+  /** Closes any open page that no longer has a definition, falling back to its parent. */
+  prunePages: (hasPage: (id: string) => boolean) => void;
 }
 
 const MenuContext = createContext<MenuContextValue | null>(null);
@@ -99,33 +104,38 @@ export function useMenuState({
   defaultOpen,
   onOpenChange,
   compactMode = "popover",
+  triggerRef: externalTriggerRef,
+  anchorRect: controlledAnchorRect,
 }: {
   open?: boolean;
   defaultOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
   compactMode?: MenuCompactMode;
+  /** External trigger ref when the trigger stays mounted outside a lazy-mounted menu root. */
+  triggerRef?: React.RefObject<View | null>;
+  /** Point anchor supplied up front when a context menu mounts already open. */
+  anchorRect?: Rect | null;
 }): MenuContextValue {
-  const triggerRef = useRef<View>(null);
-  const [anchorRect, setAnchorRect] = useState<Rect | null>(null);
+  const internalTriggerRef = useRef<View>(null);
+  const triggerRef = externalTriggerRef ?? internalTriggerRef;
+  const [internalAnchorRect, setInternalAnchorRect] = useState<Rect | null>(null);
+  const anchorRect = controlledAnchorRect !== undefined ? controlledAnchorRect : internalAnchorRect;
   const [path, setPath] = useState<MenuPath>(MENU_ROOT_PATH);
   const isCompact = useIsCompactFormFactor();
   const presentation: MenuPresentation = isCompact && compactMode === "sheet" ? "sheet" : "popover";
 
-  const [isOpen, setIsOpenState] = useControllableOpenState({ open, defaultOpen, onOpenChange });
+  const [isOpen, setOpen] = useControllableOpenState({ open, defaultOpen, onOpenChange });
+  // A menu always reopens on its root page, against a freshly measured anchor. Clearing per-open
+  // state whenever `isOpen` is false covers both uncontrolled closes and controlled target switches
+  // in one place.
+  if (!isOpen) {
+    if (path.length > 0) setPath(MENU_ROOT_PATH);
+    if (controlledAnchorRect === undefined && internalAnchorRect !== null) {
+      setInternalAnchorRect(null);
+    }
+  }
   useDismissKeyboardOnOpen(isOpen);
-
-  // A menu always reopens on its root page, against a freshly measured anchor. Keeping either
-  // would reopen the surface three levels deep, or at the coordinates of the last right click.
-  const setOpen = useCallback(
-    (next: boolean) => {
-      if (!next) {
-        setPath(MENU_ROOT_PATH);
-        setAnchorRect(null);
-      }
-      setIsOpenState(next);
-    },
-    [setIsOpenState],
-  );
+  useDismissibleOverlay(isOpen, () => setOpen(false));
 
   const selectItem = useCallback(
     (onSelect: (() => void) | undefined, closeOnSelect: boolean) => {
@@ -160,7 +170,13 @@ export function useMenuState({
   }, []);
 
   const goBack = useCallback(() => {
+    if (path.length === 0) return false;
     setPath((current) => goBackPath(current));
+    return true;
+  }, [path.length]);
+
+  const prunePages = useCallback((hasPage: (id: string) => boolean) => {
+    setPath((current) => pruneMissingPages(current, hasPage));
   }, []);
 
   return useMemo(
@@ -170,13 +186,26 @@ export function useMenuState({
       selectItem,
       triggerRef,
       anchorRect,
-      setAnchorRect,
+      setAnchorRect: setInternalAnchorRect,
       presentation,
       path,
       openSub,
       closeSub,
       goBack,
+      prunePages,
     }),
-    [isOpen, setOpen, selectItem, anchorRect, presentation, path, openSub, closeSub, goBack],
+    [
+      isOpen,
+      setOpen,
+      selectItem,
+      triggerRef,
+      anchorRect,
+      presentation,
+      path,
+      openSub,
+      closeSub,
+      goBack,
+      prunePages,
+    ],
   );
 }

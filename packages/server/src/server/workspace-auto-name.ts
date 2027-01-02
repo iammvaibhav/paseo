@@ -1,32 +1,31 @@
 import type pino from "pino";
 import type { FirstAgentContext } from "@getpaseo/protocol/messages";
 
+import { isSystemInjectedEnvelope } from "./agent/agent-messages/index.js";
 import { resolveFirstAgentPromptTitle } from "./agent/create-agent-title.js";
 import type { AgentManager } from "./agent/agent-manager.js";
-import type { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
+import { isSystemOwnedAgentLabels } from "@getpaseo/protocol/mission-control/system-owned";
 import type { StructuredGenerationDaemonConfig } from "./agent/structured-generation-providers.js";
 import {
   attemptFirstAgentBranchAutoName,
   type AttemptFirstAgentBranchAutoNameResult,
 } from "./paseo-worktree-service.js";
 import type { GitMutationService } from "./session/git-mutation/git-mutation-service.js";
+import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
 import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "./workspace-registry.js";
 import {
   generateBranchNameFromFirstAgentContext,
   type GeneratedWorkspaceName,
-  type GenerateBranchNameFromFirstAgentContextOptions,
 } from "./worktree-branch-name-generator.js";
 
 type WorkspaceNameGenerator = typeof generateBranchNameFromFirstAgentContext;
-
-type CurrentSelection = GenerateBranchNameFromFirstAgentContextOptions["currentSelection"] | null;
 
 interface WorkspaceAutoNameOptions {
   agentManager: AgentManager;
   workspaceRegistry: Pick<WorkspaceRegistry, "update">;
   workspaceGitService: WorkspaceGitService;
-  providerSnapshotManager: ProviderSnapshotManager;
+  projectConfigStore: Pick<ProjectConfigStore, "read">;
   readDaemonConfig: () => StructuredGenerationDaemonConfig;
   gitMutation: Pick<GitMutationService, "notifyGitMutation">;
   emitWorkspaceUpdateForCwd: (cwd: string) => Promise<void>;
@@ -35,15 +34,27 @@ interface WorkspaceAutoNameOptions {
   generateWorkspaceName?: WorkspaceNameGenerator;
 }
 
-interface ScheduleContext {
-  currentSelection?: CurrentSelection;
+/**
+ * Machinery must never drive a workspace's auto-name: a first message wrapped
+ * in the `<paseo-system>` envelope is a system payload (notifications), and
+ * mission-control-labeled agents are infrastructure, not user work.
+ */
+function shouldSkipAutoName(input: {
+  firstAgentContext: FirstAgentContext;
+  labels?: Record<string, string> | null;
+}): boolean {
+  const prompt = input.firstAgentContext.prompt?.trim();
+  if (prompt && isSystemInjectedEnvelope(prompt)) {
+    return true;
+  }
+  return isSystemOwnedAgentLabels(input.labels ?? undefined);
 }
 
 export class WorkspaceAutoName {
   private readonly agentManager: AgentManager;
   private readonly workspaceRegistry: Pick<WorkspaceRegistry, "update">;
   private readonly workspaceGitService: WorkspaceGitService;
-  private readonly providerSnapshotManager: ProviderSnapshotManager;
+  private readonly projectConfigStore: Pick<ProjectConfigStore, "read">;
   private readonly readDaemonConfig: () => StructuredGenerationDaemonConfig;
   private readonly gitMutation: Pick<GitMutationService, "notifyGitMutation">;
   private readonly emitWorkspaceUpdateForCwd: (cwd: string) => Promise<void>;
@@ -55,7 +66,7 @@ export class WorkspaceAutoName {
     this.agentManager = options.agentManager;
     this.workspaceRegistry = options.workspaceRegistry;
     this.workspaceGitService = options.workspaceGitService;
-    this.providerSnapshotManager = options.providerSnapshotManager;
+    this.projectConfigStore = options.projectConfigStore;
     this.readDaemonConfig = options.readDaemonConfig;
     this.gitMutation = options.gitMutation;
     this.emitWorkspaceUpdateForCwd = options.emitWorkspaceUpdateForCwd;
@@ -65,48 +76,40 @@ export class WorkspaceAutoName {
       options.generateWorkspaceName ?? generateBranchNameFromFirstAgentContext;
   }
 
-  scheduleForWorktree(
-    input: {
-      workspace: PersistedWorkspaceRecord;
-      firstAgentContext: FirstAgentContext;
-    },
-    context: ScheduleContext = {},
-  ): void {
-    this.schedule(
-      () =>
-        this.maybeAutoNameWorkspaceBranchForFirstAgent({
-          ...input,
-          currentSelection: context.currentSelection ?? null,
-        }),
-      {
-        cwd: input.workspace.cwd,
-        message: "Failed to auto-name worktree branch",
-      },
-    );
+  scheduleForWorktree(input: {
+    workspace: PersistedWorkspaceRecord;
+    firstAgentContext: FirstAgentContext;
+    /** Labels of the agent being created, when known at schedule time. */
+    labels?: Record<string, string> | null;
+  }): void {
+    if (shouldSkipAutoName(input)) {
+      return;
+    }
+    this.schedule(() => this.maybeAutoNameWorkspaceBranchForFirstAgent(input), {
+      cwd: input.workspace.cwd,
+      message: "Failed to auto-name worktree branch",
+    });
   }
 
-  scheduleForDirectory(
-    input: {
-      workspaceId: string;
-      cwd: string;
-      firstAgentContext: FirstAgentContext;
-    },
-    context: ScheduleContext = {},
-  ): void {
-    this.schedule(
-      () =>
-        this.maybeAutoNameDirectoryWorkspaceTitle({
-          ...input,
-          currentSelection: context.currentSelection ?? null,
-        }),
-      { cwd: input.cwd, message: "Failed to auto-name directory workspace title" },
-    );
+  scheduleForDirectory(input: {
+    workspaceId: string;
+    cwd: string;
+    firstAgentContext: FirstAgentContext;
+    /** Labels of the agent being created, when known at schedule time. */
+    labels?: Record<string, string> | null;
+  }): void {
+    if (shouldSkipAutoName(input)) {
+      return;
+    }
+    this.schedule(() => this.maybeAutoNameDirectoryWorkspaceTitle(input), {
+      cwd: input.cwd,
+      message: "Failed to auto-name directory workspace title",
+    });
   }
 
   private async maybeAutoNameWorkspaceBranchForFirstAgent(input: {
     workspace: PersistedWorkspaceRecord;
     firstAgentContext: FirstAgentContext;
-    currentSelection: CurrentSelection;
   }): Promise<void> {
     const worktreeRoot = input.workspace.worktreeRoot ?? input.workspace.cwd;
     let generated: GeneratedWorkspaceName | null = null;
@@ -117,7 +120,6 @@ export class WorkspaceAutoName {
         return this.generateFromContext({
           cwd: input.workspace.cwd,
           firstAgentContext,
-          currentSelection: input.currentSelection,
         }).then((nextGenerated) => {
           generated = nextGenerated;
           return nextGenerated?.branch ?? null;
@@ -129,7 +131,6 @@ export class WorkspaceAutoName {
       generated = await this.generateFromContext({
         cwd: input.workspace.cwd,
         firstAgentContext: input.firstAgentContext,
-        currentSelection: input.currentSelection,
       });
     }
     const generatedTitle = generated?.title ?? null;
@@ -156,12 +157,10 @@ export class WorkspaceAutoName {
     workspaceId: string;
     cwd: string;
     firstAgentContext: FirstAgentContext;
-    currentSelection: CurrentSelection;
   }): Promise<void> {
     const generated = await this.generateFromContext({
       cwd: input.cwd,
       firstAgentContext: input.firstAgentContext,
-      currentSelection: input.currentSelection,
     });
     const title = generated?.title ?? null;
     if (!title) {
@@ -197,15 +196,13 @@ export class WorkspaceAutoName {
   private generateFromContext(input: {
     cwd: string;
     firstAgentContext: FirstAgentContext;
-    currentSelection: CurrentSelection;
   }): Promise<GeneratedWorkspaceName | null> {
     return this.generateWorkspaceName({
       agentManager: this.agentManager,
       cwd: input.cwd,
       workspaceGitService: this.workspaceGitService,
-      providerSnapshotManager: this.providerSnapshotManager,
+      projectConfigStore: this.projectConfigStore,
       daemonConfig: this.readDaemonConfig(),
-      currentSelection: input.currentSelection ?? undefined,
       firstAgentContext: input.firstAgentContext,
       logger: this.logger,
     });

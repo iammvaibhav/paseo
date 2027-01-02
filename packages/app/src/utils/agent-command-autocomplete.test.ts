@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  applySlashCommandReplacement,
+  getAutocompleteFallbackIndex,
+  orderAutocompleteOptions,
+} from "@/components/ui/autocomplete-utils";
+import {
   filterAndRankCommandAutocompleteEntries,
   filterInlineSkillCommandEntries,
-  findActiveSlashCommand,
 } from "./agent-command-autocomplete";
 
 describe("filterAndRankCommandAutocompleteEntries", () => {
@@ -33,91 +35,50 @@ describe("filterAndRankCommandAutocompleteEntries", () => {
   });
 });
 
-describe("findActiveSlashCommand", () => {
-  it("detects a slash command token in the middle of the prompt", () => {
-    const text = "use /tas before implementation";
+describe("filterAndRankCommandAutocompleteEntries on an empty query", () => {
+  const rootEntries = [
+    { source: "client" as const, command: { name: "exit", aliases: ["quit", "q"] } },
+    { source: "client" as const, command: { name: "clear", aliases: ["new"] } },
+    { source: "plugin" as const, command: { name: "handoff" } },
+    { source: "provider" as const, command: { name: "compact" } },
+    { source: "provider" as const, command: { name: "review" } },
+  ];
 
-    expect(
-      findActiveSlashCommand({
-        text,
-        cursorIndex: "use /tas".length,
-      }),
-    ).toEqual({
-      start: 4,
-      end: "use /tas".length,
-      query: "tas",
-      position: "inline",
-    });
+  function selectedOnEnter(query: string) {
+    const listed = orderAutocompleteOptions(
+      filterAndRankCommandAutocompleteEntries(rootEntries, query),
+    );
+    return listed[getAutocompleteFallbackIndex(listed.length)]?.command.name;
+  }
+
+  it("selects a provider command, never an immediate Paseo action", () => {
+    expect(selectedOnEnter("")).toBe("compact");
   });
 
-  it("classifies a slash command token at the prompt start", () => {
-    expect(
-      findActiveSlashCommand({
-        text: "/rew",
-        cursorIndex: "/rew".length,
-      }),
-    ).toEqual({
-      start: 0,
-      end: "/rew".length,
-      query: "rew",
-      position: "start",
-    });
+  it("lists Paseo actions farthest from the input", () => {
+    const listed = orderAutocompleteOptions(
+      filterAndRankCommandAutocompleteEntries(rootEntries, ""),
+    );
+    expect(listed.map((entry) => entry.command.name)).toEqual([
+      "clear",
+      "exit",
+      "handoff",
+      "review",
+      "compact",
+    ]);
   });
 
-  it("returns null when the cursor is outside the slash token", () => {
-    expect(
-      findActiveSlashCommand({
-        text: "use /taste now",
-        cursorIndex: "use /taste now".length,
-      }),
-    ).toBeNull();
+  it("still selects a typed Paseo action", () => {
+    expect(selectedOnEnter("exit")).toBe("exit");
   });
 
-  it("returns null for slash-delimited paths", () => {
+  it("waits for a search when Paseo actions are all there is", () => {
+    const clientOnly = rootEntries.filter((entry) => entry.source === "client");
+
+    expect(filterAndRankCommandAutocompleteEntries(clientOnly, "")).toEqual([]);
     expect(
-      findActiveSlashCommand({
-        text: "read /tmp/project",
-        cursorIndex: "read /tmp/project".length,
-      }),
-    ).toBeNull();
-  });
-});
-
-describe("applySlashCommandReplacement", () => {
-  it("replaces only the active slash token", () => {
-    const text = "use /tas before implementation";
-
-    expect(
-      applySlashCommandReplacement({
-        text,
-        command: { start: 4, end: "use /tas".length, query: "tas", position: "inline" },
-        commandName: "taste",
-      }),
-    ).toBe("use /taste before implementation");
-  });
-
-  it("commits an inline slash token at the prompt tail", () => {
-    const text = "use /tas";
-
-    expect(
-      applySlashCommandReplacement({
-        text,
-        command: { start: 4, end: text.length, query: "tas", position: "inline" },
-        commandName: "taste",
-      }),
-    ).toBe("use /taste ");
-  });
-
-  it("commits a start slash token at the prompt tail", () => {
-    const text = "/tas";
-
-    expect(
-      applySlashCommandReplacement({
-        text,
-        command: { start: 0, end: text.length, query: "tas", position: "start" },
-        commandName: "taste",
-      }),
-    ).toBe("/taste ");
+      filterAndRankCommandAutocompleteEntries(clientOnly, "ex").map((entry) => entry.command.name),
+    ).toEqual(["exit"]);
   });
 });
 

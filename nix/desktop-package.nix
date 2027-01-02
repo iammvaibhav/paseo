@@ -1,7 +1,8 @@
 {
   lib,
   stdenv,
-  buildNpmPackage,
+  pnpmConfigHook,
+  pnpm,
   nodejs_22,
   python3,
   makeWrapper,
@@ -11,13 +12,13 @@
   electron,
   libuv,
   buildVersion,
-  # Reuse the daemon's prebuilt npm-deps FOD. Same lockfile, same content —
+  # Reuse the daemon's prebuilt pnpm-deps FOD. Same lockfile, same content —
   # without this, the desktop drv produces a separately-named store path
-  # (`paseo-desktop-<v>-npm-deps`) and refetches the entire registry. Override
-  # the upstream hash via `paseo.override { npmDepsHash = "..."; }`.
+  # (`paseo-desktop-<v>-pnpm-deps`) and refetches the entire registry.
+  # Override the upstream hash via `paseo.override { pnpmDepsHash = "..."; }`.
   paseo,
 }:
-buildNpmPackage {
+stdenv.mkDerivation {
   pname = "paseo-desktop";
   version = (builtins.fromJSON (builtins.readFile ../package.json)).version;
 
@@ -30,6 +31,8 @@ buildNpmPackage {
       # Exclude mobile-only platform code (we only need the web/electron build)
       !(lib.hasPrefix "/packages/app/android" relPath)
       && !(lib.hasPrefix "/packages/app/ios" relPath)
+      && !(lib.hasPrefix "/packages/react-native-enriched-markdown/android" relPath)
+      && !(lib.hasPrefix "/packages/react-native-enriched-markdown/ios" relPath)
       # Website is unrelated to the desktop app
       && !(lib.hasPrefix "/packages/website" relPath)
       # Documentation, CI definitions and agent/editor configuration. None of
@@ -48,7 +51,13 @@ buildNpmPackage {
       # installPhase copies into the output.
       && builtins.match "/[^/]+\\.md" relPath == null
       # Test fixtures and build artifacts
+      && !(lib.hasPrefix "/packages/app/e2e" relPath)
+      && !(lib.hasPrefix "/packages/cli/tests" relPath)
+      && !(lib.hasPrefix "/packages/server/e2e" relPath)
       && !(lib.hasSuffix ".test.ts" baseName)
+      && !(lib.hasSuffix ".test.tsx" baseName)
+      && !(lib.hasSuffix ".test.mjs" baseName)
+      && !(lib.hasSuffix ".spec.ts" baseName)
       && !(lib.hasSuffix ".e2e.test.ts" baseName)
       && baseName != "node_modules"
       && baseName != ".git"
@@ -57,15 +66,19 @@ buildNpmPackage {
       && baseName != "release";
   };
 
-  nodejs = nodejs_22;
-  inherit (paseo) npmDeps;
+  inherit (paseo) pnpmDeps;
 
-  # Prevent onnxruntime-node's install script from running during automatic
-  # npm rebuild. We manually rebuild only node-pty in buildPhase.
-  npmRebuildFlags = ["--ignore-scripts"];
+  # `pnpmConfigHook`'s `pnpm install` always passes `--ignore-scripts`
+  # unconditionally (see nixpkgs' pnpm-config-hook.sh), so onnxruntime-node's
+  # install script (which tries to download from api.nuget.org and fails in
+  # the sandbox) never runs automatically — no equivalent of
+  # `npmRebuildFlags` is needed. We still manually rebuild node-pty below.
 
   nativeBuildInputs =
     [
+      nodejs_22
+      pnpm
+      pnpmConfigHook
       python3 # for node-gyp (node-pty)
     ]
     ++ lib.optionals stdenv.hostPlatform.isLinux [
@@ -79,32 +92,36 @@ buildNpmPackage {
     stdenv.cc.cc.lib # libstdc++ for sherpa-onnx prebuilt binaries
   ];
 
-  dontNpmBuild = true;
-
   env = {
     EXPO_NO_TELEMETRY = "1";
     # Expo's web build pulls in some pre-bundled assets; ensure it doesn't try
     # to phone home during the build.
     CI = "1";
+    # Metro's worker runs out of heap transforming the generated
+    # ws-outbound.aot.js validator (about 12 MB). Node's default heap limit is
+    # 2 GB on machines with less than 15 GB of memory, such as GitHub's 7 GB
+    # macOS runners, and 4 GB above that. 4096 MB is that 4 GB ceiling, so this
+    # only raises the limit on smaller builders, like desktop-release.yml does.
+    NODE_OPTIONS = "--max-old-space-size=4096";
   };
 
   buildPhase = ''
     runHook preBuild
 
     # Native deps (terminal emulation; libuv-linked on Linux)
-    npm rebuild node-pty
+    pnpm rebuild node-pty
 
     # Server workspaces (highlight + relay + protocol + client + server + cli)
-    npm run build:server
+    pnpm run build:server
 
     # App workspace deps not covered by build:server
-    npm run build --workspace=@getpaseo/expo-two-way-audio
+    pnpm --filter @getpaseo/expo-two-way-audio run build
 
     # Expo web export for the Electron renderer
     ( cd packages/app && PASEO_WEB_PLATFORM=electron npx expo export --platform web )
 
     # Desktop main process
-    npm run build:main --workspace=@getpaseo/desktop
+    pnpm --filter @getpaseo/desktop run build:main
 
     ${lib.optionalString stdenv.hostPlatform.isDarwin ''
       # Let electron-builder create the native bundle layout (including helper
@@ -120,6 +137,8 @@ buildNpmPackage {
         cd packages/desktop
         # The Nix output is not a distributable DMG, so leave it unsigned and
         # disable the hardened runtime that requires a matching signature.
+        # Compiling the Icon Composer document needs Xcode, which the build
+        # does not have, so use the prebuilt icns.
         CSC_IDENTITY_AUTO_DISCOVERY=false \
           ../../node_modules/.bin/electron-builder \
             --config electron-builder.yml \
@@ -130,7 +149,8 @@ buildNpmPackage {
             --config.buildVersion=${lib.escapeShellArg buildVersion} \
             --config.mac.identity=null \
             --config.mac.hardenedRuntime=false \
-            --config.mac.notarize=false
+            --config.mac.notarize=false \
+            --config.mac.icon=assets/icon.icns
       )
     ''}
 
@@ -150,12 +170,10 @@ buildNpmPackage {
       # Electron, Expo tooling, and cross-platform builder binaries), making the
       # desktop output larger than 2 GiB.
       PASEO_TRACE_DESKTOP=1 node scripts/trace-daemon.mjs > desktop-files.txt
+      grep -v '^$' desktop-files.txt | tar --no-recursion -T - -cf - | tar -xf - -C "$out/share/paseo-desktop"
 
-      while IFS= read -r path; do
-        [ -z "$path" ] && continue
-        mkdir -p "$out/share/paseo-desktop/$(dirname "$path")"
-        cp -a "$path" "$out/share/paseo-desktop/$path"
-      done < desktop-files.txt
+      # Shell hooks invoke the retained CLI bin directly, without a system Node.
+      patchShebangs --build "$out/share/paseo-desktop"
 
       # Keep the same unpackaged monorepo layout expected by main.js.
       cp package.json $out/share/paseo-desktop/
@@ -174,7 +192,7 @@ buildNpmPackage {
       done
 
       if [ -e $out/share/paseo-desktop/node_modules/electron ]; then
-        echo "desktop runtime trace included npm Electron" >&2
+        echo "desktop runtime trace included Electron" >&2
         exit 1
       fi
 
@@ -248,7 +266,7 @@ buildNpmPackage {
   meta = {
     description = "Paseo desktop app (Electron wrapper)";
     homepage = "https://github.com/getpaseo/paseo";
-    license = lib.licenses.agpl3Plus;
+    license = lib.licenses.asl20;
     mainProgram = "paseo-desktop";
     platforms = lib.platforms.linux ++ lib.platforms.darwin;
   };

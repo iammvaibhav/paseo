@@ -1,10 +1,6 @@
-import path from "node:path";
-
+import { resolveDaemonLogPath } from "../src/server/daemon-config-layout.js";
+import { DEFAULT_LOG_ROTATE_MAX_FILES, DEFAULT_LOG_ROTATE_SIZE } from "../src/server/logger.js";
 import type { loadPersistedConfig } from "../src/server/persisted-config.js";
-
-const DEFAULT_DAEMON_LOG_FILENAME = "daemon.log";
-const DEFAULT_LOG_ROTATE_SIZE = "10m";
-const DEFAULT_LOG_ROTATE_MAX_FILES = 3;
 
 export function resolveSupervisorLogFile(
   paseoHome: string,
@@ -15,15 +11,9 @@ export function resolveSupervisorLogFile(
   const configuredPath = configuredFile?.path;
   const envRotateSize = env.PASEO_LOG_ROTATE_SIZE?.trim();
   const envRotateMaxFiles = parseOptionalPositiveInteger(env.PASEO_LOG_ROTATE_COUNT);
-  let logPath = path.join(paseoHome, DEFAULT_DAEMON_LOG_FILENAME);
-  if (configuredPath) {
-    logPath = path.isAbsolute(configuredPath)
-      ? configuredPath
-      : path.resolve(paseoHome, configuredPath);
-  }
 
   return {
-    path: logPath,
+    path: resolveDaemonLogPath(paseoHome, configuredPath),
     rotate: {
       maxSize: configuredFile?.rotate?.maxSize ?? envRotateSize ?? DEFAULT_LOG_ROTATE_SIZE,
       maxFiles:

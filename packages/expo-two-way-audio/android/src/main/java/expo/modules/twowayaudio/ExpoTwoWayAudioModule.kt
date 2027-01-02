@@ -13,6 +13,7 @@ class ExpoTwoWayAudioModule : Module() {
         private const val ON_INPUT_VOLUME_LEVEL_EVENT = "onInputVolumeLevelData"
         private const val ON_OUTPUT_VOLUME_LEVEL_EVENT = "onOutputVolumeLevelData"
         private const val ON_RECORDING_CHANGE_EVENT = "onRecordingChange"
+        private const val ON_RECORDING_DRAIN_COMPLETE_EVENT = "onRecordingDrainComplete"
         private const val ON_AUDIO_INTERRUPTION_EVENT = "onAudioInterruption"
         var audioEngine: AudioEngine? = null
     }
@@ -42,12 +43,26 @@ class ExpoTwoWayAudioModule : Module() {
              audioEngine?.isRecording ?: false
          }
 
+         Function("startDictation") {
+             val isRecording = audioEngine?.startDictation() ?: false
+             sendEvent(ON_RECORDING_CHANGE_EVENT, mapOf("data" to isRecording))
+             isRecording
+         }
+
          Function("toggleRecording") { value: Boolean ->
              audioEngine?.let { engine ->
                  val isRecording = engine.toggleRecording(value)
                  sendEvent(ON_RECORDING_CHANGE_EVENT, mapOf("data" to isRecording))
                  isRecording
              } ?: false
+         }
+
+         Function("beginStopRecording") { requestId: Int ->
+             val engine = audioEngine ?: return@Function false
+             engine.stopRecordingAsync {
+                 sendEvent(ON_RECORDING_CHANGE_EVENT, bundleOf("data" to false))
+                 sendEvent(ON_RECORDING_DRAIN_COMPLETE_EVENT, bundleOf("requestId" to requestId))
+             }
          }
 
          Function("tearDown") {
@@ -117,6 +132,7 @@ class ExpoTwoWayAudioModule : Module() {
             ON_INPUT_VOLUME_LEVEL_EVENT,
             ON_OUTPUT_VOLUME_LEVEL_EVENT,
             ON_RECORDING_CHANGE_EVENT,
+            ON_RECORDING_DRAIN_COMPLETE_EVENT,
             ON_AUDIO_INTERRUPTION_EVENT
         )
     }

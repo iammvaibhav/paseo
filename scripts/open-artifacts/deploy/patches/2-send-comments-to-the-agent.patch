@@ -1,0 +1,78 @@
+diff --git a/packages/editor-kit/src/collab/CommentViews.tsx b/packages/editor-kit/src/collab/CommentViews.tsx
+index 8b55ade..cc96639 100644
+--- a/packages/editor-kit/src/collab/CommentViews.tsx
++++ b/packages/editor-kit/src/collab/CommentViews.tsx
+@@ -1242,7 +1242,7 @@ function ThreadCardBody<A>({ comments, agent, thread, state, maxHeight, onClose
+   const nameId = useId();
+   const region = useRef<HTMLDivElement>(null);
+   const follow = useFollowReplies(region, thread);
+-  const draft = comments.store((s) => s.replies[thread.id]) ?? { text: '', send: false };
++  const draft = comments.store((s) => s.replies[thread.id]) ?? { text: '', send: true };
+   const sendable = comments.canSendToAgent() && agent.available;
+   const commenting = comments.canComment();
+   const canResolve = comments.canResolve(thread);
+diff --git a/packages/editor-kit/src/collab/comments.ts b/packages/editor-kit/src/collab/comments.ts
+index 3ad8d1d..a07dfa2 100644
+--- a/packages/editor-kit/src/collab/comments.ts
++++ b/packages/editor-kit/src/collab/comments.ts
+@@ -376,7 +376,7 @@ export function createComments<A>(adapter: CommentsAdapter<A>): CommentsControll
+     active: null,
+     draft: null,
+     showResolved: false,
+-    sendNew: false,
++    sendNew: true,
+     draftText: '',
+     replies: {},
+     parked: null,
+@@ -388,7 +388,7 @@ export function createComments<A>(adapter: CommentsAdapter<A>): CommentsControll
+     setOn(on) {
+       // Leaving comment mode closes the composer, and its words go with it: they were written for that spot, and the
+       // next comment, begun anywhere, starts empty. A comment set aside (`parked`) keeps its words on its pin.
+-      set(on ? { on, draft: null } : { on, draft: null, draftText: '', sendNew: false });
++      set(on ? { on, draft: null } : { on, draft: null, draftText: '', sendNew: true });
+       adapter.onModeChange?.(on);
+     },
+     setListOpen(listOpen) {
+@@ -410,13 +410,13 @@ export function createComments<A>(adapter: CommentsAdapter<A>): CommentsControll
+         draft: null,
+         ...(state.editing && state.editing.thread !== active ? { editing: null } : {}),
+         ...(parks ? { parked: { anchor: page, text: state.draftText, send: state.sendNew } } : {}),
+-        ...(parks || panel ? { draftText: '', sendNew: false } : {}),
++        ...(parks || panel ? { draftText: '', sendNew: true } : {}),
+       });
+     },
+     setDraft(draft) {
+       const state = get();
+       // Dropped: its text and box go too.
+-      if (draft === null) return set({ draft, active: null, editing: null, draftText: '', sendNew: false });
++      if (draft === null) return set({ draft, active: null, editing: null, draftText: '', sendNew: true });
+       const panel = state.draft !== null && isWholeAnchor(state.draft);
+       if (isWholeAnchor(draft)) {
+         // The panel's composer: a comment begun on the page is set aside when it has words in it.
+@@ -428,7 +428,7 @@ export function createComments<A>(adapter: CommentsAdapter<A>): CommentsControll
+           draft,
+           active: null,
+           editing: null,
+-          ...(panel || carries ? {} : { draftText: '', sendNew: false }),
++          ...(panel || carries ? {} : { draftText: '', sendNew: true }),
+           ...(parks ? { parked: { anchor: page, text: state.draftText, send: state.sendNew } } : {}),
+         });
+       }
+@@ -442,7 +442,7 @@ export function createComments<A>(adapter: CommentsAdapter<A>): CommentsControll
+         return set({ draft: parked.anchor, active: null, editing: null, parked: null, draftText: parked.text, sendNew: parked.send });
+       }
+       // Moved to another spot: its text and box stay. From the panel's empty composer: a fresh one.
+-      set({ draft, active: null, editing: null, ...(panel ? { draftText: '', sendNew: false } : {}) });
++      set({ draft, active: null, editing: null, ...(panel ? { draftText: '', sendNew: true } : {}) });
+     },
+     setShowResolved(showResolved) {
+       set({ showResolved });
+@@ -641,7 +641,7 @@ export function createComments<A>(adapter: CommentsAdapter<A>): CommentsControll
+         keep(threads, submitted === composerRevision ? {
+           draft: null,
+           draftText: '',
+-          sendNew: false,
++          sendNew: true,
+           active: adapter.opensCreated?.(sends) === false ? null : thread.id,
+         } : sentAside ? { parked: null } : undefined);
+         adapter.heard?.([thread]);

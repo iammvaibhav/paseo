@@ -1,9 +1,10 @@
+import type { DiffFileHeader } from "@/git/diff-snapshot";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { floatingActionsClearance } from "@/components/ui/floating-action-button";
 import { useState, useCallback, useMemo, type ReactElement, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { TreeRail } from "@/components/tree-rail";
-import { TreeRailToggle } from "@/components/tree-rail-toggle";
-import { DiffStat } from "@/components/diff-stat";
 import {
   View,
   Text,
@@ -15,75 +16,44 @@ import {
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import {
-  AlignJustify,
-  ChevronDown,
-  Columns2,
-  ExternalLink,
-  ListChevronsDownUp,
-  ListChevronsUpDown,
-  Maximize,
-  MoreHorizontal,
-  Pilcrow,
-  RotateCw,
-  WrapText,
-} from "lucide-react-native";
+import AlignJustify from "lucide-react-native/icons/text-align-justify";
+import Columns2 from "lucide-react-native/icons/columns-2";
 import { type ParsedDiffFile } from "@/git/use-diff-query";
 import type { ChangesState } from "@/panels/changes/state";
 import { defaultChangesState } from "@/panels/changes/state";
-import { DiffDocument, type WorkingDiffMode } from "@/git/diff-document";
+import { ReviewCommentSheet, ReviewFeedbackAction } from "@/review";
+import {
+  DiffDocument,
+  diffFocusRequestKey,
+  useDiffScrollStateRef,
+  type WorkingDiffMode,
+} from "@/git/diff-document";
+import { buildChangesView, ChangesToolbar, type ChangesPresentation } from "@/git/changes-toolbar";
+import type { WorkingDiffComparison } from "@/git/working-diff-comparison";
 import { ChangedFilesTree } from "@/git/changed-files-tree";
 import { JUMP_TO_FILE_CLEARANCE, JumpToFile } from "@/git/jump-to-file";
-import {
-  selectPrHintFromStatus,
-  type PrHint,
-  useCheckoutPrStatusQuery,
-} from "@/git/use-pr-status-query";
+import { useCheckoutPrStatusQuery } from "@/git/use-pr-status-query";
 import { CommitsSection } from "@/git/commits-section/commits-section";
 import { useAppSettings } from "@/hooks/use-settings";
 import { useChangesPreferences } from "@/hooks/use-changes-preferences";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import * as Clipboard from "expo-clipboard";
-import { useFileDownload } from "@/hooks/use-file-download";
-import { useIsLocalDaemon } from "@/hooks/use-is-local-daemon";
-import { buildAbsoluteExplorerPath } from "@/utils/explorer-paths";
+import { resolveWorktreeDiffFilePaths, resolveWorktreeScope } from "@/workspace/file-open";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
-import { GitActionsSplitButton } from "@/git/actions-split-button";
-import type { GitActions } from "@/git/policy";
-import { BranchSwitcher } from "@/components/branch-switcher";
-import { useGitActions } from "@/git/use-actions";
-import { GIT_ACTION_ICONS } from "@/git/action-icons";
 import { buildForgeSignInCommand, getForgePresentation, type Forge } from "@/git/forge";
 import { parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
 import type { ForgeAuthState } from "@getpaseo/protocol/messages";
+import { isAbsolutePath } from "@/utils/path";
+import {
+  ChangesBaseBranchPicker,
+  type ChangesBaseBranchPickerProps,
+} from "@/git/base-branch-picker";
 import { useCheckoutGitActionsStore } from "@/git/actions-store";
 import { useToast } from "@/contexts/toast-context";
+import { useGitErrorToast } from "@/git/error-log";
 import { useSessionStore } from "@/stores/session-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Button } from "@/components/ui/button";
-import {
-  PaneContentToolbar,
-  paneContentToolbarIconSize,
-  paneContentToolbarIconButtonStyle,
-  paneContentToolbarTrailingPadding,
-  type ToolbarTrailingControl,
-  ToolbarButton,
-  ToolbarControls,
-} from "@/components/ui/pane-content-toolbar";
-import { extraMutedIconColorMapping } from "@/components/ui/icon-button-chrome";
-import {
-  isToolbarLabelTriggerHighlighted,
-  ToolbarLabelTriggerIcon,
-  toolbarLabelTriggerTextStyle,
-  toolbarLabelTriggerStyle,
-} from "@/components/ui/toolbar-label-trigger";
+import { paneContentToolbarIconButtonStyle } from "@/components/ui/pane-content-toolbar";
 import { FOCUSED_PANE_PLACEMENT, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import type { WorkspaceTabPlacement } from "@/stores/workspace-layout-actions";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
@@ -92,12 +62,18 @@ import { isWeb } from "@/constants/platform";
 import { usePublishWorkingDiffAttachment, useWorkingDiff } from "@/git/use-working-diff";
 import type { CheckoutStatusPayload } from "@/git/use-status-query";
 import { DiffTooLargeState } from "@/git/diff-too-large-state";
-import { openDesktopTarget, useDesktopOpenTargets } from "@/workspace/desktop-open-targets";
-import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
-import { openExternalUrl } from "@/utils/open-external-url";
+import { useWorkspaceFileActions } from "@/workspace/file-actions";
 import { openWorkspacePullRequest } from "@/workspace-tabs/open-supporting-view";
+import { useVsCodeFileActions } from "@/git/use-vscode-diff";
+import type { BrowserEditorDiff } from "@/workspace/preload-browser-editor";
+import type { WorkspaceRef } from "@/workspace/ref";
+import {
+  useRetainedPanelActive,
+  useRetainedPanelContentMounted,
+} from "@/components/retained-panel";
 import type { PullRequestOpenLocation } from "@/hooks/use-settings";
 
+import type { GitAction, GitActionId, GitActions } from "@/git/policy";
 export type { GitActionId, GitAction, GitActions } from "@/git/policy";
 
 export function resolveDiffLayout(
@@ -130,10 +106,10 @@ function useDiscardChangesAction({
 }: {
   serverId: string;
   cwd: string;
-  diffMode: "uncommitted" | "base";
+  diffMode: "uncommitted" | "base" | "all";
 }): ((path: string, oldPath?: string) => void) | undefined {
   const { t } = useTranslation();
-  const toast = useToast();
+  const reportError = useGitErrorToast();
   const discardChanges = useCheckoutGitActionsStore((state) => state.discardChanges);
   // COMPAT(checkoutDiscardChanges): added in v0.3.0, remove gate after 2027-02-08.
   const discardSupported = useSessionStore(
@@ -158,12 +134,10 @@ function useDiscardChangesAction({
           paths: oldPath ? [path, oldPath] : [path],
         });
       } catch (cause) {
-        toast.error(
-          cause instanceof Error ? cause.message : t("workspace.fileActions.confirmRevert.failed"),
-        );
+        reportError(cause, t("workspace.fileActions.confirmRevert.failed"));
       }
     },
-    [cwd, discardChanges, serverId, t, toast],
+    [cwd, discardChanges, reportError, serverId, t],
   );
   const handleDiscardPath = useCallback(
     (path: string, oldPath?: string) => {
@@ -175,14 +149,25 @@ function useDiscardChangesAction({
 }
 
 interface ChangesSurfaceProps {
-  serverId: string;
-  workspaceId?: string | null;
+  workspace: WorkspaceRef;
+  tabId: string;
   cwd: string;
-  enabled?: boolean;
   presentation?: ChangesPresentation;
   focusPath?: string;
   focusRequestId?: number;
   onOpenFile?: (path: string) => void;
+  /** Set while `cwd` is a repository nested in the workspace: its path below the workspace. */
+  repositoryPath?: string | null;
+  /** Switches between the workspace's repositories. Absent when it has only one. */
+  repositoryPicker?: ReactNode;
+  /** Opens Paseo's Diff tab at the file; absent where the surface is that tab. */
+  onOpenDiff?: (path: string) => void;
+  /** Opens the file in VS Code Web's diff editor; absent without VS Code Web. */
+  onOpenDiffInVsCode?: (path: string, diff: BrowserEditorDiff) => void;
+  /** Opens the file in VS Code Web; absent where `onOpenFile` already does. */
+  onOpenFileInVsCode?: (path: string) => void;
+  /** Pressing a file opens VS Code's diff instead of the diff here. */
+  pressOpensVsCodeDiff?: boolean;
   onOpenToSide?: (path: string) => void;
   onSelectDiffFile?: (path: string) => void;
   onAddToChat?: (path: string) => void;
@@ -199,33 +184,7 @@ const foregroundMutedIconColorMapping = (theme: Theme) => ({ color: theme.colors
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const ThemedAlignJustify = withUnistyles(AlignJustify);
 const ThemedColumns2 = withUnistyles(Columns2);
-const ThemedPilcrow = withUnistyles(Pilcrow);
-const ThemedWrapText = withUnistyles(WrapText);
-const ThemedListChevronsDownUp = withUnistyles(ListChevronsDownUp);
-const ThemedListChevronsUpDown = withUnistyles(ListChevronsUpDown);
-const ThemedMaximize = withUnistyles(Maximize);
 const noopStateChange = () => {};
-const ThemedChevronDown = withUnistyles(ChevronDown);
-const ThemedMoreHorizontal = withUnistyles(MoreHorizontal);
-const ThemedExternalLink = withUnistyles(ExternalLink);
-const DIFF_OPTIONS_WHITESPACE_ICON = (
-  <ThemedPilcrow size={14} uniProps={foregroundMutedIconColorMapping} />
-);
-const DIFF_OPTIONS_WRAP_ICON = (
-  <ThemedWrapText size={14} uniProps={foregroundMutedIconColorMapping} />
-);
-const DIFF_OPTIONS_SPLIT_ICON = (
-  <ThemedColumns2 size={14} uniProps={foregroundMutedIconColorMapping} />
-);
-const DIFF_OPTIONS_COLLAPSE_ICON = (
-  <ThemedListChevronsDownUp size={14} uniProps={foregroundMutedIconColorMapping} />
-);
-const DIFF_OPTIONS_EXPAND_ICON = (
-  <ThemedListChevronsUpDown size={14} uniProps={foregroundMutedIconColorMapping} />
-);
-const DIFF_OPTIONS_CHANGES_TAB_ICON = (
-  <ThemedMaximize size={14} uniProps={foregroundMutedIconColorMapping} />
-);
 
 interface DiffLayoutToggleProps {
   layout: "unified" | "split";
@@ -277,771 +236,8 @@ export function DiffLayoutToggle({
   );
 }
 
-interface DiffModeMenuProps {
-  diffMode: "uncommitted" | "base";
-  committedDescription?: string;
-  testIDPrefix?: string;
-  onSelectUncommitted: () => void;
-  onSelectBase: () => void;
-}
-
-export function DiffModeMenu({
-  diffMode,
-  committedDescription,
-  testIDPrefix = "changes-diff",
-  onSelectUncommitted,
-  onSelectBase,
-}: DiffModeMenuProps) {
-  const { t } = useTranslation();
-  const uncommittedLabel = t("workspace.git.diff.uncommitted");
-  const committedLabel = t("workspace.git.diff.committed");
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        testID={`${testIDPrefix}-status-trigger`}
-        style={toolbarLabelTriggerStyle}
-        accessibilityRole="button"
-        accessibilityLabel={t("workspace.git.diff.diffMode")}
-      >
-        {(state) => {
-          const highlighted = isToolbarLabelTriggerHighlighted(state);
-          return (
-            <>
-              <Text style={toolbarLabelTriggerTextStyle(highlighted)} numberOfLines={1}>
-                {diffMode === "uncommitted" ? uncommittedLabel : committedLabel}
-              </Text>
-              <ToolbarLabelTriggerIcon>
-                <ThemedChevronDown size={12} uniProps={extraMutedIconColorMapping} />
-              </ToolbarLabelTriggerIcon>
-            </>
-          );
-        }}
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" width={260} testID={`${testIDPrefix}-status-menu`}>
-        <DropdownMenuItem
-          testID={`${testIDPrefix}-mode-uncommitted`}
-          selected={diffMode === "uncommitted"}
-          onSelect={onSelectUncommitted}
-        >
-          {uncommittedLabel}
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem
-          testID={`${testIDPrefix}-mode-committed`}
-          selected={diffMode === "base"}
-          description={committedDescription}
-          onSelect={onSelectBase}
-        >
-          {committedLabel}
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-type ChangesPresentation = "combined" | "tree" | "diff";
-
-interface ChangesToolbarRefreshAction {
-  isRefreshing: boolean;
-  onRefresh: () => void;
-}
-
-interface ChangesToolbarInlineDiffToggle {
-  value: boolean;
-  onToggle: () => void;
-}
-
-interface ChangesToolbarDiffOptions {
-  collapse: {
-    allFilesCollapsed: boolean;
-    onCollapseAll: () => void;
-    onExpandAll: () => void;
-  } | null;
-  layout: {
-    value: "unified" | "split";
-    onToggle: () => void;
-  } | null;
-  hideWhitespace: boolean;
-  wrapLines: boolean;
-  onToggleHideWhitespace: () => void;
-  onToggleWrapLines: () => void;
-}
-
-type ChangesToolbarMode =
-  | {
-      kind: "tree";
-      onOpenDiff: () => void;
-      inlineDiff: ChangesToolbarInlineDiffToggle | null;
-      refresh: ChangesToolbarRefreshAction | null;
-    }
-  | {
-      kind: "diff";
-      options: ChangesToolbarDiffOptions;
-      refresh: ChangesToolbarRefreshAction | null;
-    }
-  | {
-      kind: "combined";
-      options: ChangesToolbarDiffOptions;
-      refresh: ChangesToolbarRefreshAction | null;
-      treeToggle: { visible: boolean; onToggle: () => void } | null;
-      inlineDiff: ChangesToolbarInlineDiffToggle | null;
-    };
-
-function buildChangesToolbarMode(input: {
-  presentation: ChangesPresentation;
-  compact: boolean;
-  hasChanges: boolean;
-  canUseSplitLayout: boolean;
-  refreshSupported: boolean;
-  isRefreshing: boolean;
-  layout: "unified" | "split";
-  hideWhitespace: boolean;
-  wrapLines: boolean;
-  treeVisible: boolean;
-  onOpenDiff: () => void;
-  inlineDiff: ChangesToolbarInlineDiffToggle | null;
-  onRefresh: () => void;
-  onCollapseAll: () => void;
-  onExpandAll: () => void;
-  allFilesCollapsed: boolean;
-  onToggleLayout: () => void;
-  onToggleHideWhitespace: () => void;
-  onToggleWrapLines: () => void;
-  onToggleTree: () => void;
-}): ChangesToolbarMode {
-  const refresh = input.refreshSupported
-    ? { isRefreshing: input.isRefreshing, onRefresh: input.onRefresh }
-    : null;
-  if (input.presentation === "tree") {
-    return {
-      kind: "tree",
-      onOpenDiff: input.onOpenDiff,
-      inlineDiff: input.inlineDiff,
-      refresh,
-    };
-  }
-  const options: ChangesToolbarDiffOptions = {
-    collapse: input.hasChanges
-      ? {
-          allFilesCollapsed: input.allFilesCollapsed,
-          onCollapseAll: input.onCollapseAll,
-          onExpandAll: input.onExpandAll,
-        }
-      : null,
-    layout: input.canUseSplitLayout
-      ? { value: input.layout, onToggle: input.onToggleLayout }
-      : null,
-    hideWhitespace: input.hideWhitespace,
-    wrapLines: input.wrapLines,
-    onToggleHideWhitespace: input.onToggleHideWhitespace,
-    onToggleWrapLines: input.onToggleWrapLines,
-  };
-  if (input.presentation === "diff") {
-    return { kind: "diff", options, refresh };
-  }
-  return {
-    kind: "combined",
-    options,
-    refresh,
-    treeToggle:
-      !input.compact && input.hasChanges
-        ? { visible: input.treeVisible, onToggle: input.onToggleTree }
-        : null,
-    inlineDiff: input.inlineDiff,
-  };
-}
-
-interface ChangesPullRequestLinkModel extends Pick<PrHint, "forge" | "number" | "state" | "url"> {
-  onOpen: () => void;
-}
-
-interface ChangesRepositoryToolbarModel {
-  branchName: string | null;
-  cwd: string;
-  gitActions: GitActions | null;
-  pullRequest: ChangesPullRequestLinkModel | null;
-  serverId: string;
-  workspaceId?: string | null;
-}
-
-interface ChangesComparisonToolbarModel {
-  committedDescription?: string;
-  diffMode: "uncommitted" | "base";
-  mode: ChangesToolbarMode;
-  selectedDiffStat: { additions: number; deletions: number } | null;
-  onSelectBase: () => void;
-  onSelectUncommitted: () => void;
-}
-
-interface ChangesHeaderProps {
-  compact: boolean;
-  repository: ChangesRepositoryToolbarModel;
-  comparison: ChangesComparisonToolbarModel;
-  sidebarSurface: boolean;
-}
-
-interface BuildChangesHeaderModelInput {
-  branchName: string | null;
-  committedDescription?: string;
-  compact: boolean;
-  cwd: string;
-  diffMode: "uncommitted" | "base";
-  gitActions: GitActions;
-  mode: ChangesToolbarMode;
-  onOpenPullRequest: () => void;
-  onSelectBase: () => void;
-  onSelectUncommitted: () => void;
-  pullRequest: PrHint | null;
-  selectedDiffStat: { additions: number; deletions: number } | null;
-  serverId: string;
-  workspaceId?: string | null;
-}
-
-function buildChangesHeaderModel(input: BuildChangesHeaderModelInput): {
-  repository: ChangesRepositoryToolbarModel;
-  comparison: ChangesComparisonToolbarModel;
-} {
-  return {
-    repository: {
-      branchName: input.branchName,
-      cwd: input.cwd,
-      gitActions: input.compact ? input.gitActions : null,
-      pullRequest: input.pullRequest
-        ? { ...input.pullRequest, onOpen: input.onOpenPullRequest }
-        : null,
-      serverId: input.serverId,
-      workspaceId: input.workspaceId,
-    },
-    comparison: {
-      committedDescription: input.committedDescription,
-      diffMode: input.diffMode,
-      mode: input.mode,
-      selectedDiffStat: input.selectedDiffStat,
-      onSelectBase: input.onSelectBase,
-      onSelectUncommitted: input.onSelectUncommitted,
-    },
-  };
-}
-
-// Presentation resolves into these two capability models before rendering. The rows
-// never infer which host or Changes presentation produced them.
-function ChangesHeader({ compact, repository, comparison, sidebarSurface }: ChangesHeaderProps) {
-  if (comparison.mode.kind === "diff") {
-    return (
-      <ChangesDiffOnlyToolbar
-        compact={compact}
-        mode={comparison.mode}
-        sidebarSurface={sidebarSurface}
-      />
-    );
-  }
-  return (
-    <View>
-      <ChangesRepositoryToolbar
-        compact={compact}
-        model={repository}
-        sidebarSurface={sidebarSurface}
-      />
-      <ChangesComparisonToolbar
-        compact={compact}
-        model={comparison}
-        sidebarSurface={sidebarSurface}
-      />
-    </View>
-  );
-}
-
-function ChangesDiffOnlyToolbar({
-  compact,
-  mode,
-  sidebarSurface,
-}: {
-  compact: boolean;
-  mode: Extract<ChangesToolbarMode, { kind: "diff" }>;
-  sidebarSurface: boolean;
-}) {
-  return (
-    <ChangesToolbarRow
-      compact={compact}
-      sidebarSurface={sidebarSurface}
-      testID="changes-header"
-      trailing="glyph"
-    >
-      <ChangesToolbarLeading />
-      <ChangesToolbarTrailing>
-        <ChangesToolbarActions mode={mode} compact={compact} />
-      </ChangesToolbarTrailing>
-    </ChangesToolbarRow>
-  );
-}
-
-function ChangesToolbarRow({
-  children,
-  compact,
-  sidebarSurface,
-  testID,
-  trailing,
-}: {
-  children: ReactNode;
-  compact: boolean;
-  sidebarSurface: boolean;
-  testID: string;
-  /** What the row's last control paints, so it can pad to the shared trailing rail. */
-  trailing: ToolbarTrailingControl;
-}) {
-  const toolbarStyle = useMemo(
-    () => [
-      styles.changesToolbar,
-      { paddingRight: paneContentToolbarTrailingPadding(compact, trailing) },
-      sidebarSurface ? styles.changesToolbarSidebar : null,
-    ],
-    [compact, sidebarSurface, trailing],
-  );
-  return (
-    <PaneContentToolbar style={toolbarStyle} testID={testID}>
-      {children}
-    </PaneContentToolbar>
-  );
-}
-
-function ChangesToolbarLeading({ children }: { children?: ReactNode }) {
-  return <View style={styles.changesToolbarIdentity}>{children}</View>;
-}
-
-function ChangesToolbarTrailing({ children }: { children: ReactNode }) {
-  return <ToolbarControls style={styles.changesToolbarControls}>{children}</ToolbarControls>;
-}
-
-function ChangesRepositoryToolbar({
-  compact,
-  model,
-  sidebarSurface,
-}: {
-  compact: boolean;
-  model: ChangesRepositoryToolbarModel;
-  sidebarSurface: boolean;
-}) {
-  return (
-    <ChangesToolbarRow
-      compact={compact}
-      sidebarSurface={sidebarSurface}
-      testID="changes-repository-header"
-      trailing={model.gitActions ? "framed" : "glyph"}
-    >
-      <ChangesToolbarLeading>
-        <BranchSwitcher
-          currentBranchName={model.branchName}
-          serverId={model.serverId}
-          workspaceId={model.workspaceId ?? model.cwd}
-          workspaceDirectory={model.cwd}
-          isGitCheckout
-          testID="changes-branch-switcher"
-        />
-      </ChangesToolbarLeading>
-      <ChangesToolbarTrailing>
-        {model.pullRequest ? (
-          <>
-            <ChangesPullRequestLink model={model.pullRequest} />
-            <ChangesPullRequestExternalLink compact={compact} model={model.pullRequest} />
-          </>
-        ) : null}
-        {model.gitActions ? <GitActionsSplitButton gitActions={model.gitActions} menuOnly /> : null}
-      </ChangesToolbarTrailing>
-    </ChangesToolbarRow>
-  );
-}
-
-function ChangesPullRequestLink({ model }: { model: ChangesPullRequestLinkModel }) {
-  const { t } = useTranslation();
-  const presentation = getForgePresentation(model.forge);
-  const label = `${presentation.numberPrefix}${model.number}`;
-  return (
-    <Tooltip delayDuration={300} enabledOnDesktop enabledOnMobile={false}>
-      <TooltipTrigger
-        testID="changes-open-pull-request"
-        accessibilityRole="button"
-        accessibilityLabel={`${t("panels.pullRequest.label")} ${label}`}
-        onPress={model.onOpen}
-        style={toolbarLabelTriggerStyle}
-      >
-        {(state) => {
-          const highlighted = isToolbarLabelTriggerHighlighted(state);
-          return (
-            <>
-              <ToolbarLabelTriggerIcon>
-                <PullRequestStateIcon state={model.state} size={14} strokeWidth={1.5} />
-              </ToolbarLabelTriggerIcon>
-              <Text style={toolbarLabelTriggerTextStyle(highlighted)}>{label}</Text>
-            </>
-          );
-        }}
-      </TooltipTrigger>
-      <TooltipContent side="bottom">
-        <Text style={styles.tooltipText}>{t("panels.pullRequest.label")}</Text>
-      </TooltipContent>
-    </Tooltip>
-  );
-}
-
-function ChangesPullRequestExternalLink({
-  compact,
-  model,
-}: {
-  compact: boolean;
-  model: ChangesPullRequestLinkModel;
-}) {
-  const { t } = useTranslation();
-  const presentation = getForgePresentation(model.forge);
-  const label = t("workspace.git.pr.actions.openOn", { brand: presentation.brandLabel });
-  const handlePress = useCallback(() => {
-    void openExternalUrl(model.url);
-  }, [model.url]);
-  return (
-    <ToolbarButton
-      compact={compact}
-      label={label}
-      onPress={handlePress}
-      testID="changes-open-pull-request-external"
-    >
-      <ThemedExternalLink
-        size={paneContentToolbarIconSize(compact)}
-        strokeWidth={1.5}
-        uniProps={extraMutedIconColorMapping}
-      />
-    </ToolbarButton>
-  );
-}
-
-function ChangesComparisonToolbar({
-  compact,
-  model,
-  sidebarSurface,
-}: {
-  compact: boolean;
-  model: ChangesComparisonToolbarModel;
-  sidebarSurface: boolean;
-}) {
-  return (
-    <ChangesToolbarRow
-      compact={compact}
-      sidebarSurface={sidebarSurface}
-      testID="changes-header"
-      trailing="glyph"
-    >
-      <ChangesToolbarLeading>
-        <DiffModeMenu
-          diffMode={model.diffMode}
-          committedDescription={model.committedDescription}
-          onSelectUncommitted={model.onSelectUncommitted}
-          onSelectBase={model.onSelectBase}
-        />
-        {model.selectedDiffStat ? (
-          <DiffStat
-            additions={model.selectedDiffStat.additions}
-            deletions={model.selectedDiffStat.deletions}
-            testID="changes-selected-diff-stat"
-          />
-        ) : null}
-      </ChangesToolbarLeading>
-      <ChangesToolbarTrailing>
-        <ChangesToolbarActions mode={model.mode} compact={compact} />
-      </ChangesToolbarTrailing>
-    </ChangesToolbarRow>
-  );
-}
-
-function ChangesToolbarActions({ mode, compact }: { mode: ChangesToolbarMode; compact: boolean }) {
-  if (mode.kind === "tree") {
-    return (
-      <>
-        {mode.refresh ? <ChangesRefreshButton refresh={mode.refresh} compact={compact} /> : null}
-        <ChangesOptionsMenu mode={mode} compact={compact} />
-      </>
-    );
-  }
-  if (mode.kind === "diff") {
-    return (
-      <>
-        {mode.refresh ? <ChangesRefreshButton refresh={mode.refresh} compact={compact} /> : null}
-        <ChangesDiffToolbar options={mode.options} compact={compact} />
-      </>
-    );
-  }
-  return (
-    <>
-      {mode.treeToggle ? (
-        <TreeRailToggle
-          visible={mode.treeToggle.visible}
-          testID="changes-toggle-tree"
-          onToggle={mode.treeToggle.onToggle}
-        />
-      ) : null}
-      {mode.refresh ? <ChangesRefreshButton refresh={mode.refresh} compact={compact} /> : null}
-      <ChangesOptionsMenu mode={mode} compact={compact} />
-    </>
-  );
-}
-
-function ChangesDiffToolbar({
-  options,
-  compact,
-}: {
-  options: ChangesToolbarDiffOptions;
-  compact: boolean;
-}) {
-  const { t } = useTranslation();
-  const iconSize = paneContentToolbarIconSize(compact);
-  const collapseLabel = t(
-    options.collapse?.allFilesCollapsed
-      ? "workspace.git.diff.expandAllFiles"
-      : "workspace.git.diff.collapseAllFiles",
-  );
-  const whitespaceLabel = options.hideWhitespace
-    ? t("workspace.git.diff.showWhitespace")
-    : t("workspace.git.diff.hideWhitespace");
-  const wrapLinesLabel = options.wrapLines
-    ? t("workspace.git.diff.scrollLongLines")
-    : t("workspace.git.diff.wrapLongLines");
-  const layoutLabel =
-    options.layout?.value === "split"
-      ? t("workspace.git.diff.switchToUnified")
-      : t("workspace.git.diff.switchToSplit");
-  return (
-    <>
-      {options.collapse ? (
-        <ToolbarButton
-          compact={compact}
-          label={collapseLabel}
-          testID="changes-toggle-collapse-all"
-          onPress={
-            options.collapse.allFilesCollapsed
-              ? options.collapse.onExpandAll
-              : options.collapse.onCollapseAll
-          }
-        >
-          {options.collapse.allFilesCollapsed ? (
-            <ThemedListChevronsUpDown size={iconSize} uniProps={extraMutedIconColorMapping} />
-          ) : (
-            <ThemedListChevronsDownUp size={iconSize} uniProps={extraMutedIconColorMapping} />
-          )}
-        </ToolbarButton>
-      ) : null}
-      {options.layout ? (
-        <ToolbarButton
-          compact={compact}
-          label={layoutLabel}
-          selected={options.layout.value === "split"}
-          testID="changes-toggle-layout"
-          onPress={options.layout.onToggle}
-        >
-          <ThemedColumns2 size={iconSize} uniProps={extraMutedIconColorMapping} />
-        </ToolbarButton>
-      ) : null}
-      <ToolbarButton
-        compact={compact}
-        label={whitespaceLabel}
-        selected={options.hideWhitespace}
-        testID="changes-toggle-whitespace"
-        onPress={options.onToggleHideWhitespace}
-      >
-        <ThemedPilcrow size={iconSize} uniProps={extraMutedIconColorMapping} />
-      </ToolbarButton>
-      <ToolbarButton
-        compact={compact}
-        label={wrapLinesLabel}
-        selected={options.wrapLines}
-        testID="changes-toggle-wrap-lines"
-        onPress={options.onToggleWrapLines}
-      >
-        <ThemedWrapText size={iconSize} uniProps={extraMutedIconColorMapping} />
-      </ToolbarButton>
-    </>
-  );
-}
-
-function ChangesRefreshButton({
-  refresh,
-  compact,
-}: {
-  refresh: ChangesToolbarRefreshAction;
-  compact: boolean;
-}) {
-  const { t } = useTranslation();
-  const refreshLabel = refresh.isRefreshing
-    ? t("workspace.git.diff.refreshing")
-    : t("workspace.git.diff.refresh");
-  return (
-    <ToolbarButton
-      label={refreshLabel}
-      compact={compact}
-      disabled={refresh.isRefreshing}
-      testID="changes-refresh"
-      onPress={refresh.onRefresh}
-    >
-      {refresh.isRefreshing ? (
-        <ThemedLoadingSpinner
-          size={paneContentToolbarIconSize(compact)}
-          uniProps={extraMutedIconColorMapping}
-        />
-      ) : (
-        <ThemedRotateCw
-          size={paneContentToolbarIconSize(compact)}
-          uniProps={extraMutedIconColorMapping}
-        />
-      )}
-    </ToolbarButton>
-  );
-}
-
-type ChangesOptionsMenuMode = Extract<ChangesToolbarMode, { kind: "tree" | "combined" }>;
-
-function ChangesOptionsMenu({ mode, compact }: { mode: ChangesOptionsMenuMode; compact: boolean }) {
-  const { t } = useTranslation();
-  const optionsLabel = t("workspace.git.diff.options");
-  const content =
-    mode.kind === "tree" ? (
-      <ChangesTreeOptions onOpenDiff={mode.onOpenDiff} inlineDiff={mode.inlineDiff} />
-    ) : (
-      <>
-        <ChangesDiffOptions options={mode.options} />
-        {mode.inlineDiff ? (
-          <>
-            <DropdownMenuSeparator />
-            <ChangesInlineDiffOption toggle={mode.inlineDiff} />
-          </>
-        ) : null}
-      </>
-    );
-
-  return (
-    <DropdownMenu>
-      <ToolbarButton
-        kind="menu"
-        label={optionsLabel}
-        compact={compact}
-        testID="changes-options-menu"
-      >
-        <ThemedMoreHorizontal
-          size={paneContentToolbarIconSize(compact)}
-          uniProps={extraMutedIconColorMapping}
-        />
-      </ToolbarButton>
-      <DropdownMenuContent align="end" width={240} testID="changes-options-menu-content">
-        {content}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-function ChangesTreeOptions({
-  onOpenDiff,
-  inlineDiff,
-}: {
-  onOpenDiff: () => void;
-  inlineDiff: ChangesToolbarInlineDiffToggle | null;
-}) {
-  const { t } = useTranslation();
-  return (
-    <>
-      <DropdownMenuItem
-        leading={DIFF_OPTIONS_CHANGES_TAB_ICON}
-        testID="changes-open-tab"
-        onSelect={onOpenDiff}
-      >
-        {t("workspace.git.diff.openDiffTab")}
-      </DropdownMenuItem>
-      {inlineDiff ? (
-        <>
-          <DropdownMenuSeparator />
-          <ChangesInlineDiffOption toggle={inlineDiff} />
-        </>
-      ) : null}
-    </>
-  );
-}
-
-function ChangesInlineDiffOption({ toggle }: { toggle: ChangesToolbarInlineDiffToggle }) {
-  const { t } = useTranslation();
-  return (
-    <DropdownMenuItem
-      selected={toggle.value}
-      testID="changes-toggle-inline-diff"
-      onSelect={toggle.onToggle}
-    >
-      {t("workspace.git.diff.inlineDiff")}
-    </DropdownMenuItem>
-  );
-}
-
-function ChangesDiffOptions({ options }: { options: ChangesToolbarDiffOptions }) {
-  const { t } = useTranslation();
-  const collapseLabel = t(
-    options.collapse?.allFilesCollapsed
-      ? "workspace.git.diff.expandAllFiles"
-      : "workspace.git.diff.collapseAllFiles",
-  );
-  const whitespaceLabel = options.hideWhitespace
-    ? t("workspace.git.diff.showWhitespace")
-    : t("workspace.git.diff.hideWhitespace");
-  const wrapLinesLabel = options.wrapLines
-    ? t("workspace.git.diff.scrollLongLines")
-    : t("workspace.git.diff.wrapLongLines");
-
-  return (
-    <>
-      {options.collapse ? (
-        <>
-          <DropdownMenuItem
-            leading={
-              options.collapse.allFilesCollapsed
-                ? DIFF_OPTIONS_EXPAND_ICON
-                : DIFF_OPTIONS_COLLAPSE_ICON
-            }
-            testID="changes-toggle-collapse-all"
-            onSelect={
-              options.collapse.allFilesCollapsed
-                ? options.collapse.onExpandAll
-                : options.collapse.onCollapseAll
-            }
-          >
-            {collapseLabel}
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
-        </>
-      ) : null}
-      {options.layout ? (
-        <DropdownMenuItem
-          leading={DIFF_OPTIONS_SPLIT_ICON}
-          selected={options.layout.value === "split"}
-          testID="changes-toggle-layout"
-          onSelect={options.layout.onToggle}
-        >
-          {t("workspace.git.diff.split")}
-        </DropdownMenuItem>
-      ) : null}
-      <DropdownMenuItem
-        leading={DIFF_OPTIONS_WHITESPACE_ICON}
-        selected={options.hideWhitespace}
-        testID="changes-toggle-whitespace"
-        onSelect={options.onToggleHideWhitespace}
-      >
-        {whitespaceLabel}
-      </DropdownMenuItem>
-      <DropdownMenuItem
-        leading={DIFF_OPTIONS_WRAP_ICON}
-        selected={options.wrapLines}
-        testID="changes-toggle-wrap-lines"
-        onSelect={options.onToggleWrapLines}
-      >
-        {wrapLinesLabel}
-      </DropdownMenuItem>
-    </>
-  );
-}
-
-const ThemedRotateCw = withUnistyles(RotateCw);
-
 interface DiffBodyContentProps {
+  mounted: boolean;
   isStatusLoading: boolean;
   statusErrorMessage: string | null;
   notGit: boolean;
@@ -1051,12 +247,14 @@ interface DiffBodyContentProps {
   hasChanges: boolean;
   emptyMessage: string;
   emptyAction: ChangesEmptyAction | null;
-  children: ReactElement;
+  children: ReactNode;
+  loadingLabel: string;
   checkingRepositoryLabel: string;
   notRepositoryLabel: string;
 }
 
 function DiffBodyContent({
+  mounted,
   isStatusLoading,
   statusErrorMessage,
   notGit,
@@ -1068,11 +266,16 @@ function DiffBodyContent({
   emptyAction,
   children,
   checkingRepositoryLabel,
+  loadingLabel,
   notRepositoryLabel,
 }: DiffBodyContentProps) {
   if (isStatusLoading) {
     return (
-      <View style={styles.loadingContainer}>
+      <View
+        style={styles.loadingContainer}
+        accessibilityRole="progressbar"
+        accessibilityLabel={loadingLabel}
+      >
         <ThemedLoadingSpinner size="large" uniProps={foregroundMutedIconColorMapping} />
         <Text style={styles.loadingText}>{checkingRepositoryLabel}</Text>
       </View>
@@ -1094,12 +297,16 @@ function DiffBodyContent({
   }
   if (isDiffLoading) {
     return (
-      <View style={styles.loadingContainer}>
+      <View
+        style={styles.loadingContainer}
+        accessibilityRole="progressbar"
+        accessibilityLabel={loadingLabel}
+      >
         <ThemedLoadingSpinner size="large" uniProps={foregroundMutedIconColorMapping} />
       </View>
     );
   }
-  if (diffTooLarge) {
+  if (diffTooLarge && !hasChanges) {
     return <DiffTooLargeState />;
   }
   if (diffErrorMessage) {
@@ -1116,7 +323,7 @@ function DiffBodyContent({
         {emptyAction ? (
           <Button
             variant="ghost"
-            size="xs"
+            size="sm"
             testID="changes-empty-switch-mode"
             onPress={emptyAction.onPress}
           >
@@ -1125,6 +332,9 @@ function DiffBodyContent({
         ) : null}
       </View>
     );
+  }
+  if (!mounted) {
+    return null;
   }
   return children;
 }
@@ -1136,9 +346,11 @@ function computeBaseRefLabel(baseRef: string | undefined, fallbackLabel: string)
 }
 
 function computeCommittedDiffDescription(
-  branchLabel: string,
+  currentBranchName: string | null,
+  status: CheckoutStatusPayload | null,
   baseRefLabel: string,
 ): string | undefined {
+  const branchLabel = currentBranchName ?? (status?.isGit ? status.headShortSha : null);
   if (!branchLabel || !baseRefLabel) {
     return undefined;
   }
@@ -1152,21 +364,20 @@ interface ChangesEmptyAction {
 
 function computeChangesEmptyAction(input: {
   hideWhitespace: boolean;
-  diffMode: "uncommitted" | "base";
+  diffMode: "uncommitted" | "base" | "all";
   status: CheckoutStatusPayload | null;
   seeUncommittedLabel: string;
   seeCommittedLabel: string;
-  selectUncommitted: () => void;
-  selectBase: () => void;
+  selectMode: (mode: WorkingDiffComparison) => void;
 }): ChangesEmptyAction | null {
   if (input.hideWhitespace || !input.status?.isGit) {
     return null;
   }
   if (input.diffMode === "base" && input.status.isDirty) {
-    return { label: input.seeUncommittedLabel, onPress: input.selectUncommitted };
+    return { label: input.seeUncommittedLabel, onPress: () => input.selectMode("uncommitted") };
   }
   if (input.diffMode === "uncommitted" && (input.status.aheadBehind?.ahead ?? 0) > 0) {
-    return { label: input.seeCommittedLabel, onPress: input.selectBase };
+    return { label: input.seeCommittedLabel, onPress: () => input.selectMode("base") };
   }
   return null;
 }
@@ -1278,7 +489,7 @@ function ChangesTreeRail({
 }: {
   shown: boolean;
   children: ReactElement;
-  files: ParsedDiffFile[];
+  files: DiffFileHeader[];
   mode: WorkingDiffMode;
   onSelectFile: (path: string) => void;
   treeWidth?: number;
@@ -1318,7 +529,7 @@ function ChangesBody({
   children: ReactElement;
   desktopTreeVisible: boolean;
   isMobile: boolean;
-  files: ParsedDiffFile[];
+  files: DiffFileHeader[];
   mode: WorkingDiffMode;
   onSelectFile: (path: string) => void;
   treeWidth?: number;
@@ -1386,12 +597,14 @@ function useDiffTabNavigation({
   serverId,
   workspaceId,
   cwd,
+  repositoryPath,
   isMobile,
   pullRequestOpenLocation,
 }: {
   serverId: string;
   workspaceId?: string | null;
   cwd: string;
+  repositoryPath: string | null;
   isMobile: boolean;
   pullRequestOpenLocation: PullRequestOpenLocation;
 }) {
@@ -1414,20 +627,23 @@ function useDiffTabNavigation({
   const openCommit = useCallback(
     (sha: string) => {
       if (persistenceKey) {
-        openWorkspaceTab(persistenceKey, { kind: "commit_diff", sha }, FOCUSED_PANE_PLACEMENT);
+        openWorkspaceTab(
+          persistenceKey,
+          { kind: "commit_diff", sha, ...(repositoryPath ? { repositoryPath } : {}) },
+          FOCUSED_PANE_PLACEMENT,
+        );
       }
     },
-    [openWorkspaceTab, persistenceKey],
+    [openWorkspaceTab, persistenceKey, repositoryPath],
   );
   const openPullRequest = useCallback(() => {
     if (!persistenceKey) return;
     openWorkspacePullRequest({
       isCompact: isMobile,
       workspaceKey: persistenceKey,
-      checkout: { serverId, cwd, isGit: true },
       destination: pullRequestOpenLocation,
     });
-  }, [cwd, isMobile, persistenceKey, pullRequestOpenLocation, serverId]);
+  }, [isMobile, persistenceKey, pullRequestOpenLocation]);
   return {
     openDiff,
     openCommit,
@@ -1435,23 +651,252 @@ function useDiffTabNavigation({
   };
 }
 
-export function ChangesSurface({
-  serverId,
-  workspaceId,
+function useDiffDocumentFocusState(input: {
+  focusPath?: string;
+  focusRequestId?: number;
+  presentation: ChangesPresentation;
+  onSelectDiffFile?: (path: string) => void;
+}) {
+  const { focusPath, focusRequestId, presentation, onSelectDiffFile } = input;
+  const [localFocusRequest, setLocalFocusRequest] = useState<{
+    path: string;
+    revision: number;
+  } | null>(null);
+  const [consumedFocusKey, setConsumedFocusKey] = useState<string | null>(null);
+  const externalFocusRequest = useMemo(
+    () => (focusPath ? { path: focusPath, revision: focusRequestId ?? 0 } : null),
+    [focusPath, focusRequestId],
+  );
+  const documentFocusRequest =
+    localFocusRequest &&
+    (!externalFocusRequest || localFocusRequest.revision >= externalFocusRequest.revision)
+      ? localFocusRequest
+      : externalFocusRequest;
+  const pendingFocusRequest =
+    documentFocusRequest &&
+    diffFocusRequestKey(documentFocusRequest.path, documentFocusRequest.revision) !==
+      consumedFocusKey
+      ? documentFocusRequest
+      : null;
+  const handleSelectTreeFile = useCallback(
+    (path: string) => {
+      if (presentation === "tree" && onSelectDiffFile) {
+        onSelectDiffFile(path);
+        return;
+      }
+      setLocalFocusRequest((current) => ({
+        path,
+        revision: Math.max(Date.now(), (current?.revision ?? 0) + 1),
+      }));
+    },
+    [onSelectDiffFile, presentation],
+  );
+  return {
+    pendingFocusRequest,
+    handleSelectTreeFile,
+    onFocusConsumed: setConsumedFocusKey,
+  };
+}
+
+function useChangesWorkingMode({
+  workspace,
   cwd,
-  enabled,
+  repositoryPath,
+  status,
+  diffMode,
+  reviewActions,
+  pendingFocusRequest,
+  onFocusConsumed,
+  onFilePress,
+  onOpenFile,
+  onOpenDiff,
+  onOpenDiffInVsCode,
+  onOpenFileInVsCode,
+  onOpenToSide,
+  onAddToChat,
+}: {
+  workspace: WorkspaceRef;
+  cwd: string;
+  repositoryPath: string | null;
+  status: CheckoutStatusPayload | null;
+  diffMode: "uncommitted" | "base" | "all";
+  reviewActions: ReturnType<typeof useWorkingDiff>["reviewActions"];
+  pendingFocusRequest: { path: string; revision: number } | null;
+  onFocusConsumed: (key: string) => void;
+  /** Replaces expanding a pressed file's diff inline. */
+  onFilePress?: (path: string) => void;
+  onOpenFile?: (path: string) => void;
+  onOpenDiff?: (path: string) => void;
+  onOpenDiffInVsCode?: (path: string) => void;
+  onOpenFileInVsCode?: (path: string) => void;
+  onOpenToSide?: (path: string) => void;
+  onAddToChat?: (path: string) => void;
+}) {
+  const { serverId, workspaceId } = workspace;
+  const { t } = useTranslation();
+  const toast = useToast();
+  const client = useSessionStore((state) => state.sessions[serverId]?.client);
+  // COMPAT(fsEntryDuplicate): added in v0.3.0, remove gate after 2027-02-09.
+  const fsEntryDuplicateEnabled = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.features?.fsEntryDuplicate === true,
+  );
+  const worktreeScope = useMemo(
+    () => resolveWorktreeScope({ cwd, checkoutStatus: status }),
+    [cwd, status],
+  );
+  const changesFileActions = useWorkspaceFileActions({
+    workspace,
+    workspaceRoot: worktreeScope.fileRoot,
+  });
+  const resolveFileTargetPath = useCallback(
+    (path: string) => {
+      const target = resolveWorktreeDiffFilePaths({
+        diffPath: path,
+        ...worktreeScope,
+      }).workspaceTarget;
+      // The scope resolves against the nested repository; tabs and chat count from the workspace.
+      const isRepositoryRelative = repositoryPath !== null && !isAbsolutePath(target);
+      return isRepositoryRelative ? `${repositoryPath}/${target}` : target;
+    },
+    [repositoryPath, worktreeScope],
+  );
+  const handleOpenFile = useCallback(
+    (path: string) => onOpenFile?.(resolveFileTargetPath(path)),
+    [onOpenFile, resolveFileTargetPath],
+  );
+  const handleAddToChat = useCallback(
+    (path: string) => onAddToChat?.(resolveFileTargetPath(path)),
+    [onAddToChat, resolveFileTargetPath],
+  );
+  const handleCopyRelativePath = useCallback(
+    (path: string) =>
+      changesFileActions.copyRelativePath(
+        resolveWorktreeDiffFilePaths({ diffPath: path, ...worktreeScope }).copyRelativePath,
+      ),
+    [changesFileActions, worktreeScope],
+  );
+  const workspaceFileDragScope = useMemo(
+    () => ({ serverId, workspaceId, resolvePath: resolveFileTargetPath }),
+    [resolveFileTargetPath, serverId, workspaceId],
+  );
+  const handleDuplicatePath = useCallback(
+    async (path: string) => {
+      if (!client) {
+        return;
+      }
+      try {
+        const resolved = resolveWorktreeDiffFilePaths({ diffPath: path, ...worktreeScope });
+        const payload = await client.duplicateFileEntry({
+          cwd: worktreeScope.fileRoot,
+          path: resolved.repoRelativePath,
+        });
+        if (!payload.success) {
+          toast.error(payload.error ?? t("workspace.fileExplorer.errors.duplicateFailed"));
+        }
+      } catch (cause) {
+        toast.error(cause instanceof Error ? cause.message : String(cause));
+      }
+    },
+    [client, t, toast, worktreeScope],
+  );
+  const onRevertPath = useDiscardChangesAction({ serverId, cwd, diffMode });
+  return useMemo(
+    () => ({
+      kind: "working" as const,
+      reviewActions,
+      onFilePress,
+      focusPath: pendingFocusRequest?.path,
+      focusRequestId: pendingFocusRequest?.revision,
+      onFocusConsumed,
+      workspaceFileDragScope,
+      onOpenFile: onOpenFile ? handleOpenFile : undefined,
+      onOpenDiff,
+      onOpenDiffInVsCode,
+      onOpenFileInVsCode,
+      onOpenToSide,
+      onAddToChat: onAddToChat ? handleAddToChat : undefined,
+      onCopyPath: changesFileActions.copyPath,
+      onCopyRelativePath: handleCopyRelativePath,
+      onReveal: changesFileActions.revealTargetName
+        ? changesFileActions.revealInFileManager
+        : undefined,
+      revealTargetName: changesFileActions.revealTargetName ?? undefined,
+      onDownload: changesFileActions.download,
+      onDuplicate: fsEntryDuplicateEnabled ? handleDuplicatePath : undefined,
+      onRevert: onRevertPath,
+    }),
+    [
+      reviewActions,
+      onFilePress,
+      pendingFocusRequest?.path,
+      pendingFocusRequest?.revision,
+      onFocusConsumed,
+      workspaceFileDragScope,
+      onOpenFile,
+      handleOpenFile,
+      onOpenDiff,
+      onOpenDiffInVsCode,
+      onOpenFileInVsCode,
+      onOpenToSide,
+      onAddToChat,
+      handleAddToChat,
+      changesFileActions,
+      handleCopyRelativePath,
+      handleDuplicatePath,
+      fsEntryDuplicateEnabled,
+      onRevertPath,
+    ],
+  );
+}
+
+function useChangesRefresh(serverId: string, cwd: string) {
+  const { t } = useTranslation();
+  const reportError = useGitErrorToast();
+  const refreshSupported = useSessionStore(
+    (s) => s.sessions[serverId]?.serverInfo?.features?.checkoutRefresh === true,
+  );
+  const runRefresh = useCheckoutGitActionsStore((s) => s.refresh);
+  const isRefreshing =
+    useCheckoutGitActionsStore((s) => s.getStatus({ serverId, cwd, actionId: "refresh" })) ===
+    "pending";
+
+  const handleRefresh = useCallback(() => {
+    if (isRefreshing) {
+      return;
+    }
+    void runRefresh({ serverId, cwd }).catch((error) => {
+      reportError(error, t("workspace.git.diff.failedRefresh"));
+    });
+  }, [cwd, isRefreshing, reportError, runRefresh, serverId, t]);
+
+  return { refreshSupported, isRefreshing, handleRefresh };
+}
+
+export function ChangesSurface({
+  workspace,
+  tabId,
+  cwd,
   presentation = "combined",
   focusPath,
   focusRequestId,
   onOpenFile,
+  onOpenDiff,
+  onOpenDiffInVsCode,
+  onOpenFileInVsCode,
+  pressOpensVsCodeDiff,
   onOpenToSide,
   onSelectDiffFile,
   onAddToChat,
+  repositoryPath = null,
+  repositoryPicker,
   state: changesState,
   onStateChange,
 }: ChangesSurfaceProps) {
+  const { serverId, workspaceId } = workspace;
   const { settings: appSettings } = useAppSettings();
   const { preferences, updatePreferences } = useChangesPreferences();
+  const isActive = useRetainedPanelActive();
+  const diffMounted = useRetainedPanelContentMounted();
   const { t } = useTranslation();
   const isMobile = useIsCompactFormFactor();
   const canUseSplitLayout = isWeb && !isMobile;
@@ -1492,12 +937,6 @@ export function ChangesSurface({
   }, [preferences.layout, updatePreferences]);
   const codeFontSize = appSettings.codeFontSize;
 
-  const toast = useToast();
-  const isLocalDaemon = useIsLocalDaemon(serverId);
-  const { targets: desktopOpenTargets } = useDesktopOpenTargets({
-    isLocalExecution: isLocalDaemon,
-  });
-  const fileManagerTarget = desktopOpenTargets.find((target) => target.kind === "file-manager");
   const {
     openDiff: handleOpenDiff,
     openCommit: handleCommitPress,
@@ -1506,31 +945,11 @@ export function ChangesSurface({
     serverId,
     workspaceId,
     cwd,
+    repositoryPath,
     isMobile,
     pullRequestOpenLocation: appSettings.pullRequestOpenLocation,
   });
-  const refreshSupported = useSessionStore(
-    (s) => s.sessions[serverId]?.serverInfo?.features?.checkoutRefresh === true,
-  );
-  const client = useSessionStore((state) => state.sessions[serverId]?.client);
-  // COMPAT(fsEntryDuplicate): added in v0.3.0, remove gate after 2027-02-09.
-  const fsEntryDuplicateEnabled = useSessionStore(
-    (state) => state.sessions[serverId]?.serverInfo?.features?.fsEntryDuplicate === true,
-  );
-  const runRefresh = useCheckoutGitActionsStore((s) => s.refresh);
-  const isRefreshing =
-    useCheckoutGitActionsStore((s) => s.getStatus({ serverId, cwd, actionId: "refresh" })) ===
-    "pending";
-
-  const handleRefresh = useCallback(() => {
-    if (isRefreshing) {
-      return;
-    }
-    void runRefresh({ serverId, cwd }).catch((error) => {
-      toast.error(error instanceof Error ? error.message : t("workspace.git.diff.failedRefresh"));
-    });
-  }, [cwd, isRefreshing, runRefresh, serverId, t, toast]);
-
+  const { refreshSupported, isRefreshing, handleRefresh } = useChangesRefresh(serverId, cwd);
   const {
     status,
     isStatusLoading,
@@ -1538,32 +957,37 @@ export function ChangesSurface({
     notGit,
     statusErrorMessage,
     baseRef,
+    defaultBaseRef,
+    isCustomBaseRef,
+    selectBaseRef: handleSelectBaseRef,
     currentBranchName,
     diffMode,
-    selectUncommitted: handleSelectUncommitted,
-    selectBase: handleSelectBase,
+    selectMode,
     files,
+    treeFiles,
     diffPayloadError,
     diffTooLarge,
+    comparisonBaseSha,
     isDiffLoading,
     reviewActions,
     reviewAttachment,
+    reviewFeedback,
   } = useWorkingDiff({
-    serverId,
-    workspaceId: workspaceId ?? undefined,
+    presentation,
+    workspace,
     cwd,
+    repositoryPath,
     ignoreWhitespace: preferences.hideWhitespace,
-    enabled: enabled !== false,
+    enabled: isActive,
   });
   usePublishWorkingDiffAttachment({
     serverId,
-    workspaceId: workspaceId ?? undefined,
+    workspaceId,
     cwd,
     attachment: reviewAttachment,
     enabled: true,
   });
   const {
-    status: pullRequestStatus,
     githubFeaturesEnabled,
     forge,
     authState,
@@ -1611,124 +1035,69 @@ export function ChangesSurface({
     }),
     [appSettings.monoFontFamily, codeFontSize, effectiveLayout, wrapLines],
   );
-  const downloadFile = useFileDownload({ serverId, workspaceId, workspaceRoot: cwd });
-  const handleCopyPath = useCallback(
-    (path: string) => {
-      void Clipboard.setStringAsync(
-        buildAbsoluteExplorerPath({ workspaceRoot: cwd, entryPath: path }),
-      );
-    },
-    [cwd],
+  const baseRefLabel = useMemo(
+    () => computeBaseRefLabel(baseRef, t("workspace.git.diff.base")),
+    [baseRef, t],
   );
-  const handleCopyRelativePath = useCallback((path: string) => {
-    void Clipboard.setStringAsync(path);
-  }, []);
-  const handleRevealPath = useCallback(
-    async (path: string) => {
-      if (!fileManagerTarget) {
-        return;
-      }
-      try {
-        await openDesktopTarget({
-          editorId: fileManagerTarget.id,
-          workspacePath: cwd,
-          filePath: buildAbsoluteExplorerPath({ workspaceRoot: cwd, entryPath: path }),
-        });
-      } catch (cause) {
-        toast.error(
-          cause instanceof Error ? cause.message : t("workspace.fileExplorer.errors.revealFailed"),
-        );
-      }
-    },
-    [cwd, fileManagerTarget, t, toast],
-  );
-  const handleDownloadPath = useCallback(
-    (path: string) => {
-      downloadFile({ fileName: path.split("/").pop() ?? path, path });
-    },
-    [downloadFile],
-  );
-  const handleDuplicatePath = useCallback(
-    async (path: string) => {
-      if (!client) {
-        return;
-      }
-      try {
-        const payload = await client.duplicateFileEntry({ cwd, path });
-        if (!payload.success) {
-          toast.error(payload.error ?? t("workspace.fileExplorer.errors.duplicateFailed"));
-        }
-      } catch (cause) {
-        toast.error(cause instanceof Error ? cause.message : String(cause));
-      }
-    },
-    [client, cwd, t, toast],
-  );
-  const onRevertPath = useDiscardChangesAction({ serverId, cwd, diffMode });
-  const [localFocusRequest, setLocalFocusRequest] = useState<{
-    path: string;
-    revision: number;
-  } | null>(null);
-  const externalFocusRequest = useMemo(
-    () => (focusPath ? { path: focusPath, revision: focusRequestId ?? 0 } : null),
-    [focusPath, focusRequestId],
-  );
-  const documentFocusRequest =
-    localFocusRequest &&
-    (!externalFocusRequest || localFocusRequest.revision >= externalFocusRequest.revision)
-      ? localFocusRequest
-      : externalFocusRequest;
+  const vsCode = useVsCodeFileActions({
+    cwd,
+    status,
+    comparison: diffMode,
+    baseRef,
+    baseLabel: baseRefLabel,
+    comparisonBaseSha,
+    files: treeFiles,
+    onOpenDiff: onOpenDiffInVsCode,
+    onOpenFile: onOpenFileInVsCode,
+  });
+  // Pressing a changed file in the sidebar goes straight to VS Code Web's diff
+  // when files open there. In the Diff tab a press only folds the file: the
+  // reader is already in the diff they chose.
+  const openVsCodeDiffOnPress =
+    pressOpensVsCodeDiff && presentation !== "diff" ? vsCode.openDiff : undefined;
+  const {
+    pendingFocusRequest,
+    handleSelectTreeFile: selectTreeFileInDocument,
+    onFocusConsumed,
+  } = useDiffDocumentFocusState({
+    focusPath,
+    focusRequestId,
+    presentation,
+    onSelectDiffFile,
+  });
   const handleSelectTreeFile = useCallback(
     (path: string) => {
-      if (presentation === "tree" && onSelectDiffFile) {
-        onSelectDiffFile(path);
+      if (openVsCodeDiffOnPress) {
+        openVsCodeDiffOnPress(path);
         return;
       }
-      setLocalFocusRequest((current) => ({
-        path,
-        revision: Math.max(Date.now(), (current?.revision ?? 0) + 1),
-      }));
+      selectTreeFileInDocument(path);
     },
-    [onSelectDiffFile, presentation],
+    [openVsCodeDiffOnPress, selectTreeFileInDocument],
   );
-  const workingMode = useMemo(
-    () => ({
-      kind: "working" as const,
-      reviewActions,
-      focusPath: documentFocusRequest?.path,
-      focusRequestId: documentFocusRequest?.revision,
-      workspaceFileDragScope: workspaceId ? { serverId, workspaceId } : undefined,
-      onOpenFile,
-      onOpenToSide,
-      onAddToChat,
-      onCopyPath: handleCopyPath,
-      onCopyRelativePath: handleCopyRelativePath,
-      onReveal: fileManagerTarget ? handleRevealPath : undefined,
-      revealTargetName: fileManagerTarget?.label,
-      onDownload: handleDownloadPath,
-      onDuplicate: fsEntryDuplicateEnabled ? handleDuplicatePath : undefined,
-      onRevert: onRevertPath,
-    }),
-    [
-      reviewActions,
-      documentFocusRequest?.path,
-      documentFocusRequest?.revision,
-      serverId,
-      workspaceId,
-      onOpenFile,
-      onOpenToSide,
-      onAddToChat,
-      handleCopyPath,
-      handleCopyRelativePath,
-      handleDownloadPath,
-      handleDuplicatePath,
-      handleRevealPath,
-      fileManagerTarget,
-      fsEntryDuplicateEnabled,
-      onRevertPath,
-    ],
-  );
+  const diffScrollStateRef = useDiffScrollStateRef({
+    tabId,
+    diffKey: `${serverId}:${cwd}:${diffMode}:${baseRef ?? ""}:${preferences.hideWhitespace}`,
+  });
+  const workingMode = useChangesWorkingMode({
+    workspace,
+    cwd,
+    repositoryPath,
+    status,
+    diffMode,
+    reviewActions,
+    pendingFocusRequest,
+    onFocusConsumed,
+    onFilePress: openVsCodeDiffOnPress,
+    onOpenFile,
+    onOpenDiff,
+    onOpenDiffInVsCode: vsCode.openDiff,
+    onOpenFileInVsCode: vsCode.openFile,
+    onOpenToSide,
+    onAddToChat,
+  });
 
+  const { bottom: bottomInset } = useSafeAreaInsets();
   const hasChanges = files.length > 0;
   const jumpToFileInset = jumpToFileClearance({
     isCompact: isMobile,
@@ -1753,18 +1122,34 @@ export function ChangesSurface({
   );
   const diffErrorMessage = diffPayloadError?.message ?? null;
   const prErrorMessage = computePrErrorMessage(githubFeaturesEnabled, prPayloadError);
-  const baseRefLabel = useMemo(
-    () => computeBaseRefLabel(baseRef, t("workspace.git.diff.base")),
-    [baseRef, t],
+  const committedDiffDescription = computeCommittedDiffDescription(
+    currentBranchName,
+    status,
+    baseRefLabel,
   );
-  const { gitActions, branchLabel } = useGitActions({
-    serverId,
-    cwd,
-    icons: GIT_ACTION_ICONS,
-  });
-  const committedDiffDescription = useMemo(
-    () => computeCommittedDiffDescription(branchLabel, baseRefLabel),
-    [baseRefLabel, branchLabel],
+  const baseBranchPicker = useMemo<ChangesBaseBranchPickerProps | null>(
+    () =>
+      diffMode === "base"
+        ? {
+            serverId,
+            cwd,
+            label: baseRefLabel,
+            baseRef,
+            defaultBaseRef,
+            isCustomBaseRef,
+            onSelectBaseRef: handleSelectBaseRef,
+          }
+        : null,
+    [
+      baseRef,
+      baseRefLabel,
+      cwd,
+      defaultBaseRef,
+      diffMode,
+      handleSelectBaseRef,
+      isCustomBaseRef,
+      serverId,
+    ],
   );
   const emptyMessage = t("diffViewer.empty");
   const emptyAction = computeChangesEmptyAction({
@@ -1773,39 +1158,54 @@ export function ChangesSurface({
     status,
     seeUncommittedLabel: t("workspace.git.diff.seeUncommittedChanges"),
     seeCommittedLabel: t("workspace.git.diff.seeCommittedChanges"),
-    selectUncommitted: handleSelectUncommitted,
-    selectBase: handleSelectBase,
+    selectMode,
   });
 
   const diffContent: ReactElement = (
-    <DiffBodyContent
-      isStatusLoading={isStatusLoading}
-      statusErrorMessage={statusErrorMessage}
-      notGit={notGit}
-      isDiffLoading={isDiffLoading}
-      diffErrorMessage={diffErrorMessage}
-      diffTooLarge={diffTooLarge}
-      hasChanges={hasChanges}
-      emptyMessage={emptyMessage}
-      emptyAction={emptyAction}
-      checkingRepositoryLabel={t("workspace.git.diff.checkingRepository")}
-      notRepositoryLabel={t("workspace.git.diff.notRepository")}
-    >
-      <DiffDocument
-        files={files}
-        contentInsetBottom={jumpToFileInset}
-        collapseState={collapseState}
-        displayPreferences={sharedDisplayPreferences}
-        mode={workingMode}
+    <View style={styles.diffContainer}>
+      <DiffBodyContent
+        mounted={diffMounted}
+        isStatusLoading={isStatusLoading}
+        statusErrorMessage={statusErrorMessage}
+        notGit={notGit}
+        isDiffLoading={isDiffLoading}
+        diffErrorMessage={diffErrorMessage}
+        diffTooLarge={diffTooLarge}
+        hasChanges={hasChanges}
+        emptyMessage={emptyMessage}
+        emptyAction={emptyAction}
+        loadingLabel={t("common.loading")}
+        checkingRepositoryLabel={t("workspace.git.diff.checkingRepository")}
+        notRepositoryLabel={t("workspace.git.diff.notRepository")}
+      >
+        <DiffDocument
+          files={files}
+          scrollStateRef={diffScrollStateRef}
+          contentInsetBottom={floatingActionsClearance(
+            [jumpToFileInset, reviewFeedback.clearance],
+            bottomInset,
+          )}
+          collapseState={collapseState}
+          displayPreferences={sharedDisplayPreferences}
+          mode={workingMode}
+        />
+      </DiffBodyContent>
+      <ReviewFeedbackAction
+        bottomOffset={jumpToFileInset}
+        enabled={isActive}
+        hasDiff={presentation !== "tree"}
+        model={reviewFeedback.model}
+        state={reviewFeedback.state}
+        workspace={workspace}
       />
-    </DiffBodyContent>
+    </View>
   );
   const bodyContent = (
     <ChangesBody
       presentation={presentation}
       desktopTreeVisible={desktopTreeVisible}
       isMobile={isMobile}
-      files={files}
+      files={treeFiles}
       mode={workingMode}
       onSelectFile={handleSelectTreeFile}
       treeWidth={instanceState.treeWidth}
@@ -1816,9 +1216,9 @@ export function ChangesSurface({
       {diffContent}
     </ChangesBody>
   );
-  const toolbarMode = useMemo(
+  const changesView = useMemo(
     () =>
-      buildChangesToolbarMode({
+      buildChangesView({
         presentation,
         compact: isMobile,
         hasChanges,
@@ -1829,14 +1229,13 @@ export function ChangesSurface({
         hideWhitespace: preferences.hideWhitespace,
         wrapLines,
         treeVisible: desktopTreeVisible,
-        onOpenDiff: handleOpenDiff,
-        inlineDiff: !isMobile
-          ? { value: preferences.inlineDiff, onToggle: handleToggleInlineDiff }
-          : null,
+        inlineDiff: preferences.inlineDiff,
+        allFilesCollapsed,
+        onOpenDiffTab: handleOpenDiff,
+        onToggleInlineDiff: handleToggleInlineDiff,
         onRefresh: handleRefresh,
         onCollapseAll: handleCollapseAllFiles,
         onExpandAll: handleExpandAllFiles,
-        allFilesCollapsed,
         onToggleLayout: handleToggleLayout,
         onToggleHideWhitespace: handleToggleHideWhitespace,
         onToggleWrapLines: handleToggleWrapLines,
@@ -1866,41 +1265,15 @@ export function ChangesSurface({
       wrapLines,
     ],
   );
-  const changesHeaderModel = useMemo(
-    () =>
-      buildChangesHeaderModel({
-        branchName: currentBranchName,
-        committedDescription: committedDiffDescription,
-        compact: isMobile,
-        cwd,
-        diffMode,
-        gitActions,
-        mode: toolbarMode,
-        onOpenPullRequest: handleOpenPullRequest,
-        onSelectBase: handleSelectBase,
-        onSelectUncommitted: handleSelectUncommitted,
-        pullRequest: selectPrHintFromStatus(pullRequestStatus, forge),
-        selectedDiffStat,
-        serverId,
-        workspaceId,
-      }),
-    [
-      committedDiffDescription,
-      currentBranchName,
-      cwd,
-      diffMode,
-      gitActions,
-      handleOpenPullRequest,
-      handleSelectBase,
-      handleSelectUncommitted,
-      isMobile,
-      forge,
-      pullRequestStatus,
-      selectedDiffStat,
-      serverId,
-      toolbarMode,
-      workspaceId,
-    ],
+  const comparison = useMemo(
+    () => ({
+      mode: diffMode,
+      onSelectMode: selectMode,
+      baseRef,
+      committedDescription: committedDiffDescription,
+      stat: selectedDiffStat,
+    }),
+    [baseRef, committedDiffDescription, diffMode, selectMode, selectedDiffStat],
   );
 
   return (
@@ -1910,12 +1283,18 @@ export function ChangesSurface({
       }}
       style={styles.container}
     >
-      {isGit ? (
-        <ChangesHeader
+      {repositoryPicker}
+      {baseBranchPicker ? <ChangesBaseBranchPicker {...baseBranchPicker} /> : null}
+      {status?.isGit ? (
+        <ChangesToolbar
+          serverId={serverId}
+          workspaceId={workspaceId}
+          cwd={cwd}
+          checkout={status}
+          comparison={comparison}
+          view={changesView}
           compact={isMobile}
-          repository={changesHeaderModel.repository}
-          comparison={changesHeaderModel.comparison}
-          sidebarSurface={presentation === "tree"}
+          onOpenPullRequest={handleOpenPullRequest}
         />
       ) : null}
 
@@ -1934,6 +1313,13 @@ export function ChangesSurface({
         ) : null}
       </View>
 
+      <ReviewCommentSheet
+        enabled={isActive}
+        editor={reviewActions.sheetEditor}
+        reviewActions={reviewActions}
+        onChangeBody={reviewActions.onChangeEditorBody}
+      />
+
       <ChangesCommits
         presentation={presentation}
         serverId={serverId}
@@ -1945,36 +1331,14 @@ export function ChangesSurface({
     </View>
   );
 }
+// The fork's explorer sidebar and the upstream refactor name the same surface
+// differently; export both so every caller compiles.
+export const GitDiffPane = ChangesSurface;
 
 const styles = StyleSheet.create((theme) => ({
   container: {
     flex: 1,
     minHeight: 0,
-  },
-  changesToolbar: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-    paddingLeft: theme.spacing[2],
-  },
-  changesToolbarSidebar: {
-    backgroundColor: theme.colors.surfaceSidebar,
-  },
-  changesToolbarIdentity: {
-    flex: 1,
-    minWidth: 0,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[1],
-  },
-  changesToolbarControls: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "flex-end",
-    flexShrink: 0,
-  },
-  diffStatusIconHidden: {
-    opacity: 0,
   },
   actionErrorText: {
     paddingHorizontal: theme.spacing[3],
@@ -1997,11 +1361,6 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
   },
   diffContainer: {
-    flex: 1,
-    minHeight: 0,
-    position: "relative",
-  },
-  scrollContainer: {
     flex: 1,
     minHeight: 0,
     position: "relative",

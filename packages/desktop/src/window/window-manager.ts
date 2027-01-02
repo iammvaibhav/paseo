@@ -7,11 +7,17 @@ import {
   clipboard,
   ipcMain,
   nativeTheme,
-  shell,
 } from "electron";
+import { classifyLink } from "@getpaseo/protocol/link-classification";
 
 import type { WindowState, WindowStateStore } from "../settings/window-state.js";
 import type { DesktopWindowChromeMode } from "./chrome.js";
+import {
+  type ChromeAppearance,
+  type StartupChromeStore,
+  isChromeAppearance,
+  normalizeHexColorForElectron,
+} from "./startup-chrome.js";
 
 const WINDOW_STATE_SAVE_DEBOUNCE_MS = 400;
 const MAC_TRAFFIC_LIGHT_POSITION = { x: 16, y: 14 } as const;
@@ -28,7 +34,11 @@ export function readBadgeCount(input: unknown): number {
 export type WindowTheme = "light" | "dark";
 export interface WindowChromeUpdate {
   backgroundColor?: string;
+  appearance?: ChromeAppearance;
+  darkBackgroundColor?: string;
+  lightBackgroundColor?: string;
   trafficLightOffsetY?: number;
+  vibrancy?: boolean;
 }
 
 export function readWindowTheme(input: unknown): WindowTheme | null {
@@ -39,25 +49,31 @@ export function readWindowTheme(input: unknown): WindowTheme | null {
   return null;
 }
 
-export function resolveSystemWindowTheme(): WindowTheme {
-  return nativeTheme.shouldUseDarkColors ? "dark" : "light";
-}
-
-export function getWindowBackgroundColor(theme: WindowTheme): string {
-  return theme === "dark" ? "#181B1A" : "#ffffff";
-}
-
 export function getMainWindowChromeOptions(input: {
   mode: DesktopWindowChromeMode;
 }): Pick<
   Electron.BrowserWindowConstructorOptions,
-  "titleBarStyle" | "trafficLightPosition" | "frame" | "titleBarOverlay" | "autoHideMenuBar"
+  | "titleBarStyle"
+  | "trafficLightPosition"
+  | "frame"
+  | "titleBarOverlay"
+  | "autoHideMenuBar"
+  | "visualEffectState"
+  | "vibrancy"
 > {
   if (input.mode === "native-mac") {
     return {
       titleBarStyle: "hidden",
       titleBarOverlay: true,
       trafficLightPosition: MAC_TRAFFIC_LIGHT_POSITION,
+      // Keep the glass theme's vibrancy translucent when the window is not focused. By default
+      // macOS swaps it for a flat grey material on inactive windows.
+      visualEffectState: "active",
+      // Electron makes the compositor translucent only when the window is created with
+      // vibrancy; `setVibrancy` later adds the material but leaves the compositor opaque. The
+      // glass theme's frosted menus need a translucent compositor, or the window renders over
+      // black while one is open. The renderer removes the material again for opaque themes.
+      vibrancy: "sidebar",
     };
   }
 
@@ -119,15 +135,30 @@ export function readWindowChromeUpdate(input: unknown): WindowChromeUpdate | nul
 
   const candidate = input as Record<string, unknown>;
   const backgroundColor = readOverlayColor(candidate.backgroundColor);
+  const appearance = isChromeAppearance(candidate.appearance) ? candidate.appearance : null;
+  const darkBackgroundColor = readOverlayColor(candidate.darkBackgroundColor);
+  const lightBackgroundColor = readOverlayColor(candidate.lightBackgroundColor);
   const trafficLightOffsetY = readTrafficLightOffsetY(candidate.trafficLightOffsetY);
+  const vibrancy = typeof candidate.vibrancy === "boolean" ? candidate.vibrancy : null;
 
-  if (backgroundColor === null && trafficLightOffsetY === null) {
+  if (
+    backgroundColor === null &&
+    appearance === null &&
+    darkBackgroundColor === null &&
+    lightBackgroundColor === null &&
+    trafficLightOffsetY === null &&
+    vibrancy === null
+  ) {
     return null;
   }
 
   return {
     ...(backgroundColor !== null ? { backgroundColor } : {}),
+    ...(appearance !== null ? { appearance } : {}),
+    ...(darkBackgroundColor !== null ? { darkBackgroundColor } : {}),
+    ...(lightBackgroundColor !== null ? { lightBackgroundColor } : {}),
     ...(trafficLightOffsetY !== null ? { trafficLightOffsetY } : {}),
+    ...(vibrancy !== null ? { vibrancy } : {}),
   };
 }
 
@@ -145,7 +176,24 @@ export function applyMacWindowControlsUpdate(input: {
   });
 }
 
-export function registerWindowManager(input: { mode: DesktopWindowChromeMode }): void {
+/**
+ * The sidebar material only shows through where the page is transparent, so the renderer
+ * turns it on together with a transparent background color and off with an opaque one.
+ */
+export function applyMacWindowVibrancy(input: {
+  win: Pick<BrowserWindow, "setVibrancy">;
+  update: WindowChromeUpdate;
+  platform?: NodeJS.Platform;
+}): void {
+  if ((input.platform ?? process.platform) !== "darwin") return;
+  if (input.update.vibrancy === undefined) return;
+  input.win.setVibrancy(input.update.vibrancy ? "sidebar" : null);
+}
+
+export function registerWindowManager(input: {
+  mode: DesktopWindowChromeMode;
+  startupChromeStore?: StartupChromeStore;
+}): void {
   ipcMain.handle("paseo:window:minimize", (event) => {
     BrowserWindow.fromWebContents(event.sender)?.minimize();
   });
@@ -204,8 +252,23 @@ export function registerWindowManager(input: { mode: DesktopWindowChromeMode }):
       return;
     }
 
+    applyMacWindowVibrancy({ win, update: nextUpdate });
     if (nextUpdate.backgroundColor) {
-      win.setBackgroundColor(nextUpdate.backgroundColor);
+      win.setBackgroundColor(
+        normalizeHexColorForElectron(nextUpdate.backgroundColor) ?? nextUpdate.backgroundColor,
+      );
+    }
+
+    if (nextUpdate.appearance !== undefined) {
+      if (nativeTheme.themeSource !== nextUpdate.appearance) {
+        nativeTheme.themeSource = nextUpdate.appearance;
+      }
+      input.startupChromeStore?.save({
+        appearance: nextUpdate.appearance,
+        backgroundColor: nextUpdate.backgroundColor,
+        darkBackgroundColor: nextUpdate.darkBackgroundColor,
+        lightBackgroundColor: nextUpdate.lightBackgroundColor,
+      });
     }
 
     if (input.mode === "native-mac") {
@@ -320,9 +383,26 @@ export function setupWindowStatePersistence(win: BrowserWindow, store: WindowSta
   });
 }
 
+export interface StandardContextMenuOptions {
+  onOpenLink?: (url: string) => void;
+  /** Restrict context-menu link actions to HTTP(S) only (used for untrusted browser webviews). */
+  httpOnlyLinks?: boolean;
+}
+
+function getContextMenuOpenLinkLabel(kind: "web" | "external-protocol" | "internal"): string {
+  if (kind === "internal") {
+    return "Open Link in Paseo";
+  }
+  if (kind === "external-protocol") {
+    return "Open Link in External App";
+  }
+  return "Open Link in Browser";
+}
+
 export function buildStandardContextMenuItems(
   contents: WebContents,
   params: Electron.ContextMenuParams,
+  options: StandardContextMenuOptions = {},
 ): MenuItemConstructorOptions[] {
   const items: MenuItemConstructorOptions[] = [];
 
@@ -345,18 +425,30 @@ export function buildStandardContextMenuItems(
     items.push({ type: "separator" });
   }
 
-  if (params.linkURL && /^https?:/i.test(params.linkURL)) {
-    items.push({
-      label: "Open Link in Browser",
-      click: () => {
-        void shell.openExternal(params.linkURL);
-      },
-    });
-    items.push({
-      label: "Copy Link Address",
-      click: () => clipboard.writeText(params.linkURL),
-    });
-    items.push({ type: "separator" });
+  if (params.linkURL) {
+    const classified = classifyLink(params.linkURL);
+    const allowedLink =
+      classified.kind === "web" ||
+      (!options.httpOnlyLinks &&
+        (classified.kind === "external-protocol" || classified.kind === "internal"));
+    if (allowedLink) {
+      const openLabel = getContextMenuOpenLinkLabel(classified.kind);
+      if (options.onOpenLink) {
+        const targetUrl = classified.url;
+        const onOpenLink = options.onOpenLink;
+        items.push({
+          label: openLabel,
+          click: () => {
+            onOpenLink(targetUrl);
+          },
+        });
+      }
+      items.push({
+        label: "Copy Link Address",
+        click: () => clipboard.writeText(classified.url),
+      });
+      items.push({ type: "separator" });
+    }
   }
 
   if (params.hasImageContents && params.srcURL) {
@@ -387,23 +479,43 @@ export function buildStandardContextMenuItems(
   return items;
 }
 
-export function setupDefaultContextMenu(win: BrowserWindow): void {
-  win.webContents.on("context-menu", (_event, params) => {
-    const menu = Menu.buildFromTemplate(buildStandardContextMenuItems(win.webContents, params));
-    menu.popup({ window: win });
-  });
+/**
+ * Asks the app to start a thread on the selected text
+ * (packages/app/src/threads/thread-layer.web.tsx). The name is from the Ask box that threads
+ * replaced; an installed desktop app and a newer web app still have to agree on it.
+ */
+export const START_THREAD_EVENT = "paseo:selection-ask";
+
+/** "Start thread" for selected, non-editable text in the app window; the app decides if it applies. */
+export function buildStartThreadContextMenuItems(
+  contents: Pick<WebContents, "executeJavaScript">,
+  params: Pick<Electron.ContextMenuParams, "isEditable" | "selectionText">,
+): MenuItemConstructorOptions[] {
+  if (params.isEditable || params.selectionText.trim().length === 0) return [];
+  return [
+    {
+      label: "Start thread",
+      click: () => {
+        void contents
+          .executeJavaScript(
+            `window.dispatchEvent(new CustomEvent(${JSON.stringify(START_THREAD_EVENT)}))`,
+          )
+          .catch(() => undefined);
+      },
+    },
+    { type: "separator" },
+  ];
 }
 
-/**
- * Prevent Electron from navigating to files dragged onto the window.
- * The renderer handles drag-drop via standard HTML5 APIs instead.
- */
-export function setupDragDropPrevention(win: BrowserWindow): void {
-  win.webContents.on("will-navigate", (event, url) => {
-    // Allow normal navigation (e.g. dev server hot-reload) but block file:// URLs
-    // that result from dropping files onto the window.
-    if (url.startsWith("file://")) {
-      event.preventDefault();
-    }
+export function setupDefaultContextMenu(
+  win: BrowserWindow,
+  options: StandardContextMenuOptions = {},
+): void {
+  win.webContents.on("context-menu", (_event, params) => {
+    const menu = Menu.buildFromTemplate([
+      ...buildStartThreadContextMenuItems(win.webContents, params),
+      ...buildStandardContextMenuItems(win.webContents, params, options),
+    ]);
+    menu.popup({ window: win });
   });
 }

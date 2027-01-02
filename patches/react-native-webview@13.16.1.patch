@@ -1,0 +1,66 @@
+diff --git a/apple/RNCWebViewImpl.h b/apple/RNCWebViewImpl.h
+index 1f6bbfd697a4e0b0aef2db344386b786839a1969..eb1dce1e32f4e0d690ba2626f986a410b9e358e4 100644
+--- a/apple/RNCWebViewImpl.h
++++ b/apple/RNCWebViewImpl.h
+@@ -153,6 +153,7 @@ shouldStartLoadForRequest:(NSMutableDictionary<NSString *, id> *)request
+ - (void)destroyWebView;
+ #endif
+ #if !TARGET_OS_OSX
++- (void)tappedMenuItem:(NSString *)eventType;
+ - (void)addPullToRefreshControl;
+ - (void)pullToRefresh:(UIRefreshControl *)refreshControl;
+ #endif
+diff --git a/apple/RNCWebViewImpl.m b/apple/RNCWebViewImpl.m
+index 7f5c24d6e2cfb26eddbc513bf17a81c24a7273e2..0deb63cd417d656ef2f44e564ea71006c2587488 100644
+--- a/apple/RNCWebViewImpl.m
++++ b/apple/RNCWebViewImpl.m
+@@ -90,16 +90,33 @@ NSString *const CUSTOM_SELECTOR = @"_CUSTOM_SELECTOR_";
+   if (!self.menuItems) {
+       return [super canPerformAction:action withSender:sender];
+   }
++  // The entries join the system's menu, see buildMenuWithBuilder.
++  if (@available(iOS 16.0, *)) {
++      return [super canPerformAction:action withSender:sender];
++  }
+ 
+   return NO;
+ }
+ - (void)buildMenuWithBuilder:(id<UIMenuBuilder>)builder API_AVAILABLE(ios(13.0))  {
++    [super buildMenuWithBuilder:builder];
+     if (@available(iOS 16.0, *)) {
+-      if(self.menuItems){
+-        [builder removeMenuForIdentifier:UIMenuLookup];
++      if (self.menuItems.count == 0 || builder.system != UIMenuSystem.contextSystem) {
++        return;
+       }
++      __weak RNCWKWebView *weakSelf = self;
++      NSMutableArray<UIAction *> *actions = [NSMutableArray arrayWithCapacity:self.menuItems.count];
++      for (NSDictionary *menuItem in self.menuItems) {
++        NSString *key = [RCTConvert NSString:menuItem[@"key"]];
++        [actions addObject:[UIAction actionWithTitle:[RCTConvert NSString:menuItem[@"label"]]
++                                               image:nil
++                                          identifier:nil
++                                             handler:^(__kindof UIAction *action) {
++          [(RNCWebViewImpl *)weakSelf.superview tappedMenuItem:key];
++        }]];
++      }
++      UIMenu *menu = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:actions];
++      [builder insertSiblingMenu:menu beforeMenuForIdentifier:UIMenuStandardEdit];
+     }
+-    [super buildMenuWithBuilder:builder];
+ }
+ #else // TARGET_OS_OSX
+ - (void)scrollWheel:(NSEvent *)theEvent {
+@@ -579,7 +596,11 @@ RCTAutoInsetsProtocol>
+ 
+ #if !TARGET_OS_OSX
+   // Allow this object to recognize gestures
+-  if (self.menuItems != nil) {
++  BOOL joinsSystemMenu = NO;
++  if (@available(iOS 16.0, *)) {
++    joinsSystemMenu = YES;
++  }
++  if (self.menuItems != nil && !joinsSystemMenu) {
+     UILongPressGestureRecognizer *longPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(startLongPress:)];
+     longPress.delegate = self;
+ 

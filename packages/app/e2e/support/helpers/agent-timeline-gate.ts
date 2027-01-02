@@ -1,6 +1,7 @@
-import type { Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { loadSessionMessageReaders } from "./new-workspace";
 import { daemonWsRoutePattern, wsRoutePatternForPort } from "./daemon-port";
+import { parseWsJsonFrame } from "./ws-frames";
 
 type WebSocketMessage = string | Buffer;
 
@@ -9,11 +10,15 @@ interface CreatedAgentTimelineGate {
   waitForCreatedAgent(): Promise<string>;
   waitForDelayedResponse(): Promise<void>;
   waitForForwardedResponse(): Promise<void>;
+  /** Resolves once the page received this many live reply chunks of the created agent. */
+  waitForLiveReplyChunks(count: number): Promise<void>;
 }
 
 export interface AgentTimelineResponseGate {
   release(): void;
   waitForDelayedResponse(): Promise<void>;
+  /** Resolves once the page received a prompt of this agent as a live row. */
+  waitForLivePrompt(): Promise<void>;
 }
 
 export interface OlderTimelinePagesGate {
@@ -21,7 +26,7 @@ export interface OlderTimelinePagesGate {
   getRepeatedEntryCount(): number;
   getOwnedEntryCountContaining(text: string): number;
   releasePage(pageNumber: number): void;
-  waitForRequestCount(count: number): Promise<void>;
+  failPage(pageNumber: number): void;
 }
 
 export interface DaemonHydrationGate {
@@ -32,6 +37,8 @@ export interface RewindCompletionGate {
   clearTimelineStreamCount(): void;
   release(): void;
   timelineStreamCount(): number;
+  /** Timeline reads this page sent since the last clear. */
+  timelineFetchCount(): number;
   waitForDelayedResponse(): Promise<void>;
 }
 
@@ -70,18 +77,8 @@ export async function trackPromptJumpRequests(
   };
 }
 
-export interface BootstrapTimelineGate extends AgentTimelineResponseGate {
-  releaseCatchUp(): void;
-  waitForDelayedCatchUp(): Promise<void>;
-}
-
 function parseWebSocketJson(message: WebSocketMessage): unknown {
-  const rawMessage = typeof message === "string" ? message : message.toString("utf8");
-  try {
-    return JSON.parse(rawMessage);
-  } catch {
-    return null;
-  }
+  return parseWsJsonFrame(message);
 }
 
 function getSessionMessage(message: WebSocketMessage): Record<string, unknown> | null {
@@ -187,12 +184,20 @@ export async function holdDaemonHydration(page: Page): Promise<DaemonHydrationGa
   };
 }
 
+// The rewind response and the timeline change it causes; the change removes the rewound row too.
+const REWIND_COMPLETION_MESSAGES = new Set([
+  "agent.rewind.response",
+  "agent.timeline.rewind",
+  "agent.timeline.replacement",
+]);
+
 export async function holdRewindCompletion(
   page: Page,
   agentId: string,
 ): Promise<RewindCompletionGate> {
   let released = false;
   let timelineStreamCount = 0;
+  let timelineFetchCount = 0;
   const delayedForwards: Array<() => void> = [];
   let resolveDelayedResponse: (() => void) | null = null;
   const delayedResponse = new Promise<void>((resolve) => {
@@ -201,7 +206,16 @@ export async function holdRewindCompletion(
 
   await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
     const server = ws.connectToServer();
-    ws.onMessage((message) => server.send(message));
+    ws.onMessage((message) => {
+      const sessionMessage = getSessionMessage(message);
+      if (
+        sessionMessage?.type === "fetch_agent_timeline_request" &&
+        sessionMessage.agentId === agentId
+      ) {
+        timelineFetchCount += 1;
+      }
+      server.send(message);
+    });
     server.onMessage((message) => {
       const sessionMessage = getSessionMessage(message);
       const payload = sessionMessage ? getPayload(sessionMessage) : null;
@@ -217,11 +231,11 @@ export async function holdRewindCompletion(
       }
       if (
         !released &&
-        (sessionMessage?.type === "agent.rewind.response" ||
-          sessionMessage?.type === "agent.timeline.replacement") &&
+        sessionMessage &&
+        REWIND_COMPLETION_MESSAGES.has(String(sessionMessage.type)) &&
         payload?.agentId === agentId
       ) {
-        // The replacement also signals completion and removes the rewound row/menu.
+        // The rewind also signals completion and removes the rewound row/menu.
         // Hold it with the response so the pending-state assertion observes a pending rewind.
         delayedForwards.push(() => ws.send(message));
         if (sessionMessage.type === "agent.rewind.response") resolveDelayedResponse?.();
@@ -234,6 +248,7 @@ export async function holdRewindCompletion(
   return {
     clearTimelineStreamCount() {
       timelineStreamCount = 0;
+      timelineFetchCount = 0;
     },
     release() {
       released = true;
@@ -242,14 +257,31 @@ export async function holdRewindCompletion(
       }
     },
     timelineStreamCount: () => timelineStreamCount,
+    timelineFetchCount: () => timelineFetchCount,
     waitForDelayedResponse: () => delayedResponse,
   };
+}
+
+type SessionMessageReaders = Awaited<ReturnType<typeof loadSessionMessageReaders>>;
+
+function isLiveRow(
+  message: ReturnType<SessionMessageReaders["server"]>,
+  agentId: string | null,
+  itemType: "assistant_message" | "user_message",
+): boolean {
+  return (
+    message?.type === "agent_stream" &&
+    message.payload.agentId === agentId &&
+    message.payload.event.type === "timeline" &&
+    message.payload.event.item.type === itemType
+  );
 }
 
 export async function delayCreatedAgentInitialTailResponse(
   page: Page,
 ): Promise<CreatedAgentTimelineGate> {
   const frames = await loadSessionMessageReaders();
+  let liveReplyChunks = 0;
   let createdAgentId: string | null = null;
   let releaseRequested = false;
   let delayedResponseSeen = false;
@@ -294,6 +326,8 @@ export async function delayCreatedAgentInitialTailResponse(
         resolveCreatedAgent?.(createdId);
       }
 
+      if (isLiveRow(sessionMessage, createdAgentId, "assistant_message")) liveReplyChunks += 1;
+
       if (sessionMessage?.type === "fetch_agent_timeline_response") {
         const agentId = sessionMessage.payload.agentId;
         const direction = sessionMessage.payload.direction;
@@ -328,6 +362,9 @@ export async function delayCreatedAgentInitialTailResponse(
     waitForCreatedAgent: () => createdAgentSeen,
     waitForDelayedResponse: () => delayedResponse,
     waitForForwardedResponse: () => forwardedResponse,
+    waitForLiveReplyChunks: async (count) => {
+      await expect.poll(() => liveReplyChunks, { timeout: 30_000 }).toBeGreaterThanOrEqual(count);
+    },
   };
 }
 
@@ -338,26 +375,66 @@ export async function delayAgentOlderTimelineResponse(
   return delayAgentTimelineResponse(page, agentId, "before");
 }
 
+export interface OlderTimelinePagesOptions {
+  daemonPort?: number;
+  /**
+   * Hide whole-turn paging from the app so it reads this host with item pages, as it reads
+   * daemons released before whole-turn pages. An item page can end inside a turn or a tool run.
+   */
+  itemPagedHost?: boolean;
+}
+
+function withoutWholeTurnPages(message: WebSocketMessage): WebSocketMessage {
+  const sessionMessage = getSessionMessage(message);
+  const payload = sessionMessage ? getPayload(sessionMessage) : null;
+  if (sessionMessage?.type !== "status" || payload?.status !== "server_info") return message;
+  const envelope = parseWebSocketJson(message) as {
+    message: { payload: { features?: Record<string, unknown> } };
+  };
+  delete envelope.message.payload.features?.wholeTurnTimeline;
+  return JSON.stringify(envelope);
+}
+
 export async function holdAgentOlderTimelinePages(
   page: Page,
   agentId: string,
-  daemonPort?: number,
+  options: OlderTimelinePagesOptions = {},
 ): Promise<OlderTimelinePagesGate> {
+  const { daemonPort } = options;
   let requestCount = 0;
   let responseCount = 0;
   let repeatedEntryCount = 0;
   const entryKeys = new Set<string>();
   const ownedEntries = new Map<string, string>();
   const releasedPages = new Set<number>();
+  const failedPages = new Set<number>();
   const delayedForwards = new Map<number, Array<() => void>>();
-  const requestWaiters = new Map<number, Array<() => void>>();
 
-  const resolveRequestWaiters = () => {
-    for (const [count, resolvers] of requestWaiters) {
-      if (requestCount < count) continue;
-      requestWaiters.delete(count);
-      for (const resolve of resolvers) resolve();
-    }
+  const buildFailedTimelineResponse = (message: WebSocketMessage): WebSocketMessage => {
+    const envelope = parseWebSocketJson(message) as {
+      message: { payload: Record<string, unknown> };
+    };
+    return JSON.stringify({
+      ...envelope,
+      message: {
+        ...envelope.message,
+        payload: {
+          ...envelope.message.payload,
+          agent: null,
+          epoch: "",
+          reset: false,
+          staleCursor: false,
+          gap: false,
+          window: { minSeq: 0, maxSeq: 0, nextSeq: 0 },
+          startCursor: null,
+          endCursor: null,
+          hasOlder: false,
+          hasNewer: false,
+          entries: [],
+          error: "Simulated older history failure",
+        },
+      },
+    });
   };
 
   const routePattern =
@@ -372,11 +449,11 @@ export async function holdAgentOlderTimelinePages(
         sessionMessage.direction === "before"
       ) {
         requestCount += 1;
-        resolveRequestWaiters();
       }
       server.send(message);
     });
-    server.onMessage((message) => {
+    server.onMessage((received) => {
+      const message = options.itemPagedHost ? withoutWholeTurnPages(received) : received;
       const sessionMessage = getSessionMessage(message);
       const payload = sessionMessage ? getPayload(sessionMessage) : null;
       if (
@@ -394,12 +471,14 @@ export async function holdAgentOlderTimelinePages(
         responseCount += 1;
         repeatedEntryCount += recordRepeatedTimelineEntries(payload, entryKeys);
         const pageNumber = responseCount;
-        if (releasedPages.has(pageNumber)) {
-          ws.send(message);
+        const deliver = () =>
+          ws.send(failedPages.has(pageNumber) ? buildFailedTimelineResponse(message) : message);
+        if (releasedPages.has(pageNumber) || failedPages.has(pageNumber)) {
+          deliver();
           return;
         }
         const forwards = delayedForwards.get(pageNumber) ?? [];
-        forwards.push(() => ws.send(message));
+        forwards.push(deliver);
         delayedForwards.set(pageNumber, forwards);
         return;
       }
@@ -417,70 +496,19 @@ export async function holdAgentOlderTimelinePages(
       for (const forward of delayedForwards.get(pageNumber) ?? []) forward();
       delayedForwards.delete(pageNumber);
     },
-    waitForRequestCount(count) {
-      if (requestCount >= count) return Promise.resolve();
-      return new Promise<void>((resolve) => {
-        const resolvers = requestWaiters.get(count) ?? [];
-        resolvers.push(resolve);
-        requestWaiters.set(count, resolvers);
-      });
+    failPage(pageNumber) {
+      failedPages.add(pageNumber);
+      for (const forward of delayedForwards.get(pageNumber) ?? []) forward();
+      delayedForwards.delete(pageNumber);
     },
   };
 }
 
-export async function delayAgentBootstrapTailResponse(
+export function delayAgentBootstrapTailResponse(
   page: Page,
   agentId: string,
-): Promise<BootstrapTimelineGate> {
-  let tailReleased = false;
-  let catchUpReleased = false;
-  const delayedTailForwards: Array<() => void> = [];
-  const delayedCatchUpForwards: Array<() => void> = [];
-  let resolveDelayedTail: (() => void) | null = null;
-  let resolveDelayedCatchUp: (() => void) | null = null;
-  const delayedTail = new Promise<void>((resolve) => {
-    resolveDelayedTail = resolve;
-  });
-  const delayedCatchUp = new Promise<void>((resolve) => {
-    resolveDelayedCatchUp = resolve;
-  });
-
-  await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
-    const server = ws.connectToServer();
-    ws.onMessage((message) => server.send(message));
-    server.onMessage((message) => {
-      const sessionMessage = getSessionMessage(message);
-      const payload = sessionMessage ? getPayload(sessionMessage) : null;
-      const isTimelineResponse =
-        sessionMessage?.type === "fetch_agent_timeline_response" && payload?.agentId === agentId;
-      if (isTimelineResponse && payload.direction === "tail") {
-        resolveDelayedTail?.();
-        if (tailReleased) ws.send(message);
-        else delayedTailForwards.push(() => ws.send(message));
-        return;
-      }
-      if (isTimelineResponse && payload.direction === "after") {
-        resolveDelayedCatchUp?.();
-        if (catchUpReleased) ws.send(message);
-        else delayedCatchUpForwards.push(() => ws.send(message));
-        return;
-      }
-      ws.send(message);
-    });
-  });
-
-  return {
-    release() {
-      tailReleased = true;
-      for (const forward of delayedTailForwards.splice(0)) forward();
-    },
-    releaseCatchUp() {
-      catchUpReleased = true;
-      for (const forward of delayedCatchUpForwards.splice(0)) forward();
-    },
-    waitForDelayedResponse: () => delayedTail,
-    waitForDelayedCatchUp: () => delayedCatchUp,
-  };
+): Promise<AgentTimelineResponseGate> {
+  return delayAgentTimelineResponse(page, agentId, "tail");
 }
 
 async function delayAgentTimelineResponse(
@@ -488,6 +516,8 @@ async function delayAgentTimelineResponse(
   agentId: string,
   direction: "before" | "tail",
 ): Promise<AgentTimelineResponseGate> {
+  const frames = await loadSessionMessageReaders();
+  const livePrompt = Promise.withResolvers<void>();
   let releaseRequested = false;
   let delayedResponseSeen = false;
   const delayedForwards: Array<() => void> = [];
@@ -502,13 +532,13 @@ async function delayAgentTimelineResponse(
       server.send(message);
     });
     server.onMessage((message) => {
-      const sessionMessage = getSessionMessage(message);
-      const payload = sessionMessage ? getPayload(sessionMessage) : null;
+      const sessionMessage = frames.server(message);
+      if (isLiveRow(sessionMessage, agentId, "user_message")) livePrompt.resolve();
       if (
         !delayedResponseSeen &&
         sessionMessage?.type === "fetch_agent_timeline_response" &&
-        payload?.agentId === agentId &&
-        payload.direction === direction
+        sessionMessage.payload.agentId === agentId &&
+        sessionMessage.payload.direction === direction
       ) {
         delayedResponseSeen = true;
         resolveDelayedResponse?.();
@@ -531,6 +561,7 @@ async function delayAgentTimelineResponse(
       }
     },
     waitForDelayedResponse: () => delayedResponse,
+    waitForLivePrompt: () => livePrompt.promise,
   };
 }
 
@@ -575,20 +606,25 @@ export async function holdAssistantStream(page: Page, agentId: string) {
     });
   });
 
+  const forwardUntil = async (done: (text: string) => boolean): Promise<void> => {
+    while (!done(forwardedText)) {
+      const frame = pending.shift();
+      if (!frame) {
+        await new Promise<void>((resolve) => {
+          notifyFrame = resolve;
+        });
+        continue;
+      }
+      forwardedText += frame.text;
+      frame.forward();
+    }
+  };
+
   return {
     waitForInitialTimeline: () => initialTimeline,
+    showUntil: (text: string) => forwardUntil((forwarded) => forwarded.includes(text)),
     async showThrough(prefix: string): Promise<void> {
-      while (forwardedText.length < prefix.length) {
-        const frame = pending.shift();
-        if (!frame) {
-          await new Promise<void>((resolve) => {
-            notifyFrame = resolve;
-          });
-          continue;
-        }
-        forwardedText += frame.text;
-        frame.forward();
-      }
+      await forwardUntil((text) => text.length >= prefix.length);
       if (forwardedText !== prefix) {
         throw new Error(
           `Stream did not stop at ${JSON.stringify(prefix)}: ${JSON.stringify(forwardedText)}`,

@@ -5,6 +5,8 @@ export type SubscriptionSnapshot<T> = T & { subscriptionId: string };
 export interface SubscriptionObserver<T> {
   snapshot(snapshot: T): void;
   update(message: SessionOutboundMessage): void;
+  /** A binary frame the host addressed to this subscription; the payload is a view. */
+  binary?(payload: Uint8Array): void;
   error?(error: unknown): void;
 }
 
@@ -12,16 +14,66 @@ export interface SubscriptionObserver<T> {
 export interface OwnedSubscription<T> {
   readonly subscriptionId: string | null;
   readonly ready: Promise<SubscriptionSnapshot<T>>;
+  /**
+   * Settles once it has ended and its teardown has finished: released, aborted or failed. Never
+   * rejects, also when the release itself failed.
+   */
+  readonly closed: Promise<void>;
   subscribe(observer: SubscriptionObserver<SubscriptionSnapshot<T>>): () => void;
   release(): Promise<void>;
+}
+
+/** Something an API releases on dispose(), unless it has closed first. */
+export interface OwnedResource<Handle> {
+  /** What the caller of the API holds. */
+  handle: Handle;
+  release(): Promise<void>;
+  closed: Promise<void>;
+}
+
+export type Own = <Handle>(create: () => OwnedResource<Handle>) => Handle;
+
+/** An observation is its own handle. */
+export function observationResource<T extends OwnedSubscription<unknown>>(
+  observation: T,
+): OwnedResource<T> {
+  return {
+    handle: observation,
+    release: () => observation.release(),
+    closed: observation.closed,
+  };
+}
+
+/**
+ * Gives a `closed` signal to something that has none: it closes on release or on `close()`. The
+ * handle is the release itself.
+ */
+export function closable(
+  release: () => void | Promise<void>,
+): OwnedResource<() => Promise<void>> & { close(): void } {
+  let close!: () => void;
+  const closed = new Promise<void>((resolve) => {
+    close = resolve;
+  });
+  const releaseThenClose = async () => {
+    try {
+      await release();
+    } finally {
+      close();
+    }
+  };
+  return { handle: releaseThenClose, release: releaseThenClose, close, closed };
 }
 
 interface Registration {
   start(): void;
   disconnected(): void;
   receive(message: SessionOutboundMessage): void;
+  receiveBinary(payload: Uint8Array): void;
   release(): Promise<void>;
 }
+
+type Update = { message: SessionOutboundMessage } | { binary: Uint8Array };
 
 export interface OwnedSubscriptionsHost {
   release(subscriptionId: string): Promise<void>;
@@ -50,7 +102,7 @@ export class OwnedSubscriptions {
     let teardown: Promise<void> | null = null;
     let disposed = false;
     let overflow = false;
-    const buffered: SessionOutboundMessage[] = [];
+    const buffered: Update[] = [];
     const observers = new Set<SubscriptionObserver<SubscriptionSnapshot<T>>>();
     let resolve!: (snapshot: SubscriptionSnapshot<T>) => void;
     let reject!: (error: unknown) => void;
@@ -59,13 +111,15 @@ export class OwnedSubscriptions {
       reject = fail;
     });
     void ready.catch(() => {});
+    let settleClosed!: () => void;
+    const closed = new Promise<void>((accept) => {
+      settleClosed = accept;
+    });
 
-    const deliver = (
-      observer: SubscriptionObserver<SubscriptionSnapshot<T>>,
-      message?: SessionOutboundMessage,
-    ) => {
+    const deliver = (observer: SubscriptionObserver<SubscriptionSnapshot<T>>, update?: Update) => {
       try {
-        if (message) observer.update(message);
+        if (update && "binary" in update) observer.binary?.(update.binary);
+        else if (update) observer.update(update.message);
         else if (snapshot) observer.snapshot(snapshot);
       } catch (error) {
         this.host.failed(error);
@@ -77,6 +131,13 @@ export class OwnedSubscriptions {
       if (!released) return;
       this.routes.delete(released);
       await this.host.release(released);
+    };
+    const buffer = (update: Update) => {
+      if (buffered.length < MAX_BOOTSTRAP_UPDATES && !overflow) buffered.push(update);
+      else {
+        buffered.length = 0;
+        overflow = true;
+      }
     };
     const registration: Registration = {
       start: () => {
@@ -128,12 +189,14 @@ export class OwnedSubscriptions {
       },
       receive: (message) => {
         if (disposed || ("payload" in message && Object.is(message.payload, snapshot))) return;
-        if (buffered.length < MAX_BOOTSTRAP_UPDATES && !overflow) buffered.push(message);
-        else {
-          buffered.length = 0;
-          overflow = true;
-        }
-        for (const observer of observers) deliver(observer, message);
+        buffer({ message });
+        for (const observer of observers) deliver(observer, { message });
+      },
+      receiveBinary: (payload) => {
+        if (disposed) return;
+        // Bytes wait only for the first observer; retaining them after would hold every frame.
+        if (observers.size === 0) buffer({ binary: payload });
+        for (const observer of observers) deliver(observer, { binary: payload });
       },
       release: () => {
         if (teardown) return teardown;
@@ -142,11 +205,17 @@ export class OwnedSubscriptions {
         observers.clear();
         buffered.length = 0;
         if (id) this.routes.delete(id);
-        reject(new Error("Subscription released"));
+        // A host that already accepted keeps `ready` resolved, even if released in the same tick.
+        if (snapshot) resolve(snapshot);
+        else reject(new Error("Subscription released"));
         teardown = (async () => {
-          await pending;
-          await releaseId();
-          this.registrations.delete(registration);
+          try {
+            await pending;
+            await releaseId();
+          } finally {
+            this.registrations.delete(registration);
+            settleClosed();
+          }
         })();
         return teardown;
       },
@@ -159,6 +228,7 @@ export class OwnedSubscriptions {
         return id;
       },
       ready,
+      closed,
       release: registration.release,
       subscribe: (observer) => {
         if (disposed) throw new Error("Subscription released");
@@ -174,7 +244,7 @@ export class OwnedSubscriptions {
             .catch(this.host.failed);
         } else {
           deliver(observer);
-          for (const message of buffered) deliver(observer, message);
+          for (const update of buffered) deliver(observer, update);
         }
         return () => {
           observers.delete(observer);
@@ -203,6 +273,10 @@ export class OwnedSubscriptions {
     const payload = "payload" in message ? message.payload : message;
     if ("subscriptionId" in payload && typeof payload.subscriptionId === "string")
       this.routes.get(payload.subscriptionId)?.receive(message);
+  }
+
+  receiveBinary(subscriptionId: string, payload: Uint8Array): void {
+    this.routes.get(subscriptionId)?.receiveBinary(payload);
   }
 
   restore(): void {

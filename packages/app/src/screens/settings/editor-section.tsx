@@ -1,34 +1,61 @@
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { Text, View } from "react-native";
+import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
+import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { Switch } from "@/components/ui/switch";
+import { getIsElectron } from "@/constants/platform";
 import { useAppSettings } from "@/hooks/use-settings";
-import { settingsStyles } from "@/styles/settings";
-import { SettingsSection } from "@/components/settings/headings/settings-section";
+import type { FileOpener } from "@/hooks/use-settings/storage";
 
 export function EditorSection() {
   const { t } = useTranslation();
   const { settings, updateSettings } = useAppSettings();
-  const handleChange = useCallback(
+  const handleVimChange = useCallback(
     (vimKeybindings: boolean) => void updateSettings({ vimKeybindings }),
     [updateSettings],
   );
+  const handleFileOpenerChange = useCallback(
+    (fileOpener: FileOpener) => void updateSettings({ fileOpener }),
+    [updateSettings],
+  );
+  const fileOpenerOptions = useMemo<Array<SegmentedControlOption<FileOpener>>>(
+    () => [
+      { value: "paseo", label: t("settings.editor.defaultFileOpenerPaseo") },
+      { value: "vscode-web", label: t("settings.editor.defaultFileOpenerVsCodeWeb") },
+    ],
+    [t],
+  );
+
   return (
     <SettingsSection title={t("settings.editor.title")}>
-      <View style={settingsStyles.card}>
-        <View style={settingsStyles.row}>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>{t("settings.editor.vimKeybindings")}</Text>
-            <Text style={settingsStyles.rowHint}>{t("settings.editor.vimHint")}</Text>
-          </View>
+      <SettingsCard>
+        <SettingsRow
+          label={t("settings.editor.vimKeybindings")}
+          hint={t("settings.editor.vimHint")}
+        >
           <Switch
             value={settings.vimKeybindings}
-            onValueChange={handleChange}
+            onValueChange={handleVimChange}
             accessibilityLabel={t("settings.editor.vimKeybindings")}
             testID="vim-keybindings-toggle"
           />
-        </View>
-      </View>
+        </SettingsRow>
+        {/* VS Code Web runs only in the desktop app, so the choice exists only there. */}
+        {getIsElectron() ? (
+          <SettingsRow
+            label={t("settings.editor.defaultFileOpener")}
+            hint={t("settings.editor.defaultFileOpenerHint")}
+          >
+            <SegmentedControl
+              options={fileOpenerOptions}
+              value={settings.fileOpener}
+              onValueChange={handleFileOpenerChange}
+              size="sm"
+              testID="default-file-opener"
+            />
+          </SettingsRow>
+        ) : null}
+      </SettingsCard>
     </SettingsSection>
   );
 }

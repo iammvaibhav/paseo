@@ -1,15 +1,10 @@
 /// <reference lib="dom" />
-import { EventEmitter } from "node:events";
 import { WebSocket } from "ws";
 import type pino from "pino";
-import {
-  createDaemonChannel,
-  type Transport as RelayTransport,
-  type KeyPair,
-} from "@getpaseo/relay/e2ee";
 import { buildRelayWebSocketUrl } from "@getpaseo/protocol/daemon-endpoints";
+import { webSocketProxyAgent } from "./network/index.js";
 import type { ExternalSocketMetadata } from "./websocket-server.js";
-import { createEncryptedRelaySocket } from "./websocket/encrypted-relay-socket.js";
+import { isSettlingAfterResume, noteTimerFired } from "../utils/process-suspension.js";
 
 export interface RelayTransportOptions {
   logger: pino.Logger;
@@ -17,11 +12,22 @@ export interface RelayTransportOptions {
   relayEndpoint: string; // "host:port"
   relayUseTls: boolean;
   serverId: string;
-  daemonKeyPair?: KeyPair;
   createWebSocket?: RelayWebSocketFactory;
 }
 
+export interface RelayTransportStatus {
+  /**
+   * `connecting`: the first attempt has not finished. `reconnecting`: a working connection dropped.
+   * `error`: the latest attempt failed. The transport keeps retrying in every state.
+   */
+  state: "connecting" | "connected" | "reconnecting" | "error";
+  /** Why the relay is not connected. */
+  lastError: string | null;
+}
+
 export interface RelayTransportController {
+  status: () => RelayTransportStatus;
+  /** Resolves once every socket has closed. A peer that does not answer the close is cut off. */
   stop: () => Promise<void>;
 }
 
@@ -30,13 +36,12 @@ export interface RelaySocketLike {
   bufferedAmount?: number;
   send: (data: string | Uint8Array | ArrayBuffer, callback?: (error?: Error) => void) => void;
   close: (code?: number, reason?: string) => void;
-  terminate?: () => void;
+  terminate: () => void;
   on: (event: "message" | "close" | "error", listener: (...args: unknown[]) => void) => void;
   once: (event: "close" | "error", listener: (...args: unknown[]) => void) => void;
 }
 
 interface RelayWebSocketLike extends RelaySocketLike {
-  terminate: () => void;
   ping: () => void;
   on: (
     event: "open" | "message" | "close" | "error" | "pong",
@@ -56,10 +61,17 @@ type ControlMessage =
 const CONTROL_PING_INTERVAL_MS = 10_000;
 const CONTROL_STALE_TIMEOUT_MS = 30_000;
 const CONTROL_READY_TIMEOUT_MS = 8_000;
-const RELAY_WEBSOCKET_OPTIONS = { handshakeTimeout: 10_000, perMessageDeflate: false } as const;
+const STOP_CLOSE_GRACE_MS = 1_000;
+const RELAY_WEBSOCKET_OPTIONS = {
+  handshakeTimeout: 10_000,
+  perMessageDeflate: false,
+  // Node cancels each non-final address when this expires, even if the next
+  // address is unreachable. Allow high-latency routes time to connect.
+  autoSelectFamilyAttemptTimeout: 5_000,
+} as const;
 
 function createDefaultRelayWebSocket(url: string): RelayWebSocketLike {
-  return new WebSocket(url, RELAY_WEBSOCKET_OPTIONS);
+  return new WebSocket(url, { ...RELAY_WEBSOCKET_OPTIONS, agent: webSocketProxyAgent(url) });
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -106,13 +118,43 @@ function tryParseControlMessage(raw: unknown): ControlMessage | null {
   }
 }
 
+/** Connecting to several addresses fails with an AggregateError that has no message of its own. */
+function describeSocketError(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  if (error.message) return error.message;
+  if (error instanceof AggregateError && error.errors.length > 0) {
+    return describeSocketError(error.errors[0]);
+  }
+  return error.name;
+}
+
+function describeClose(code: unknown, reason: unknown): string {
+  const detail = String(reason ?? "").trim();
+  return detail
+    ? `Relay closed the connection: ${detail} (${String(code)})`
+    : `Relay closed the connection (${String(code)})`;
+}
+
+async function closeSocket(socket: RelayWebSocketLike): Promise<void> {
+  if (socket.readyState === WebSocket.CLOSED) return;
+  const closed = new Promise<void>((resolve) => socket.on("close", () => resolve()));
+  if (socket.readyState === WebSocket.CONNECTING) {
+    socket.terminate();
+    await closed;
+    return;
+  }
+  const grace = setTimeout(() => socket.terminate(), STOP_CLOSE_GRACE_MS);
+  socket.close();
+  await closed;
+  clearTimeout(grace);
+}
+
 export function startRelayTransport({
   logger,
   attachSocket,
   relayEndpoint,
   relayUseTls,
   serverId,
-  daemonKeyPair,
   createWebSocket = createDefaultRelayWebSocket,
 }: RelayTransportOptions): RelayTransportController {
   const relayLogger = logger.child({ module: "relay-transport" });
@@ -121,6 +163,7 @@ export function startRelayTransport({
   let controlWs: RelayWebSocketLike | null = null;
   let reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
   let reconnectAttempt = 0;
+  let status: RelayTransportStatus = { state: "connecting", lastError: null };
   const dataSockets = new Map<string, RelayWebSocketLike>(); // connectionId -> ws
   let controlKeepaliveInterval: ReturnType<typeof setInterval> | null = null;
   let controlReadyTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -141,22 +184,10 @@ export function startRelayTransport({
       clearTimeout(controlReadyTimeout);
       controlReadyTimeout = null;
     }
-    if (controlWs) {
-      try {
-        controlWs.close();
-      } catch {
-        // ignore
-      }
-      controlWs = null;
-    }
-    for (const ws of dataSockets.values()) {
-      try {
-        ws.close();
-      } catch {
-        // ignore
-      }
-    }
+    const sockets = [...(controlWs ? [controlWs] : []), ...dataSockets.values()];
+    controlWs = null;
     dataSockets.clear();
+    await Promise.all(sockets.map(closeSocket));
   };
 
   const connectControl = (): void => {
@@ -172,12 +203,14 @@ export function startRelayTransport({
     const socket = createWebSocket(url);
     controlWs = socket;
     let controlConnected = false;
+    let failure: string | null = null;
 
     const markControlReady = () => {
       if (controlWs !== socket) return;
       if (controlConnected) return;
       controlConnected = true;
       reconnectAttempt = 0;
+      status = { state: "connected", lastError: null };
       if (controlReadyTimeout) {
         clearTimeout(controlReadyTimeout);
         controlReadyTimeout = null;
@@ -202,16 +235,21 @@ export function startRelayTransport({
         if (controlWs !== socket) return;
         if (controlConnected) return;
         relayLogger.warn(
-          { url, connectionId, waitedMs: CONTROL_READY_TIMEOUT_MS },
+          { connectionId, waitedMs: CONTROL_READY_TIMEOUT_MS },
           "relay_control_ready_timeout_terminating",
         );
+        failure = "Relay accepted the connection but did not respond";
         try {
           socket.terminate();
         } catch {
           // ignore
         }
       }, CONTROL_READY_TIMEOUT_MS);
+      let keepaliveDueAt = Date.now() + CONTROL_PING_INTERVAL_MS;
       controlKeepaliveInterval = setInterval(() => {
+        // A keepalive due while the host slept marks the wake for the rest of the daemon.
+        noteTimerFired(keepaliveDueAt);
+        keepaliveDueAt = Date.now() + CONTROL_PING_INTERVAL_MS;
         if (stopped) return;
         if (controlWs !== socket) return;
         if (socket.readyState !== WebSocket.OPEN) return;
@@ -223,10 +261,12 @@ export function startRelayTransport({
         // Cloudflare's runtime auto-responds to protocol pings at the edge without waking the
         // hibernated relay Durable Object, so this keepalive does not incur DO CPU billing.
         if (staleForMs > CONTROL_STALE_TIMEOUT_MS) {
-          relayLogger.warn(
-            { url, staleForMs, connectionId, staleTimeoutMs: CONTROL_STALE_TIMEOUT_MS },
+          // A socket that went quiet because the host slept is expected; reconnecting is routine.
+          relayLogger[isSettlingAfterResume() ? "info" : "warn"](
+            { staleForMs, connectionId, staleTimeoutMs: CONTROL_STALE_TIMEOUT_MS },
             "relay_control_stale_terminating",
           );
+          failure = "Relay stopped responding";
           try {
             socket.terminate();
           } catch {
@@ -261,11 +301,15 @@ export function startRelayTransport({
 
     socket.on("close", (code, reason) => {
       if (controlWs !== socket) return;
-      relayLogger.warn(
-        { code, reason: reason?.toString?.(), url, connectionId },
+      relayLogger[isSettlingAfterResume() ? "info" : "warn"](
+        { code, reason: reason?.toString?.(), connectionId },
         "relay_control_disconnected",
       );
       controlWs = null;
+      status = {
+        state: controlConnected ? "reconnecting" : "error",
+        lastError: failure ?? describeClose(code, reason),
+      };
       if (controlKeepaliveInterval) {
         clearInterval(controlKeepaliveInterval);
         controlKeepaliveInterval = null;
@@ -279,6 +323,7 @@ export function startRelayTransport({
 
     socket.on("error", (err) => {
       if (controlWs !== socket) return;
+      failure ??= describeSocketError(err);
       relayLogger.warn({ err, connectionId }, "relay_error");
       // close event will schedule reconnect
     });
@@ -371,6 +416,7 @@ export function startRelayTransport({
 
     socket.on("open", () => {
       clearTimeout(openTimeout);
+      if (stopped) return;
       relayLogger.info({ connectionId }, "relay_data_connected");
       if (attached) return;
       attached = true;
@@ -379,23 +425,13 @@ export function startRelayTransport({
         externalSessionKey: `session:${connectionId}`,
         relayConnectionId: connectionId,
       };
-      if (daemonKeyPair) {
-        void attachEncryptedSocket(
-          socket,
-          daemonKeyPair,
-          relayLogger.child({ connectionId }),
-          attachSocket,
-          externalMetadata,
-        );
-      } else {
-        void attachSocket(socket, externalMetadata);
-      }
+      void attachSocket(socket, externalMetadata);
     });
 
     socket.on("close", (code, reason) => {
       clearTimeout(openTimeout);
       relayLogger.warn(
-        { code, reason: reason?.toString?.(), url, connectionId },
+        { code, reason: reason?.toString?.(), connectionId },
         "relay_data_disconnected",
       );
       if (dataSockets.get(connectionId) === socket) {
@@ -410,144 +446,5 @@ export function startRelayTransport({
 
   connectControl();
 
-  return { stop };
-}
-
-async function attachEncryptedSocket(
-  socket: RelayWebSocketLike,
-  daemonKeyPair: KeyPair,
-  logger: pino.Logger,
-  attachSocket: (ws: RelaySocketLike, metadata?: ExternalSocketMetadata) => Promise<void>,
-  metadata?: ExternalSocketMetadata,
-): Promise<void> {
-  try {
-    const relayTransport = createRelayTransportAdapter(socket, logger);
-    const emitter = new EventEmitter();
-    const pendingMessages: Array<string | ArrayBuffer> = [];
-    let attached = false;
-    const emitMessage = (data: string | ArrayBuffer) => {
-      if (attached) {
-        emitter.emit("message", data);
-        return;
-      }
-      pendingMessages.push(data);
-    };
-    const channel = await createDaemonChannel(relayTransport, daemonKeyPair, {
-      onmessage: emitMessage,
-      onclose: (code, reason) => emitter.emit("close", code, reason),
-      onerror: (error) => {
-        logger.warn({ err: error }, "relay_e2ee_error");
-        emitter.emit("error", error);
-      },
-    });
-    const encryptedSocket = createEncryptedRelaySocket({
-      channel,
-      emitter,
-      getTransportBufferedAmount: () => socket.bufferedAmount,
-      terminateTransport: () => socket.terminate(),
-    });
-    await attachSocket(encryptedSocket, metadata);
-    attached = true;
-    for (const message of pendingMessages) {
-      emitter.emit("message", message);
-    }
-    pendingMessages.length = 0;
-  } catch (error) {
-    logger.warn({ err: error }, "relay_e2ee_handshake_failed");
-    try {
-      socket.close(1011, "E2EE handshake failed");
-    } catch {
-      // ignore
-    }
-  }
-}
-
-function createRelayTransportAdapter(
-  socket: RelayWebSocketLike,
-  logger: pino.Logger,
-): RelayTransport {
-  const relayTransport: RelayTransport = {
-    send: (data) =>
-      new Promise<void>((resolve, reject) => {
-        try {
-          socket.send(data, (error) => {
-            if (!error) {
-              resolve();
-              return;
-            }
-            logger.warn({ err: error }, "relay_socket_send_failed");
-            reject(error);
-          });
-        } catch (error) {
-          const err = error instanceof Error ? error : new Error(String(error));
-          logger.warn({ err }, "relay_socket_send_failed");
-          reject(err);
-        }
-      }),
-    close: (code?: number, reason?: string) => socket.close(code, reason),
-    onmessage: null,
-    onclose: null,
-    onerror: null,
-  };
-
-  socket.on("message", (data, isBinary) => {
-    const binary = isBinary === true;
-    relayTransport.onmessage?.({ data: normalizeMessageData(data, binary), isBinary: binary });
-  });
-  socket.on("close", (code, reason) => {
-    const closeCode = typeof code === "number" ? code : 1006;
-    relayTransport.onclose?.(closeCode, String(reason ?? ""));
-  });
-  socket.on("error", (err) => {
-    relayTransport.onerror?.(err instanceof Error ? err : new Error(String(err)));
-  });
-
-  return relayTransport;
-}
-
-function normalizeMessageData(data: unknown, isBinary: boolean): string | ArrayBuffer {
-  if (!isBinary) {
-    if (typeof data === "string") return data;
-    const buffer = bufferFromWsData(data);
-    if (buffer) return buffer.toString("utf8");
-    return String(data);
-  }
-
-  if (data instanceof ArrayBuffer) return data;
-
-  const buffer = bufferFromWsData(data);
-  if (buffer) {
-    const view = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
-    const out = new Uint8Array(view.byteLength);
-    out.set(view);
-    return out.buffer;
-  }
-
-  return String(data);
-}
-
-function bufferFromWsData(data: unknown): Buffer | null {
-  if (Buffer.isBuffer(data)) return data;
-  if (Array.isArray(data)) {
-    const buffers: Buffer[] = [];
-    for (const part of data) {
-      if (Buffer.isBuffer(part)) {
-        buffers.push(part);
-      } else if (part instanceof ArrayBuffer) {
-        buffers.push(Buffer.from(part));
-      } else if (ArrayBuffer.isView(part)) {
-        buffers.push(Buffer.from(part.buffer, part.byteOffset, part.byteLength));
-      } else if (typeof part === "string") {
-        buffers.push(Buffer.from(part, "utf8"));
-      } else {
-        return null;
-      }
-    }
-    return Buffer.concat(buffers);
-  }
-  if (data instanceof ArrayBuffer) return Buffer.from(data);
-  if (ArrayBuffer.isView(data)) {
-    return Buffer.from(data.buffer, data.byteOffset, data.byteLength);
-  }
-  return null;
+  return { status: () => status, stop };
 }
