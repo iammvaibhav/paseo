@@ -14,10 +14,13 @@
  *                       status "running" as
  *                       [{ "id", "title", "runningSubagents": [{ "id", "title" }] }]
  *                       to <file>. Run BEFORE stopping the daemon.
- *   --nudge <file>      read the snapshot and send each agent a message
+ *   --nudge <file>      read the snapshot and send each agent one message
  *                       (default: resume prompt, naming interrupted subagents).
- *                       Run AFTER the daemon is healthy again. Per-agent errors
- *                       are logged, never fatal; the process always exits 0.
+ *                       Run AFTER the daemon is healthy again. An agent that is
+ *                       already working again gets none. A message whose agent
+ *                       does not start is taken back and tried again, so none
+ *                       stays in an agent's queue. Per-agent errors are logged,
+ *                       never fatal; the process always exits 0.
  *
  * Usage:
  *   node scripts/deploy-nudge.mjs --snapshot <file> [--host HOST] [--password PW]
@@ -32,6 +35,7 @@
  */
 
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -58,6 +62,11 @@ const CLIENT_APP_VERSION = clientPackageVersion();
 
 const DEFAULT_HOST = "127.0.0.1:6767";
 const CONNECT_TIMEOUT_MS = 10_000;
+
+const NUDGE_ATTEMPTS = 3;
+// Longer than a provider's own start limit (20 s for OMP) plus loading the chat.
+const START_TIMEOUT_MS = 60_000;
+const START_POLL_MS = 1_000;
 
 // Default resume prompt: tells a resurrected agent why it is being woken and
 // to re-verify (not assume) any mid-flight verification work.
@@ -195,11 +204,64 @@ async function runNudge(client, file, message, label) {
     }
     const text = resolveNudgeMessage(entry, message);
     try {
-      await client.sendAgentMessage(id, text, {});
-      console.log(`${label} ${id} nudged`);
+      const hasSubagents = (entry.runningSubagents ?? []).length > 0;
+      const outcome = await nudgeAgent(client, id, text, hasSubagents);
+      console.log(`${label} ${id} ${outcome}`);
     } catch (error) {
       console.log(`${label} ${id} failed: ${error?.message ?? error}`);
     }
+  }
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function nudgeAgent(client, id, text, hasSubagents) {
+  let lastError = new Error("the agent did not start");
+  for (let attempt = 1; attempt <= NUDGE_ATTEMPTS; attempt += 1) {
+    // Someone else continued it. Only the first message can still name the killed subagents.
+    if (attempt > 1 || !hasSubagents) {
+      const current = await client.fetchAgent(id);
+      if (current?.agent.status === "running") return "already working, not nudged";
+    }
+    const messageId = randomUUID();
+    let receipt;
+    try {
+      // Without a behavior the daemon takes this as an interrupt and cuts off a running turn.
+      receipt = await client.sendAgentMessage(id, text, {
+        activeTurnBehavior: "steer",
+        messageId,
+      });
+    } catch (error) {
+      lastError = error;
+      await client.withdrawAgentQueueItem(id, messageId);
+      continue;
+    }
+    if (receipt.deliveryStatus !== "queued") return "nudged";
+    if (await deliveredFromQueue(client, id, messageId)) return "nudged";
+  }
+  throw new Error(`${lastError.message} (${NUDGE_ATTEMPTS} attempts; continue it by hand)`);
+}
+
+/**
+ * The daemon answers "queued" when a start takes over five seconds. If that start then fails,
+ * it holds the message until the agent's next prompt and delivers it, out of date, after that
+ * turn. True once the agent has the message; false once it was taken back.
+ */
+async function deliveredFromQueue(client, id, messageId) {
+  const deadline = Date.now() + START_TIMEOUT_MS;
+  for (;;) {
+    const queue = await client.listAgentQueue(id);
+    const item = queue.items.find((entry) => entry.id === messageId);
+    if (!item) return true;
+    const late = Date.now() >= deadline;
+    if (late || (queue.held && item.state === "queued")) {
+      const result = await client.withdrawAgentQueueItem(id, messageId);
+      if (result.withdrawn) return false;
+      if (result.reason === "not_found") return true;
+      // The provider has it and may still start, so a second message could arrive twice.
+      if (late) throw new Error("still starting after 60 s; look at it by hand");
+    }
+    await sleep(START_POLL_MS);
   }
 }
 

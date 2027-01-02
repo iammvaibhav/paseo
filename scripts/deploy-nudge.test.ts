@@ -70,6 +70,7 @@ test("nudge names interrupted subagents by id and tells the parent to revive the
   const client = {
     sendAgentMessage: async (id: string, message: string) => {
       sent.push({ id, message });
+      return { disposition: "turn_started" };
     },
     close: async () => undefined,
   };
@@ -83,4 +84,72 @@ test("nudge names interrupted subagents by id and tells the parent to revive the
   expect(sent[0]?.message).toContain("parked");
   expect(sent[0]?.message).toContain("Do not re-launch them");
   expect(sent[0]?.message).toContain("check what it already changed before you repeat it");
+});
+
+/** A daemon whose agent fails its first `failedStarts` slow starts and then holds the message. */
+function slowDaemon(status: string, failedStarts: number) {
+  const sent: Array<{ messageId: string; activeTurnBehavior?: string }> = [];
+  let queue: Array<{ id: string; state: string }> = [];
+  const delivered: string[] = [];
+  return {
+    sent,
+    delivered,
+    queued: () => queue.map((item) => item.id),
+    client: {
+      fetchAgent: async () => ({ agent: { status } }),
+      sendAgentMessage: async (
+        _id: string,
+        _text: string,
+        options: { messageId: string; activeTurnBehavior?: string },
+      ) => {
+        sent.push(options);
+        if (sent.length <= failedStarts) queue.push({ id: options.messageId, state: "queued" });
+        else delivered.push(options.messageId);
+        return { deliveryStatus: "queued" };
+      },
+      listAgentQueue: async () => ({ held: queue.length > 0, items: queue }),
+      withdrawAgentQueueItem: async (_id: string, messageId: string) => {
+        const before = queue.length;
+        queue = queue.filter((item) => item.id !== messageId);
+        return queue.length < before
+          ? { withdrawn: true }
+          : { withdrawn: false, reason: "not_found" };
+      },
+    },
+  };
+}
+
+async function snapshotOf(id: string): Promise<string> {
+  const dir = await mkdtemp(path.join(tmpdir(), "deploy-nudge-queue-"));
+  createdDirs.push(dir);
+  const file = path.join(dir, "running.json");
+  await writeFile(file, JSON.stringify([{ id, title: null, runningSubagents: [] }]), "utf8");
+  return file;
+}
+
+test("a message whose agent did not start is taken back and sent again", async () => {
+  const daemon = slowDaemon("closed", 1);
+
+  await runNudge(daemon.client, await snapshotOf("agent-1"), undefined, "nudge");
+
+  expect(daemon.sent.map((options) => options.activeTurnBehavior)).toEqual(["steer", "steer"]);
+  expect(daemon.delivered).toEqual([daemon.sent[1]?.messageId]);
+  expect(daemon.queued()).toEqual([]);
+});
+
+test("an agent that never starts is left with an empty queue", async () => {
+  const daemon = slowDaemon("closed", Number.POSITIVE_INFINITY);
+
+  await runNudge(daemon.client, await snapshotOf("agent-1"), undefined, "nudge");
+
+  expect(daemon.sent).toHaveLength(3);
+  expect(daemon.queued()).toEqual([]);
+});
+
+test("an agent that is already working again gets no message", async () => {
+  const daemon = slowDaemon("running", 0);
+
+  await runNudge(daemon.client, await snapshotOf("agent-1"), undefined, "nudge");
+
+  expect(daemon.sent).toEqual([]);
 });
