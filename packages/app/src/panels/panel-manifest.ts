@@ -223,6 +223,17 @@ const manifests = {
       toParams: () => ({}),
     }),
   },
+  watches: {
+    kind: "watches",
+    supportedHosts: ["explorer"],
+    showCloseButton: true,
+    singleton: true,
+    compactSheet: null,
+    // Retarget one Explorer tab when opening another agent in this workspace.
+    resourceKey: () => "watches",
+    oneTabPerInstance: true,
+    public: null,
+  },
   fleet_browser: {
     kind: "fleet_browser",
     supportedHosts: ["explorer", "main"],

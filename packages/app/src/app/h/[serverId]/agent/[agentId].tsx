@@ -222,7 +222,8 @@ function HostAgentReadyRouteContent({ serverId, agentId }: { serverId: string; a
         workspaceId: readyWorkspace,
         target: { kind: "agent", agentId },
         pin: !request || restoredFromHistory || request.pin,
-        asTab: request?.asTab,
+        asTab: request?.showWatches || request?.asTab,
+        explorerView: request?.showWatches ? { kind: "watches", agentId } : undefined,
       });
     });
   }, [

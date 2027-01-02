@@ -53,9 +53,9 @@ export function normalizeWorkspaceTabTarget(
 
 function normalizeSimpleWorkspaceTabTarget(value: WorkspaceTabTarget): WorkspaceTabTarget | null {
   switch (value.kind) {
-    case "agent": {
+    case "watches": {
       const agentId = trimNonEmpty(value.agentId);
-      return agentId ? { kind: "agent", agentId } : null;
+      return agentId ? { kind: "watches", agentId } : null;
     }
     case "terminal": {
       const terminalId = trimNonEmpty(value.terminalId);
@@ -166,6 +166,9 @@ export function workspaceTabTargetsEqual(
     );
   }
   if (left.kind === "agent" && right.kind === "agent") {
+    return left.agentId === right.agentId;
+  }
+  if (left.kind === "watches" && right.kind === "watches") {
     return left.agentId === right.agentId;
   }
   if (left.kind === "provider_subagent" && right.kind === "provider_subagent") {
@@ -322,6 +325,7 @@ export function buildDeterministicWorkspaceTabId(target: WorkspaceTabTarget): st
     target.kind === "changes_tree" ||
     target.kind === "files" ||
     target.kind === "fleet_browser" ||
+    target.kind === "watches" ||
     target.kind === "pull_request"
   ) {
     return target.kind;

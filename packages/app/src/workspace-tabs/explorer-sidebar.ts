@@ -6,10 +6,11 @@ import {
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import type { AppOverlays } from "@/workspace-tabs/navigation";
 
-export type ExplorerSidebarView = "changes" | "files" | "pr" | "browser";
+type WorkspaceView = "changes" | "files" | "pr" | "browser";
+export type ExplorerSidebarView = WorkspaceView | Extract<WorkspaceTabTarget, { kind: "watches" }>;
 export type ExplorerSidebarPresentation = "overlay" | "dock";
 
-const VIEW_TARGETS: Record<ExplorerSidebarView, WorkspaceTabTarget> = {
+const VIEW_TARGETS: Record<WorkspaceView, WorkspaceTabTarget> = {
   changes: { kind: "changes_tree" },
   files: { kind: "files" },
   pr: { kind: "pull_request" },
@@ -43,7 +44,7 @@ export function openExplorerSidebarView(
   const paneId = showExplorerSidebar(input);
   store.openTab({
     workspaceKey: input.workspaceKey,
-    target: VIEW_TARGETS[input.view],
+    target: typeof input.view === "string" ? VIEW_TARGETS[input.view] : input.view,
     intent: "reveal",
     placement: paneId ? { mode: "pane", paneId } : undefined,
   });

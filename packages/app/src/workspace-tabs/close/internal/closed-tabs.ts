@@ -39,6 +39,7 @@ export function isRecoverableClosedTabTarget(target: WorkspaceTabTarget): boolea
     case "changes_tree":
     case "files":
     case "fleet_browser":
+    case "watches":
     case "pull_request":
     case "file":
     case "working_diff":

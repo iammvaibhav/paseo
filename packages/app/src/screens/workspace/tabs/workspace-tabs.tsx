@@ -175,13 +175,5 @@ function AgentTabWatchMark({
   agentId: string;
   testID: string;
 }) {
-  return (
-    <AgentWatchMark
-      serverId={serverId}
-      agentId={agentId}
-      watches={useAgentWatches(serverId, agentId)}
-      details="none"
-      testID={testID}
-    />
-  );
+  return <AgentWatchMark watches={useAgentWatches(serverId, agentId)} testID={testID} />;
 }

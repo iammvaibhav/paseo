@@ -173,14 +173,20 @@ export const SidebarAgentViewRow = memo(function SidebarAgentViewRow({
   const [isHovered, setIsHovered] = useState(false);
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
 
-  const handleOpenInWorkspace = useCallback(() => {
-    onAgentPress?.();
-    navigateToAgent({
-      serverId: agent.serverId,
-      workspaceId: agent.workspaceId ?? undefined,
-      agentId: agent.id,
-    });
-  }, [agent.id, agent.serverId, agent.workspaceId, onAgentPress]);
+  const openAgent = useCallback(
+    (showWatches: boolean) => {
+      onAgentPress?.();
+      navigateToAgent({
+        serverId: agent.serverId,
+        workspaceId: agent.workspaceId ?? undefined,
+        agentId: agent.id,
+        showWatches,
+      });
+    },
+    [agent.id, agent.serverId, agent.workspaceId, onAgentPress],
+  );
+  const handleOpenInWorkspace = useCallback(() => openAgent(false), [openAgent]);
+  const handleOpenWatches = useCallback(() => openAgent(true), [openAgent]);
 
   // Highlighting the tile only makes sense while the Agent Grid is the visible surface. From
   // anywhere else (a workspace, the Commander view) the row opens the agent in its workspace.
@@ -239,7 +245,12 @@ export const SidebarAgentViewRow = memo(function SidebarAgentViewRow({
   );
 
   return (
-    <SidebarAgentHoverCard agent={agent} title={title} disabled={contextMenuOpen || isDragging}>
+    <SidebarAgentHoverCard
+      agent={agent}
+      title={title}
+      disabled={contextMenuOpen || isDragging}
+      onOpenWatches={handleOpenWatches}
+    >
       <View
         style={styles.hoverTarget}
         onPointerEnter={handlePointerEnter}
@@ -270,10 +281,8 @@ export const SidebarAgentViewRow = memo(function SidebarAgentViewRow({
             </View>
             <View style={styles.trailing}>
               <AgentWatchMark
-                serverId={agent.serverId}
-                agentId={agent.id}
                 watches={agent.watches}
-                details="sheet"
+                onPress={handleOpenWatches}
                 testID={`sidebar-agent-view-row-watches-${agent.serverId}-${agent.id}`}
               />
               {timeLabel ? (

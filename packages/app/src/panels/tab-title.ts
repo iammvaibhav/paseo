@@ -80,6 +80,8 @@ export function readTabTitle({ serverId, workspaceId, target }: TabTitleInput): 
       return i18n.t("workspace.setup.descriptor.label");
     case "commit_diff":
       return commitDiffTabLabel(target.sha);
+    case "watches":
+      return i18n.t("watches.title");
     case "fleet_browser":
       return i18n.t("panels.fleetBrowser.label");
   }

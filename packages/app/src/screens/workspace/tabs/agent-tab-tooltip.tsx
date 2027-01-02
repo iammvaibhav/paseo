@@ -2,7 +2,7 @@ import React from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useAgentWatches } from "@/agent-watches/watch-mark";
-import { AgentWatchDetails } from "@/agent-watches/watch-details";
+import { WatchSummary } from "@/agent-watches/watch-details";
 import { useCompactTimeAgo } from "@/hooks/use-time-ago";
 import { useSessionStore } from "@/stores/session-store";
 import { formatCompactTimeAgoAsProse } from "@/utils/time";
@@ -53,14 +53,7 @@ export function AgentTabTooltipBody({
       </View>
       {watches ? (
         <View style={styles.watches}>
-          {/* A tooltip takes no presses; the composer's mark opens the same list with Stop. */}
-          <AgentWatchDetails
-            serverId={serverId}
-            agentId={agentId}
-            watches={watches}
-            showTitle={false}
-            readOnly
-          />
+          <WatchSummary watches={watches} />
         </View>
       ) : null}
     </View>
@@ -77,6 +70,7 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
   },
   watches: {
+    flexDirection: "row",
     paddingTop: theme.spacing[1.5],
     maxWidth: 320,
   },

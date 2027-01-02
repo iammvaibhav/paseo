@@ -3547,6 +3547,13 @@ export const en = {
   },
   watches: {
     title: "Watches",
+    next: "Next: {{label}}",
+    waiting: "Waiting: {{label}}",
+    more: "{{count}} more",
+    empty: "No active watches",
+    open: "Open watches for {{agent}}",
+    subtitle: "What will wake this agent",
+    unavailable: "{{host}} · {{status}} — watches unavailable",
     when: {
       today: "Today {{time}}",
       tomorrow: "Tomorrow {{time}}",
