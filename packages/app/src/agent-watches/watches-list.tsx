@@ -27,7 +27,7 @@ interface Row {
 }
 
 /** No agent means the whole fleet, including hosts with no cached directory. */
-export function WatchesList({ agent }: { agent?: AgentRef }) {
+export function WatchesList({ agent, query = "" }: { agent?: AgentRef; query?: string }) {
   const { t } = useTranslation();
   const formatWhen = useFormatWatchTime();
   const hosts = useHosts();
@@ -58,7 +58,7 @@ export function WatchesList({ agent }: { agent?: AgentRef }) {
     const notices: { id: string; text: string; stale?: boolean }[] = [];
     let title: string | undefined;
     for (const [index, id] of serverIds.entries()) {
-      const host = hosts.find((entry) => entry.serverId === id)?.label || id;
+      const host = hosts.find((entry) => entry.serverId === id)?.label.trim() || id;
       if (statuses.get(id) !== "online") {
         const status = t(
           connecting.has(id)
@@ -96,6 +96,20 @@ export function WatchesList({ agent }: { agent?: AgentRef }) {
     return { rows, notices, title };
   }, [agentId, connecting, formatWhen, hosts, serverIds, sources, statuses, t]);
   const { rows, notices, title } = list;
+  const needle = query.trim().toLowerCase();
+  const visible = useMemo(
+    () =>
+      needle
+        ? rows.filter(
+            ({ owner, watch }) =>
+              owner.toLowerCase().includes(needle) ||
+              watch.label.toLowerCase().includes(needle) ||
+              watch.source?.toLowerCase().includes(needle),
+          )
+        : rows,
+    [needle, rows],
+  );
+  const emptyLabel = needle ? "common.empty.noResults" : "watches.empty";
 
   return (
     <ScrollView style={styles.scroll} keyboardShouldPersistTaps="handled" testID="watches-list">
@@ -106,7 +120,7 @@ export function WatchesList({ agent }: { agent?: AgentRef }) {
             {text}
           </Text>
         ))}
-        {rows.map(({ serverId, owner, watch }) => (
+        {visible.map(({ serverId, owner, watch }) => (
           <View key={`${serverId}:${watch.agentId}:${watch.id}`} style={styles.row}>
             <WatchEntry
               serverId={serverId}
@@ -116,8 +130,8 @@ export function WatchesList({ agent }: { agent?: AgentRef }) {
             />
           </View>
         ))}
-        {loading || (!rows.length && !notices.length) ? (
-          <Text style={styles.meta}>{t(loading ? "common.loading" : "watches.empty")}</Text>
+        {loading || (!visible.length && (rows.length > 0 || !notices.length)) ? (
+          <Text style={styles.meta}>{t(loading ? "common.loading" : emptyLabel)}</Text>
         ) : null}
       </View>
     </ScrollView>

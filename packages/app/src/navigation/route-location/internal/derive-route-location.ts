@@ -14,6 +14,7 @@ const STARTUP_HOST_INDEX_PATTERN = /^\/h\/[^/]+\/?$/;
 const FLEET_ROUTE_PATHNAMES: ReadonlySet<string> = new Set([
   "/sessions",
   "/topics",
+  "/watches",
   "/mission-control",
   "/itsaplan",
 ]);
@@ -32,7 +33,7 @@ export interface RouteLocation {
   readonly isSettingsRoute: boolean;
   readonly isSettingsRoot: boolean;
   readonly isNewWorkspaceRoute: boolean;
-  /** Sessions, Mission Control and itsaplan: fleet screens that belong to no one host. */
+  /** Fleet screens belong to no one host. */
   readonly isFleetRoute: boolean;
   readonly isPluginsRoute: boolean;
   readonly atStartupIndex: boolean;

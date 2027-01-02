@@ -63,4 +63,14 @@ it("orders instants across hosts, keeps waiting watches last, and stops on the o
   expect(text).not.toContain("Cached mail");
   fireEvent.click(view.getByLabelText("Stop Later"));
   await waitFor(() => expect(stop).toHaveBeenCalledWith("two", "agent", "watch"));
+  for (const query of ["  baCKup ", "two", "later"]) {
+    view.rerender(
+      <I18nextProvider i18n={i18n}>
+        <WatchesList query={query} />
+      </I18nextProvider>,
+    );
+    expect(view.getByLabelText("Stop Later")).toBeTruthy();
+    expect(view.queryByLabelText("Stop Earlier")).toBeNull();
+    expect(view.getByText(/four · Offline/)).toBeTruthy();
+  }
 });

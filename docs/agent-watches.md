@@ -2,6 +2,8 @@
 
 A watch is anything that will wake an agent later: a reminder at a time, a mail, a WhatsApp reply, a page somebody has to look at every hour. n8n runs every watch and is the source of truth. Paseo sets watches there, shows them on their agent, and cancels them. Paseo has no scheduler and no reminder store of its own.
 
+Open **Watches** in the sidebar to see every connected host's watches. Search by watch, source, agent or host. The next run comes first, followed by watches waiting for an event. An offline host is listed separately until it reconnects.
+
 Hover an agent in the sidebar to see its next watch and how many more it has. Click the preview or tap the watch icon to open the agent and its **Watches** tab in Explorer. On a phone, swipe back from Explorer to return to the chat. Stop asks for confirmation.
 
 ## One table, triggers and checks apart

@@ -1,6 +1,7 @@
 import { router, usePathname } from "expo-router";
 import LayoutGrid from "lucide-react-native/icons/layout-grid";
 import MessageSquareText from "lucide-react-native/icons/message-square-text";
+import AlarmClock from "lucide-react-native/icons/alarm-clock";
 import { useTopics } from "@/topics/use-topics";
 import { openTopicList } from "@/topics/navigation";
 import { StyleSheet } from "react-native-unistyles";
@@ -107,6 +108,10 @@ export function SidebarPlacesRows({ style, onBeforeNavigate }: SidebarNavRowsPro
     onBeforeNavigate?.();
     openTopicList();
   }, [onBeforeNavigate]);
+  const openWatches = useCallback(() => {
+    onBeforeNavigate?.();
+    router.navigate("/watches");
+  }, [onBeforeNavigate]);
   const openHistory = useCallback(() => {
     onBeforeNavigate?.();
     router.push(buildSessionsRoute());
@@ -135,6 +140,14 @@ export function SidebarPlacesRows({ style, onBeforeNavigate }: SidebarNavRowsPro
           trailing={badge}
         />
       ) : null}
+      <SidebarHeaderRow
+        icon={AlarmClock}
+        label={t("watches.title")}
+        onPress={openWatches}
+        isActive={pathname === "/watches"}
+        testID="sidebar-watches"
+        variant="compact"
+      />
       <SidebarHeaderRow
         icon={History}
         label={t("sidebar.sections.sessions")}
