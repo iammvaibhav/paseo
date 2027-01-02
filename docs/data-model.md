@@ -312,6 +312,31 @@ are additive, so an older daemon still reads the file. See
 
 Single file, validated with `PersistedConfigSchema`.
 
+### Secrets outside config.json
+
+People and agents print `config.json` to look up a setting, so a secret in it leaks. Any string field
+can hold `secret://<name>` instead, with the value in `$PASEO_HOME/secrets.json` (mode `0600`, a flat
+`{ "<name>": "<value>" }` object). Never print that file. The code is
+`packages/server/src/server/config-secrets.ts`.
+
+- **Names.** Paseo names a secret after its field, list items by `name` or `id`:
+  `peers/prod/password`, `agents/providers/omp/env/EXA_API_KEY`. Each part is URL-encoded. A
+  reference written by hand can use any name, and two fields can share one.
+- **Reading.** References are resolved before validation, so the daemon and CLI see plain values. One
+  without a value is logged with its field name and stays in the field as it is. The daemon starts;
+  with `daemon.auth.password` unresolved no password is accepted, rather than none being needed.
+- **Saving.** A new or changed secret goes to `secrets.json`. Secrets are recognized by field name
+  (`SECRET_KEY`) and every `headers` value, so most fields upstream adds are covered without a change.
+  A plain secret that is already in `config.json` stays there until someone runs the move.
+- **Moving.** `paseo daemon config move-secrets` (`--dry-run` prints field names) moves what is there.
+  Nothing moves at startup. A Paseo version without references rejects the file, so run
+  `move-secrets --undo` before you go back to one.
+- **Not recognized:** a secret inside a URL or a command argument. Write a reference there by hand.
+
+Programs that write `config.json` themselves have to keep the references:
+`scripts/deploy/host/host-config.cjs` does for peers, and Flotilla has to do the same for its keys.
+`aside://` vault references are resolved when they are used and stay in `config.json`.
+
 `agents.skills.selection` stores the orchestration-skill preference for the daemon host, and a
 missing value defaults to `{ mode: "all" }`. The daemon does not persist installed state. It
 derives installed state from `~/.agents/skills`, `~/.claude/skills`, and `~/.gemini/config/skills`,
@@ -676,6 +701,7 @@ These small files are not validated as full Zod schemas but are persisted under 
 | `daemon-keypair.json` | `{ v: 2, publicKeyB64, secretKeyB64 }` (libsodium box keypair) | E2EE relay identity. Written with mode `0600`. Regenerated if file is unreadable. |
 | `paseo.pid`           | JSON `{ pid, startedAt, ... }`                                 | PID lock; prevents two daemons sharing one `$PASEO_HOME`.                         |
 | `daemon.log`          | Pino log output                                                | Default location; path/rotation configurable via `log.file` in `config.json`.     |
+| `secrets.json`        | `{ "<name>": "<value>" }`                                      | Values of `config.json`'s `secret://` references. Written with mode `0600`.       |
 
 ---
 

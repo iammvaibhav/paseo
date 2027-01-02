@@ -3,7 +3,8 @@
 // payload in env PASEO_HOST_CONFIG (JSON), so secrets never reach argv or logs.
 //
 // Payload (every field optional):
-//   peers                full peers array; replaces the existing one
+//   peers                full peers array; replaces the existing one. Passwords
+//                        go to secrets.json once the host uses references
 //   hostnames            merged into daemon.hostnames (never removes entries)
 //   webUi                features.webUi.enabled
 //   localSpeechDefault   false: dictation and voice mode stay off unless this
@@ -13,6 +14,11 @@
 //                        so a moved host binds its new IP on activation)
 //   initPassword         daemon password, stored bcrypt-hashed in
 //                        daemon.auth.password, only when unset
+//
+// A host uses references (secret://<name> in config.json, values in
+// secrets.json) after `paseo daemon config move-secrets`, and from the start
+// when it is new. Until then its values stay in config.json, which an older
+// daemon can read. Format: packages/server/src/server/config-secrets.ts.
 //
 // Prints one line per changed key, never a value.
 const fs = require("node:fs");
@@ -44,10 +50,41 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const changed = [];
 config.daemon ??= {};
 
-if (Array.isArray(payload.peers) && !same(config.peers ?? [], payload.peers)) {
-  const names = payload.peers.map((peer) => peer.name).join(", ");
-  config.peers = payload.peers;
-  changed.push(`peers (${payload.peers.length}: ${names})`);
+const secretsPath = path.join(home, "secrets.json");
+const usesReferences = !existed || JSON.stringify(config).includes('"secret://');
+let secrets = {};
+if (usesReferences && fs.existsSync(secretsPath)) {
+  try {
+    secrets = JSON.parse(fs.readFileSync(secretsPath, "utf8"));
+  } catch {
+    // The parse error would quote the file.
+    console.error(`host-config: refusing to touch unparseable ${secretsPath}`);
+    process.exit(1);
+  }
+}
+const secretsBefore = JSON.stringify(secrets);
+/** What config.json holds for a secret: a reference, or the value on a host without references. */
+const secretField = (name, value) => {
+  if (!usesReferences || !value) return value;
+  secrets[name] = value;
+  return `secret://${name}`;
+};
+
+if (Array.isArray(payload.peers)) {
+  const secretName = (peer) => `peers/${encodeURIComponent(peer.name)}/password`;
+  const peers = payload.peers.map((peer) => ({
+    ...peer,
+    password: secretField(secretName(peer), peer.password),
+  }));
+  const kept = new Set(peers.map(secretName));
+  for (const name of Object.keys(secrets)) {
+    if (name.startsWith("peers/") && !kept.has(name)) delete secrets[name];
+  }
+  if (!same(config.peers ?? [], peers) || JSON.stringify(secrets) !== secretsBefore) {
+    const names = peers.map((peer) => peer.name).join(", ");
+    config.peers = peers;
+    changed.push(`peers (${peers.length}: ${names})`);
+  }
 }
 
 if (Array.isArray(payload.hostnames)) {
@@ -93,7 +130,10 @@ if (typeof payload.initPassword === "string" && !config.daemon.auth?.password) {
     ".local/share/paseo/current/lib/packages/server/package.json",
   );
   const { hashSync } = require("node:module").createRequire(runtime)("bcryptjs");
-  config.daemon.auth = { ...config.daemon.auth, password: hashSync(payload.initPassword, 12) };
+  config.daemon.auth = {
+    ...config.daemon.auth,
+    password: secretField("daemon/auth/password", hashSync(payload.initPassword, 12)),
+  };
   changed.push("daemon.auth.password (initialized)");
 }
 
@@ -105,7 +145,11 @@ if (changed.length === 0) {
 // Same directory temp file + rename: a crash never truncates a config the
 // daemon may read at boot.
 fs.mkdirSync(home, { recursive: true });
-const tmp = `${configPath}.tmp-${process.pid}`;
-fs.writeFileSync(tmp, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
-fs.renameSync(tmp, configPath);
+const writeAtomic = (file, data) => {
+  const tmp = `${file}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
+  fs.renameSync(tmp, file);
+};
+if (JSON.stringify(secrets) !== secretsBefore) writeAtomic(secretsPath, secrets);
+writeAtomic(configPath, config);
 console.log(`${existed ? "updated" : "created"} ${configPath}: ${changed.join("; ")}`);

@@ -213,7 +213,16 @@ async function seedItsaplanTheme(context, args) {
 // registry entry needs. A peer url is "tcp://host:port".
 async function discoverTargets(paseoHome) {
   const config = JSON.parse(await readFile(path.join(paseoHome, "config.json"), "utf8"));
-  const localPassword = process.env.PASEO_PASSWORD ?? config.peers?.[0]?.password ?? "";
+  // A peer password is plain or a secret://<name> reference to secrets.json.
+  const secrets = await readFile(path.join(paseoHome, "secrets.json"), "utf8").then(
+    JSON.parse,
+    () => ({}),
+  );
+  const passwordOf = (peer) =>
+    peer?.password?.startsWith("secret://")
+      ? secrets[peer.password.slice("secret://".length)]
+      : peer?.password;
+  const localPassword = process.env.PASEO_PASSWORD ?? passwordOf(config.peers?.[0]) ?? "";
   const localListen = String(config.daemon?.listen ?? "0.0.0.0:6767");
   const localPort = Number(localListen.split(":").pop() || 6767);
 
@@ -223,7 +232,7 @@ async function discoverTargets(paseoHome) {
     if (typeof raw !== "string") continue;
     const endpoint = raw.replace(/^\w+:\/\//, "");
     if (targets.some((target) => target.endpoint === endpoint)) continue;
-    targets.push({ endpoint, password: peer.password ?? localPassword });
+    targets.push({ endpoint, password: passwordOf(peer) ?? localPassword });
   }
   return targets;
 }

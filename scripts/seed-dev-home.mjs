@@ -1,4 +1,5 @@
 import {
+  copyFileSync,
   cpSync,
   realpathSync,
   existsSync,
@@ -50,6 +51,9 @@ export function seedPaseoHome(source, target) {
   // copied running records on startup without sending a prompt when disabled.
   config.agents = { ...config.agents, resumeOnStartup: false };
   writeFileSync(join(target, "config.json"), JSON.stringify(config, null, 2));
+  // config.json refers to the values in this file. The copy keeps its 0600 mode.
+  const secretsPath = join(source, "secrets.json");
+  if (existsSync(secretsPath)) copyFileSync(secretsPath, join(target, "secrets.json"));
 
   console.log(`  Seed:    copied metadata from ${source}`);
 }

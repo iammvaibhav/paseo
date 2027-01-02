@@ -7,6 +7,13 @@ import {
   getDaemonConfigPath,
   parseConfigText,
 } from "./daemon-config-layout.js";
+import {
+  readConfigSecrets,
+  readConfigSecretsAsync,
+  resolveConfigSecrets,
+  separateConfigSecrets,
+  type ConfigSecrets,
+} from "./config-secrets.js";
 
 import { BUNDLED_FORMER_ACP_PROVIDERS } from "./agent/former-acp-providers.js";
 import {
@@ -114,9 +121,13 @@ const WorktreesConfigSchema = z
   })
   .strict();
 
-const BcryptHashSchema = z.string().regex(/^\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}$/, {
-  message: "Expected a bcrypt hash",
-});
+// A reference to secrets.json (config-secrets.ts) without a value reaches the daemon as it is. It
+// matches no password, so the daemon starts and stays locked.
+const BcryptHashSchema = z
+  .string()
+  .regex(/^(?:\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}|secret:\/\/\S+)$/, {
+    message: "Expected a bcrypt hash",
+  });
 
 const DaemonAuthSchema = z
   .object({
@@ -747,6 +758,7 @@ interface LoggerLike {
   child(bindings: Record<string, unknown>): LoggerLike;
   info(...args: unknown[]): void;
   warn?(...args: unknown[]): void;
+  error?(...args: unknown[]): void;
 }
 
 function getConfigPath(paseoHome: string): string {
@@ -876,7 +888,7 @@ export function loadPersistedConfig(paseoHome: string, logger?: LoggerLike): Per
     });
   }
 
-  const config = parsePersistedConfigFile(configPath, raw, log);
+  const config = parsePersistedConfigFile(configPath, raw, log, readConfigSecrets(paseoHome));
   log?.info(`Loaded from ${configPath}`);
   return config;
 }
@@ -910,7 +922,8 @@ export async function loadPersistedConfigAsync(
       );
     }
   }
-  const config = parsePersistedConfigFile(configPath, raw, log);
+  const secrets = await readConfigSecretsAsync(paseoHome);
+  const config = parsePersistedConfigFile(configPath, raw, log, secrets);
   log?.info(`Loaded from ${configPath}`);
   return config;
 }
@@ -918,7 +931,7 @@ export async function loadPersistedConfigAsync(
 /** Observe the file without initializing a home, identity, or default configuration. */
 export function readPersistedConfig(
   paseoHome: string,
-  options: { defaultsIfMissing?: boolean } = {},
+  options: { defaultsIfMissing?: boolean; keepSecretReferences?: boolean } = {},
 ): PersistedConfig {
   const configPath = getConfigPath(paseoHome);
   let raw: string;
@@ -929,13 +942,16 @@ export function readPersistedConfig(
       return options.defaultsIfMissing ? structuredClone(DEFAULT_PERSISTED_CONFIG) : {};
     throw error;
   }
-  return parsePersistedConfigFile(configPath, raw);
+  const secrets = options.keepSecretReferences ? undefined : readConfigSecrets(paseoHome);
+  return parsePersistedConfigFile(configPath, raw, undefined, secrets);
 }
 
+/** Without `secrets`, references to secrets.json stay in the result. */
 export function parsePersistedConfigFile(
   configPath: string,
   raw: string,
   logger?: LoggerLike,
+  secrets?: ConfigSecrets,
 ): PersistedConfig {
   let parsed: unknown;
   try {
@@ -947,6 +963,8 @@ export function parsePersistedConfigFile(
     });
   }
 
+  if (secrets) parsed = resolveSecrets(configPath, parsed, secrets, logger);
+
   const result = PersistedConfigSchema.safeParse(normalizeSpeechProviderConfig(parsed, logger));
   if (!result.success) {
     const issues = result.error.issues
@@ -955,6 +973,20 @@ export function parsePersistedConfigFile(
     throw new Error(`[Config] Invalid config in ${configPath}:\n${issues}`);
   }
   return result.data as PersistedConfig;
+}
+
+function resolveSecrets(
+  configPath: string,
+  parsed: unknown,
+  secrets: ConfigSecrets,
+  logger?: LoggerLike,
+): unknown {
+  return resolveConfigSecrets(parsed, secrets, (field, name) => {
+    const reason = secrets.error ?? `secrets.json has no "${name}"`;
+    const message = `[Config] ${field} in ${configPath} has no value: ${reason}`;
+    if (logger?.error) logger.error(message);
+    else console.error(message);
+  });
 }
 
 function configPathParts(field: string): string[] {
@@ -1033,10 +1065,13 @@ export function savePersistedConfig(
   const log = getLogger(logger);
   const configPath = getConfigPath(paseoHome);
 
-  const data = serializePersistedConfig(config);
+  const next = validatePersistedConfig(config);
 
   try {
-    writePrivateFileAtomicSync(configPath, data);
+    const diskText = existsSync(configPath) ? readFileSync(configPath, "utf8") : "";
+    const secrets = readConfigSecrets(paseoHome);
+    const { writes } = separateConfigSecrets({ paseoHome, next, diskText, secrets });
+    for (const [filePath, data] of writes) writePrivateFileAtomicSync(filePath, data);
     log?.info(`Saved to ${configPath}`);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -1046,7 +1081,7 @@ export function savePersistedConfig(
   }
 }
 
-function serializePersistedConfig(config: PersistedConfig): string {
+function validatePersistedConfig(config: PersistedConfig): unknown {
   const result = PersistedConfigSchema.safeParse(config);
   if (!result.success) {
     const issues = result.error.issues
@@ -1055,7 +1090,7 @@ function serializePersistedConfig(config: PersistedConfig): string {
     throw new Error(`[Config] Invalid config to save:\n${issues}`);
   }
 
-  return JSON.stringify(result.data, null, 2) + "\n";
+  return result.data;
 }
 
 export async function savePersistedConfigAsync(
@@ -1064,9 +1099,15 @@ export async function savePersistedConfigAsync(
   logger?: LoggerLike,
 ): Promise<void> {
   const configPath = getConfigPath(paseoHome);
-  const data = serializePersistedConfig(config);
+  const next = validatePersistedConfig(config);
   try {
-    await writePrivateFileAtomic(configPath, data);
+    const diskText = await readFile(configPath, "utf8").catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return "";
+      throw error;
+    });
+    const secrets = await readConfigSecretsAsync(paseoHome);
+    const { writes } = separateConfigSecrets({ paseoHome, next, diskText, secrets });
+    for (const [filePath, data] of writes) await writePrivateFileAtomic(filePath, data);
     getLogger(logger)?.info(`Saved to ${configPath}`);
   } catch (error) {
     throw new Error(

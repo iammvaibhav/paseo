@@ -44,6 +44,7 @@ const SECRET_TOP_LEVEL_PREFIXES = [
   "hub-relationship",
   "hub-credentials.json",
   "hosts.json",
+  "secrets.json",
 ];
 
 function isBlanketBannedSecret(relativeToHome: string): boolean {
