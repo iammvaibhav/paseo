@@ -1,5 +1,6 @@
 import { useRef, ReactNode, useCallback, useEffect } from "react";
 import { performVoiceScreenAction } from "@/voice/screen";
+import { screenException } from "@/voice/screen/failure";
 import { Buffer } from "buffer";
 import { AppState } from "react-native";
 import { isNative } from "@/constants/platform";
@@ -574,11 +575,11 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       const { requestId, action } = message.payload;
       if (!voiceRuntime) return;
       void performVoiceScreenAction(action, voiceRuntime)
-        .catch((error: unknown) => {
-          console.warn("[Session] Live voice could not change the screen:", error);
-          return { status: "failed" };
-        })
-        .then((result) => client.answerLiveVoiceScreen(requestId, result));
+        .catch((error: unknown) => ({
+          status: "failed",
+          failure: screenException("screen", error),
+        }))
+        .then(({ failure, ...result }) => client.answerLiveVoiceScreen(requestId, result, failure));
     });
 
     const unsubTerminalAttention = onFeed("terminal_attention_required", (message) => {

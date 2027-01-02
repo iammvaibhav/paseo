@@ -34,6 +34,20 @@ function lintWithConfig(source, config, filename) {
   }
 }
 
+test("native API checks distinguish unsupported builtins from available and custom methods", () => {
+  const rule = "paseo/no-unsupported-native-api";
+  const bad = lint(
+    `a?.toSorted(); signal.throwIfAborted(); Map.groupBy(a, f); Object.groupBy(a, f);
+     Array["fromAsync"](a); Promise.try(f); RegExp.escape(s);`,
+    rule,
+  );
+  for (const name of ["toSorted", "throwIfAborted", "groupBy", "fromAsync", "try", "escape"]) {
+    assert.ok(bad.output.includes(`.${name} is unavailable`), bad.output);
+  }
+  const good = lint("a.toReversed().findLast(f); query.groupBy(item); [...a].sort(f);", rule);
+  assert.equal(good.failed, false, good.output);
+});
+
 test("a raw Pressable from react-native is reported", () => {
   const result = lint(
     'import { Pressable, View } from "react-native";\nexport { Pressable, View };\n',

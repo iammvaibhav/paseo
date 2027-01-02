@@ -40,7 +40,7 @@ import type {
 import type { DaemonClientsSnapshot, HelloClientInfo } from "@getpaseo/protocol/daemon-clients";
 import type { PluginListingDetail, PluginListingIndex } from "@getpaseo/protocol/plugin-registry";
 import { legacyUsageIcon } from "./legacy-usage-icons.js";
-import { toRequestAbortError } from "./request-options/index.js";
+import { throwIfAborted, toRequestAbortError } from "./request-options/index.js";
 import {
   DEFAULT_TIMELINE_PAGE_LIMIT,
   fetchAllAgentTimeline,
@@ -199,6 +199,7 @@ import type {
   TerminalInput,
   SessionInboundMessage,
   SessionOutboundMessage,
+  VoiceLiveScreenFailure,
   SendAgentMessageRequest,
   PaseoConfigRaw,
   PaseoConfigRevision,
@@ -6726,8 +6727,12 @@ export class DaemonClientCore {
   }
 
   /** What came of a voice.live.screen.request. */
-  answerLiveVoiceScreen(requestId: string, result: { status: string }): void {
-    this.sendSessionMessage({ type: "voice.live.screen.response", requestId, result });
+  answerLiveVoiceScreen(
+    requestId: string,
+    result: { status: string },
+    failure?: VoiceLiveScreenFailure,
+  ): void {
+    this.sendSessionMessage({ type: "voice.live.screen.response", requestId, result, failure });
   }
 
   async sendVoiceAudioChunk(audio: string, format: string, isLast = false): Promise<void> {
@@ -10092,7 +10097,7 @@ export class DaemonClientCore {
       requestId?: string;
     },
   ): OwnedSubscription<SubscribeTerminalPayload> {
-    options?.signal?.throwIfAborted();
+    throwIfAborted(options?.signal);
     const observation = this.observe(
       "subscribe_terminal_response",
       {

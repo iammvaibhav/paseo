@@ -1427,6 +1427,23 @@
       }
     },
     {
+      "files": [
+        "packages/app/index.ts",
+        "packages/app/modules/**/*.{ts,tsx}",
+        "packages/{app,client,protocol,relay,highlight,expo-two-way-audio}/src/**/*.{ts,tsx,js}",
+        "packages/plugin/src/client/**/*.{ts,tsx,js}"
+      ],
+      "rules": { "paseo/no-unsupported-native-api": "error" }
+    },
+    {
+      "files": [
+        "**/*.{test,spec,web,electron}.{ts,tsx,js}",
+        "packages/client/src/node/**",
+        "**/test-utils/**"
+      ],
+      "rules": { "paseo/no-unsupported-native-api": "off" }
+    },
+    {
       "files": ["packages/app/src/**/*.{ts,tsx}"],
       "rules": {
         "paseo/no-connection-gated-render": "error",

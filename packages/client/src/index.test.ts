@@ -4463,6 +4463,20 @@ async function released(ws: FakeWebSocket, subscription: PaseoTerminalSubscripti
 
 const bytes = (text: string) => new TextEncoder().encode(text);
 
+test("a pre-aborted terminal subscription preserves the reason or supplies the native AbortError", async () => {
+  const { client } = await connectClient(WORKSPACE_FEATURES);
+  const terminal = client.terminals.ref(TERMINAL_SNAPSHOT.id);
+  const controller = new AbortController();
+  const reason = new Error("cancelled before subscribing");
+  controller.abort(reason);
+  expect(() => terminal.subscribe(() => {}, { signal: controller.signal })).toThrow(reason);
+  Object.defineProperty(controller.signal, "reason", { value: undefined });
+  expect(() => terminal.subscribe(() => {}, { signal: controller.signal })).toThrow(
+    expect.objectContaining({ name: "AbortError" }),
+  );
+  await client.close();
+});
+
 test("a terminal subscription streams replay then live bytes, without wire slots, until exit", async () => {
   const { client, ws, events, subscription } = await subscribeTerminal();
   expect(parseSentSessionMessage(ws.sent.at(-1))).toMatchObject({

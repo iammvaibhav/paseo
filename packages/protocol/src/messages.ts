@@ -1941,11 +1941,46 @@ export const VoiceLiveReportAnswerRequestSchema = z.object({
   name: z.string(),
 });
 
+/** Only fixed labels and numeric frame coordinates can reach the daemon log. */
+export const VoiceLiveScreenFailureSchema = z.object({
+  stage: z.enum(["screen", "start_voice"]),
+  error: z.enum([
+    "Error",
+    "TypeError",
+    "ReferenceError",
+    "RangeError",
+    "SyntaxError",
+    "NonError",
+    "NoActiveCall",
+    "TabTimeout",
+  ]),
+  reason: z
+    .enum(["not a function", "invalid property access", "timeout", "disconnected"])
+    .optional(),
+  method: z
+    .enum([
+      "toSorted",
+      "throwIfAborted",
+      "groupBy",
+      "fromAsync",
+      "toReversed",
+      "toSpliced",
+      "findLast",
+      "findLastIndex",
+      "withResolvers",
+    ])
+    .optional(),
+  line: z.number().int().nonnegative().optional(),
+  column: z.number().int().nonnegative().optional(),
+});
+export type VoiceLiveScreenFailure = z.infer<typeof VoiceLiveScreenFailureSchema>;
+
 /** The client's answer to voice.live.screen.request. The daemon passes `result` to the voice model. */
 export const VoiceLiveScreenResponseSchema = z.object({
   type: z.literal("voice.live.screen.response"),
   requestId: z.string(),
   result: z.object({ status: z.string() }).catchall(z.unknown()),
+  failure: VoiceLiveScreenFailureSchema.optional(),
 });
 
 /**

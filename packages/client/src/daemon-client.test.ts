@@ -12020,7 +12020,10 @@ test.each([
     });
     sender.enabled = transportChunked;
     const events: import("./terminal-stream-router").TerminalStreamEvent[] = [];
-    const observation = client.observeTerminal("default-terminal", (event) => events.push(event));
+    const controller = new AbortController();
+    const observation = client.observeTerminal("default-terminal", (event) => events.push(event), {
+      signal: controller.signal,
+    });
     await vi.waitFor(() =>
       expect(parseSentFrame(transport.sent.at(-1)).type).toBe("subscribe_terminal_request"),
     );

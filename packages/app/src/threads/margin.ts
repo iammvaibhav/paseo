@@ -141,7 +141,7 @@ export function stackBoxes(
 ): ReadonlyMap<string, number> {
   const placed = boxes
     .flatMap(({ anchor, height, key }) => (anchor ? [{ key, height, ...anchor }] : []))
-    .toSorted((one, other) => one.top - other.top || one.left - other.left);
+    .sort((one, other) => one.top - other.top || one.left - other.left);
   const at = Math.max(
     0,
     placed.findIndex(({ key }) => key === active.key),

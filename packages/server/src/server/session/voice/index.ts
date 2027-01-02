@@ -32,7 +32,7 @@ interface ActiveVoiceSource {
 /** Audio conversations belong to their requesting socket, including bootstrap and finalization. */
 export class VoiceSessions {
   private readonly sources = new Map<object, ActiveVoiceSource>();
-  private readonly screenRequests = new ScreenRequests();
+  private readonly screenRequests: ScreenRequests;
 
   constructor(
     private readonly options: VoiceSessionOptions,
@@ -40,7 +40,9 @@ export class VoiceSessions {
     private readonly demandChanged: () => void,
     /** Present when this daemon can run voice mode on Gemini Live. */
     private readonly liveHost?: LiveVoiceHostDeps,
-  ) {}
+  ) {
+    this.screenRequests = new ScreenRequests(options.logger);
+  }
 
   get hasDemand(): boolean {
     return [...this.sources.values()].some((source) => !source.closing);
@@ -85,7 +87,7 @@ export class VoiceSessions {
   handleScreenAnswer(
     message: Extract<SessionInboundMessage, { type: "voice.live.screen.response" }>,
   ): void {
-    this.screenRequests.answer(message.requestId, message.result);
+    this.screenRequests.answer(message.requestId, message.result, message.failure);
   }
 
   /** The recording of this socket's live call: whether it goes on, and what the client saw. */

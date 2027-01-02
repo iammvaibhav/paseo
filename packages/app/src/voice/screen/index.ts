@@ -1,4 +1,5 @@
-import type { VoiceLiveScreenAction } from "@getpaseo/protocol/messages";
+import type { VoiceLiveScreenAction, VoiceLiveScreenFailure } from "@getpaseo/protocol/messages";
+import { screenException } from "./failure";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { usePanelStore } from "@/stores/panel-store";
 import { useSessionStore, type Agent } from "@/stores/session-store";
@@ -12,7 +13,10 @@ import { readOpenTabs } from "./open-tabs";
 export { VoiceOpenTabs } from "./open-tabs";
 
 /** What the voice model is told. `callFollows`: the call moved to that agent. */
-export type ScreenResult = { status: string } & Record<string, unknown>;
+export type ScreenResult = { status: string; failure?: VoiceLiveScreenFailure } & Record<
+  string,
+  unknown
+>;
 
 /** The user spoke to the agent within this time: it goes before others of a similar name. */
 const TALKED_TO_MS = 14 * 24 * 60 * 60 * 1000;
@@ -118,8 +122,7 @@ async function switchCall(
   try {
     await voice.startVoice(ref.serverId, ref.agentId);
   } catch (error) {
-    console.warn("[Voice] The call could not move:", error);
-    return { status: "failed", name };
+    return { status: "failed", name, failure: screenException("start_voice", error) };
   }
   show();
   return { status: "opened", name, callFollows: true };
@@ -205,7 +208,9 @@ async function selectTab(
   }
   open.reveal(tabId);
   const isShown = await until(() => readOpenTabs()?.activeTabId === tabId, TAB_TIMEOUT_MS);
-  return isShown ? { status: "switched", name } : { status: "failed" };
+  return isShown
+    ? { status: "switched", name }
+    : { status: "failed", failure: { stage: "screen", error: "TabTimeout" } };
 }
 
 /** Does on this device what the user asked for in the call. */
@@ -215,7 +220,7 @@ export async function performVoiceScreenAction(
 ): Promise<ScreenResult> {
   if (action.kind === "list_tabs") return listTabs();
   const call = activeCall(voice);
-  if (!call) return { status: "failed" };
+  if (!call) return { status: "failed", failure: { stage: "screen", error: "NoActiveCall" } };
   if (action.kind === "open_agent") return openAgent(action, call, voice);
   if (!getIsAppVisible()) return { status: "app_not_visible" };
   return selectTab(action, call, voice);
