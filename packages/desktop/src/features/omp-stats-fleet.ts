@@ -1,13 +1,6 @@
-// Fork-only: backs the sidebar "Fleet stats" button with scripts/omp-stats-fleet.sh,
-// which keeps an incrementally refreshed mirror of every host's omp stats DB in
-// a throwaway omp profile and serves the stock `omp stats` dashboard on it. The
-// button opens the dashboard in the system browser on the last refresh at once
-// and refreshes in the background; only the very first press waits for a
-// refresh. Design notes: scripts/omp-stats-fleet.ts.
+// The fleet page owns collection and only embeds omp after the recount.
 import type { ChildProcess } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { connect } from "node:net";
-import { homedir } from "node:os";
+import { existsSync } from "node:fs";
 import path from "node:path";
 
 import { spawnProcess } from "@getpaseo/server/process";
@@ -15,17 +8,11 @@ import { shell } from "electron";
 import log from "electron-log/main";
 
 const DEFAULT_PORT = 3848;
-// The first refresh copies every host's whole stats DB (tens of MB compressed)
-// over the VPN; later refreshes move only changed rows and take seconds.
-const REFRESH_TIMEOUT_MS = 300_000;
-// `omp stats -p` on an existing DB listens in well under a second.
 const SERVE_TIMEOUT_MS = 30_000;
 const READY_POLL_INTERVAL_MS = 100;
 const PROBE_TIMEOUT_MS = 750;
 const STDERR_TAIL_LIMIT = 4_000;
 const SIGKILL_GRACE_MS = 500;
-// `--merge-only` exits 3 when some hosts failed and kept their previous data.
-const REFRESH_PARTIAL_EXIT_CODE = 3;
 
 export interface OpenOmpStatsFleetResult {
   url: string;
@@ -62,42 +49,16 @@ function resolveScriptPath(): string | null {
   return null;
 }
 
-/**
- * When the mirror was last refreshed, from the marker the script writes next to
- * the merged DB; null when there is no usable mirror yet.
- */
-function readLastRefresh(): Date | null {
-  const profile = process.env.OMP_FLEET_PROFILE || "fleet";
-  const markerPath = path.join(homedir(), ".omp", "profiles", profile, "fleet-sync.json");
+async function dashboardReady(port: number): Promise<boolean> {
   try {
-    const marker: unknown = JSON.parse(readFileSync(markerPath, "utf8"));
-    if (
-      marker &&
-      typeof marker === "object" &&
-      "asOf" in marker &&
-      typeof marker.asOf === "string"
-    ) {
-      const asOf = new Date(marker.asOf);
-      return Number.isNaN(asOf.getTime()) ? null : asOf;
-    }
+    const response = await fetch(`http://127.0.0.1:${port}/health`, {
+      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+      redirect: "error",
+    });
+    return response.ok && (await response.text()) === "paseo-fleet-stats";
   } catch {
-    // No marker yet, or a torn write: treat as no mirror.
+    return false;
   }
-  return null;
-}
-
-function isPortListening(port: number): Promise<boolean> {
-  const { promise, resolve } = Promise.withResolvers<boolean>();
-  const socket = connect({ host: "127.0.0.1", port });
-  const settle = (listening: boolean): void => {
-    socket.destroy();
-    resolve(listening);
-  };
-  socket.setTimeout(PROBE_TIMEOUT_MS);
-  socket.once("connect", () => settle(true));
-  socket.once("timeout", () => settle(false));
-  socket.once("error", () => settle(false));
-  return promise;
 }
 
 // The script wraps its diagnostics in SGR colour codes (`log()` dims, `die()` reds).
@@ -162,36 +123,13 @@ function runScript(scriptPath: string, args: string[], port: number): ScriptRun 
   return { child, readStderrTail: () => lastDiagnosticLine(stderrTail) };
 }
 
-/** Resolves when a `--merge-only` run updated the mirror (fully or partly). */
-async function waitForRefresh(run: ScriptRun): Promise<void> {
-  const { promise, resolve, reject } = Promise.withResolvers<void>();
-  const timer = setTimeout(() => {
-    killChild(run.child);
-    reject(new Error("Timed out refreshing fleet stats"));
-  }, REFRESH_TIMEOUT_MS);
-  run.child.once("exit", (code) => {
-    clearTimeout(timer);
-    if (code === 0 || code === REFRESH_PARTIAL_EXIT_CODE) {
-      resolve();
-    } else {
-      reject(new Error(run.readStderrTail() || "Fleet stats refresh failed"));
-    }
-  });
-  return promise;
-}
-
-/**
- * `--serve` never exits and writes no ready file, so a TCP probe is the only
- * readiness signal. stderr is tailed so a failed start reaches the user as a
- * cause instead of a generic timeout.
- */
 async function waitForDashboard(port: number, run: ScriptRun): Promise<void> {
   const deadline = Date.now() + SERVE_TIMEOUT_MS;
   while (Date.now() < deadline) {
     if (run.child.exitCode !== null || run.child.signalCode !== null) {
       throw new Error(run.readStderrTail() || "Fleet stats dashboard exited before serving");
     }
-    if (await isPortListening(port)) {
+    if (await dashboardReady(port)) {
       return;
     }
     await sleep(READY_POLL_INTERVAL_MS);
@@ -201,15 +139,8 @@ async function waitForDashboard(port: number, run: ScriptRun): Promise<void> {
 
 class OmpStatsFleetManager {
   private server: ChildProcess | null = null;
-  private refresh: ChildProcess | null = null;
-  private refreshing: Promise<void> | null = null;
   private pending: Promise<OpenOmpStatsFleetResult> | null = null;
 
-  /**
-   * Opens the dashboard in the system browser. The server stays up until the
-   * app quits, so a repeat press only opens the URL again. A refresh in flight
-   * keeps going (one SQLite transaction per host); reloading the page shows it.
-   */
   open(): Promise<OpenOmpStatsFleetResult> {
     this.pending ??= this.start().finally(() => {
       this.pending = null;
@@ -218,8 +149,6 @@ class OmpStatsFleetManager {
   }
 
   stop(): void {
-    killChild(this.refresh);
-    this.refresh = null;
     killChild(this.server);
     this.server = null;
   }
@@ -232,44 +161,16 @@ class OmpStatsFleetManager {
       throw new Error("omp-stats-fleet.sh is missing from this Paseo install");
     }
 
-    let refreshedNow = false;
-    if (readLastRefresh() === null) {
-      // Nothing to show yet: the first refresh has to finish before serving.
-      await this.runRefresh(scriptPath, port);
-      refreshedNow = true;
-    }
-    if (this.server === null && !(await isPortListening(port))) {
-      // `omp stats -p` opens the dashboard in the default browser itself.
+    if (!(await dashboardReady(port))) {
+      if (this.server) throw new Error("Fleet stats is not responding. Try again shortly.");
       await this.serve(scriptPath, port);
-    } else {
-      // Already serving (this app, or a terminal run): only open the page.
-      await shell.openExternal(url);
     }
-    if (!refreshedNow) {
-      this.runRefresh(scriptPath, port).catch((error: unknown) => {
-        log.warn("[omp-fleet] background refresh failed", error);
-      });
-    }
+    await shell.openExternal(url);
     return { url };
   }
 
-  /** One refresh at a time: a press during a refresh waits on the same run. */
-  private runRefresh(scriptPath: string, port: number): Promise<void> {
-    this.refreshing ??= (async () => {
-      const run = runScript(scriptPath, ["--merge-only"], port);
-      this.refresh = run.child;
-      try {
-        await waitForRefresh(run);
-      } finally {
-        this.refresh = null;
-        this.refreshing = null;
-      }
-    })();
-    return this.refreshing;
-  }
-
   private async serve(scriptPath: string, port: number): Promise<void> {
-    const run = runScript(scriptPath, ["--serve"], port);
+    const run = runScript(scriptPath, ["--desktop"], port);
     this.server = run.child;
     run.child.once("exit", (code, signal) => {
       log.info("[omp-fleet] dashboard exited", { code, signal });

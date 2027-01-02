@@ -42,6 +42,12 @@ extraResources:
     to: scripts/omp-stats-fleet.ts
   - from: ../../scripts/omp-stats-fleet-export.mjs
     to: scripts/omp-stats-fleet-export.mjs
+  - from: ../../scripts/omp-stats-fleet-dashboard.ts
+    to: scripts/omp-stats-fleet-dashboard.ts
+  - from: ../../scripts/deploy/inventory.ts
+    to: scripts/deploy/inventory.ts
+  - from: ../../scripts/deploy/fleet-hosts.example.json
+    to: scripts/deploy/fleet-hosts.example.json
 publish:
   provider: github
   owner: getpaseo

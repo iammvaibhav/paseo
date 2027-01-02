@@ -21,12 +21,7 @@ function unwrapInvokeError(error: unknown): string | null {
   return (match?.[1] ?? error.message).trim() || null;
 }
 
-/**
- * Electron main opens the stock `omp stats` dashboard on the last fleet refresh
- * and refreshes it in the background (scripts/omp-stats-fleet.sh). Only the
- * first press ever waits on a full copy, so the caller renders a spinner until
- * it settles.
- */
+/** The sidebar spinner covers startup; the fleet page shows collection progress. */
 export function useOpenFleetStats(): { open: () => void; isOpening: boolean } {
   const { t } = useTranslation();
   const toast = useToast();
