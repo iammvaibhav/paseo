@@ -6,6 +6,8 @@ import { bySizing, TOOLBAR_DISC_SIZE, TOOLBAR_DISC_SIZES } from "@/components/ui
 import { FormTextInput } from "@/components/ui/form-field";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { PhoneReplyField } from "@/components/ui/phone-reply";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { isWeb } from "@/constants/platform";
@@ -114,6 +116,22 @@ export function ReplyField({
   );
   const frameStyle = useMemo(() => [styles.frame, !focused && styles.frameRest], [focused]);
   const placeholder = placeholderFor(topic);
+  const compact = useIsCompactFormFactor();
+  if (compact) {
+    return (
+      <PhoneReplyField
+        ref={inputRef}
+        initialValue={initialText}
+        onChangeText={change}
+        onKeyPress={handleKeyPress}
+        maxLength={MAX_MESSAGE_LENGTH}
+        placeholder={placeholder}
+        accessibilityLabel={placeholder}
+        send={sendButton}
+        testID="topic-reply-input"
+      />
+    );
+  }
 
   return (
     <FormTextInput

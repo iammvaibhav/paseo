@@ -6,6 +6,7 @@ import MessageSquareText from "lucide-react-native/icons/message-square-text";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
 import { ICON_SIZE } from "@/styles/theme";
 import type { TopicProposal } from "./types";
@@ -78,6 +79,8 @@ export function DecisionButtons({
   sender: TopicSender;
 }) {
   const { answer, sending } = sender;
+  const compact = useIsCompactFormFactor();
+  const buttonStyle = compact ? styles.phoneButton : undefined;
   const approve = useCallback(() => answer(proposal, "approve"), [answer, proposal]);
   const later = useCallback(() => answer(proposal, "later"), [answer, proposal]);
   const drop = useCallback(() => answer(proposal, "drop"), [answer, proposal]);
@@ -87,6 +90,7 @@ export function DecisionButtons({
       <Button
         variant="default"
         leftIcon={Check}
+        style={buttonStyle}
         onPress={approve}
         disabled={disabled}
         loading={sending === "approve"}
@@ -96,6 +100,7 @@ export function DecisionButtons({
       </Button>
       <Button
         variant="outline"
+        style={buttonStyle}
         onPress={later}
         disabled={disabled}
         loading={sending === "later"}
@@ -105,6 +110,7 @@ export function DecisionButtons({
       </Button>
       <Button
         variant="ghost"
+        style={buttonStyle}
         onPress={drop}
         disabled={disabled}
         loading={sending === "drop"}
@@ -192,6 +198,7 @@ const styles = StyleSheet.create((theme) => {
       minWidth: 0,
       ...prose,
     },
+    phoneButton: { paddingHorizontal: theme.spacing[3], flexGrow: 1 },
     buttons: {
       flexDirection: "row",
       flexWrap: "wrap",

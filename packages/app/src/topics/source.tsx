@@ -178,7 +178,7 @@ export function ThreadTopic({
     <View style={highlighted ? styles.highlight : undefined} onLayout={onLayout}>
       {children}
       {group?.map((t) => (
-        <View key={t.id} style={styles.slot}>
+        <View key={t.id} style={styles.threadSlot}>
           <TopicCard topic={t} />
         </View>
       ))}
@@ -187,5 +187,6 @@ export function ThreadTopic({
 }
 const styles = StyleSheet.create((theme) => ({
   slot: { marginVertical: theme.spacing[2] },
+  threadSlot: { marginTop: theme.spacing[1.5] },
   highlight: { backgroundColor: theme.colors.threadHighlight },
 }));

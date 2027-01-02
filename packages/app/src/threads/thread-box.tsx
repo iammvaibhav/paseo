@@ -1,5 +1,7 @@
 import {
   Fragment,
+  createContext,
+  useContext,
   useCallback,
   useEffect,
   useMemo,
@@ -9,7 +11,7 @@ import {
   type Ref,
 } from "react";
 import {
-  ScrollView,
+  type ScrollView as NativeScrollView,
   Text,
   View,
   type NativeScrollEvent,
@@ -24,10 +26,12 @@ import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { SyncedLoader } from "@/components/synced-loader";
-import { Button } from "@/components/ui/button";
+import { PressHighlight } from "@/components/ui/press-highlight";
+import { PhoneReplyDock } from "@/components/ui/phone-reply";
+import { ScrollView } from "@/components/ui/scroll-view";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { isWeb } from "@/constants/platform";
-import type { Theme } from "@/styles/theme";
+import { SPACING, type Theme } from "@/styles/theme";
 import { promptLabel } from "./quick-prompts";
 import type { ThreadProgress } from "./state";
 import { ThreadComposer } from "./thread-composer";
@@ -41,6 +45,7 @@ const ThemedX = withUnistyles(X);
 const ThemedLoader = withUnistyles(SyncedLoader);
 const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
+export const ThreadSheetMode = createContext(false);
 export interface ThreadBoxMessage {
   id?: string;
   author: "user" | "agent";
@@ -114,10 +119,24 @@ export function ThreadBox({
 }: ThreadBoxProps) {
   const { t } = useTranslation();
   const isNew = messages.length === 0;
+  const docked = useContext(ThreadSheetMode);
   const toggleClosed = useCallback(() => onSetClosed?.(!closed), [closed, onSetClosed]);
+  const composer = footer ?? (
+    <ThreadComposer
+      docked={docked}
+      placeholder={isNew ? t("threads.newPlaceholder") : t("threads.replyPlaceholder")}
+      autoFocus={autoFocus}
+      initialText={draft}
+      leading={composerLeading}
+      forkRefusal={forkRefusal}
+      onChangeText={onDraftChange}
+      onSend={onSend}
+      onEscape={onDismiss ?? onMinimise}
+    />
+  );
   return (
-    <View ref={ref} style={styles.box} testID="thread-box">
-      <View style={styles.header}>
+    <View ref={ref} style={docked ? styles.sheetBox : styles.box} testID="thread-box">
+      <View style={[styles.header, docked && styles.sheetHeader]}>
         {quote ? (
           <View style={styles.quote} testID="thread-quote">
             <View style={styles.quoteBar} />
@@ -179,7 +198,7 @@ export function ThreadBox({
           </ToolbarButton>
         ) : null}
       </View>
-      {isNew ? null : (
+      {isNew && !docked ? null : (
         <ThreadMessages
           location={location}
           messages={messages}
@@ -187,23 +206,22 @@ export function ThreadBox({
           onSendAgain={onSendAgain}
         />
       )}
-      {permissions}
-      {footer ?? (
-        <ThreadComposer
-          placeholder={isNew ? t("threads.newPlaceholder") : t("threads.replyPlaceholder")}
-          autoFocus={autoFocus}
-          initialText={draft}
-          leading={composerLeading}
-          forkRefusal={forkRefusal}
-          onChangeText={onDraftChange}
-          onSend={onSend}
-          onEscape={onDismiss ?? onMinimise}
-        />
+      {docked ? (
+        <PhoneReplyDock inSheet>
+          {permissions}
+          {composer}
+        </PhoneReplyDock>
+      ) : (
+        <>
+          {permissions}
+          {composer}
+        </>
       )}
     </View>
   );
 }
 
+const SHEET_MESSAGES = { paddingHorizontal: SPACING[4], gap: SPACING[2] };
 /** Follows the newest text until the reader scrolls up. */
 function ThreadMessages({
   location,
@@ -216,7 +234,8 @@ function ThreadMessages({
   progress: ThreadProgress | null;
   onSendAgain(): void;
 }) {
-  const scrollRef = useRef<ScrollView>(null);
+  const docked = useContext(ThreadSheetMode);
+  const scrollRef = useRef<NativeScrollView>(null);
   const followsRef = useRef(true);
   const scroll = useCallback((y: number) => {
     followsRef.current = false;
@@ -229,25 +248,40 @@ function ThreadMessages({
     const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
     followsRef.current = contentSize.height - contentOffset.y - layoutMeasurement.height < 24;
   }, []);
+  const latest = messages.at(-1);
+  const previous = useRef(latest?.ts);
   useEffect(() => {
-    // The user's own message always shows.
-    if (messages.at(-1)?.author !== "user") return;
+    // A new outgoing message takes priority over reading older messages. Opening
+    // a thread at an explicit source, or receiving a status update, does not.
+    const sent = latest?.author === "user" && previous.current !== latest.ts;
+    previous.current = latest?.ts;
+    if (!sent) return;
     followsRef.current = true;
     follow();
-  }, [follow, messages]);
+  }, [follow, latest?.author, latest?.ts]);
+  const retry = progress?.state === "failed" && progress.canSendAgain && latest?.author === "user";
+  const status = progress ? (
+    <ThreadProgressRow progress={progress} onSendAgain={onSendAgain} />
+  ) : null;
   return (
     <ScrollView
       ref={scrollRef}
-      style={styles.scroller}
-      contentContainerStyle={styles.messages}
+      style={docked ? styles.fill : styles.scroller}
+      contentContainerStyle={docked ? SHEET_MESSAGES : styles.messages}
+      onLayout={docked ? follow : undefined}
       keyboardShouldPersistTaps="handled"
       onContentSizeChange={follow}
       onScroll={handleScroll}
       scrollEventThrottle={32}
       testID="thread-messages"
     >
-      <ThreadTranscript messages={messages} location={location} scroll={scroll} />
-      {progress ? <ThreadProgressRow progress={progress} onSendAgain={onSendAgain} /> : null}
+      <ThreadTranscript
+        messages={messages}
+        location={location}
+        scroll={scroll}
+        retry={retry ? status : null}
+      />
+      {retry ? null : status}
     </ScrollView>
   );
 }
@@ -255,16 +289,23 @@ function ThreadMessages({
 export function ThreadTranscript({
   messages,
   forFind = false,
+  retry,
   location,
   scroll,
 }: {
   messages: readonly ThreadBoxMessage[];
   forFind?: boolean;
+  retry?: ReactNode;
   location?: ThreadBoxProps["location"];
   scroll?: (y: number) => void;
 }) {
-  return messages.map((message) => {
-    const body = <ThreadMessage message={message} forFind={forFind} />;
+  return messages.map((message, index) => {
+    const body = (
+      <>
+        <ThreadMessage message={message} forFind={forFind} />
+        {index === messages.length - 1 ? retry : null}
+      </>
+    );
     return (
       <Fragment key={message.id ?? `${message.author}:${message.ts}`}>
         {message.kind === "fork" ? <ForkLine /> : null}
@@ -296,6 +337,7 @@ function ForkLine() {
 const MESSAGE_TEXT = { messageText: "true" };
 
 function ThreadMessage({ message, forFind }: { message: ThreadBoxMessage; forFind: boolean }) {
+  const docked = useContext(ThreadSheetMode);
   const [expanded, setExpanded] = useState(false);
   const toggle = useCallback(() => setExpanded((value) => !value), []);
   const state = useMemo(() => ({ expanded }), [expanded]);
@@ -303,7 +345,11 @@ function ThreadMessage({ message, forFind }: { message: ThreadBoxMessage; forFin
     // Find searches the question itself, not its collapsed quick-prompt label.
     const label = forFind ? null : promptLabel(message.body);
     return (
-      <View style={styles.bubble} testID="thread-message-user" dataSet={MESSAGE_TEXT}>
+      <View
+        style={[styles.bubble, docked && styles.sheetBubble]}
+        testID="thread-message-user"
+        dataSet={MESSAGE_TEXT}
+      >
         {label ? (
           <Text
             accessibilityRole="button"
@@ -339,12 +385,17 @@ function ThreadProgressRow({
   const { t } = useTranslation();
   if (progress.state === "failed") {
     return (
-      <View style={styles.progress} testID="thread-failed">
+      <View style={[styles.progress, progress.canSendAgain && styles.retry]} testID="thread-failed">
         <Text style={styles.failure}>{progress.error}</Text>
         {progress.canSendAgain ? (
-          <Button size="sm" variant="ghost" onPress={onSendAgain} testID="thread-send-again">
-            {t("threads.sendAgain")}
-          </Button>
+          <PressHighlight
+            accessibilityRole="button"
+            onPress={onSendAgain}
+            hitSlop={8}
+            testID="thread-send-again"
+          >
+            <Text style={styles.retryAction}>{t("threads.sendAgain")}</Text>
+          </PressHighlight>
         ) : null}
       </View>
     );
@@ -368,6 +419,10 @@ function ThreadProgressRow({
 
 const styles = StyleSheet.create((theme) => ({
   box: { flexShrink: 1, minHeight: 0, padding: theme.spacing[3], gap: theme.spacing[3] },
+  sheetBox: { flex: 1, minHeight: 0 },
+  fill: { flex: 1, minHeight: 0, _web: { overscrollBehavior: "contain" } },
+  sheetHeader: { paddingHorizontal: theme.spacing[4], paddingVertical: theme.spacing[1.5] },
+  sheetBubble: { maxWidth: "100%" },
   header: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
   quote: { flex: 1, minWidth: 0, flexDirection: "row", gap: theme.spacing[2] },
   quoteBar: {
@@ -412,5 +467,12 @@ const styles = StyleSheet.create((theme) => ({
     ...(isWeb ? { overflowWrap: "anywhere" as const } : {}),
   },
   progress: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2], minHeight: 20 },
-  failure: { flex: 1, color: theme.colors.destructive, fontSize: theme.fontSize.sm },
+  retry: { justifyContent: "flex-end", marginTop: theme.spacing[1] },
+  retryAction: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.medium,
+    paddingVertical: theme.spacing[1],
+  },
+  failure: { flexShrink: 1, color: theme.colors.destructive, fontSize: theme.fontSize.sm },
 }));

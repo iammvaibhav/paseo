@@ -94,6 +94,8 @@ export interface SheetHeaderBack {
 
 export interface SheetHeader {
   title: string;
+  /** A single-line title over a conversation with chat-width margins. */
+  compact?: boolean;
   titleTestID?: string;
   /** A control drawn right after a sheet's title, taking no height of its own. */
   titleAccessory?: ReactNode;
@@ -164,6 +166,11 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
+  },
+  compactHeaderRow: {
+    minHeight: 44,
+    paddingHorizontal: theme.spacing[4],
+    paddingVertical: theme.spacing[1],
   },
   headerBack: {
     marginVertical: HEADER_BUTTON_HANG,
@@ -537,7 +544,7 @@ export function SheetHeaderView({
   return (
     <View style={styles.headerContainer} testID={testID}>
       <IconButtonChromeProvider value="header-island">
-        <View style={styles.headerRow}>
+        <View style={[styles.headerRow, header.compact && styles.compactHeaderRow]}>
           {header.back ? <SheetHeaderBackButton back={header.back} /> : null}
           {header.leading ? <View style={styles.headerLeadingSlot}>{header.leading}</View> : null}
           <View style={styles.headerTitleGroup}>

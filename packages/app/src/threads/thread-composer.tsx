@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { View, type NativeSyntheticEvent, type TextInputKeyPressEventData } from "react-native";
 import ArrowUp from "lucide-react-native/icons/arrow-up";
 import { useTranslation } from "react-i18next";
@@ -6,6 +6,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useActionHandler } from "@/actions";
 import { TOOLBAR_DISC_SIZE, TOOLBAR_DISC_SIZES } from "@/components/ui/control-geometry";
 import { bySizing } from "@/components/ui/control-sizing";
+import { PhoneReplyField } from "@/components/ui/phone-reply";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
 import { isWeb } from "@/constants/platform";
@@ -22,6 +23,7 @@ type ThreadKeyPress = NativeSyntheticEvent<
 
 /** The message field of a thread: Enter sends, Mod+Shift+Enter to a fork, Shift+Enter breaks the line. */
 export function ThreadComposer({
+  docked = false,
   placeholder,
   autoFocus,
   initialText = "",
@@ -31,6 +33,7 @@ export function ThreadComposer({
   onSend,
   onEscape,
 }: {
+  docked?: boolean;
   placeholder: string;
   autoFocus: boolean;
   initialText?: string;
@@ -90,18 +93,37 @@ export function ThreadComposer({
     [onEscape, send],
   );
   const press = useCallback(() => void send(), [send]);
-  const sendButton = (
-    <PressHighlight
-      accessibilityRole="button"
-      accessibilityLabel={t("threads.send")}
-      disabled={!hasText}
-      onPress={press}
-      style={[styles.send, hasText && styles.sendReady]}
-      testID="thread-send"
-    >
-      <ThemedArrowUp size={16} uniProps={hasText ? actionIcon : mutedIcon} />
-    </PressHighlight>
+  const sendButton = useMemo(
+    () => (
+      <PressHighlight
+        accessibilityRole="button"
+        accessibilityLabel={t("threads.send")}
+        disabled={!hasText}
+        onPress={press}
+        style={[styles.send, hasText && styles.sendReady]}
+        testID="thread-send"
+      >
+        <ThemedArrowUp size={16} uniProps={hasText ? actionIcon : mutedIcon} />
+      </PressHighlight>
+    ),
+    [hasText, press, t],
   );
+  if (docked) {
+    return (
+      <PhoneReplyField
+        ref={inputRef}
+        placeholder={placeholder}
+        accessibilityLabel={placeholder}
+        initialValue={initialText}
+        autoFocus={autoFocus}
+        leading={leading}
+        send={sendButton}
+        onChangeText={change}
+        onKeyPress={handleKeyPress}
+        testID="thread-input"
+      />
+    );
+  }
   const field = (
     <EditingTextInput
       ref={inputRef}

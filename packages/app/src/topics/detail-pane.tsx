@@ -17,6 +17,7 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent } from "@/components/ui/dropdown-menu";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
+import { PhoneReplyDock } from "@/components/ui/phone-reply";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { StatusDot, STATUS_DOT_SIZE } from "@/components/ui/status-dot";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -52,7 +53,7 @@ const ThemedArrow = withUnistyles(ArrowUpRight);
 const ThemedChat = withUnistyles(MessageCircle);
 const ThemedThread = withUnistyles(MessagesSquare);
 
-// The reply field sits in the page, so the page moves it above the keyboard.
+// Only wide layouts have an inline reply field.
 type DetailScrollViewProps = ScrollViewProps & { bottomOffset?: number };
 const DetailScrollView: ComponentType<DetailScrollViewProps> =
   Platform.OS === "android" ? KeyboardAwareScrollView : ScrollView;
@@ -80,8 +81,26 @@ export function DetailPane({ topic, topics, today, onBack, actions }: DetailPane
   const fade = useTopicFade();
   const sender = useTopicSend(topic);
   const contentStyle = useMemo(
-    () => ({ paddingBottom: insets.bottom + SPACING[8] }),
-    [insets.bottom],
+    () => ({ paddingBottom: isCompact ? SPACING[3] : insets.bottom + SPACING[8] }),
+    [insets.bottom, isCompact],
+  );
+  const Body = isCompact ? ScrollView : DetailScrollView;
+  const proposal = pendingProposal(topic);
+  const reply = (
+    <View style={styles.reply}>
+      {topic.delivery ? (
+        <Text style={styles.delivery} accessibilityLiveRegion="polite" testID="topic-delivery">
+          {topic.delivery}
+        </Text>
+      ) : null}
+      <SendError error={sender.error} />
+      <ReplyField
+        topic={topic}
+        sending={sender.sending === "message"}
+        disabled={sender.sending !== null}
+        onSend={sender.message}
+      />
+    </View>
   );
   return (
     <View style={styles.pane} testID={`topic-detail-${topic.id}`}>
@@ -92,40 +111,31 @@ export function DetailPane({ topic, topics, today, onBack, actions }: DetailPane
         onBack={onBack}
         actions={actions}
       />
-      <DetailScrollView
-        {...KEYBOARD_PROPS}
-        style={styles.scroll}
+      <Body
+        {...(isCompact ? undefined : KEYBOARD_PROPS)}
+        style={isCompact ? styles.scrollCompact : styles.scroll}
         contentContainerStyle={contentStyle}
         keyboardShouldPersistTaps="handled"
         testID="topic-detail-scroll"
       >
         <Animated.View entering={fade}>
-          <View style={[styles.content, !isCompact && styles.contentWide]}>
+          <View style={[styles.content, isCompact ? styles.contentCompact : styles.contentWide]}>
             <TopicSummary topic={topic} today={today} />
             <TopicAsk topic={topic} sender={sender} />
-            <View style={styles.reply}>
-              {topic.delivery ? (
-                <Text
-                  style={styles.delivery}
-                  accessibilityLiveRegion="polite"
-                  testID="topic-delivery"
-                >
-                  {topic.delivery}
-                </Text>
-              ) : null}
-              <SendError error={sender.error} />
-              <ReplyField
-                topic={topic}
-                sending={sender.sending === "message"}
-                disabled={sender.sending !== null}
-                onSend={sender.message}
-              />
-            </View>
+            {isCompact ? null : reply}
             <TopicDiscussions topic={topic} today={today} />
             <TopicHistory topic={topic} today={today} />
           </View>
         </Animated.View>
-      </DetailScrollView>
+      </Body>
+      {isCompact ? (
+        <PhoneReplyDock>
+          {proposal ? (
+            <DecisionButtons key={proposal.id} proposal={proposal} sender={sender} />
+          ) : null}
+          {reply}
+        </PhoneReplyDock>
+      ) : null}
     </View>
   );
 }
@@ -223,7 +233,7 @@ function TopicSummary({ topic, today }: { topic: Topic; today: number }) {
   // A failure stands below as its own notice.
   const isFailure = isUrgent && !proposal;
   return (
-    <View style={styles.summary}>
+    <View style={[styles.summary, isCompact && styles.summaryCompact]}>
       <View style={styles.status}>
         {isUrgent ? <StatusDot tone="warning" slotWidth={STATUS_DOT_SIZE} /> : null}
         <Text
@@ -288,6 +298,7 @@ function TopicAsk({ topic, sender }: { topic: Topic; sender: TopicSender }) {
 }
 
 function ProposalView({ proposal, sender }: { proposal: TopicProposal; sender: TopicSender }) {
+  const isCompact = useIsCompactFormFactor();
   const fade = useTopicFade();
   return (
     <Animated.View entering={fade}>
@@ -299,7 +310,7 @@ function ProposalView({ proposal, sender }: { proposal: TopicProposal; sender: T
           </Text>
         </View>
         <ExactAction action={proposal.action} />
-        <DecisionButtons proposal={proposal} sender={sender} />
+        {isCompact ? null : <DecisionButtons proposal={proposal} sender={sender} />}
       </View>
     </Animated.View>
   );
@@ -428,6 +439,7 @@ const styles = StyleSheet.create((theme) => {
       minWidth: 0,
       backgroundColor: theme.colors.surface0,
     },
+    scrollCompact: { flex: 1, minHeight: 0, _web: { scrollbarWidth: "none" } },
     scroll: {
       flex: 1,
       // A topic that grows past the window must not shift sideways.
@@ -445,6 +457,8 @@ const styles = StyleSheet.create((theme) => {
       paddingTop: theme.spacing[6],
       gap: theme.spacing[6],
     },
+    contentCompact: { paddingTop: theme.spacing[3], gap: theme.spacing[4] },
+    summaryCompact: { gap: theme.spacing[2], paddingBottom: theme.spacing[4] },
     contentWide: {
       paddingHorizontal: theme.spacing[8],
       paddingTop: theme.spacing[12],
