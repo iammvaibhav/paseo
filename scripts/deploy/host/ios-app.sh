@@ -44,7 +44,9 @@ fi
 echo "xcodebuild archive, unsigned Release (log: $OUT/build.log)"
 archive="$OUT/Paseo-new.xcarchive"
 rm -rf "$archive"
-if ! xcodebuild -workspace ios/Paseo.xcworkspace -scheme Paseo -configuration Release \
+# Low priority and half the cores: the Mac is in use while this runs.
+if ! nice -n 15 xcodebuild -workspace ios/Paseo.xcworkspace -scheme Paseo -configuration Release \
+  -jobs "$(($(sysctl -n hw.ncpu) / 2))" \
   -sdk iphoneos -destination generic/platform=iOS -archivePath "$archive" \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" archive \
   > "$OUT/build.log" 2>&1; then
