@@ -27,6 +27,13 @@ echo "expo prebuild (ios, clean)"
 APP_VARIANT=production CI=1 EXPO_NO_TELEMETRY=1 node_modules/.bin/expo prebuild --platform ios --clean --no-install
 echo "export NODE_BINARY=$(command -v node)" > ios/.xcode.env.local
 
+# YYYYMMDDnn, nn = quarter hour of the day. The number app.config.js derives stays the same
+# within a Paseo version, and AltStore offers an update only for a higher one.
+quarter=$((10#$(date +%H) * 4 + 10#$(date +%M) / 15))
+build_number="$(date +%Y%m%d)$(printf '%02d' "$quarter")"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $build_number" ios/Paseo/Info.plist
+echo "build number $build_number"
+
 echo "pod install (log: $OUT/pod-install.log)"
 if ! (cd ios && pod install) > "$OUT/pod-install.log" 2>&1; then
   tail -n 40 "$OUT/pod-install.log" >&2
