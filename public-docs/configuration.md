@@ -56,6 +56,8 @@ paseo daemon config unset features.webUi.enabled --home ~/paseo-test
 
 `get [path]` reads the configured value without creating a home directory and marks missing fields as unset. `set` parses JSON values first and falls back to a string (pass `--string` to force a literal string). Pass `--json` for JSON output, and use whole-object JSON for dynamic keys containing dots. Unknown paths, invalid values, and invalid existing files are rejected without writing. Manage passwords with `paseo daemon set-password`.
 
+To keep passwords, tokens, and API keys out of `config.json`, run `paseo daemon config move-secrets`. It stores the values in `secrets.json` in the same folder, readable only by you, and leaves `secret://<name>` references in `config.json`. Add `--dry-run` to see which fields would move. Before you install an older Paseo version, run it with `--undo` to put the values back.
+
 A valid edit saves the file and reloads the daemon once if the instance is reachable. Output separates applied changes, restart-required paths, and deployment overrides. A stopped or unreachable instance reports **saved; not applied**, and a failed reload reports **saved; reload failed** with a nonzero exit while keeping the saved file. Configuration edits never restart the daemon implicitly.
 
 After editing `config.json` directly in an editor, reload the running daemon:

@@ -54,6 +54,8 @@ paseo daemon config unset features.webUi.enabled --home ~/paseo-test
 
 `get [path]` 会读取已配置的值，不会创建主目录，并将缺失字段标记为 unset。`set` 会优先按 JSON 解析输入，否则按字符串处理（传入 `--string` 可强制作为字面字符串）。传入 `--json` 可输出 JSON，包含点号的动态键请传入完整对象 JSON。未知路径、无效值以及损坏的现有文件都会被拒绝且不会写入。密码请通过 `paseo daemon set-password` 管理。
 
+如需避免在 `config.json` 中保存密码、令牌和 API 密钥，请运行 `paseo daemon config move-secrets`。它会把这些值存入同一目录下仅你可读的 `secrets.json`，并在 `config.json` 中保留 `secret://<name>` 引用。加上 `--dry-run` 可先查看会移动哪些字段。安装旧版 Paseo 之前，请加上 `--undo` 运行，把值放回原处。
+
 校验通过的编辑会保存文件，并在实例可达时自动执行一次重新加载。输出会区分已生效的更改、需要重启的路径以及部署覆盖项。已停止或不可达的实例会报告 **saved; not applied**；重新加载失败时会报告 **saved; reload failed** 并返回非零退出码，同时保留已保存的文件。配置编辑不会隐式重启 daemon。
 
 在编辑器中直接修改 `config.json` 后，重新加载正在运行的 daemon：
