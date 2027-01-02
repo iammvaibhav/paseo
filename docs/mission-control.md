@@ -1,6 +1,6 @@
 # Mission Control
 
-Fleet monitoring. One screen: a deterministic **board** of every agent on every host, grouped by lifecycle bucket, with an **inspector** that opens any agent in place, and the **Agent Grid**. Agents report their own status with `report_status`; nothing reads transcripts to guess. Bots run the fleet through the fleet MCP tools on `/mcp/fleet`.
+The Mission Control **board** groups agents on all hosts by lifecycle bucket. Its **inspector** opens an agent in place. Agents report their own status with `report_status`; nothing reads transcripts to guess. Bots run the fleet through the fleet MCP tools on `/mcp/fleet`.
 
 There is no built-in Commander agent and no approval gate. "Commander" is a role: the bot Vaibhav names in `OPERATING.md` (served by `fleet_playbook`) turns asks into tickets and agents. The daemon only provides tools, state, and notifications.
 
@@ -213,11 +213,10 @@ Commander-era keys (`commanderHost`, `commanderModel`, `commanderInstructions`, 
 
 ## App
 
-- **Screen**: header with **Board | Agent Grid**. Board view: the board plus the inspector rail when an agent is open. Compact: the inspector is a full-screen push.
+- **Screen**: `/mission-control` opens the board, including for bookmarks saved while the grid was selected. The inspector opens beside it or full-screen on compact layouts.
 - **Inspector** = embedded `AgentStreamView` with composer. Header: name/title, host glyph, "Open in workspace →" (the only thing that navigates). Reports `focusedAgentId` via the heartbeat.
 - **Board**: running sorted by name (stable); needs-you / ready / done / dormant by time desc (dormant by real last activity). Rows: title is the key line, name is the identity chip, one-line last report. Host glyph: deterministic accent color + alias initial, overridable per host.
 - **Board row context menu** (docs/menus.md): Open in workspace; Copy reference; Stop (running rows); Mark done / Clear; Archive (non-running rows).
-- **Badges**: the sidebar Mission Control row shows needs-you and ready-for-review count chips, each only when non-zero.
 - **Verbose mode = the debug gate** (Settings → Mission Control → Display): system-owned artifacts and machinery rows show only while it is on.
 - **Settings**: Mission Control settings edit the config of the host the app talks to (local daemon, else the first host).
 - **Names**: write-once; `hideAgentNames` hides chips leaving titles.

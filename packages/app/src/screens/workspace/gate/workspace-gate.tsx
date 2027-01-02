@@ -12,7 +12,6 @@ import {
   type FirstContent,
   type SwitchDestination,
 } from "@/mobile-panels/switch-cover";
-import { BackToGridButton } from "@/screens/workspace/back-to-grid-button";
 import { SheetPaneHostProvider } from "@/screens/workspace/sheet-pane";
 import type { GatedWorkspaceRouteState } from "@/screens/workspace/workspace-route-state";
 import {
@@ -24,7 +23,6 @@ import { useWorkspaceRef } from "@/workspace/context";
 import type { WorkspaceGateState } from "./use-workspace-gate";
 
 const SWITCH_RECOVERY_CONTENT: FirstContent = { kind: "fallthrough", view: "recovery" };
-const BACK_TO_GRID_LEADING = <BackToGridButton />;
 
 /** Single readiness mapping for gated route states, shared by the JS report and native mount marker. */
 export function resolveGateSwitchContent(
@@ -203,7 +201,7 @@ export function WorkspaceGate({
             <View style={styles.gateScreen}>
               <View style={styles.gateRow}>
                 <View style={styles.gateColumn}>
-                  <MenuHeader leading={BACK_TO_GRID_LEADING} verticalBarActive={isFocused} />
+                  <MenuHeader verticalBarActive={isFocused} />
                   <View style={styles.gateContent}>
                     {renderWorkspaceRouteGate({
                       serverId,

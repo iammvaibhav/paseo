@@ -898,6 +898,10 @@ describe("ReplicaCache", () => {
       "before asleep agents persisted modes, controls, options, and runtimeInfo",
       (checkpoint: DirectoryCheckpoint): unknown => ({ version: 4, cursors: checkpoint }),
     ],
+    [
+      "before agent watches survived reload",
+      (checkpoint: DirectoryCheckpoint): unknown => ({ version: 5, cursors: checkpoint }),
+    ],
   ])(
     "rejects checkpoints written %s without discarding cached rows or timelines",
     async (_era, legacyPayload) => {
@@ -2315,6 +2319,40 @@ it("retains a workspace's waiting count across reload and invalidates rows writt
     agents: checkpoint.agents,
     projects: checkpoint.projects,
   });
+});
+
+it("keeps watches when the host has no changes since the cached agent cursor", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const baseline = directory({ agents: { generation: "g", afterSeq: 12 } });
+  const cached = agent();
+  cached.watches = {
+    staleSince: null,
+    items: [
+      {
+        id: "nightly",
+        agentId: cached.id,
+        kind: "time",
+        label: "Nightly backup",
+        nextAt: "2027-01-03T03:00:00.000Z",
+        instructions: null,
+        createdAt: null,
+        frequency: null,
+        timeZone: null,
+        lastRunAt: null,
+        endsAt: null,
+        problem: null,
+        url: null,
+      },
+    ],
+  };
+  baseline.agents.set(cached.id, cached);
+  commitDirectory(writer, SERVER_ID, baseline);
+  await writer.flush();
+
+  const restored = await createCache(storage).readDirectory(SERVER_ID);
+  expect(restored.checkpoint).toEqual(baseline.checkpoint);
+  expect(restored.agents.get(cached.id)?.watches).toEqual(cached.watches);
 });
 
 it("restores agent metadata for plugins when the directory cache reopens", async () => {

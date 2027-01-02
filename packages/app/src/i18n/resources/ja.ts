@@ -37,7 +37,6 @@ export const ja: TranslationResources = {
     back: "戻る",
     loading: "読み込み中...",
     actions: {
-      backToGrid: en.common.actions.backToGrid,
       save: "保存",
       back: "戻る",
       cancel: "キャンセル",
@@ -458,7 +457,6 @@ export const ja: TranslationResources = {
     },
   },
   missionControl: {
-    agentGrid: { menu: { spinInWorkspace: "ここに新しいエージェントを作成" } },
     inspector: {
       archivedBanner: "アーカイブ済み",
       workspaceArchived:
@@ -1794,7 +1792,6 @@ export const ja: TranslationResources = {
     sections: {
       sessions: "履歴",
       search: "検索",
-      agentGrid: "Agent grid",
       itsaplan: "itsaplan",
     },
     project: {
@@ -4104,7 +4101,6 @@ export const ja: TranslationResources = {
       },
     },
     appearance: {
-      agentGrid: en.settings.appearance.agentGrid,
       theme: {
         title: "テーマ",
         accessibilityLabel: "テーマ: {{value}}",
@@ -4167,10 +4163,6 @@ export const ja: TranslationResources = {
         contentSize: "コンテンツサイズ",
         contentSizeHint: "チャットテキストとレンダリングされた Markdown に使用されます",
         contentSizeAccessibility: "コンテンツのフォントサイズ",
-        agentGridSize: "Agent Grid のサイズ",
-        agentGridSizeHint:
-          "Mission Control の Agent Grid タイル内のチャットテキストに使用します。通常のエージェント画面とは別です",
-        agentGridSizeAccessibility: "Agent Grid のフォントサイズ",
         codeFont: "コードフォント",
         codeFontHint:
           "コード、差分、ターミナル出力で使用されます。システムデフォルトにするには空のままにしてください",

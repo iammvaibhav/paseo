@@ -41,6 +41,7 @@ export {
   editPersistedConfig,
   type PersistedConfig,
 } from "./persisted-config.js";
+export { moveConfigSecrets } from "./config-secrets-move.js";
 export {
   applyRelaySettingsChange,
   assertRelayChangeUnlocked,

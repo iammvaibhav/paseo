@@ -36,7 +36,6 @@ export const ko: TranslationResources = {
     back: "뒤로",
     loading: "불러오는 중...",
     actions: {
-      backToGrid: en.common.actions.backToGrid,
       save: "저장",
       back: "뒤로",
       cancel: "취소",
@@ -456,7 +455,6 @@ export const ko: TranslationResources = {
     },
   },
   missionControl: {
-    agentGrid: { menu: { spinInWorkspace: "여기에 새 에이전트 만들기" } },
     inspector: {
       archivedBanner: "보관됨",
       workspaceArchived:
@@ -1785,7 +1783,6 @@ export const ko: TranslationResources = {
     sections: {
       sessions: "기록",
       search: "검색",
-      agentGrid: "Agent grid",
       itsaplan: "itsaplan",
     },
     project: {
@@ -4141,7 +4138,6 @@ export const ko: TranslationResources = {
       },
     },
     appearance: {
-      agentGrid: en.settings.appearance.agentGrid,
       theme: {
         title: "테마",
         accessibilityLabel: "테마: {{value}}",
@@ -4203,10 +4199,6 @@ export const ko: TranslationResources = {
         contentSize: "콘텐츠 크기",
         contentSizeHint: "채팅 텍스트와 렌더링된 Markdown에 사용됩니다",
         contentSizeAccessibility: "콘텐츠 글꼴 크기",
-        agentGridSize: "Agent Grid 크기",
-        agentGridSizeHint:
-          "Mission Control Agent Grid 타일의 채팅 텍스트에 사용되며, 전체 에이전트 화면과는 별도입니다",
-        agentGridSizeAccessibility: "Agent Grid 글꼴 크기",
         codeFont: "코드 글꼴",
         codeFontHint:
           "코드, diff, 터미널 출력에 사용됩니다. 시스템 기본값을 사용하려면 비워 두세요",

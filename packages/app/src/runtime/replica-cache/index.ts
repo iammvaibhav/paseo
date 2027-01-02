@@ -1,4 +1,5 @@
 import type { AccessAccountSummary } from "@getpaseo/protocol/access";
+import { AgentWatchesSchema } from "@getpaseo/protocol/agent-watches";
 import type {
   AgentCapabilityFlags,
   AgentMetric,
@@ -265,9 +266,9 @@ type StructuredReplicaUpsert =
 // the app received workspaces with no project: the daemon left them out of those responses but
 // still advanced the cursor past them, so catching up from it would never send them. Version 4 was
 // written before asleep agents persisted modes, controls, options, and runtimeInfo (and before the
-// daemon persisted asleep modes and capabilities). Rejecting them revalidates directory contents
-// once without evicting cached rows or timelines.
-const DIRECTORY_CHECKPOINT_VERSION = 5;
+// daemon persisted asleep modes and capabilities). Version 5 omitted watches, so an unchanged
+// watch disappeared on reload. Revalidate once without evicting cached rows or timelines.
+const DIRECTORY_CHECKPOINT_VERSION = 6;
 
 const PROJECT_KINDS = new Set<string>(["git", "non_git", "directory"]);
 const WORKSPACE_KINDS = new Set<string>(["directory", "local_checkout", "checkout", "worktree"]);
@@ -443,6 +444,7 @@ function isStoredAgentSnapshotCollections(s: Record<string, unknown>): boolean {
     (s.options === undefined || isRecord(s.options)) &&
     (s.controls === undefined || Array.isArray(s.controls)) &&
     (s.runtimeInfo === undefined || isRecord(s.runtimeInfo)) &&
+    (s.watches == null || AgentWatchesSchema.safeParse(s.watches).success) &&
     isStoredActiveTurn(s.activeTurn)
   );
 }
@@ -991,6 +993,7 @@ function serializeAgent(agent: Agent): StoredAgent {
     requiresAttention: agent.requiresAttention ?? false,
     backgroundWork: agent.backgroundWork,
     waitingOn: agent.waitingOn,
+    watches: agent.watches,
     attentionReason: agent.attentionReason ?? null,
     attentionTimestamp: agent.attentionTimestamp?.toISOString() ?? null,
     archivedAt: agent.archivedAt?.toISOString() ?? null,

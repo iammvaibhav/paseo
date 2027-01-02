@@ -26,7 +26,7 @@ export const steps = [
       await page.goto(host.httpUrl, { waitUntil: "domcontentloaded", timeout: 15_000 });
       // Wait for app root or sidebar element to be present
       await page.waitForSelector(
-        '[data-testid="sidebar-home"], [data-testid="sidebar-settings"], [data-testid="sidebar-mission-control"]',
+        '[data-testid="sidebar-home"], [data-testid="sidebar-settings"], [data-testid="sidebar-sessions"]',
         {
           timeout: 10_000,
         },
@@ -41,10 +41,8 @@ export const steps = [
     narrate: "Mission Control surface opened in web UI.",
     async run(ctx) {
       const page = ctx.page;
-      const mcButton = page.locator('[data-testid="sidebar-mission-control"]');
-      if (await mcButton.isVisible({ timeout: 2_000 }).catch(() => false)) {
-        await mcButton.click();
-      }
+      await page.goto(new URL("/mission-control", ctx.host().httpUrl).href);
+      await page.getByTestId("mission-control-board").waitFor();
 
       // A fresh stack legitimately has zero workspace rows, so counting immediately is correct;
       // waiting for the selector here would burn the full timeout on every clean run.

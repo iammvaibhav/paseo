@@ -170,7 +170,7 @@ function hasRow<T>(
 
 /**
  * A route-owned chat (a workspace tab) returns its reader to the place they left it at. Other
- * surfaces, such as grid tiles, always open at the end and must not disturb that place.
+ * surfaces, such as the inspector, always open at the end and must not disturb that place.
  */
 function resolvePlaceAgentId(
   request: StreamRenderInput["routeBottomAnchorRequest"],

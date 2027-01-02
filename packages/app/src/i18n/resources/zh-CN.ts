@@ -36,7 +36,6 @@ export const zhCN: TranslationResources = {
     back: "返回",
     loading: "加载中...",
     actions: {
-      backToGrid: en.common.actions.backToGrid,
       save: "保存",
       back: "返回",
       cancel: "取消",
@@ -455,7 +454,6 @@ export const zhCN: TranslationResources = {
     },
   },
   missionControl: {
-    agentGrid: { menu: { spinInWorkspace: "在此新建智能体" } },
     inspector: {
       archivedBanner: "已归档",
       workspaceArchived: "此 Agent 的工作区已归档，无法在工作区视图中打开。",
@@ -1780,7 +1778,6 @@ export const zhCN: TranslationResources = {
     sections: {
       sessions: "历史",
       search: "搜索",
-      agentGrid: "Agent grid",
       itsaplan: "itsaplan",
     },
     project: {
@@ -4073,7 +4070,6 @@ export const zhCN: TranslationResources = {
       },
     },
     appearance: {
-      agentGrid: en.settings.appearance.agentGrid,
       theme: {
         title: "主题",
         accessibilityLabel: "主题：{{value}}",
@@ -4133,10 +4129,6 @@ export const zhCN: TranslationResources = {
         contentSize: "内容字号",
         contentSizeHint: "用于聊天文本和渲染后的 Markdown",
         contentSizeAccessibility: "内容字体大小",
-        agentGridSize: "Agent Grid 字号",
-        agentGridSizeHint:
-          "仅用于 Mission Control Agent Grid 磁贴中的对话文本，与完整智能体窗口分开",
-        agentGridSizeAccessibility: "Agent Grid 字体大小",
         codeFont: "代码字体",
         codeFontHint: "用于代码、差异和终端输出。留空则使用系统默认",
         codeFontAccessibility: "代码字体族",

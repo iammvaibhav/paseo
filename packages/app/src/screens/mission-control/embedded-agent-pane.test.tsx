@@ -136,9 +136,7 @@ function renderPane(isFocused: boolean): void {
         serverId="server-1"
         agentId="agent-1"
         isFocused={isFocused}
-        isScreenFocused
         viewedTimelineSourceId="mission-control-inspector"
-        reportsFocusedAgent={false}
       />,
     );
   });
@@ -173,85 +171,17 @@ describe("EmbeddedAgentPane pane focus", () => {
     expect(focus.interactive.at(-1)).toBe(false);
   });
 
-  it("immediately registers viewedTimelineSync when timelineSyncDebounceMs is 0", () => {
+  it("keeps the inspected agent live until the pane closes", () => {
     timelineSync.replaceVisibleAgentIds.mockClear();
     renderPane(true);
-    expect(timelineSync.replaceVisibleAgentIds).toHaveBeenCalledWith(
+    expect(timelineSync.replaceVisibleAgentIds).toHaveBeenLastCalledWith(
       "mission-control-inspector",
       ["agent-1"],
-      undefined,
     );
-  });
-
-  it("debounces viewedTimelineSync registration and skips registration on fast unmount", () => {
-    vi.useFakeTimers();
-    try {
-      timelineSync.replaceVisibleAgentIds.mockClear();
-      act(() => {
-        root?.render(
-          <EmbeddedAgentPane
-            serverId="server-1"
-            agentId="agent-1"
-            isFocused={true}
-            isScreenFocused
-            viewedTimelineSourceId="mission-control-agent-grid:server-1:agent-1"
-            reportsFocusedAgent={false}
-            timelineSyncDebounceMs={150}
-          />,
-        );
-      });
-      // Immediately after render, debounce has not fired
-      expect(timelineSync.replaceVisibleAgentIds).not.toHaveBeenCalled();
-
-      // Unmounting before 150ms cancels the timer, so agent-1 is never registered
-      act(() => {
-        root?.unmount();
-      });
-      expect(timelineSync.replaceVisibleAgentIds).toHaveBeenCalledWith(
-        "mission-control-agent-grid:server-1:agent-1",
-        [],
-        { ephemeral: true },
-      );
-      // Verify it was never registered with ['agent-1']
-      expect(timelineSync.replaceVisibleAgentIds).not.toHaveBeenCalledWith(
-        "mission-control-agent-grid:server-1:agent-1",
-        ["agent-1"],
-        { ephemeral: true },
-      );
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("registers viewedTimelineSync with ephemeral option after debounce delay settles", () => {
-    vi.useFakeTimers();
-    try {
-      timelineSync.replaceVisibleAgentIds.mockClear();
-      act(() => {
-        root?.render(
-          <EmbeddedAgentPane
-            serverId="server-1"
-            agentId="agent-1"
-            isFocused={true}
-            isScreenFocused
-            viewedTimelineSourceId="mission-control-agent-grid:server-1:agent-1"
-            reportsFocusedAgent={false}
-            timelineSyncDebounceMs={150}
-          />,
-        );
-      });
-      expect(timelineSync.replaceVisibleAgentIds).not.toHaveBeenCalled();
-
-      act(() => {
-        vi.advanceTimersByTime(150);
-      });
-      expect(timelineSync.replaceVisibleAgentIds).toHaveBeenCalledWith(
-        "mission-control-agent-grid:server-1:agent-1",
-        ["agent-1"],
-        { ephemeral: true },
-      );
-    } finally {
-      vi.useRealTimers();
-    }
+    act(() => root?.render(null));
+    expect(timelineSync.replaceVisibleAgentIds).toHaveBeenLastCalledWith(
+      "mission-control-inspector",
+      [],
+    );
   });
 });

@@ -5,6 +5,7 @@ import {
   readPersistedConfig,
   getPersistedConfigValue,
   editPersistedConfig,
+  moveConfigSecrets,
 } from "@getpaseo/server/configuration";
 import { connectToDaemon } from "../../utils/client.js";
 import { withOutput, type CommandOptions } from "../../output/index.js";
@@ -88,7 +89,7 @@ export function daemonConfigCommand(): Command {
   );
   addLocalDaemonOptions(config.command("get [path]")).action(
     withOutput(async (field: string | undefined, options: CommandOptions, _command: Command) => {
-      const persisted = readPersistedConfig(homeOf(options));
+      const persisted = readPersistedConfig(homeOf(options), { keepSecretReferences: true });
       const value = field ? getPersistedConfigValue(persisted, field) : persisted;
       return result({
         source: "configured",
@@ -121,5 +122,19 @@ export function daemonConfigCommand(): Command {
       return saveEdit(field, { unset: true }, options);
     }),
   );
+  addLocalDaemonOptions(config.command("move-secrets"))
+    .description(
+      "Move passwords, tokens and keys from config.json to secrets.json; config.json keeps references",
+    )
+    .option("--dry-run", "Print the field names and change nothing")
+    .option("--undo", "Put the values back into config.json, for an older Paseo version")
+    .action(
+      withOutput(async (options: CommandOptions, _command: Command) => {
+        const dryRun = options.dryRun === true;
+        const undo = options.undo === true;
+        const fields = await moveConfigSecrets(homeOf(options), { dryRun, undo });
+        return result({ action: undo ? "undo" : "move", dryRun, count: fields.length, fields });
+      }),
+    );
   return config;
 }

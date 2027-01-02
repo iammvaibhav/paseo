@@ -125,12 +125,11 @@ import { useMissionControlVerbose } from "@/mission-control/use-mission-control-
 import {
   CompletedTurnFooterRow,
   TurnFooter,
-  resolveTurnFooterBottomSpacing,
+  TURN_FOOTER_BOTTOM_SPACING,
   type AssistantTurnForkHandler,
   type InFlightTurnForkHandler,
   type TurnContentStrategy,
 } from "./turn-footer";
-import { resolveStreamTurnChrome, type StreamChrome } from "./stream-chrome";
 import type { AssistantTurnForkBoundary } from "./turn-boundary";
 import { resolveBottomOverlayTailInset } from "./bottom-overlay-inset";
 
@@ -227,7 +226,6 @@ function renderStreamItemWithTurnFooter(input: {
   supportsTimelineCursor: boolean;
   onForkAssistantTurn?: AssistantTurnForkHandler;
   onJumpToUserMessage?: (itemId: string) => void;
-  includeTurnFooter: boolean;
   supportsTurnMetrics?: boolean;
   agentModel?: string | null;
   sourceContext?: AssistantTurnSourceContext;
@@ -236,7 +234,7 @@ function renderStreamItemWithTurnFooter(input: {
     return null;
   }
 
-  const footerHost = input.includeTurnFooter ? input.layoutItem.completedFooter : null;
+  const footerHost = input.layoutItem.completedFooter;
   const footer = footerHost ? (
     <CompletedTurnFooterRow
       strategy={input.strategy}
@@ -342,12 +340,6 @@ export interface AgentStreamViewProps {
   onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
   onOpenWorkspaceDirectory?: (directoryPath: string) => void;
   readOnly?: boolean;
-  /**
-   * `compact` drops per-turn Fork/copy/jump chrome, the live elapsed footer,
-   * and the large footer inset so a small tile can show more stream text.
-   * Default `full`.
-   */
-  chrome?: StreamChrome;
   historyPagination?: {
     hasOlder: boolean;
     isLoadingOlder: boolean;
@@ -650,13 +642,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       onOpenWorkspaceFile,
       onOpenWorkspaceDirectory,
       readOnly = false,
-      chrome = "full",
       historyPagination,
     },
     ref,
   ) {
-    const turnChrome = resolveStreamTurnChrome({ chrome, readOnly });
-    const turnFooterBottomSpacing = resolveTurnFooterBottomSpacing(turnChrome.density);
     const { t } = useTranslation();
     const resourceSaver = useResourceSaver();
     const autoExpandReasoning = useSettings((settings) => settings.autoExpandReasoning);
@@ -1603,9 +1592,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           turnIndent: getTurnIndent(layoutItem),
           strategy: streamRenderStrategy,
           supportsTimelineCursor: supportsAgentForkContextCursor,
-          onForkAssistantTurn: turnChrome.suppressTurnActions ? undefined : handleForkAssistantTurn,
+          onForkAssistantTurn: readOnly ? undefined : handleForkAssistantTurn,
           onJumpToUserMessage: jumpToUserMessage,
-          includeTurnFooter: turnChrome.includeTurnFooter,
           supportsTurnMetrics,
           agentModel: context.model,
           sourceContext,
@@ -1637,8 +1625,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         streamRenderStrategy,
         supportsAgentForkContextCursor,
         supportsTurnMetrics,
-        turnChrome.includeTurnFooter,
-        turnChrome.suppressTurnActions,
+        readOnly,
         sourceContext,
       ],
     );
@@ -1658,19 +1645,16 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     );
     const turnFooterNode = useMemo(
       () =>
-        turnChrome.includeTurnFooter && (isTurnActive || bottomTurnFooterHost) ? (
+        isTurnActive || bottomTurnFooterHost ? (
           <TurnFooter
             isRunning={isTurnActive}
             inFlightTurnStartedAt={baseRenderModel.turnTiming.runningStartedAt}
             host={bottomTurnFooterHost}
             strategy={streamRenderStrategy}
             supportsTimelineCursor={supportsAgentForkContextCursor}
-            onForkAssistantTurn={
-              turnChrome.suppressTurnActions ? undefined : handleForkAssistantTurn
-            }
+            onForkAssistantTurn={readOnly ? undefined : handleForkAssistantTurn}
             onJumpToUserMessage={jumpToUserMessage}
-            onForkInFlightTurn={turnChrome.suppressTurnActions ? undefined : handleForkInFlightTurn}
-            density={turnChrome.density}
+            onForkInFlightTurn={readOnly ? undefined : handleForkInFlightTurn}
             supportsTurnMetrics={supportsTurnMetrics}
             agentModel={context.model}
             sourceContext={sourceContext}
@@ -1680,9 +1664,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         handleForkAssistantTurn,
         handleForkInFlightTurn,
         jumpToUserMessage,
-        turnChrome.density,
-        turnChrome.includeTurnFooter,
-        turnChrome.suppressTurnActions,
+        readOnly,
         isTurnActive,
         baseRenderModel.turnTiming.runningStartedAt,
         bottomTurnFooterHost,
@@ -1810,7 +1792,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const bottomOverlayInset = resolveBottomOverlayTailInset({
       requiredTailClearance: bottomOverlayTailClearance,
       existingTailSpacing:
-        auxiliary.turnFooter && !auxiliary.pendingPermissions ? turnFooterBottomSpacing : 0,
+        auxiliary.turnFooter && !auxiliary.pendingPermissions ? TURN_FOOTER_BOTTOM_SPACING : 0,
     });
 
     const renderers = useMemo<StreamSegmentRenderers>(
@@ -2080,7 +2062,6 @@ const STREAM_VIEW_SHALLOW_PROPS = [
   "onOpenWorkspaceFile",
   "onOpenWorkspaceDirectory",
   "readOnly",
-  "chrome",
 ] as const satisfies ReadonlyArray<keyof AgentStreamViewProps>;
 function agentStreamViewPropsEqual(
   left: AgentStreamViewProps,

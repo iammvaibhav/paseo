@@ -1,35 +1,23 @@
 import { useCallback, useMemo, type MutableRefObject, type ReactElement } from "react";
 import type { GestureType } from "react-native-gesture-handler";
-import { usePathname } from "expo-router";
 import { SortableList, type SortableListRenderItemInfo } from "@/dnd";
 import { useSidebarDisplayModel } from "@/components/sidebar/workspaces";
 import type { LifecycleRow } from "@/mission-control/lifecycle";
-import { useAgentGridStore } from "@/screens/mission-control/agent-grid/store";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useSidebarAgentViewStore } from "@/stores/sidebar-agent-view-store";
 import { getFocusedAgentId, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
-import { buildMissionControlRoute } from "@/utils/host-routes";
 import { hasVisibleOrderChanged, mergeWithRemainder } from "@/utils/sidebar-reorder";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { agentKey } from "./model";
 import { SidebarAgentViewRow } from "./row";
 
-/**
- * `serverId:agentId` of the agent the visible surface is showing — the focused agent tab of
- * the open workspace, or the active tile while the Agent Grid is open — so an agent row is marked
- * the way the workspace view marks the open workspace.
- */
+/** `serverId:agentId` of the open workspace's focused agent tab. */
 export function useSelectedSidebarAgentKey(): string | null {
-  const pathname = usePathname();
   const selection = useActiveWorkspaceSelection();
   const workspaceKey = selection ? buildWorkspaceTabPersistenceKey(selection) : null;
   const focusedAgentId = useWorkspaceLayoutStore((state) =>
     workspaceKey ? getFocusedAgentId(state.layoutByWorkspace[workspaceKey]) : null,
   );
-  const gridActiveKey = useAgentGridStore((state) =>
-    state.view === "grid" ? state.activeKey : null,
-  );
-  if (pathname === buildMissionControlRoute()) return gridActiveKey;
   return selection && focusedAgentId ? `${selection.serverId}:${focusedAgentId}` : null;
 }
 

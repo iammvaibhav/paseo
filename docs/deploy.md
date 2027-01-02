@@ -89,6 +89,8 @@ Secrets live in `~/.paseo/deploy.env` (`chmod 600`) on the deploy host:
 - `PASEO_HOST_PASSWORD_<HOST>` — peer passwords for remote hosts (e.g. `PASEO_HOST_PASSWORD_PROD`).
 - `GITHUB_TOKEN` — optional GitHub token to raise rate limits when reading omp's release dates; falls back to `gh auth token`.
 
+Deploy writes the peer passwords to each host's `config.json`, or to its `secrets.json` once `paseo daemon config move-secrets` has run there and on new hosts ([secrets outside config.json](data-model.md#secrets-outside-configjson)). An older release cannot read such a config: run `paseo daemon config move-secrets --undo` on the host before you put one back.
+
 The Gemini key for [live voice](live-voice.md) is not a deploy secret: it lives in central config (`routingSecrets.geminiApiKey`, a vault reference), which every config sync copies to each host.
 
 ## Change detection
@@ -168,6 +170,7 @@ cat ~/.paseo/macbook-pending-deploy.json   # no such file: nothing is pending
 
 Vaibhav runs the native iOS app sideloaded with a free Apple ID. When the `ios` component changed, the MacBook job runs [`scripts/deploy/host/ios-app.sh`](../scripts/deploy/host/ios-app.sh) after the desktop app: `expo prebuild --platform ios --clean`, `pod install`, an unsigned Release `xcodebuild archive`, then `Payload/Paseo.app` zipped into `~/paseo-ios-build/Paseo.ipa` (the previous build stays as `Paseo-previous.ipa`; build logs are next to it). It then publishes the `.ipa` with the Flotilla `ios-apps` skill to https://ios.thevm.space, which keeps only the latest build per app.
 
+- The build number is the date and the quarter hour (`YYYYMMDDnn`), not the one `app.config.js` derives: that one is the same for every build of a Paseo version, and AltStore offers an update only for a higher number.
 - The build must stay unsigned: AltStore re-signs it on install with the free Apple ID. Opening an `.ipa` from AirDrop or Files makes iOS install it unsigned, and it won't launch.
 - **Install with AltStore** on the page is an `altstore://install?url=` link. AltStore only downloads over https, which is why the page sits behind prod's Caddy (DNS-01 certificate, NetBird source IPs only) instead of a plain NetBird port. The files live on dell-server in `~/ios-apps/www`, served by `systemctl --user status ios-apps`.
 - AltServer-Linux on dell-server (`altserver.service` + `netmuxd.service`) installs and refreshes apps over home Wi-Fi, so the MacBook can sleep. It sends Apple a current macOS client identity (`/etc/systemd/system/altserver.service.d/client-info.conf`); with the anisette server's own `Mac OS X 10.12.6` identity Apple refuses sign-in with `-23782`.
