@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { withUnistyles } from "react-native-unistyles";
 import type { PageRect } from "@getpaseo/protocol/page/kit";
 import type { PageFrameThreads } from "@/components/page-frame/types";
 import { useMessageThreads, useOpenThreadActions, usePagePlaces } from "./context";
 import { pagePassages, pageThreadColors } from "./page-places";
+import { threadPrompt } from "./quick-prompts";
+import { StreamItemsContext } from "./stream-items";
+import { cursorOfItem } from "./use-agent-threads";
 import type { PageThreadsProps } from "./page-threads";
 import { MARK_SIZE, ThreadMark, useMarkLayer } from "./thread-marks.web";
 import { spreadMarks } from "./placement";
@@ -19,7 +22,8 @@ function PageThreadsImpl({
 }: PageThreadsProps & { thread?: string; open?: string }) {
   const pages = usePagePlaces();
   const marks = useMessageThreads(itemId);
-  const { openThreadsAt } = useOpenThreadActions();
+  const { openThreadsAt, startOrContinue } = useOpenThreadActions();
+  const getItems = useContext(StreamItemsContext);
   const frameRef = useRef<HTMLDivElement>(null);
   const layerRef = useRef<HTMLDivElement>(null);
   const layerStyle = useMarkLayer(layerRef);
@@ -38,8 +42,20 @@ function PageThreadsImpl({
     [itemId, pages, title],
   );
   const handleSelection = useCallback<PageFrameThreads["onSelection"]>(
-    (selection) => pages?.setSelection(itemId, selection),
-    [itemId, pages],
+    (selection, key) => {
+      pages?.setSelection(itemId, selection);
+      if (!key || !selection) return;
+      pages?.clearSelection();
+      const { quote, before, after } = selection;
+      startOrContinue?.(
+        {
+          subject: { kind: "page", itemId, title, ...cursorOfItem(getItems(), itemId) },
+          anchor: { quote, before, after },
+        },
+        threadPrompt(key),
+      );
+    },
+    [getItems, itemId, pages, startOrContinue, title],
   );
   const handlePlaces = useCallback<PageFrameThreads["onPlaces"]>(
     (next) => {

@@ -62,15 +62,19 @@ function countMatches(text: string, pattern: RegExp): number {
   return count;
 }
 
+export function countMessageMatches(text: string, isMarkdown: boolean, pattern: RegExp): number {
+  const raw = text.replace(/\r/g, "");
+  if (!isMarkdown) return countMatches(raw, pattern);
+  return searchableBlocks(raw).reduce((sum, block) => sum + countMatches(block, pattern), 0);
+}
+
 export function matchTimelineSearchRow(
   entry: ProjectedTimelineRow,
   pattern: RegExp,
 ): TimelineSearchLocation | null {
   const item = entry.item;
   if (item.type !== "user_message" && item.type !== "assistant_message") return null;
-  const raw = item.text.replace(/\r/g, "");
-  const blocks = item.type === "assistant_message" ? searchableBlocks(raw) : [raw];
-  const count = blocks.reduce((sum, block) => sum + countMatches(block, pattern), 0);
+  const count = countMessageMatches(item.text, item.type === "assistant_message", pattern);
   if (!count) return null;
   return {
     seq: entry.seqEnd,

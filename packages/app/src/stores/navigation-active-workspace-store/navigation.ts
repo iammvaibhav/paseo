@@ -3,6 +3,7 @@ import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
 import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
+import type { ExplorerSidebarView } from "@/workspace-tabs/explorer-sidebar";
 import { prepareWorkspaceTab, type PrepareWorkspaceTabDeps } from "@/utils/prepare-workspace-tab";
 import type { OpenWorkspaceTabInput } from "@/stores/workspace-layout-store";
 import type { WorkspaceTabPlacement } from "@/stores/workspace-layout-actions";
@@ -16,14 +17,19 @@ export interface NavigateToWorkspaceInput {
   pin?: boolean;
   placement?: WorkspaceTabPlacement;
   asTab?: boolean;
+  explorerView?: ExplorerSidebarView;
 }
 
 export interface NavigateToWorkspaceDeps extends PrepareWorkspaceTabDeps {
   getSessionWorkspaces: (serverId: string) => Map<string, WorkspaceDescriptor> | null | undefined;
   isWorkspaceLayoutHydrated: () => boolean;
-  deferOpenTab: (input: OpenWorkspaceTabInput) => null;
+  deferOpenTab: (input: OpenWorkspaceTabInput & { explorerView?: ExplorerSidebarView }) => null;
   navigateToRoute: (route: string) => void;
-  revealTab: (workspaceKey: string, tabId: string | null) => void;
+  revealTab: (
+    workspaceKey: string,
+    tabId: string | null,
+    options?: { explorerView?: ExplorerSidebarView },
+  ) => void;
   revealWorkspace: (workspaceKey: string, surface?: "sidebar") => void;
   /** Fills a workspace visited for the first time, so its screen mounts once, with its chat. */
   openFirstVisitTabs: (workspace: WorkspaceRef) => void;
@@ -50,9 +56,9 @@ export function navigateToWorkspace(
   });
   const shouldDeferOpen = !resolvedWorkspaceId || !deps.isWorkspaceLayoutHydrated();
   const openTab: NavigateToWorkspaceDeps["openTab"] = (request) => {
-    if (shouldDeferOpen) return deps.deferOpenTab(request);
+    if (shouldDeferOpen) return deps.deferOpenTab({ ...request, explorerView: input.explorerView });
     const tabId = deps.openTab(request);
-    deps.revealTab(request.workspaceKey, tabId);
+    deps.revealTab(request.workspaceKey, tabId, { explorerView: input.explorerView });
     return tabId;
   };
   if (input.target) {

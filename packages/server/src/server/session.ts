@@ -11888,6 +11888,10 @@ export class Session {
             epoch,
             locations: result.locations,
             nextCursor: result.nextCursor,
+            threadLocations:
+              msg.includeThreads && msg.cursor === undefined
+                ? this.docThreadsSession.searchChat(msg.agentId, msg.query, epoch)
+                : undefined,
             error: null,
           },
         },

@@ -1,6 +1,7 @@
 import { useMemo, type PropsWithChildren, type ReactElement, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { View } from "react-native";
+import { useWindowDimensions } from "react-native";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import Folder from "lucide-react-native/icons/folder";
 import FolderGit2 from "lucide-react-native/icons/folder-git-2";
@@ -11,11 +12,16 @@ import {
   HoverCardInfoRow,
   SidebarRowHoverCard,
 } from "@/components/workspace-hover-card";
-import { AgentWatchDetails } from "@/agent-watches/watch-details";
+import { WatchSummary } from "@/agent-watches/watch-details";
+import { FloatingScrollView } from "@/components/ui/floating";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import type { AggregatedAgent } from "@/hooks/use-aggregated-agents";
 import { useSessionStore } from "@/stores/session-store";
 import { shortenPath } from "@/utils/shorten-path";
 
+const ThemedChevron = withUnistyles(ChevronRight, (theme) => ({
+  color: theme.colors.foregroundMuted,
+}));
 const ThemedFolder = withUnistyles(Folder);
 const ThemedFolderGit2 = withUnistyles(FolderGit2);
 
@@ -24,15 +30,19 @@ export function SidebarAgentHoverCard({
   agent,
   title,
   disabled,
+  onOpenWatches,
   children,
 }: PropsWithChildren<{
   agent: AggregatedAgent;
   title: string;
   disabled: boolean;
+  onOpenWatches: () => void;
 }>): ReactNode {
   const content = useMemo(
-    () => <SidebarAgentHoverCardContent agent={agent} title={title} />,
-    [agent, title],
+    () => (
+      <SidebarAgentHoverCardContent agent={agent} title={title} onOpenWatches={onOpenWatches} />
+    ),
+    [agent, title, onOpenWatches],
   );
   return (
     <SidebarRowHoverCard
@@ -49,11 +59,16 @@ export function SidebarAgentHoverCard({
 function SidebarAgentHoverCardContent({
   agent,
   title,
+  onOpenWatches,
 }: {
   agent: AggregatedAgent;
   title: string;
+  onOpenWatches: () => void;
 }): ReactElement {
   const { t } = useTranslation();
+  const { height } = useWindowDimensions();
+  // Leave room for both anchor margins and the card's top inset and border.
+  const viewport = useMemo(() => ({ maxHeight: Math.max(0, height - 32) }), [height]);
   // Selects a string so the card only re-renders when the label itself changes.
   const workspaceLabel = useSessionStore((state) => {
     if (!agent.workspaceId) return null;
@@ -63,7 +78,7 @@ function SidebarAgentHoverCardContent({
   });
 
   return (
-    <>
+    <FloatingScrollView style={viewport} keyboardShouldPersistTaps="handled">
       <HoverCardHeading
         title={title}
         description={agent.shortDescription ?? null}
@@ -88,25 +103,32 @@ function SidebarAgentHoverCardContent({
         />
       ) : null}
       {agent.watches ? (
-        <View style={styles.watches}>
-          <AgentWatchDetails
-            serverId={agent.serverId}
-            agentId={agent.id}
-            watches={agent.watches}
-            showTitle
-          />
-        </View>
+        <PressHighlight
+          style={styles.watches}
+          highlightStyle={styles.pressed}
+          accessibilityRole="button"
+          accessibilityLabel={t("watches.open", { agent: title })}
+          onPress={onOpenWatches}
+          testID="sidebar-open-watches"
+        >
+          <WatchSummary watches={agent.watches} />
+          <ThemedChevron size={14} />
+        </PressHighlight>
       ) : null}
-    </>
+    </FloatingScrollView>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
   watches: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
     paddingTop: theme.spacing[2],
     paddingHorizontal: theme.spacing[3],
     paddingBottom: theme.spacing[3],
     borderTopWidth: 1,
     borderTopColor: theme.colors.border,
   },
+  pressed: { backgroundColor: theme.colors.interactionHighlight },
 }));

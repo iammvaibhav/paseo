@@ -3118,6 +3118,7 @@ export const AgentTimelineSearchRequestMessageSchema = z.object({
   requestId: z.string(),
   query: z.string(),
   cursor: z.number().int().nonnegative().optional(),
+  includeThreads: z.boolean().optional(),
 });
 
 export const AgentTimelineListPromptsRequestMessageSchema = z.object({
@@ -7303,6 +7304,17 @@ export const AgentTimelineSearchResponseMessageSchema = z.object({
         count: z.number().int().positive().optional(),
       }),
     ),
+    // First page only. Separate from the timeline cursor: several threads can share one row.
+    threadLocations: z
+      .array(
+        z.object({
+          threadId: z.string(),
+          count: z.number().int().positive(),
+          itemId: z.string(),
+          seq: z.number().int().nonnegative().optional(),
+        }),
+      )
+      .optional(),
     nextCursor: z.number().int().nonnegative().nullable(),
     error: z.string().nullable(),
   }),

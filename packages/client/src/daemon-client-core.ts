@@ -1308,6 +1308,7 @@ export interface AgentTimelineSearchOptions extends DaemonRequestOptions {
   agentId: string;
   query: string;
   cursor?: number;
+  includeThreads?: boolean;
 }
 
 export type AgentTimelineSearchPayload = Extract<
@@ -5419,6 +5420,7 @@ export class DaemonClientCore {
     agentId,
     query,
     cursor,
+    includeThreads,
     requestId: requestedId,
     timeout,
   }: AgentTimelineSearchOptions): Promise<AgentTimelineSearchPayload> {
@@ -5426,7 +5428,14 @@ export class DaemonClientCore {
     const payload = await this.sendCorrelatedSessionRequest({
       requestId,
       timeout,
-      message: { type: "agent.timeline.search.request", requestId, agentId, query, cursor },
+      message: {
+        type: "agent.timeline.search.request",
+        requestId,
+        agentId,
+        query,
+        cursor,
+        includeThreads,
+      },
       responseType: "agent.timeline.search.response",
     });
     if (payload.error) throw new Error(payload.error);

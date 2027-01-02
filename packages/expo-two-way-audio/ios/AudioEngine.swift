@@ -95,7 +95,7 @@ class AudioEngine {
             forName: .AVAudioEngineConfigurationChange,
             object: avAudioEngine,
             queue: .main) { [weak self] _ in
-                self?.checkEngineIsRunning()
+                self?.ensureEngineRunning()
             }
         sessionInterruptionObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification,
@@ -153,12 +153,14 @@ class AudioEngine {
         }
     }
 
-    func activateAudioSessionIfNeeded() {
-        guard !isSessionActive else { return }
-        setupAudioSession()
-        guard isSessionActive else { return }
-        setup()
-        checkEngineIsRunning()
+    private func ensureAudioIO() -> Bool {
+        if !isSessionActive {
+            setupAudioSession()
+            guard isSessionActive else { return false }
+            setup()
+        }
+        // An active session can have a stopped engine until the configuration notification arrives.
+        return ensureEngineRunning()
     }
 
     /// Hand the audio session back to the system.
@@ -285,19 +287,15 @@ class AudioEngine {
         }
     }
     
-    func start() {
-        do {
-            try avAudioEngine.start()
-        } catch {
-            print("Could not start audio engine: \(error)")
-        }
-    }
-    
     func playPCMData(_ pcmData: Data) {
         graphLock.lock()
         defer { graphLock.unlock() }
-        activateAudioSessionIfNeeded()
-        guard avAudioEngine.isRunning else {
+        guard let buffer = createBuffer(from: pcmData) else {
+            print("Failed to create audio buffer")
+            releaseAudioSession()
+            return
+        }
+        guard ensureAudioIO() else {
             releaseAudioSession()
             return
         }
@@ -315,11 +313,6 @@ class AudioEngine {
             }
         }
         
-        guard let buffer = createBuffer(from: pcmData) else {
-            print("Failed to create audio buffer")
-            releaseAudioSession()
-            return
-        }
         playbackCountLock.lock()
         let generation = playbackGeneration
         pendingPlaybackBuffers += 1
@@ -539,8 +532,7 @@ class AudioEngine {
         recordingStateLock.unlock()
 
         if val {
-            activateAudioSessionIfNeeded()
-            guard avAudioEngine.isRunning && tapsInstalled else {
+            guard ensureAudioIO() else {
                 finishRetiredDrain(retired, finalizeInput: false)
                 toggleRecording(false)
                 releaseAudioSession()
@@ -611,23 +603,37 @@ class AudioEngine {
     func resumePlayback() {
         graphLock.lock()
         defer { graphLock.unlock() }
-        activateAudioSessionIfNeeded()
-        if avAudioEngine.isRunning && !speechPlayer.isPlaying {
+        guard ensureAudioIO() else {
+            releaseAudioSession()
+            return
+        }
+        if !speechPlayer.isPlaying {
             speechPlayer.play()
             print("Playback resumed")
         }
     }
     
-    private func checkEngineIsRunning() {
+    @discardableResult
+    private func ensureEngineRunning() -> Bool {
         graphLock.lock()
         defer { graphLock.unlock() }
         // Starting the engine implicitly reactivates the audio session. Never do that while the
         // session is released, or a stray configuration-change notification (which releasing
         // itself can trigger, since it changes the category) would silently grab the user's
         // audio back and undo the release.
-        guard isSessionActive else { return }
-        if tapsInstalled && !avAudioEngine.isRunning {
-            start()
+        guard isSessionActive, tapsInstalled else { return false }
+        if avAudioEngine.isRunning { return true }
+        do {
+            try avAudioEngine.start()
+            // Enabling voice processing can reconfigure the I/O unit and stop a successful
+            // start before we observe it. Restart once, without rebuilding the graph or
+            // waiting for the notification on main while holding graphLock.
+            if avAudioEngine.isRunning { return true }
+            try avAudioEngine.start()
+            return avAudioEngine.isRunning
+        } catch {
+            print("Could not start audio engine: \(error)")
+            return false
         }
     }
     
@@ -679,8 +685,7 @@ class AudioEngine {
         }
         stopGraph()
         setup()
-        checkEngineIsRunning()
-        if !avAudioEngine.isRunning {
+        if !ensureEngineRunning() {
             stopRecordingAndPlayer()
             onAudioInterruptionCallback?("blocked")
         }

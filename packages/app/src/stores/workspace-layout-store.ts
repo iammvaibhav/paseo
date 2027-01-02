@@ -6,6 +6,7 @@ import type { z } from "zod";
 import { WorkspaceLayoutPersistedStateSchema } from "./workspace-layout-storage";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { WorkspaceTab, WorkspaceTabTarget } from "@/workspace-tabs/model";
+import type { ExplorerSidebarView } from "@/workspace-tabs/explorer-sidebar";
 import {
   allocateWorkspaceTabId,
   createWorkspaceTabInstanceId,
@@ -147,6 +148,7 @@ export interface OpenWorkspaceTabInput {
 
 /** Kept until the host confirms the workspace, so archived recovery still knows what was asked for. */
 interface PendingWorkspaceOpen extends OpenWorkspaceTabInput {
+  explorerView?: ExplorerSidebarView;
   /** Its tab already opened on the cached workspace. */
   opened?: true;
 }
@@ -171,7 +173,7 @@ export interface WorkspaceLayoutStore {
   /** Published once by the app shell; callers never pass a form factor to open a tab. */
   layoutMode: WorkspaceLayoutMode;
   pendingOpenByWorkspace: Record<string, PendingWorkspaceOpen>;
-  deferOpenTab: (input: OpenWorkspaceTabInput) => null;
+  deferOpenTab: (input: OpenWorkspaceTabInput & { explorerView?: ExplorerSidebarView }) => null;
   /** Opens the queued tab at most once. Returns its id only from the call that opened it. */
   consumePendingOpen: (
     workspaceKey: string,
@@ -2735,7 +2737,11 @@ interface PendingWorkspaceOpenReadiness {
   workspaceKey: string;
   hasHydratedWorkspaces: boolean;
   workspaceExists: boolean;
-  onOpened: (workspaceKey: string, tabId: string) => void;
+  onOpened: (
+    workspaceKey: string,
+    tabId: string,
+    options: { explorerView?: ExplorerSidebarView },
+  ) => void;
 }
 
 /** The tab asked for in this workspace, until the host confirms the workspace. */
@@ -2763,7 +2769,7 @@ export function useConsumePendingWorkspaceOpen({
         .getState()
         .consumePendingOpen(workspaceKey, { workspaceConfirmed: hasHydratedWorkspaces });
       if (tabId) {
-        onOpened(workspaceKey, tabId);
+        onOpened(workspaceKey, tabId, { explorerView: pending.explorerView });
       }
     }
   }, [workspaceKey, hasHydratedWorkspaces, workspaceExists, layoutHydrated, pending, onOpened]);

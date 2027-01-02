@@ -270,6 +270,9 @@ class PaseoMarkdownPreviews {
     this.media ??= this.readMedia();
     const { style, script } = this.media;
     const settings = workspace.getConfiguration("markdown", document.uri);
+    const prompts = workspace.getConfiguration("paseo.threadPrompts");
+    const prompt = (name) => prompts.get(name)?.trim() || prompts.inspect(name).defaultValue;
+    const keys = { e: prompt("explain"), p: prompt("proof"), d: prompt("doIt") };
     const fontSize = settings.get("preview.fontSize");
     const lineHeight = settings.get("preview.lineHeight");
     const fontFamily = settings.get("preview.fontFamily");
@@ -297,7 +300,7 @@ class PaseoMarkdownPreviews {
 </head>
 <body class="vscode-body wordWrap">
 <div class="markdown-body">${html}</div>
-<script nonce="${nonce}">${script}</script>
+<script nonce="${nonce}" data-prompts="${escapeHtml(JSON.stringify(keys))}">${script}</script>
 ${contributed.styles.map((uri) => `<link rel="stylesheet" href="${url(uri)}">`).join("\n")}
 ${contributed.scripts
   .map(
@@ -340,16 +343,29 @@ ${contributed.scripts
       case "start": {
         const text = document.getText();
         const lines = narrowToSelection(text, message.block, message.selected);
+        let agentId = message.agentId;
+        if (message.quick) {
+          const { recipients } = await threads.recipients();
+          if (!recipients.length) {
+            void this.vscode.window.showInformationMessage(
+              "No agent in this workspace can answer. Start one, then ask.",
+            );
+            return;
+          }
+          agentId = recipients[0].agentId;
+        }
         const thread = await threads.start({
           file,
           text,
           ...lines,
           selected: message.selected && { text: message.selected, ...message.around },
           body: message.body,
-          agentId: message.agentId,
+          agentId,
         });
-        preview.reveal = thread ? { thread: thread.id } : null;
-        this.reportSent(preview, message, thread !== null);
+        preview.reveal = thread
+          ? { thread: thread.id, ...(message.quick ? { focus: true } : {}) }
+          : null;
+        if (!message.quick) this.reportSent(preview, message, thread !== null);
         await this.sendThreads(preview);
         return;
       }

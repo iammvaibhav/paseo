@@ -138,6 +138,53 @@ afterEach(async () => {
 });
 
 describe("DocThreadStore & Anchoring", () => {
+  it("finds only this chat's questions and rendered answers, without reading or reopening them", () => {
+    const now = "2027-01-02T12:00:00Z";
+    for (const kind of ["message", "page", "chat", "file", "other-agent"]) {
+      const itemId = kind === "chat" ? "" : kind;
+      store.insertThread({
+        id: kind,
+        agentId: kind === "other-agent" ? "ag-2" : "ag-1",
+        workspaceId: "ws-1",
+        cwd: "/repo",
+        path: kind === "file" ? "file.ts" : "",
+        subject:
+          kind === "file"
+            ? undefined
+            : {
+                kind: kind === "other-agent" ? "message" : kind,
+                itemId,
+                cursor: itemId ? { epoch: "history", seq: 17 } : undefined,
+              },
+        anchor: { quote: "not a hit", startLine: 1, endLine: 1 },
+        messagePlace: null,
+        answeredBy: "agent",
+        status: kind === "page" ? "resolved" : "open",
+        createdAt: now,
+        updatedAt: now,
+        firstMessage: { author: "user", ts: now, body: "How is A.B measured?" },
+      });
+      store.appendMessage({
+        threadId: kind,
+        updatedAt: now,
+        message: { author: "agent", ts: now, body: "a.**b** and [A.B](https://a.b); axb" },
+      });
+    }
+    expect(service.searchChat("ag-1", "a.b", "history")).toEqual([
+      { threadId: "message", itemId: "message", seq: 17, count: 3 },
+      { threadId: "page", itemId: "page", seq: 17, count: 3 },
+      { threadId: "chat", itemId: "", count: 3 },
+    ]);
+    expect(service.searchChat("ag-1", "not a hit", "history")).toEqual([]);
+    expect(
+      service.searchChat("ag-1", "a.b", "replaced").every((hit) => hit.seq === undefined),
+    ).toBe(true);
+    expect(store.getThreadRecord("page")).toMatchObject({
+      status: "resolved",
+      hasUnreadMessage: true,
+    });
+  });
+
   it("generates random thread ids", () => {
     const id1 = newDocThreadId();
     const id2 = newDocThreadId();

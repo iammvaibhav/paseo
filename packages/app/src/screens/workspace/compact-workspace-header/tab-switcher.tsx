@@ -56,6 +56,7 @@ function getFallbackTabOptionLabel(
     changes: string;
     files: string;
     fleetBrowser: string;
+    watches: string;
     pullRequest: string;
   },
 ): string {
@@ -86,6 +87,9 @@ function getFallbackTabOptionLabel(
   if (tab.target.kind === "fleet_browser") {
     return labels.fleetBrowser;
   }
+  if (tab.target.kind === "watches") {
+    return labels.watches;
+  }
   if (tab.target.kind === "pull_request") {
     return labels.pullRequest;
   }
@@ -107,6 +111,7 @@ function getFallbackTabOptionDescription(
     changes: string;
     files: string;
     fleetBrowser: string;
+    watches: string;
     pullRequest: string;
   },
 ): string {
@@ -142,6 +147,9 @@ function getFallbackTabOptionDescription(
   }
   if (tab.target.kind === "fleet_browser") {
     return labels.fleetBrowser;
+  }
+  if (tab.target.kind === "watches") {
+    return labels.watches;
   }
   if (tab.target.kind === "pull_request") {
     return labels.pullRequest;
@@ -409,6 +417,7 @@ function MobileWorkspaceTabOption({
       changes: t("panels.diff.changesLabel"),
       files: t("panels.files.label"),
       fleetBrowser: t("panels.fleetBrowser.label"),
+      watches: t("watches.title"),
       pullRequest: t("panels.pullRequest.label"),
     }),
     [t],
@@ -480,6 +489,7 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
       changes: t("panels.diff.changesLabel"),
       files: t("panels.files.label"),
       fleetBrowser: t("panels.fleetBrowser.label"),
+      watches: t("watches.title"),
       pullRequest: t("panels.pullRequest.label"),
     }),
     [t],
