@@ -1,4 +1,5 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useReducer } from "react";
+import { subscribeToRelativeTimeTick } from "@/utils/relative-time-ticker";
 import History from "lucide-react-native/icons/rotate-ccw-clock";
 import { Button } from "@/components/ui/button";
 import { Text, View } from "react-native";
@@ -46,9 +47,16 @@ function statusText(usage: ProviderUsage): string | null {
   return usage.status === "error" ? "Error" : "Unavailable";
 }
 
-// Usage refreshes about every 5 minutes. Older numbers mean refreshes keep failing; hosts
-// that report why (`refreshError`) say so, older hosts only get this age check.
+// A quiet account can go hours without a new model response.
 const STALE_USAGE_MS = 15 * 60_000;
+
+function readingState(usage: ProviderUsage, claude: boolean, stale: boolean, summarize: boolean) {
+  const copy = providerUsageCopy.card;
+  if (claude && stale) return copy.stale;
+  if (summarize) return null;
+  if (usage.refreshing) return copy.refreshing;
+  return stale && !usage.refreshError ? copy.notRefreshing : null;
+}
 
 function UsageFooter({
   usage,
@@ -61,22 +69,29 @@ function UsageFooter({
 }) {
   // The card's own time wins: it is when the numbers were last fetched successfully, which
   // can be hours before the list response that carried it.
-  const fetchedAt = usage.fetchedAt ?? listFetchedAt;
+  const [, tick] = useReducer((value: number) => value + 1, 0);
+  useEffect(() => subscribeToRelativeTimeTick("minute", tick), []);
+  const claude = usage.groupId === "omp-claude" || usage.providerId === "claude";
+  const fetchedAt = usage.status === "available" ? (usage.fetchedAt ?? listFetchedAt) : null;
+  const hold = usage.checkAvailableAt ? new Date(usage.checkAvailableAt) : null;
   const updated = formatAgo(fetchedAt);
   const fetchedAtMs = fetchedAt ? Date.parse(fetchedAt) : Number.NaN;
   const stale = Number.isFinite(fetchedAtMs) && Date.now() - fetchedAtMs > STALE_USAGE_MS;
   const copy = providerUsageCopy.card;
-  let state: string | null = null;
-  if (!summarizeRefresh) {
-    if (usage.refreshing) state = copy.refreshing;
-    else if (stale && !usage.refreshError) state = copy.notRefreshing;
-  }
+  const state = readingState(usage, claude, stale, summarizeRefresh);
   const parts = [usage.sourceLabel, updated ? copy.updated(updated) : null, state].filter(
     (part): part is string => typeof part === "string" && part.length > 0,
   );
   return (
     <>
-      {!summarizeRefresh ? <RefreshFailure usage={usage} /> : null}
+      {hold && hold.getTime() > Date.now() ? (
+        <Text style={styles.footer} testID="provider-usage-check-hold">
+          {copy.checksPaused(hold.toLocaleTimeString())}
+        </Text>
+      ) : null}
+      {(claude ? stale : !summarizeRefresh) ? (
+        <RefreshFailure usage={usage} onDemand={claude} />
+      ) : null}
       {parts.length > 0 ? (
         <Text
           style={stale && !usage.refreshing ? styles.footerStale : styles.footer}
@@ -91,10 +106,10 @@ function UsageFooter({
 }
 
 /** Why the numbers above are old, and when the host tries again on its own. */
-function RefreshFailure({ usage }: { usage: ProviderUsage }) {
+function RefreshFailure({ usage, onDemand }: { usage: ProviderUsage; onDemand: boolean }) {
   if (!usage.refreshError || usage.refreshing) return null;
   const copy = providerUsageCopy.card;
-  const retryIn = formatIn(usage.nextRefreshAt);
+  const retryIn = onDemand ? null : formatIn(usage.nextRefreshAt);
   const text = [copy.refreshFailed(usage.refreshError), retryIn ? copy.retrying(retryIn) : null]
     .filter((part): part is string => part !== null)
     .join(" · ");

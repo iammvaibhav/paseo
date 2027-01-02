@@ -21,13 +21,6 @@ export interface ProviderUsageFetcher {
   fetchUsage(options?: { fresh?: boolean }): Promise<ProviderUsage | ProviderUsage[]>;
   readHistory?(card: ProviderUsage): Promise<ProviderUsageHistory>;
   /**
-   * True when the last fetchUsage() returned, but some of its cards are old data the upstream
-   * would not refresh (a rate-limited usage endpoint). The service then backs off background
-   * refreshes as it does for a failed fetch, so polling never extends the limit. Forced
-   * refreshes still run.
-   */
-  isUpstreamFailing?(): boolean;
-  /**
    * Spend one saved rate-limit reset on the account behind `card`. Only fetchers whose cards
    * carry `resetCredits` implement it. Irreversible: callers confirm with the user first and
    * never retry automatically.

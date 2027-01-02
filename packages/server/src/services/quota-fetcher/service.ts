@@ -47,11 +47,9 @@ export interface ProviderUsageProviderResult {
 const DEFAULT_PROVIDER_USAGE_CACHE_TTL_MS = 5 * 60 * 1000;
 // COMPAT(fastProviderUsage): background revalidation cadence once a client has
 // asked for usage. listUsage answers from cache instantly; this keeps the cache
-// warm without hammering OAuth endpoints. Five minutes matches OMP's own usage
-// cache: polling faster only re-runs `omp usage` against a cached report, and
-// Claude's usage endpoint rate-limits for up to an hour when polled too often.
+// warm. For Claude this samples model-response headers, never the usage endpoint.
 const BACKGROUND_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
-// A fetcher whose last refresh failed (or served data its upstream would not refresh) waits
+// A fetcher whose last refresh failed waits
 // twice as long per failure before the next background attempt, capped here. Opening Plan
 // usage forces a refresh regardless.
 const MAX_BACKGROUND_BACKOFF_MS = 30 * 60 * 1000;
@@ -68,6 +66,7 @@ export class ProviderUsageService {
   private readonly now: () => number;
   private cached: { fetchedAtMs: number; result: ProviderUsageListResult } | null = null;
   private inFlight: Promise<ProviderUsageListResult> | null = null;
+  private initialDemand = false;
   private readonly providerInFlight = new Map<
     string,
     { run: Promise<ProviderUsage[]>; fresh: boolean }
@@ -127,27 +126,29 @@ export class ProviderUsageService {
     // Stale-while-revalidate: serve the cached snapshot instantly and refresh
     // each provider independently in the background; per-provider pushes stream
     // the fresh cards as they land. Cards whose refresh is running say so.
-    if (cached && !options?.forceRefresh) {
-      this.refreshInBackground();
+    if (cached) {
+      this.refreshInBackground({ force: options?.forceRefresh, scope });
       return this.applyScope(this.withRefreshState(cached.result), scope);
-    }
-    if (cached && options?.forceRefresh && !scope) {
-      this.refreshInBackground({ force: true });
-      return this.withRefreshState(cached.result);
     }
 
     if (this.inFlight) {
-      return this.applyScope(await this.inFlight, scope);
+      // A real open can race the initial connection's passive cache fill.
+      const followUp = options?.forceRefresh && !this.initialDemand;
+      const initial = await this.inFlight;
+      if (followUp) return this.listUsage(options);
+      return this.applyScope(initial, scope);
     }
 
-    const request = this.fetchFreshUsage(nowMs);
+    this.initialDemand = options?.forceRefresh === true && !scope;
+    const request = this.fetchFreshUsage(nowMs, options?.forceRefresh === true, scope);
     this.inFlight = request;
     try {
       const result = await request;
       if (this.enablementChangedDuringFetch) {
         this.enablementChangedDuringFetch = false;
         this.cached = null;
-        return await this.listUsage({ providerId: scope });
+        this.inFlight = null;
+        return await this.listUsage(options);
       }
       return this.applyScope(result, scope);
     } finally {
@@ -166,11 +167,21 @@ export class ProviderUsageService {
     fresh: boolean;
     providerId?: string;
   }): Promise<ProviderUsageListResult> {
-    if (!this.cached) await this.listUsage();
+    const scope = options.providerId?.trim() || undefined;
+    if (!this.cached) {
+      if (!this.inFlight || !options.fresh || this.initialDemand) {
+        return this.listUsage({ forceRefresh: options.fresh, providerId: scope });
+      }
+      await this.inFlight;
+    }
     await Promise.all(
       this.fetchers
         .filter((fetcher) => this.isFetcherEnabled(fetcher))
-        .map((fetcher) => this.refreshOneProvider(fetcher, { force: options.fresh })),
+        .map((fetcher) =>
+          this.refreshOneProvider(fetcher, {
+            force: options.fresh && requestsFetcher(fetcher, scope),
+          }),
+        ),
     );
     return this.applyScope(
       this.cached?.result ?? (await this.listUsage()),
@@ -218,7 +229,9 @@ export class ProviderUsageService {
     const health = this.providerHealth.get(fetcher.providerId);
     if (!health || health.failures === 0) return cards;
     const nextRefreshAt = new Date(health.nextAttemptAtMs).toISOString();
-    return cards.map((usage) => (usage.refreshError ? { ...usage, nextRefreshAt } : usage));
+    return cards.map((usage) =>
+      usage.refreshError && !isClaude(usage) ? { ...usage, nextRefreshAt } : usage,
+    );
   }
 
   private applyScope(
@@ -287,7 +300,9 @@ export class ProviderUsageService {
     try {
       return await fetcher.redeemResetCredit({ card, creditId: input.creditId });
     } finally {
-      void this.refreshOneProvider(fetcher, { force: true });
+      // A redemption is not permission to make another usage request.
+      this.providerLastRefreshMs.delete(fetcher.providerId);
+      void this.refreshOneProvider(fetcher);
     }
   }
 
@@ -323,11 +338,13 @@ export class ProviderUsageService {
     this.refreshTimer.unref?.();
   }
 
-  private refreshInBackground(options?: { force?: boolean }): void {
+  private refreshInBackground(options?: { force?: boolean; scope?: string }): void {
     this.ensureBackgroundTimer();
     const activeFetchers = this.fetchers.filter((fetcher) => this.isFetcherEnabled(fetcher));
     for (const fetcher of activeFetchers) {
-      void this.refreshOneProvider(fetcher, { force: options?.force });
+      void this.refreshOneProvider(fetcher, {
+        force: options?.force && requestsFetcher(fetcher, options.scope),
+      });
     }
   }
 
@@ -437,7 +454,17 @@ export class ProviderUsageService {
       );
       if (!last) return usage;
       return withHeadroom(
-        { ...last, refreshError: usage.error, nextRefreshAt: undefined },
+        {
+          ...last,
+          refreshError:
+            isClaude(usage) &&
+            (usage.checkAvailableAt ||
+              (last.fetchedAt && this.now() - Date.parse(last.fetchedAt) <= 15 * 60_000))
+              ? undefined
+              : usage.error,
+          nextRefreshAt: usage.nextRefreshAt,
+          checkAvailableAt: usage.checkAvailableAt,
+        },
         this.now(),
       );
     });
@@ -459,7 +486,13 @@ export class ProviderUsageService {
     if (previous.length > 0) {
       // Copies: the cached cards stay as they were until the merge replaces them.
       const labelled: ProviderUsage[] = [];
-      for (const usage of previous) labelled.push({ ...usage, refreshError: message });
+      for (const usage of previous) {
+        const recent =
+          isClaude(usage) &&
+          usage.fetchedAt &&
+          this.now() - Date.parse(usage.fetchedAt) <= 15 * 60_000;
+        labelled.push(recent ? usage : { ...usage, refreshError: message });
+      }
       return labelled;
     }
     return [
@@ -492,7 +525,7 @@ export class ProviderUsageService {
       cards = this.withLastKnownNumbers(this.normalizeCards(value, fetchedAt));
       this.recordCardOwner(cards, fetcher);
       reporter = fetcher;
-      this.recordAttempt(fetcher, fetcher.isUpstreamFailing?.() === true);
+      this.recordAttempt(fetcher, false);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.logger.warn(
@@ -503,7 +536,8 @@ export class ProviderUsageService {
       cards = this.failedRefreshCards(fetcher, message, fetchedAt);
     }
     cards = this.withRetryTime(cards, fetcher);
-    this.providerLastRefreshMs.set(fetcher.providerId, this.now());
+    // Count from the start, so a few seconds spent on other providers don't skip a tick.
+    this.providerLastRefreshMs.set(fetcher.providerId, Date.parse(fetchedAt));
     const previous = this.cached?.result.providers ?? [];
     const merged = markBestAlternative(this.mergeProviders(previous, cards, reporter), this.now());
     const oldestRefreshMs = this.oldestRefreshMs();
@@ -524,11 +558,18 @@ export class ProviderUsageService {
     return refreshes.length > 0 ? Math.min(...refreshes) : this.now();
   }
 
-  private async fetchFreshUsage(nowMs: number): Promise<ProviderUsageListResult> {
+  private async fetchFreshUsage(
+    nowMs: number,
+    force: boolean,
+    scope?: string,
+  ): Promise<ProviderUsageListResult> {
     const activeFetchers = this.fetchers.filter((fetcher) => this.isFetcherEnabled(fetcher));
     const settled = await Promise.allSettled(
       activeFetchers.map((fetcher) =>
-        withProviderTimeout(fetcher.fetchUsage(), fetcher.fetchTimeoutMs),
+        withProviderTimeout(
+          fetcher.fetchUsage({ fresh: force && requestsFetcher(fetcher, scope) }),
+          fetcher.fetchTimeoutMs,
+        ),
       ),
     );
     const fetchedAt = new Date(nowMs).toISOString();
@@ -539,7 +580,7 @@ export class ProviderUsageService {
         const value = result.value;
         const cards = this.normalizeCards(value, fetchedAt);
         this.recordCardOwner(cards, fetcher);
-        this.recordAttempt(fetcher, fetcher.isUpstreamFailing?.() === true);
+        this.recordAttempt(fetcher, false);
         providers.push(...this.withRetryTime(cards, fetcher));
         this.providerLastRefreshMs.set(fetcher.providerId, nowMs);
         continue;
@@ -571,6 +612,18 @@ export class ProviderUsageService {
     this.onUsageRefreshed(result);
     return result;
   }
+}
+
+function isClaude(usage: ProviderUsage): boolean {
+  return usage.groupId === "omp-claude" || usage.providerId === "claude";
+}
+
+function requestsFetcher(fetcher: ProviderUsageFetcher, scope?: string): boolean {
+  return (
+    !scope ||
+    scope === fetcher.providerId ||
+    (fetcher.providerId === "omp" && scope.split(":")[0] === "omp-claude")
+  );
 }
 
 function providerCardKey(usage: ProviderUsage): string {

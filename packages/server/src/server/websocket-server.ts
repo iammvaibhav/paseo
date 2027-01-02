@@ -4941,9 +4941,9 @@ export class VoiceAssistantWebSocketServer {
     this.broadcast(this.createDaemonConfigChangedMessage(config));
   }
 
-  /** Plan usage for the fleet_plan_usage tool: read from the providers now. */
+  /** A tool read is not a user opening the card. */
   readPlanUsage(): Promise<ProviderUsageListResult> {
-    return this.providerUsageService.readUsage({ fresh: true });
+    return this.providerUsageService.readUsage({ fresh: false });
   }
 
   private findPeerUsage(host: string): BrokerHostUsage | null {

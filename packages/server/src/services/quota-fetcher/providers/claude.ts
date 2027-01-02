@@ -347,6 +347,8 @@ export class ClaudeQuotaProvider implements ProviderUsageFetcher {
   private readonly readKeychainCredentials: () => Promise<unknown | null>;
   private readonly platform: typeof process.platform;
   private readonly fetchApi: ProviderApiFetch;
+  private reading?: ProviderUsage;
+  private retryAt = 0;
 
   constructor(options: ClaudeQuotaProviderOptions) {
     this.logger = options.logger.child({ module: "claude-quota-provider" });
@@ -357,17 +359,29 @@ export class ClaudeQuotaProvider implements ProviderUsageFetcher {
     this.fetchApi = options.fetch ?? fetch;
   }
 
-  async fetchUsage(): Promise<ProviderUsage> {
+  async fetchUsage(options?: { fresh?: boolean }): Promise<ProviderUsage> {
+    const now = Date.now();
+    const held = this.retryAt > now;
+    if (
+      !options?.fresh ||
+      held ||
+      (this.reading?.fetchedAt && now - Date.parse(this.reading.fetchedAt) <= 15 * 60_000)
+    ) {
+      return this.cachedReading(now);
+    }
     const credentials = await this.readCredentials();
     if (!credentials) {
+      this.reading = undefined;
       return unavailableUsage(this);
     }
 
     const { oauth } = credentials;
     const plan = buildClaudePlan(oauth.subscriptionType, oauth.rateLimitTier);
     const resp = await this.callClaudeApi(oauth.accessToken);
+    if (resp === "HELD") return this.cachedReading(Date.now());
 
     if (resp === "NEEDS_AUTH") {
+      this.reading = undefined;
       // Read-only on credentials; the Claude CLI owns refresh. See docs/providers.md.
       return unavailableUsage(this);
     }
@@ -395,16 +409,30 @@ export class ClaudeQuotaProvider implements ProviderUsageFetcher {
       });
     }
 
-    return {
+    this.reading = {
       providerId: this.providerId,
       displayName: this.displayName,
       status: "available",
+      fetchedAt: new Date().toISOString(),
       planLabel: plan,
       windows,
       balances: [],
       details,
       error: null,
     };
+    return this.reading;
+  }
+
+  private cachedReading(now: number): ProviderUsage {
+    if (this.retryAt <= now) return this.reading ?? unavailableUsage(this);
+    const card =
+      this.reading ??
+      unavailableUsage({
+        providerId: this.providerId,
+        displayName: this.displayName,
+        error: "No usage reading yet",
+      });
+    return { ...card, checkAvailableAt: new Date(this.retryAt).toISOString() };
   }
 
   /**
@@ -466,7 +494,7 @@ export class ClaudeQuotaProvider implements ProviderUsageFetcher {
     return oauth?.accessToken ? { oauth: { ...oauth, accessToken: oauth.accessToken } } : null;
   }
 
-  private async callClaudeApi(token: string): Promise<ClaudeUsageResponse | "NEEDS_AUTH"> {
+  private async callClaudeApi(token: string): Promise<ClaudeUsageResponse | "NEEDS_AUTH" | "HELD"> {
     const res = await fetchProviderApi(this.fetchApi, "https://api.anthropic.com/api/oauth/usage", {
       headers: {
         Authorization: `Bearer ${token}`,
@@ -475,6 +503,18 @@ export class ClaudeQuotaProvider implements ProviderUsageFetcher {
       },
     });
     if (res.status === 401 || res.status === 403) return "NEEDS_AUTH";
+    if (res.status === 429) {
+      const retry = res.headers.get("retry-after")?.trim();
+      const now = Date.now();
+      const until =
+        retry && Number.isFinite(Number(retry))
+          ? now + Number(retry) * 1000
+          : Date.parse(retry ?? "");
+      if (until > now) {
+        this.retryAt = until;
+        return "HELD";
+      }
+    }
     if (!res.ok) throw new Error(`Claude usage API returned ${res.status}`);
     return ClaudeUsageResponseSchema.parse(await res.json());
   }

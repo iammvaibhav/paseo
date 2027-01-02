@@ -44,6 +44,7 @@ const PLAN_USAGE_OUTPUT_SCHEMA = {
         .optional(),
       readAt: z.string().nullable(),
       ageSeconds: z.number().nullable(),
+      checkAvailableAt: z.string().optional(),
       fresh: z.boolean(),
       error: z.string().optional(),
       notFreshBecause: z.string().optional(),
@@ -72,6 +73,13 @@ function matchesProvider(usage: ProviderUsage, query: string): boolean {
   const wanted = plain(query);
   const names = [usage.displayName, usage.groupId ?? usage.providerId].map(plain);
   return names.some((name) => name.includes(PROVIDER_ALIASES[wanted] ?? wanted));
+}
+
+function cachedReadingReason(usage: ProviderUsage) {
+  if (usage.groupId === "omp-claude" || usage.providerId === "claude") {
+    return "Last Claude reading. Only opening Plan usage or pressing Refresh can request a new check.";
+  }
+  return "Last cached plan reading; the daemon samples usage about every five minutes.";
 }
 
 function describeAccount(usage: ProviderUsage, askedAtMs: number, nowMs: number) {
@@ -105,14 +113,12 @@ function describeAccount(usage: ProviderUsage, askedAtMs: number, nowMs: number)
       : {}),
     readAt: readAt === null ? null : new Date(readAt).toISOString(),
     ageSeconds: readAt === null ? null : Math.max(0, Math.round((nowMs - readAt) / 1000)),
+    ...(usage.checkAvailableAt && Date.parse(usage.checkAvailableAt) > nowMs
+      ? { checkAvailableAt: usage.checkAvailableAt }
+      : {}),
     fresh,
     ...(error ? { error: maskEmail(error) } : {}),
-    ...(!error && !fresh
-      ? {
-          notFreshBecause:
-            "Read less than a minute before this call; providers block usage checks that come more often.",
-        }
-      : {}),
+    ...(!error && !fresh ? { notFreshBecause: cachedReadingReason(usage) } : {}),
   };
 }
 
@@ -130,7 +136,7 @@ export function registerPlanUsageTool(options: {
       title: "Read plan usage",
       description:
         "Current usage of the fleet's AI subscriptions (Claude, Codex, Cursor, Grok Build, ...), the numbers of " +
-        "the app's Plan usage. Every call asks the providers again; any host gives the same answer. Per account: " +
+        "the app's Plan usage. Claude uses the last reading without making a usage request. Per account: " +
         "plan, each limit (5 hours, week, single models) with percent used and left and its reset time, and " +
         "when it was read. fresh:false means the numbers are from readAt, not from now: say so, with the age " +
         "and the error or notFreshBecause. Read-only.",

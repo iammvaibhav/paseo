@@ -15,6 +15,7 @@
 # Usage:
 #   scripts/omp-stats-fleet.sh                  # refresh + open dashboard
 #   scripts/omp-stats-fleet.sh --serve          # open dashboard on the last refresh
+#   scripts/omp-stats-fleet.sh --desktop        # serve the Paseo page; each visit refreshes
 #   scripts/omp-stats-fleet.sh --merge-only     # refresh, don't start the server
 #   scripts/omp-stats-fleet.sh --summary        # refresh, then omp's text summary
 #   scripts/omp-stats-fleet.sh --json           # refresh, then omp's JSON summary

@@ -68,8 +68,11 @@ function HostProviderUsageCollector({
   // Cached usage renders immediately; opening the panel only asks for fresher numbers.
   // A provider snapshot that failed earlier never retries on its own, which wedges
   // the host on "still loading" and hides its accounts: refetch it when missing.
+  const wasOpen = useRef(false);
   useEffect(() => {
-    if (!menuOpen) return;
+    const opening = menuOpen && !wasOpen.current;
+    wasOpen.current = menuOpen;
+    if (!opening) return;
     void refresh().catch(() => {});
     if (!entries) void refreshSnapshot().catch(() => {});
   }, [entries, menuOpen, refresh, refreshSnapshot]);

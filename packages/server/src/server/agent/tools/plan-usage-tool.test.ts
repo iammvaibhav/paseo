@@ -77,8 +77,21 @@ describe("fleet_plan_usage", () => {
     });
     expect(accounts[1]).toMatchObject({
       fresh: false,
-      notFreshBecause: expect.stringContaining("less than a minute"),
+      notFreshBecause: expect.stringContaining("cached plan reading"),
     });
+  });
+
+  it("reports an idle Claude reading and the actual hold separately", async () => {
+    const fetchedAt = new Date(Date.now() - 3 * 3_600_000).toISOString();
+    const checkAvailableAt = new Date(Date.now() + 3_517_000).toISOString();
+    const { accounts } = await callTool([card({ fetchedAt, checkAvailableAt })]);
+    expect(accounts[0]).toMatchObject({
+      fresh: false,
+      readAt: fetchedAt,
+      checkAvailableAt,
+      notFreshBecause: expect.stringContaining("Last Claude reading"),
+    });
+    expect(accounts[0]).not.toHaveProperty("error");
   });
 
   it("names the signed-in providers when the wanted one has no login", async () => {

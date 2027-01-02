@@ -693,7 +693,7 @@ describe("real provider usage fetchers", () => {
       ]),
     );
 
-    const result = await service().listUsage();
+    const result = await service().listUsage({ forceRefresh: true });
     const claude = findProvider(result, "claude");
 
     expect(claude).toMatchObject({
@@ -726,7 +726,7 @@ describe("real provider usage fetchers", () => {
       ]),
     );
 
-    const result = await service().listUsage();
+    const result = await service().listUsage({ forceRefresh: true });
     const claude = findProvider(result, "claude");
 
     expect(claude).toMatchObject({
@@ -738,10 +738,49 @@ describe("real provider usage fetchers", () => {
     });
   });
 
+  it.each(["3517", "Sun, 03 Jan 2027 00:58:37 GMT"])(
+    "keeps native Claude passive and observes Retry-After %s",
+    async (retry) => {
+      const now = Date.parse("2027-01-03T00:00:00Z");
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      const api = vi.fn(
+        async () => new Response(null, { status: 429, headers: { "retry-after": retry } }),
+      );
+      writeClaudeCredentials(claudeHome, "fixture");
+      const reader = new ProviderUsageService({
+        logger: createLogger(),
+        fetchers: [
+          new ClaudeQuotaProvider({
+            logger: createLogger(),
+            claudeHome,
+            fetch: api as typeof fetch,
+          }),
+        ],
+      });
+      try {
+        reader.notifyClientConnected();
+        await reader.listUsage();
+        await reader.readUsage({ fresh: false });
+        expect(api).not.toHaveBeenCalled();
+        const first = await reader.readUsage({ fresh: true });
+        expect(first.providers[0]?.checkAvailableAt).toBe("2027-01-03T00:58:37.000Z");
+        clock.mockReturnValue(now + 3_516_999);
+        await reader.readUsage({ fresh: true });
+        expect(api).toHaveBeenCalledTimes(1);
+        clock.mockReturnValue(now + 3_517_000);
+        await reader.readUsage({ fresh: false });
+        expect(api).toHaveBeenCalledTimes(1);
+      } finally {
+        reader.dispose();
+        clock.mockRestore();
+      }
+    },
+  );
+
   it("returns unavailable Claude usage when credentials are missing", async () => {
     fetchApi = vi.fn() as never;
 
-    const result = await service().listUsage();
+    const result = await service().listUsage({ forceRefresh: true });
     const claude = findProvider(result, "claude");
 
     expect(claude.status).toBe("unavailable");
@@ -763,7 +802,7 @@ describe("real provider usage fetchers", () => {
       throw new Error(`Unmocked: ${endpoint}`);
     }) as never;
 
-    const result = await service().listUsage();
+    const result = await service().listUsage({ forceRefresh: true });
 
     expect(findProvider(result, "claude").status).toBe("unavailable");
     expect(usageCalls).toBe(1);
@@ -783,7 +822,7 @@ describe("real provider usage fetchers", () => {
           refreshToken: "rt_valid",
         },
       }),
-    }).listUsage();
+    }).listUsage({ forceRefresh: true });
 
     expect(findProvider(result, "claude").status).toBe("unavailable");
     expect(usageFetch).toHaveBeenCalledTimes(1);
@@ -1623,7 +1662,7 @@ describe("usage bars escalate as they fill", () => {
           ],
         ]),
       ),
-    }).fetchUsage();
+    }).fetchUsage({ fresh: true });
   }
 
   it.each([
@@ -1704,7 +1743,7 @@ describe("ClaudeQuotaProvider scoped weekly limits", () => {
         new Map([["https://api.anthropic.com/api/oauth/usage", () => jsonResponse(body)]]),
       ),
     });
-    return { provider, logger };
+    return { provider: { fetchUsage: () => provider.fetchUsage({ fresh: true }) }, logger };
   }
 
   it("renders a scoped weekly limit as its own window", async () => {
@@ -1838,12 +1877,12 @@ describe("ProviderUsageService refresh status", () => {
         {
           providerId: "omp",
           displayName: "OMP",
-          isUpstreamFailing: () => upstreamFailing,
           fetchUsage: async () => {
             calls += 1;
-            return upstreamFailing
-              ? [claudeCard({ refreshError: "Anthropic is rate-limiting usage checks" })]
-              : [claudeCard()];
+            if (upstreamFailing) throw new Error("Reader offline");
+            return [
+              claudeCard({ providerId: "omp-codex", groupId: "omp-codex", displayName: "Codex" }),
+            ];
           },
         },
       ],
@@ -1851,14 +1890,14 @@ describe("ProviderUsageService refresh status", () => {
     await service.listUsage();
     expect(calls).toBe(1);
 
-    // Anthropic starts rate-limiting: the next background refresh returns OMP's old report.
+    // Ordinary reader failures still get background retries.
     upstreamFailing = true;
     now += 6 * 60_000;
     await service.listUsage();
     await vi.waitFor(() => expect(refreshes).toHaveLength(1));
     expect(calls).toBe(2);
     expect(refreshes[0]!.providers[0]).toMatchObject({
-      refreshError: "Anthropic is rate-limiting usage checks",
+      refreshError: "Reader offline",
       nextRefreshAt: new Date(now + 10 * 60_000).toISOString(),
     });
 
@@ -1955,9 +1994,9 @@ describe("ProviderUsageService refresh status", () => {
         providerId: "omp-claude",
         fetchedAt: "2026-12-16T06:53:00.000Z",
         refreshError: "omp usage failed: spawn omp ENOENT",
-        nextRefreshAt: expect.any(String),
       }),
     ]);
+    expect(refreshes[0]!.providers[0]?.nextRefreshAt).toBeUndefined();
     expect((await service.listUsage()).providers).toEqual([
       expect.objectContaining({ refreshError: "omp usage failed: spawn omp ENOENT" }),
     ]);
@@ -2057,7 +2096,15 @@ describe("ProviderUsageService refresh status", () => {
           fetchTimeoutMs: 20,
           fetchUsage: () => {
             calls += 1;
-            if (calls === 1) return Promise.resolve([claudeCard()]);
+            if (calls === 1)
+              return Promise.resolve([
+                claudeCard({ fetchedAt: new Date(Date.now() - 3_600_000).toISOString() }),
+                claudeCard({
+                  providerId: "omp-claude:active",
+                  accountEmail: "active@example.com",
+                  sourceLabel: "Claude replies",
+                }),
+              ]);
             return new Promise<ProviderUsage[]>(() => {});
           },
         },
@@ -2071,6 +2118,7 @@ describe("ProviderUsageService refresh status", () => {
       providerId: "omp-claude",
       refreshError: "Provider usage fetch timed out after 20ms",
     });
+    expect(refreshes[0]!.providers[1]!.refreshError).toBeUndefined();
     // Let the timed-out run release its in-flight slot.
     await new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -2243,7 +2291,7 @@ describe("ClaudeQuotaProvider scoped limit reconciliation", () => {
       fetch: mockFetch(
         new Map([["https://api.anthropic.com/api/oauth/usage", () => jsonResponse(body)]]),
       ),
-    }).fetchUsage();
+    }).fetchUsage({ fresh: true });
     return usage.windows;
   }
 

@@ -7,6 +7,7 @@ import type { Logger } from "pino";
 import type { DaemonDatabase } from "../../../server/database/index.js";
 import { historyId, readPlanHistory, savePlanSamples } from "../history.js";
 import { LocalTokenIndex } from "../local-tokens.js";
+import { CLAUDE_MAX_AGE_MS, OmpReportReader } from "./omp-reports.js";
 import { resolveOmpSessionsDir } from "../../../server/agent/providers/omp/session-descriptor.js";
 import { z } from "zod";
 import type {
@@ -42,14 +43,6 @@ const execFileAsync = promisify(execFile);
 // CLI spawns a full runtime — keep both inside the ~6 s per-provider budget.
 const OMP_SQLITE_TIMEOUT_MS = 2_000;
 const OMP_USAGE_TIMEOUT_MS = 6_000;
-// After an invalidation OMP asks the providers one after the other instead of its cache.
-const OMP_FRESH_USAGE_TIMEOUT_MS = 15_000;
-// Anthropic answers its usage endpoint with 429 for up to an hour when it is polled too often.
-// Within this time of the last fresh read, OMP's cached report is the answer.
-const OMP_FRESH_READ_INTERVAL_MS = 60_000;
-// A report fetched this long before an invalidation can still be the answer to it: another OMP
-// process was already asking the provider.
-const OMP_FRESH_READ_SKEW_MS = 10_000;
 // `omp usage reset --json` lists saved resets (read-only); spending one asks Anthropic for
 // the org, re-reads the grants and posts the claim, each with its own 10-25 s budget.
 const OMP_RESET_LIST_TIMEOUT_MS = 20_000;
@@ -92,8 +85,7 @@ const GOOGLE_ANTIGRAVITY_CLIENT_SECRET = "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";
 // then account id) because agent.db updated_at order does not match OMP's stored
 // order. The same listing covers broker-backed plugin logins that omp
 // materializes without agent.db rows: a live token is resolved per listed number
-// and used for the billing fetch directly. The normal `omp usage --json` path
-// refreshes the other supported providers and persists their rotated tokens.
+// and used for the billing fetch directly. The broker owns other token refreshes.
 // google-antigravity is the one exception: Google's installed-app OAuth refresh
 // tokens do not rotate (the token endpoint returns no new refresh_token), so
 // refreshing that one in memory is safe. A
@@ -165,6 +157,8 @@ const OmpUsageReportSchema = z
 const OmpUsageJsonSchema = z
   .object({
     generatedAt: ApiNumberSchema.optional(),
+    retryAt: ApiNumberSchema.optional(),
+    claudeError: z.string().optional(),
     reports: z.array(OmpUsageReportSchema).optional(),
     accountsWithoutUsage: z
       .array(
@@ -292,6 +286,11 @@ interface OmpQuotaProviderOptions {
   homeDir?: string;
   /** Override OMP CLI command execution (tests). */
   usageCommandRunner?: OmpUsageCommandRunner;
+  readReports?: (
+    path: string | null,
+    accounts: Map<string, OmpStoredAccount[]>,
+    fresh: boolean,
+  ) => Promise<unknown>;
   /** Override omp binary path (tests/local installs). */
   ompBinary?: string;
   findBrokerHostUsage?: FindBrokerHostUsage;
@@ -841,6 +840,37 @@ function mapAntigravityReportToUsage(
   };
 }
 
+function isHeaderLimit(id: string): boolean {
+  return id === "anthropic:5h" || id === "anthropic:7d" || id === "anthropic:7d:fable";
+}
+
+function reportSource(
+  report: z.infer<typeof OmpUsageReportSchema>,
+  details: ProviderUsageDetail[],
+): string {
+  const headers =
+    report.provider === "anthropic" &&
+    (report.metadata?.source === "ratelimit-headers" ||
+      typeof report.metadata?.headersUpdatedAt === "number");
+  if (!headers) return "via OMP";
+  if (report.limits?.some((limit) => !isHeaderLimit(limit.id))) {
+    details.push({ id: "full_check", label: "Other limits", value: "From last full check" });
+  }
+  return "Claude replies";
+}
+
+function applyClaudeCheck(card: ProviderUsage, result: { retryAt?: number; claudeError?: string }) {
+  if (card.groupId !== "omp-claude") return;
+  if (result.retryAt) card.checkAvailableAt = new Date(result.retryAt).toISOString();
+  if (
+    result.claudeError &&
+    card.fetchedAt &&
+    Date.now() - Date.parse(card.fetchedAt) > CLAUDE_MAX_AGE_MS
+  ) {
+    card.refreshError = result.claudeError;
+  }
+}
+
 function mapOmpReportToUsage(
   report: z.infer<typeof OmpUsageReportSchema>,
   options: { isMultiAccount: boolean; reportIndex: number; staleBeforeMs: number },
@@ -890,7 +920,7 @@ function mapOmpReportToUsage(
     balances,
     details,
     error: null,
-    sourceLabel: "via OMP",
+    sourceLabel: reportSource(report, details),
     ...(report.provider === "anthropic"
       ? optionalResetCredits(mapAnthropicResetCredits(report.resetCredits, Date.now()))
       : {}),
@@ -898,29 +928,20 @@ function mapOmpReportToUsage(
   };
 }
 
-// OMP refetches a usage report once it is 5 minutes old (±25% jitter). A report older than
-// this after an `omp usage` run means OMP's refresh failed and it served its last good copy.
+// Other providers normally refetch every five minutes. Claude can be idle indefinitely.
 const OMP_STALE_REPORT_MS = 10 * 60_000;
 
 function isStaleReport(
   report: z.infer<typeof OmpUsageReportSchema>,
   staleBeforeMs: number,
 ): boolean {
-  return typeof report.fetchedAt === "number" && report.fetchedAt < staleBeforeMs;
+  return (
+    report.provider !== "anthropic" &&
+    typeof report.fetchedAt === "number" &&
+    report.fetchedAt < staleBeforeMs
+  );
 }
 
-function refreshFailure(provider: string): string {
-  return provider === "anthropic"
-    ? "Anthropic is rate-limiting usage checks"
-    : "OMP couldn't refresh this account";
-}
-
-/**
- * When OMP actually fetched a CLI report, and why it is old. OMP keeps serving its last good
- * report while the provider's usage endpoint fails (Anthropic rate-limits it for hours), so
- * `fetchedAt` can be far older than the `omp usage` run. `omp usage --json` hides the failure
- * itself, so an old report is the only sign of it.
- */
 function reportFreshness(
   report: z.infer<typeof OmpUsageReportSchema>,
   staleBeforeMs: number,
@@ -929,7 +950,7 @@ function reportFreshness(
     typeof report.fetchedAt === "number" ? toIsoStringOrNull(report.fetchedAt) : null;
   if (!fetchedAt) return {};
   if (!isStaleReport(report, staleBeforeMs)) return { fetchedAt };
-  return { fetchedAt, refreshError: refreshFailure(report.provider) };
+  return { fetchedAt, refreshError: "OMP couldn't refresh this account" };
 }
 
 /**
@@ -1506,7 +1527,7 @@ export class OmpQuotaProvider implements ProviderUsageFetcher {
   readonly providerId = "omp";
   readonly agentProviderIds: readonly string[] = ["omp"];
   readonly displayName = "OMP";
-  // `omp usage --json`, the Grok Build token calls and the Cursor and
+  // Scoped broker reads, the Grok Build token calls and the Cursor and
   // Antigravity hops run in sequence; together they take ~7s on a warm host.
   // Below the 30s after which MCP gateways cancel the fleet_plan_usage call waiting for it.
   readonly fetchTimeoutMs = 25_000;
@@ -1519,10 +1540,8 @@ export class OmpQuotaProvider implements ProviderUsageFetcher {
   private readonly homeDir: string;
   private readonly usageCommandRunner: OmpUsageCommandRunner;
   private readonly ompBinary: string;
-  // Set when the last `omp usage` run served old data (see isUpstreamFailing).
-  private upstreamFailing = false;
   private readonly findBrokerHostUsage?: FindBrokerHostUsage;
-  private lastFreshReadMs = -Infinity;
+  private readonly readReports: NonNullable<OmpQuotaProviderOptions["readReports"]>;
 
   constructor(options: OmpQuotaProviderOptions) {
     this.database = options.database;
@@ -1540,6 +1559,19 @@ export class OmpQuotaProvider implements ProviderUsageFetcher {
           timeoutMs: input.timeoutMs,
           ompBinary: this.ompBinary,
         }));
+    const reader = new OmpReportReader({
+      home: this.homeDir,
+      fetch: this.fetchApi,
+      logger: this.logger,
+      standalone: async () => {
+        const { stdout } = await this.usageCommandRunner({
+          args: ["usage", "--provider", "anthropic", "--json"],
+          timeoutMs: 15_000,
+        });
+        return extractJsonObject(stdout);
+      },
+    });
+    this.readReports = options.readReports ?? reader.read.bind(reader);
   }
 
   /**
@@ -1552,12 +1584,25 @@ export class OmpQuotaProvider implements ProviderUsageFetcher {
     const brokerHost = await this.brokerHost();
     const source = brokerHost ? this.findBrokerHostUsage?.(brokerHost) : null;
     if (source) return this.fetchFromBrokerHost(source, fresh);
+    if (brokerHost) throw new Error(`No plan usage reader for OMP broker ${brokerHost}`);
     const result = await this.fetchFromOmp(fresh);
-    if (this.database && !brokerHost) {
+    if (this.database) {
       const cards = Array.isArray(result) ? result : [result];
       for (const card of cards) card.historyId = historyId(card);
       try {
-        savePlanSamples(this.database, cards, Date.now());
+        // OMP advances fetchedAt on a header merge but leaves API-only rows intact.
+        // Their samples are already in usage_history at the time of the full check.
+        const samples: ProviderUsage[] = [];
+        for (const card of cards) {
+          if (card.details?.some((detail) => detail.id === "full_check")) {
+            samples.push({
+              ...card,
+              windows: card.windows.filter((window) => isHeaderLimit(window.id)),
+              balances: [],
+            });
+          } else samples.push(card);
+        }
+        savePlanSamples(this.database, samples, Date.now());
       } catch (err) {
         this.logger.warn({ err }, "Could not save plan history");
       }
@@ -1591,7 +1636,6 @@ export class OmpQuotaProvider implements ProviderUsageFetcher {
     source: BrokerHostUsage,
     fresh: boolean,
   ): Promise<ProviderUsage[]> {
-    this.upstreamFailing = false;
     const reported = await source.readUsage({ fresh });
     const failed = reported.find((usage) => usage.providerId === this.providerId && usage.error);
     if (failed?.error) throw new Error(failed.error);
@@ -1609,23 +1653,6 @@ export class OmpQuotaProvider implements ProviderUsageFetcher {
       if (activeCardIds.has(usage.providerId)) usage.active = true;
     }
     return cards;
-  }
-
-  /** Drops OMP's cached reports so its next run asks the providers. False: they stay in use. */
-  private async invalidateOmpReports(startedAtMs: number): Promise<boolean> {
-    if (startedAtMs - this.lastFreshReadMs < OMP_FRESH_READ_INTERVAL_MS) return false;
-    this.lastFreshReadMs = startedAtMs;
-    try {
-      // OMP keeps a provider's 429 hold through this, so it never asks earlier than allowed.
-      await this.usageCommandRunner({
-        args: ["usage", "invalidate"],
-        timeoutMs: OMP_USAGE_TIMEOUT_MS,
-      });
-      return true;
-    } catch (error) {
-      this.logger.warn({ err: error }, "OMP usage cache could not be invalidated");
-      return false;
-    }
   }
 
   private async fetchFromOmp(fresh: boolean): Promise<ProviderUsage | ProviderUsage[]> {
@@ -1654,20 +1681,11 @@ export class OmpQuotaProvider implements ProviderUsageFetcher {
       listedGrokBuild,
     );
     storedAccounts = await this.readAllOmpAccounts();
-    const startedAtMs = Date.now();
-    const invalidated = fresh && (await this.invalidateOmpReports(startedAtMs));
-    const staleBeforeMs =
-      startedAtMs - (invalidated ? OMP_FRESH_READ_SKEW_MS : OMP_STALE_REPORT_MS);
-    const cliResult = await this.fetchFromOmpUsageReports(
-      invalidated ? OMP_FRESH_USAGE_TIMEOUT_MS : OMP_USAGE_TIMEOUT_MS,
-    );
+    const staleBeforeMs = Date.now() - OMP_STALE_REPORT_MS;
+    const cliResult = await this.fetchFromOmpUsageReports(storedAccounts, fresh);
     const cliReports = cliResult.reports;
     const unreportedLogins = loginsWithoutReport(cliReports, cliResult.loginsWithoutUsage);
     const cliReportsByProvider = groupCliReportsByProvider(cliReports);
-    // A rate-limited Claude can show up as a login with no report at all.
-    this.upstreamFailing =
-      cliReports.some((report) => isStaleReport(report, staleBeforeMs)) ||
-      unreportedLogins.some((login) => login.provider === "anthropic");
     const providerAccountCounts = this.computeProviderAccountCounts(
       storedAccounts,
       cliReportsByProvider,
@@ -1720,6 +1738,7 @@ export class OmpQuotaProvider implements ProviderUsageFetcher {
       staleBeforeMs,
     );
     for (const card of cards) {
+      applyClaudeCheck(card, cliResult);
       pushUsage(card);
     }
 
@@ -1775,20 +1794,18 @@ export class OmpQuotaProvider implements ProviderUsageFetcher {
     for (const login of unreportedLogins) {
       const { providerId: baseProviderId, displayName } = resolveOmpIdentity(login.provider);
       const accountEmail = login.email ?? login.accountId;
-      pushUsage(
-        ompUnavailableCard({
-          ...resolveOmpCardIds(
-            baseProviderId,
-            accountEmail,
-            isProviderMultiAccount(login.provider),
-          ),
-          accountEmail: login.email,
-          displayName,
-          error: cliResult.authFailureProviders.has(login.provider)
-            ? OMP_REAUTH_ERROR
-            : refreshFailure(login.provider),
-        }),
-      );
+      const failure =
+        login.provider === "anthropic"
+          ? (cliResult.claudeError ?? "No usage reading yet")
+          : "OMP couldn't refresh this account";
+      const card = ompUnavailableCard({
+        ...resolveOmpCardIds(baseProviderId, accountEmail, isProviderMultiAccount(login.provider)),
+        accountEmail: login.email,
+        displayName,
+        error: cliResult.authFailureProviders.has(login.provider) ? OMP_REAUTH_ERROR : failure,
+      });
+      applyClaudeCheck(card, cliResult);
+      pushUsage(card);
     }
     // Host-level definition of active: most recently used sticky pin per provider
     for (const usage of usages) {
@@ -1880,55 +1897,39 @@ export class OmpQuotaProvider implements ProviderUsageFetcher {
     }
   }
 
-  /**
-   * Anthropic rate-limits Claude's usage endpoint for up to an hour (HTTP 429 with a long
-   * Retry-After), and every probe during that window keeps it limited. OMP retries every 60 s
-   * regardless and hides the 429 behind its last good report, so the service backs off its
-   * background refreshes of this fetcher while a report is old. Opening Plan usage still
-   * refreshes at once.
-   */
-  isUpstreamFailing(): boolean {
-    return this.upstreamFailing;
-  }
-
-  private async fetchFromOmpUsageReports(timeoutMs: number): Promise<{
-    reports: z.infer<typeof OmpUsageReportSchema>[];
-    authFailureProviders: Set<string>;
-    loginsWithoutUsage: OmpLoginIdentity[];
-  }> {
-    try {
-      const { stdout } = await this.usageCommandRunner({
-        args: ["usage", "--json"],
-        timeoutMs,
-      });
-      const parsed = OmpUsageJsonSchema.parse(extractJsonObject(stdout));
-      const authFailureProviders = new Set<string>();
-      const loginsWithoutUsage: OmpLoginIdentity[] = [];
-      for (const entry of parsed.accountsWithoutUsage ?? []) {
-        const record = entry as Record<string, unknown>;
-        const text = (key: string) =>
-          typeof record[key] === "string" ? (record[key] as string).trim() || null : null;
-        const login = {
-          provider: entry.provider,
-          email: text("email"),
-          accountId: text("accountId"),
-        };
-        // An API key names no account and has no plan.
-        if (login.provider !== "xai-oauth" && (login.email || login.accountId)) {
-          loginsWithoutUsage.push(login);
-        }
-        const reportsAuthFailure = ["error", "reason", "message"].some(
-          (key) => typeof record[key] === "string" && (record[key] as string).trim().length > 0,
-        );
-        if (reportsAuthFailure) authFailureProviders.add(entry.provider);
+  private async fetchFromOmpUsageReports(
+    storedAccounts: Map<string, OmpStoredAccount[]>,
+    fresh: boolean,
+  ) {
+    const path = resolveOmpAgentDbPath(this.homeDir, this.agentDbPath);
+    const parsed = OmpUsageJsonSchema.parse(await this.readReports(path, storedAccounts, fresh));
+    const authFailureProviders = new Set<string>();
+    const loginsWithoutUsage: OmpLoginIdentity[] = [];
+    for (const entry of parsed.accountsWithoutUsage ?? []) {
+      const record = entry as Record<string, unknown>;
+      const text = (key: string) =>
+        typeof record[key] === "string" ? (record[key] as string).trim() || null : null;
+      const login = {
+        provider: entry.provider,
+        email: text("email"),
+        accountId: text("accountId"),
+      };
+      // An API key names no account and has no plan.
+      if (login.provider !== "xai-oauth" && (login.email || login.accountId)) {
+        loginsWithoutUsage.push(login);
       }
-      return { reports: parsed.reports ?? [], authFailureProviders, loginsWithoutUsage };
-    } catch (error) {
-      // Fail the whole fetch: the service then keeps the last cards and labels them with this
-      // error. Returning no reports instead would quietly drop or freeze every OMP card.
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`omp usage failed: ${message}`, { cause: error });
+      const reportsAuthFailure = ["error", "reason", "message"].some(
+        (key) => typeof record[key] === "string" && (record[key] as string).trim().length > 0,
+      );
+      if (reportsAuthFailure) authFailureProviders.add(entry.provider);
     }
+    return {
+      reports: parsed.reports ?? [],
+      authFailureProviders,
+      loginsWithoutUsage,
+      retryAt: parsed.retryAt,
+      claudeError: parsed.claudeError,
+    };
   }
 
   /**
