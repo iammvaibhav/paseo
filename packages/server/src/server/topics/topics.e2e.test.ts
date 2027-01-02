@@ -134,6 +134,19 @@ test("a topic uses its original side chat, steers questions and decisions withou
     const a = await manager.createAgent({ provider: "codex", cwd: daemon.workDir }, undefined, {
       initialTitle: "Reviewer",
     });
+    await manager.appendTimelineItem(a.id, {
+      type: "user_message",
+      messageId: "task",
+      text: "A separate project",
+    });
+    const catalog = (await manager.createPaseoToolCatalog({ callerAgentId: a.id }))!;
+    const task = await catalog.executeTool("topic", {
+      op: "create",
+      title: "Other topic",
+      line: "In progress",
+      messageId: "task",
+    });
+    const other = TopicSchema.parse(JSON.parse(task.content[0]!.text!)[0]);
     await app.sendMessage(a.id, "Keep working");
     await vi.waitFor(() => expect(manager.getAgent(a.id)?.activeTurnId).toBeTruthy(), {
       timeout: 6000,
@@ -149,6 +162,13 @@ test("a topic uses its original side chat, steers questions and decisions withou
         body: "What is next?",
       })
     ).thread!;
+    const unrelated = await tools.executeTool("topic", {
+      op: "create",
+      title: "Separate work",
+      line: "Another question",
+    });
+    const unrelatedTopic = TopicSchema.parse(JSON.parse(unrelated.content[0]!.text!)[0]);
+    expect(unrelatedTopic.sources.some((s) => s.threadId)).toBe(false);
     const created = await tools.executeTool("topic", {
       op: "create",
       threadId: thread.id,
@@ -180,6 +200,15 @@ test("a topic uses its original side chat, steers questions and decisions withou
       expect(steers[0]).toContain(text);
     await tools.executeTool("reply_to_thread", { threadId: thread.id, body: "Build 23." });
     await vi.waitFor(async () => expect((await read()).delivery).toBeNull());
+    const changed = await tools.executeTool("topic", {
+      op: "update",
+      id: other.id,
+      line: "New result",
+    });
+    expect(JSON.parse(changed.content[0]!.text!)[0]).toMatchObject({
+      line: "New result",
+      sources: other.sources,
+    });
     expect(await read()).toMatchObject({
       state: "needs_you",
       proposal: topic.proposal,
@@ -235,6 +264,30 @@ test("a topic uses its original side chat, steers questions and decisions withou
       );
     }
     expect(steers).toHaveLength(5);
+    const ids = new Set([thread.id]);
+    for (const title of ["Chat test", "Chat test 2"]) {
+      const createdChat = await tools.executeTool("topic", {
+        op: "create",
+        title,
+        line: "Check",
+        messageId: "task",
+      });
+      const item = TopicSchema.parse(JSON.parse(createdChat.content[0]!.text!)[0]);
+      await app.syncTopics({
+        kind: "app",
+        command: { op: "message", id: item.id, revision: item.revision, text: title },
+      });
+      await vi.waitFor(
+        async () => {
+          const topics = (await app.syncTopics({ kind: "read" })).items!;
+          const chat = topics.find((t) => t.id === item.id)?.sources.find((s) => s.fromTopic);
+          expect(chat?.threadId).toBeTruthy();
+          expect(ids.has(chat!.threadId!)).toBe(false);
+          ids.add(chat!.threadId!);
+        },
+        { timeout: 6000 },
+      );
+    }
     expect(starts).toHaveLength(1);
     expect(manager.getAgent(a.id)?.activeTurnId).toBe(turn);
   } finally {

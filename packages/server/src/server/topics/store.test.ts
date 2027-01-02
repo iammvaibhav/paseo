@@ -17,10 +17,10 @@ const draft = {
 let directory: string;
 let db: DaemonDatabase;
 let store: TopicStore;
-function open() {
+function open(schema = topicsSchema) {
   db = openDaemonDatabase({
     path: path.join(directory, "paseo.db"),
-    modules: [topicsSchema],
+    modules: [schema],
     logger: createTestLogger(),
   });
   store = new TopicStore(db, () => {});
@@ -220,6 +220,97 @@ it.each(["drop", "close"] as const)(
     expect(store.pending()).toHaveLength(1);
   },
 );
+it("repairs only a duplicate of a confirmed topic comment and leaves the original and other hosts intact", () => {
+  db.close();
+  directory = createTempDirSync("topics-upgrade-");
+  open({ ...topicsSchema, migrations: topicsSchema.migrations.slice(0, 1) });
+  const source = {
+    serverId: owner.serverId,
+    agentId: owner.agentId,
+    threadId: "dth_test",
+    itemId: "origin",
+    commentId: "621",
+    at: "2027-01-01",
+  };
+  const real = write(create);
+  const other = write({ ...create, title: "Different work" });
+  const elsewhere = { ...source, serverId: partner.serverId };
+  db.write((sql) => {
+    for (const record of [
+      { ...real, sources: [...real.sources, { ...source, fromTopic: true }] },
+      { ...other, sources: [...other.sources, source, elsewhere] },
+    ])
+      sql.run("UPDATE topics_current SET record=? WHERE id=?", JSON.stringify(record), record.id);
+  });
+  const cursor = store.snapshot().cursor!;
+  db.close();
+  open();
+  expect(store.get(real.id).sources).toContainEqual({ ...source, fromTopic: true });
+  expect(store.get(other.id)).toEqual({ ...other, sources: [...other.sources, elsewhere] });
+  expect(store.snapshot(cursor).items?.map((t) => t.id)).toEqual([other.id]);
+});
+it("detaches shared unclaimed chats at startup, retaining shared main messages and other hosts", () => {
+  db.close();
+  directory = createTempDirSync("topics-chat-upgrade-");
+  open({ ...topicsSchema, migrations: topicsSchema.migrations.slice(0, 2) });
+  const a = write(create),
+    b = write(create),
+    c = write(create, partner);
+  const link = { threadId: "dth_unrelated", commentId: "655" };
+  db.write((sql) => {
+    for (const item of [a, b, c]) {
+      const record = { ...item, sources: [...item.sources, { ...item.sources[0], ...link }] };
+      sql.run("UPDATE topics_current SET record=? WHERE id=?", JSON.stringify(record), item.id);
+    }
+  });
+  const cursor = store.snapshot().cursor!;
+  db.close();
+  open();
+  expect(store.get(a.id)).toEqual(a);
+  expect(store.get(b.id)).toEqual(b);
+  expect(store.get(c.id).sources.at(-1)).toMatchObject(link);
+  expect(
+    store
+      .snapshot(cursor)
+      .items?.map((t) => t.id)
+      .sort(),
+  ).toEqual([a.id, b.id].sort());
+});
+it("an inferred thread must fit the topic; omitting it preserves the edit and contributor", () => {
+  const other = write(create);
+  const source = {
+    serverId: partner.serverId,
+    agentId: partner.agentId,
+    threadId: "dth_side",
+    commentId: "1",
+    itemId: "side",
+    at: "2027-01-01",
+  };
+  const query = { kind: "agent", actor: partner, source } as const;
+  expect(store.agent({ ...query, input: create })[0]?.sources).toEqual([]);
+  expect(store.agent({ ...query, input: { ...create, threadId: "another" } })[0]?.sources).toEqual(
+    [],
+  );
+  const target = store.agent({ ...query, input: { ...create, threadId: source.threadId } })[0]!;
+  const next = { ...source, commentId: "2" };
+  const change = { op: "update", id: other.id, line: "Still working" } as const;
+  expect(store.agent({ ...query, source: next, input: change })[0]).toMatchObject({
+    line: change.line,
+    sources: other.sources,
+    agents: [owner, partner],
+  });
+  expect(
+    store.agent({ ...query, source: next, input: { ...change, threadId: source.threadId } })[0]
+      ?.sources,
+  ).toEqual(other.sources);
+  expect(
+    store.agent({ ...query, source: next, input: { ...change, id: target.id } })[0]?.sources.at(-1),
+  ).toMatchObject(next);
+  expect(
+    store.agent({ ...query, source: { ...next, threadId: "not-linked" }, input: change })[0]
+      ?.sources,
+  ).toEqual(other.sources);
+});
 it("lists all open and only recent resolutions, and returns old topics by id", () => {
   const a = write(create);
   const b = write(create);

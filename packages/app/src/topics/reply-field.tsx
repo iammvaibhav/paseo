@@ -10,7 +10,7 @@ import { PhoneReplyField } from "@/components/ui/phone-reply";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
-import { isWeb } from "@/constants/platform";
+import { isWeb, isNative } from "@/constants/platform";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import type { Topic } from "./types";
 import { useTopicDrafts } from "./view-state";
@@ -40,7 +40,9 @@ export function ReplyField({
   sending,
   disabled,
   onSend,
+  onEditing,
 }: {
+  onEditing(focused: boolean): void;
   topic: Topic;
   sending: boolean;
   /** Another answer is on its way. Typing stays possible, sending does not. */
@@ -85,8 +87,14 @@ export function ReplyField({
     },
     [send],
   );
-  const handleFocus = useCallback(() => setFocused(true), []);
-  const handleBlur = useCallback(() => setFocused(false), []);
+  const handleFocus = useCallback(() => {
+    setFocused(true);
+    onEditing(true);
+  }, [onEditing]);
+  const handleBlur = useCallback(() => {
+    setFocused(false);
+    onEditing(false);
+  }, [onEditing]);
 
   const sendButton = useMemo(
     () => (
@@ -115,9 +123,11 @@ export function ReplyField({
   const frameStyle = useMemo(() => [styles.frame, !focused && styles.frameRest], [focused]);
   const placeholder = placeholderFor(topic);
   const compact = useIsCompactFormFactor();
-  if (compact) {
+  if (compact || isNative) {
     return (
       <PhoneReplyField
+        onFocus={handleFocus}
+        onBlur={handleBlur}
         ref={inputRef}
         initialValue={initialText}
         onChangeText={change}

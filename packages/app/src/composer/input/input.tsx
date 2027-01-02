@@ -121,7 +121,10 @@ import {
   type PromptReplaceOptions,
   type PromptSelection,
 } from "@/rich-text";
-import { composerLineHeight } from "@/composer/line-height";
+import {
+  composerLineHeight,
+  COMPACT_INPUT_MAX_HEIGHT as DEFAULT_MAX_INPUT_HEIGHT,
+} from "@/composer/line-height";
 import {
   resolveSendTooltipLabel,
   resolveSubmitAccessibilityHint,
@@ -274,7 +277,6 @@ export interface MessageInputRef {
   runKeyboardAction: (action: MessageInputKeyboardActionKind) => boolean;
 }
 
-const DEFAULT_MAX_INPUT_HEIGHT = 160;
 // The text area stops growing at 40% of the window, so with the toolbar and padding
 // the whole composer stays near half the window and then scrolls.
 const MAX_INPUT_VIEWPORT_RATIO = 0.4;

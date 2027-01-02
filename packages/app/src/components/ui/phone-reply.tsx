@@ -7,6 +7,7 @@ import {
   COMPOSER_PADDING_HORIZONTAL,
 } from "@/composer/input/toolbar-rails";
 import { isWeb } from "@/constants/platform";
+import { COMPACT_INPUT_MAX_HEIGHT } from "@/composer/line-height";
 import { useKeyboardShiftStyle } from "@/keyboard/shift";
 import { TOOLBAR_DISC_SIZES } from "./control-geometry";
 import {
@@ -63,24 +64,38 @@ export function PhoneReplyField({
   send: ReactNode;
 }) {
   const [focused, setFocused] = useState(false);
-  const focus = useCallback(() => setFocused(true), []);
-  const blur = useCallback(() => setFocused(false), []);
+  const { onFocus, onBlur } = props;
+  const focus = useCallback<NonNullable<EditingTextInputProps["onFocus"]>>(
+    (event) => {
+      setFocused(true);
+      onFocus?.(event);
+    },
+    [onFocus],
+  );
+  const blur = useCallback<NonNullable<EditingTextInputProps["onBlur"]>>(
+    (event) => {
+      setFocused(false);
+      onBlur?.(event);
+    },
+    [onBlur],
+  );
   const input = (
     <EditingTextInput
       {...props}
       ref={ref}
       multiline
+      scrollEnabled
       numberOfLines={isWeb ? 1 : undefined}
       onFocus={focus}
       onBlur={blur}
-      style={[styles.input, !leading && styles.inlineInput]}
+      style={styles.input}
     />
   );
   return (
     <View style={[styles.frame, focused && styles.focused]} testID="phone-reply-field">
       {leading ? input : null}
       <View style={styles.row}>
-        {leading ? <View style={styles.leading}>{leading}</View> : input}
+        <View style={styles.leading}>{leading ?? input}</View>
         {send}
       </View>
     </View>
@@ -105,15 +120,15 @@ const styles = StyleSheet.create((theme) => ({
   focused: { borderColor: theme.colors.borderFocus },
   row: { flexDirection: "row", alignItems: "flex-end", gap: theme.spacing[2] },
   leading: { flex: 1, minWidth: 0 },
-  inlineInput: { flexGrow: 1, flexShrink: 1, width: 0 },
   input: {
     minHeight: TOOLBAR_DISC_SIZES.touch,
-    maxHeight: 124,
+    maxHeight: COMPACT_INPUT_MAX_HEIGHT,
+    width: "100%",
+    flexShrink: 1,
     minWidth: 0,
     paddingVertical: theme.spacing[2],
     paddingHorizontal: 0,
     fontSize: Math.max(16, theme.fontSize.content),
-    lineHeight: 21,
-    _web: { outlineStyle: "none", resize: "none", fieldSizing: "content" },
+    _web: { outlineStyle: "none", resize: "none", fieldSizing: "content", lineHeight: 21 },
   },
 }));

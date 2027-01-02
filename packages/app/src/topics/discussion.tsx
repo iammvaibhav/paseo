@@ -11,7 +11,12 @@ import { useTranslation } from "react-i18next";
 import { topicPlaces } from "@getpaseo/protocol/topics";
 import { useHostLabel, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useAgentThreads } from "@/threads/use-agent-threads";
-import { ThreadMessages, type ThreadBoxMessage } from "@/threads/thread-box";
+import {
+  ThreadMessages,
+  ThreadTranscript,
+  ThreadProgressRow,
+  type ThreadBoxMessage,
+} from "@/threads/thread-box";
 import { progressOf, WAITING } from "@/threads/state";
 import { useMarkRead } from "@/threads/use-mark-read";
 import { momentLabel, sourceLabel, sourceKey } from "./model";
@@ -19,15 +24,17 @@ import { openTopicSource } from "./navigation";
 import type { Topic, TopicSource } from "./types";
 
 /** A question is visible during the RPC, then in the outbox, then in the owner's real thread. */
-export function TopicChat({ topic, optimistic }: { topic: Topic; optimistic: string | null }) {
+export function TopicChat({
+  topic,
+  optimistic,
+  inline,
+}: {
+  topic: Topic;
+  optimistic: string | null;
+  inline: boolean;
+}) {
   const { t } = useTranslation();
-  const anchor =
-    topic.sources.find(
-      (s) =>
-        s.threadId &&
-        s.serverId === topic.owner.serverId &&
-        (s.answeringAgentId ?? s.agentId) === topic.owner.agentId,
-    ) ?? topic.sources.find((s) => s.fromTopic && s.threadId);
+  const anchor = chatSource(topic);
   const serverId = anchor?.serverId ?? topic.owner.serverId;
   const online = useHostRuntimeIsConnected(serverId);
   const model = useAgentThreads(serverId, anchor?.agentId ?? null);
@@ -61,7 +68,7 @@ export function TopicChat({ topic, optimistic }: { topic: Topic; optimistic: str
   const progress = thread ? progressOf(thread, t("threads.notAnswered")) : null;
   const visibleProgress = pending ? WAITING : progress;
   return (
-    <View style={styles.chat} testID="topic-chat">
+    <View style={inline ? styles.inline : styles.chat} testID="topic-chat">
       <View style={styles.header} ref={read}>
         <Text style={styles.heading}>Chat with {topic.owner.name}</Text>
         {!online ? <Text style={styles.meta}>Host offline</Text> : null}
@@ -69,16 +76,13 @@ export function TopicChat({ topic, optimistic }: { topic: Topic; optimistic: str
       {!messages.length ? (
         <Text style={styles.meta}>Ask a question here without changing the decision.</Text>
       ) : null}
-      {messages.length ? (
-        <View style={styles.transcript}>
-          <ThreadMessages
-            messages={messages}
-            progress={online ? visibleProgress : null}
-            onSendAgain={again}
-            embedded
-          />
-        </View>
-      ) : null}
+      <Messages
+        inline={inline}
+        messages={messages}
+        progress={visibleProgress}
+        again={again}
+        offline={!online}
+      />
       {!online ? (
         <Text style={styles.meta}>
           Showing saved messages. New questions will be delivered when the host reconnects.
@@ -88,6 +92,51 @@ export function TopicChat({ topic, optimistic }: { topic: Topic; optimistic: str
   );
 }
 
+function chatSource(topic: Topic) {
+  return (
+    topic.sources.find(
+      (s) =>
+        s.threadId &&
+        s.serverId === topic.owner.serverId &&
+        (s.answeringAgentId ?? s.agentId) === topic.owner.agentId,
+    ) ?? topic.sources.find((s) => s.fromTopic && s.threadId)
+  );
+}
+function Messages({
+  inline,
+  offline,
+  messages,
+  progress,
+  again,
+}: {
+  inline: boolean;
+  messages: ThreadBoxMessage[];
+  offline: boolean;
+  progress: ReturnType<typeof progressOf>;
+  again(): void;
+}) {
+  if (!messages.length) return null;
+  if (!inline)
+    return (
+      <View style={styles.transcript}>
+        <ThreadMessages
+          messages={messages}
+          progress={progress}
+          onSendAgain={again}
+          embedded
+          offline={offline}
+        />
+      </View>
+    );
+  return (
+    <>
+      <ThreadTranscript messages={messages} />
+      {progress ? (
+        <ThreadProgressRow progress={progress} onSendAgain={again} offline={offline} />
+      ) : null}
+    </>
+  );
+}
 function belongs(s: TopicSource, anchor?: TopicSource) {
   return s.threadId
     ? s.threadId === anchor?.threadId && s.serverId === anchor.serverId
@@ -158,6 +207,7 @@ function SourceLink({
 }
 const styles = StyleSheet.create((theme) => ({
   chat: { flex: 1, minHeight: 0, gap: theme.spacing[2] },
+  inline: { gap: theme.spacing[3] },
   header: {
     flexDirection: "row",
     justifyContent: "space-between",

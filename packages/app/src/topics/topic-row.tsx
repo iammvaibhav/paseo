@@ -7,6 +7,7 @@ import { useRowAffordanceVisibility } from "@/components/settings/row-header-men
 import { Checkbox, useCheckboxSpaceKey } from "@/components/ui/checkbox";
 import { DropdownMenu, DropdownMenuContent } from "@/components/ui/dropdown-menu";
 import { FOCUS_RING_INSET } from "@/components/ui/icon-button-chrome";
+import { TOUCH_TARGET } from "@/components/ui/control-geometry";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { PressRow, type PressRowProps } from "@/components/ui/press-row";
@@ -63,13 +64,15 @@ export function TopicRowFrame({
 }: TopicRowFrameProps) {
   const picking = checked !== undefined;
   const spaceKey = useCheckboxSpaceKey(onPress, !picking);
+  const touch = useShowsRowControlsWithoutHover();
   const copyMenu = useMemo(
     () =>
       !picking && topic.state === "settled" ? (
-        <View style={styles.menu}>
+        <View style={touch ? styles.touchMenu : styles.menu}>
           <DropdownMenu compactMode="sheet">
             <ToolbarButton
               kind="menu"
+              style={touch ? styles.touchButton : undefined}
               label={`Actions for ${topic.title}`}
               testID={`topic-menu-${topic.id}`}
             >
@@ -81,7 +84,7 @@ export function TopicRowFrame({
           </DropdownMenu>
         </View>
       ) : undefined,
-    [picking, topic],
+    [picking, topic, touch],
   );
   const accessibilityState = useMemo(
     () => (picking ? { checked } : { selected }),
@@ -185,10 +188,11 @@ export const TopicRow = memo(function TopicRow({
   const menu = useMemo(
     () =>
       showMenu ? (
-        <View style={styles.menu}>
+        <View style={isTouch ? styles.touchMenu : styles.menu}>
           <DropdownMenu {...menuProps} compactMode="sheet">
             <ToolbarButton
               kind="menu"
+              style={isTouch ? styles.touchButton : undefined}
               label={`Actions for ${topic.title}`}
               testID={`topic-menu-${topic.id}`}
             >
@@ -206,7 +210,7 @@ export const TopicRow = memo(function TopicRow({
           </DropdownMenu>
         </View>
       ) : null,
-    [actions, canMoveDown, canMoveUp, menuProps, showMenu, topic],
+    [actions, canMoveDown, canMoveUp, menuProps, showMenu, topic, isTouch],
   );
 
   const date = rowDate(topic, today);
@@ -343,6 +347,13 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundExtraMuted,
     fontSize: theme.fontSize.sm,
   },
+  touchMenu: {
+    width: TOUCH_TARGET,
+    flexShrink: 0,
+    marginRight: -theme.spacing[2],
+    marginLeft: theme.spacing[1],
+  },
+  touchButton: { width: TOUCH_TARGET, height: TOUCH_TARGET },
   menu: {
     position: "absolute",
     right: theme.spacing[2],

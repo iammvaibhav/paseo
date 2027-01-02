@@ -29,7 +29,10 @@ export interface TopicSender {
  * Sends the user's word on one topic. An accepted answer keeps its controls off until the next
  * revision arrives, so a slow refresh cannot invite a second press on the same decision.
  */
-export function useTopicSend(topic: Topic): TopicSender {
+export function useTopicSend(
+  topic: Topic,
+  prepareDecision?: (choice: TopicChoice) => (() => void) | undefined,
+): TopicSender {
   const send = useTopics((state) => state.send);
   const toast = useToast();
   const [state, setState] = useState<SendState>({ kind: null, revision: 0, error: null });
@@ -56,9 +59,16 @@ export function useTopicSend(topic: Topic): TopicSender {
   );
 
   const answer = useCallback(
-    (proposal: TopicProposal, choice: TopicChoice) =>
-      void run(choice, { op: "answer", ...toVersion(topic), proposalId: proposal.id, choice }),
-    [run, topic],
+    (proposal: TopicProposal, choice: TopicChoice) => {
+      const accepted = prepareDecision?.(choice);
+      void run(choice, { op: "answer", ...toVersion(topic), proposalId: proposal.id, choice }).then(
+        (ok) => {
+          if (ok) accepted?.();
+          return ok;
+        },
+      );
+    },
+    [prepareDecision, run, topic],
   );
   const close = useCallback(
     () => void run("close", { op: "close", ...toVersion(topic) }),
