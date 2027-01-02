@@ -246,7 +246,7 @@ function ThreadMessages({
       scrollEventThrottle={32}
       testID="thread-messages"
     >
-      <ThreadTranscript messages={messages} />
+      <ThreadTranscript messages={messages} location={location} scroll={scroll} />
       {progress ? <ThreadProgressRow progress={progress} onSendAgain={onSendAgain} /> : null}
     </ScrollView>
   );
@@ -255,16 +255,29 @@ function ThreadMessages({
 export function ThreadTranscript({
   messages,
   forFind = false,
+  location,
+  scroll,
 }: {
   messages: readonly ThreadBoxMessage[];
   forFind?: boolean;
+  location?: ThreadBoxProps["location"];
+  scroll?: (y: number) => void;
 }) {
-  return messages.map((message) => (
-    <Fragment key={`${message.author}:${message.ts}`}>
-      {message.kind === "fork" ? <ForkLine /> : null}
-      <ThreadMessage message={message} forFind={forFind} />
-    </Fragment>
-  ));
+  return messages.map((message) => {
+    const body = <ThreadMessage message={message} forFind={forFind} />;
+    return (
+      <Fragment key={message.id ?? `${message.author}:${message.ts}`}>
+        {message.kind === "fork" ? <ForkLine /> : null}
+        {location && message.id && scroll ? (
+          <ThreadTopic {...location} commentId={message.id} scroll={scroll}>
+            {body}
+          </ThreadTopic>
+        ) : (
+          body
+        )}
+      </Fragment>
+    );
+  });
 }
 
 /** The agent answered above it, a fork answers below. */

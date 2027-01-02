@@ -70,7 +70,9 @@ it("rejects a stale action even when changed back; accepts only one answer and d
   const jobs = store.pending();
   expect(jobs).toHaveLength(1);
   expect(jobs[0]?.to).toEqual(partner);
-  expect(jobs[0]?.text).toContain(JSON.stringify(draft.action));
+  expect(jobs[0]?.text).toBe(
+    `[Topic ${t.id}]\nGo ahead. Send this exact text to Reviewer:\n\nfirst\nsecond`,
+  );
   store.delivered(jobs[0]!);
   expect(store.get(t.id).state).toBe("working");
   expect(
@@ -84,6 +86,42 @@ it("rejects a stale action even when changed back; accepts only one answer and d
       user,
     )[0],
   ).toMatchObject({ state: "discussing", outcomes: [{ line: "Delivered by hand" }] });
+});
+it("withdraws unclaimed approvals on an edit and keeps an ordinary message pending across recovery", () => {
+  const asked = write({ ...create, ...draft });
+  store.app(
+    {
+      op: "answer",
+      id: asked.id,
+      revision: asked.revision,
+      proposalId: asked.proposal!.id,
+      choice: "approve",
+    },
+    user,
+  );
+  const original = store.pending()[0]!;
+  const revised = write({
+    op: "update",
+    id: asked.id,
+    ...draft,
+    action: { steps: ["Do not post. Prepare a draft only."] },
+  });
+  expect(store.isPending(original.id)).toBe(false);
+  store.app(
+    { op: "message", revision: revised.revision, id: revised.id, text: "  Ask me first.  " },
+    user,
+  );
+  const reply = store.pending()[0]!;
+  expect(reply.text).toContain("  Ask me first.  ");
+  expect(reply.approval).toBe(false);
+  const rerouted = { ...reply, id: "recovery", recovery: true, to: partner };
+  store.delivered(reply, rerouted);
+  db.close();
+  open();
+  expect(store.pending()).toEqual([rerouted]);
+  expect(store.isPending(rerouted.id)).toBe(true);
+  store.delivered(rerouted);
+  expect(store.pending()).toEqual([]);
 });
 it("retains sources, overflow facts, agent links and settled history through a chain of merges", () => {
   const a = write({ ...create, facts: ["a", "b", "c"] });

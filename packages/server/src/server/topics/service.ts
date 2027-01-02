@@ -229,7 +229,7 @@ export class TopicService {
     const agentId = job.to.agentId;
     const local = job.to.serverId === this.deps.serverId;
     const peer = local ? null : this.deps.peer(job.to.serverId);
-    if (!local && !peer?.hostFeatures()?.topicsPeer) return;
+    if (!local && (!peer?.isConnected || !peer.hostFeatures()?.topicsPeer)) return;
     const status = peer
       ? (await peer.syncTopics({ kind: "receipt", agentId, messageId: job.id })).receipt
       : await this.receipt(agentId, job.id);

@@ -1866,7 +1866,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       viewportRef,
       revealLoadedMessage,
       visibleMessageIds,
-      active: isActive,
+      // A cached window is replaced when the first authoritative tail lands.
+      active: isActive && isAuthoritativeHistoryReady,
     });
     const streamRows = (
       <ExpansionProviders

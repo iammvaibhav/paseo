@@ -57,14 +57,15 @@ flowchart LR
 
 Everything is a row in `docs`, keyed by a stable `id`:
 
-| Kind             | Id                             | Comes from                                                                                                                                                                       |
-| ---------------- | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `turn`           | `turn:<agentId>:<ord>:<piece>` | One user prompt plus the agent's text replies. Tool calls and reasoning are left out. Turns longer than 6,000 characters are split into pieces that each repeat the prompt head. |
-| `run`            | `run:<agentId>:<runEpoch>`     | Mission Control run record: brief, reports, verdict, proofs.                                                                                                                     |
-| `ticket`         | `ticket:<KEY-N>`               | itsaplan ticket title, status, assignee, description.                                                                                                                            |
-| `ticket_comment` | `ticket:<KEY-N>:comment:<id>`  | One itsaplan comment.                                                                                                                                                            |
-| `note`           | `note:<slug>`                  | `fleet-ops/notes/<slug>.md`.                                                                                                                                                     |
-| `doc`            | `doc:operating`, `doc:<path>`  | `OPERATING.md` and other vault pages outside `notes/`.                                                                                                                           |
+| Kind             | Id                             | Comes from                                                                                                                                                                                       |
+| ---------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `turn`           | `turn:<agentId>:<ord>:<piece>` | One user prompt plus the agent's text replies. Tool calls and reasoning are left out. Turns longer than 6,000 characters are split into pieces that each repeat the prompt head.                 |
+| `topic`          | `topic:<id>`                   | [Topics](mission-control.md#topics) updates one searchable document from discussion through settlement. The outcome belongs to the topic; don't repeat it in a decision note or report learning. |
+| `run`            | `run:<agentId>:<runEpoch>`     | Mission Control run record: brief, reports, verdict, proofs.                                                                                                                                     |
+| `ticket`         | `ticket:<KEY-N>`               | itsaplan ticket title, status, assignee, description.                                                                                                                                            |
+| `ticket_comment` | `ticket:<KEY-N>:comment:<id>`  | One itsaplan comment.                                                                                                                                                                            |
+| `note`           | `note:<slug>`                  | `fleet-ops/notes/<slug>.md`.                                                                                                                                                                     |
+| `doc`            | `doc:operating`, `doc:<path>`  | `OPERATING.md` and other vault pages outside `notes/`.                                                                                                                                           |
 
 Columns: `kind, title, text, host, agent_id, project, ticket, url, ts, meta` (JSON), plus `hash` (whole document), `input_hash` (the text the embedder sees) and `embedded_hash` (the input its vector was made from).
 
@@ -92,6 +93,7 @@ All writes are upserts by id. An unchanged document is skipped, so every sender 
 6. **Initial backfill**: the first time a host has `memory.url`, it offers its whole indexed history and every run record once (retried every 5 minutes until it lands). `scripts/backfill.py` in fleet-memory does the same by hand from any host.
 7. **Tickets**: fleet-memory polls the itsaplan REST API every 60 s and re-reads a ticket only when its `updatedAt` moved. A board deleted in itsaplan has its tickets removed, the only delete in the system.
 8. **Vault edits**: every 60 s fleet-memory re-indexes any `*.md` in `~/fleet-ops` whose mtime changed and rebuilds its links. Hand or Obsidian edits on blrofc3 land this way. `vault.pull()` would also pull and push a git remote, but the vault has none today.
+9. **Topics**: the hub queues the current status, facts, participants, outcomes and link after each change. Startup reoffers the current records to the outbox. The topic document omits proposed actions and private drafts.
 
 `/v1/notes` writes the Markdown file, auto-links the first plain mention of every existing page title, commits it to the vault repo, and indexes it in one locked step. A second write with the same title appends an `## Update` section instead of replacing the note.
 

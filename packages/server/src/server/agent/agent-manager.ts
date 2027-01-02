@@ -12648,10 +12648,6 @@ export class AgentManager implements DaemonPermissionHost {
     };
   }
 
-  /**
-   * The daemon's share of a launch's system prompt. Only an interactive agent a user works with
-   * gets one: history opens run no turns, and internal agents answer the daemon itself.
-   */
   private offersTopics(
     receivesCatalog: boolean,
     catalog: {
@@ -12666,6 +12662,10 @@ export class AgentManager implements DaemonPermissionHost {
     );
   }
 
+  /**
+   * The daemon's share of a launch's system prompt. Only an interactive agent a user works with
+   * gets one: history opens run no turns, and internal agents answer the daemon itself.
+   */
   private daemonSystemPromptFor(toolSupport: SessionToolSupport): string | undefined {
     if (!toolSupport.isInteractive || toolSupport.isInternal) return undefined;
     return composeDaemonSystemPrompt({

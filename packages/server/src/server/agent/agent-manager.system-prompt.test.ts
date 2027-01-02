@@ -71,6 +71,17 @@ function toolsOf(group: "orchestration" | "browser"): string[] {
 }
 
 describe("default system prompt", () => {
+  test("Topics follows tool availability even with the optional welcome prompt off", async () => {
+    const enabled = { topicsEnabled: true, defaultSystemPromptEnabled: false };
+    expect(await launchPrompt(createHost(enabled))).toContain(
+      "update yours, or check the list before creating one",
+    );
+    expect(
+      await launchPrompt(
+        createHost({ ...enabled, resolvePaseoToolPolicy: () => ({ disabledTools: ["topic"] }) }),
+      ),
+    ).toBeUndefined();
+  });
   test.each([
     { orchestration: false, browser: false, expected: BASE },
     { orchestration: true, browser: false, expected: `${BASE}\n\n${ORCHESTRATION}` },

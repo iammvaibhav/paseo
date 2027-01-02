@@ -144,6 +144,16 @@ Host names. Every `host` argument and every meta plan's host resolves through on
 - Callbacks go only to the targets a call names in `notifyTargets` (see [agent-lifecycle.md](agent-lifecycle.md)); a turn Vaibhav starts from the app calls back no one. What he typed still goes on the agent's ticket as "Vaibhav asked (in the app)", and into fleet memory with the turn; only the agent's host comments on the ticket. Milestones are never sent to bots; they go to the ticket.
 - Watches wake an agent later (`fleet_watch`): n8n runs them, one host talks to n8n, and Paseo shows them on the agent. See [agent-watches.md](agent-watches.md).
 
+## Topics
+
+Open **Topics** in the sidebar for discussions across the fleet. Only **Needs you** counts. **Watches** lists reminders separately. Use **Settled** to search decisions and outcomes by day. A discussion link opens its message or side thread. Move topics within a group, merge duplicates, or use **Select** to drop several.
+
+**Go ahead** approves the exact message or steps you see, once. A changed proposal needs another decision. Approval moves the topic to **Working** until the agent reports an outcome or asks again after a failure. **Not now** defers the decision. A typed reply goes to the asking agent or owner without approving anything. Writing on a settled topic reopens it without removing the earlier outcome.
+
+The same hub as [agent watches](agent-watches.md) owns the list. Connect the app to that host. `PASEO_TOPICS_HUB` overrides the hub name for a separate fleet; all its members must agree. If the owner’s host is offline, the hub keeps your answer for delivery. Wren receives a recovery request if the owner is missing, failed or held. An unreachable hub cannot accept an answer.
+
+To bring existing work in, have its agent check what is still open and call `topic` with `op: "list"` (open and settled in the last three days). Update a fitting topic by ID or use `op: "create"` with `title` and `line`. For an earlier source, include `messageId`, or `threadId` and optionally its comment’s `messageId`. A second agent can update the same topic without taking ownership. The tool and its instructions arrive on provider launch or resume, not in the middle of a running session.
+
 ## Memory
 
 fleet-memory is the separate service behind `memory_search`, `memory_get`, `memory_write`, `fleet_playbook` and `report_status` learnings, reached through `memory.url` in each host's `config.json`. [fleet-memory.md](fleet-memory.md) owns where it stores things, every write path, search ranking, embeddings and the read-only viewer at memory.thevm.space.

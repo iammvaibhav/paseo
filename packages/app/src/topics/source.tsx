@@ -9,6 +9,7 @@ import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { planTimelinePromptJump } from "@/timeline/timeline-sync-plan";
 import { useChatThreads } from "@/threads/context";
 import { useStableEvent } from "@/hooks/use-stable-event";
+import { getCurrentRouteLocation } from "@/navigation/workspace-route-navigation";
 import { TopicCard } from "./card";
 import { useTopics } from "./use-topics";
 import { finishTopicJump, useTopicJump } from "./navigation";
@@ -53,6 +54,11 @@ export function useRevealTopic({
         fail();
         return;
       }
+      // A retained chat can already be mounted behind the Topics screen.
+      if (getCurrentRouteLocation().isFleetRoute) {
+        frame = requestAnimationFrame(() => attempt(t));
+        return;
+      }
       const current = latest();
       if (t.threadId) {
         const thread = current.chat?.threads.find((row) => row.id === t.threadId);
@@ -88,7 +94,14 @@ export function useRevealTopic({
       }
       frame = requestAnimationFrame(() => attempt(t));
     }
-    frame = requestAnimationFrame(() => attempt(target));
+    // A retained stream restores its reading place on the second layout frame.
+    // Give that position back to the host before overriding it with the user's jump.
+    const reveal = () => attempt(target);
+    frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(reveal);
+      });
+    });
     return () => {
       stopped = true;
       cancelAnimationFrame(frame);

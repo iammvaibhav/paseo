@@ -35,6 +35,8 @@ export interface Dispatch {
   text: string;
   author: UserMessageAuthor;
   approval: boolean;
+  proposalId?: string;
+  revision: number;
   recovery: boolean;
 }
 type AgentQuery = Extract<TopicQuery, { kind: "agent" }>;
@@ -186,6 +188,14 @@ function proposal(q: AgentQuery["input"], asker: TopicAgent) {
   };
 }
 
+// The outbox carries proposal identity separately. Preserve the text and line breaks in chat.
+function approvalText({ action }: NonNullable<Topic["proposal"]>) {
+  if ("text" in action)
+    return `Go ahead. Send this exact text to ${action.recipient}:\n\n${action.text}`;
+  const steps = action.steps.map((step, i) => `${i + 1}. ${step}`);
+  return `Go ahead with these steps only:\n${steps.join("\n")}`;
+}
+
 export class TopicStore {
   constructor(
     private db: DaemonDatabase,
@@ -312,7 +322,7 @@ export class TopicStore {
           approval = true;
           t.state = "working";
           t.line = "Approved · awaiting the result";
-          text = `Go ahead with only this exact action (proposal ${ask.id}):\n${JSON.stringify(ask.action)}\nReport the outcome on this topic, or report failure if it cannot be completed.`;
+          text = approvalText(ask);
         } else if (cmd.op === "answer" && cmd.choice === "later") {
           text = "Not now. Do not proceed.";
           t.state = "discussing";
@@ -329,6 +339,8 @@ export class TopicStore {
           text: `[Topic ${t.id}]\n${text}`,
           author,
           approval,
+          proposalId: ask?.id,
+          revision: t.revision,
           recovery: false,
         };
         sql.run(

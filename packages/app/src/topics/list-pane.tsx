@@ -32,7 +32,7 @@ const OPEN_TAB = { value: "open" as const, label: "Open", testID: "topics-tab-op
 const SETTLED_TAB = { value: "settled" as const, label: "Settled", testID: "topics-tab-settled" };
 const WATCHES_TAB = { value: "watches" as const, label: "Watches", testID: "topics-tab-watches" };
 const TABS = [OPEN_TAB, SETTLED_TAB];
-const TABS_WITH_WATCHES = [OPEN_TAB, SETTLED_TAB, WATCHES_TAB];
+const TABS_WITH_WATCHES = [OPEN_TAB, WATCHES_TAB, SETTLED_TAB];
 
 export interface ListPaneProps {
   topics: readonly Topic[];
