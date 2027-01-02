@@ -27,6 +27,36 @@ export const topicsSchema: SchemaModule = {
 `);
       },
     },
+    {
+      // A question sent through Topics has a definitive owner. Older versions
+      // sometimes also attached that same comment to a different topic.
+      up(sql) {
+        const conflicts = sql.all<{ id: string; idx: number }>(`
+          WITH links AS (
+            SELECT t.id,s.key AS idx,s.value->>'serverId' AS host,s.value->>'threadId' AS thread,
+                   s.value->>'commentId' AS comment,s.value->>'fromTopic' AS owned
+            FROM topics_current t,json_each(t.record,'$.sources') s
+            WHERE s.value->>'threadId' IS NOT NULL
+          )
+          SELECT DISTINCT a.id,a.idx FROM links a JOIN links b USING(host,thread,comment)
+          WHERE a.id<>b.id AND a.owned IS NOT 1 AND b.owned=1
+          ORDER BY a.id,a.idx DESC`);
+        const repairs = new Map<string, Topic>();
+        for (const { id, idx } of conflicts) {
+          const topic = repairs.get(id) ?? lookup(sql, id);
+          topic.sources.splice(idx, 1);
+          repairs.set(id, topic);
+        }
+        const at = new Date().toISOString();
+        for (const topic of repairs.values())
+          save(
+            sql,
+            topic,
+            { at, actorId: "daemon", by: "Paseo", operation: "repair-sources" },
+            false,
+          );
+      },
+    },
   ],
 };
 export interface Dispatch {
@@ -99,9 +129,27 @@ function save(sql: WriteSql, t: Topic, audit: TopicAudit, changeRevision = true)
   );
   return t;
 }
-function addSource(t: Topic, actor: TopicAgent, source: TopicSource) {
+/** Only the hub knows about other agents' topics, including merged and settled ones. */
+function discussionSource(sql: ReadSql, t: Topic, q: AgentQuery["input"], source?: TopicSource) {
+  if (!source?.threadId) return source;
+  const linked = t.sources.some(
+    (s) => s.serverId === source.serverId && s.threadId === source.threadId,
+  );
+  if (!linked && q.op !== "create" && !q.threadId) return;
+  const other = sql.get(
+    `SELECT 1 FROM topics_current t,json_each(t.record,'$.sources') s
+    WHERE t.id<>? AND json_extract(s.value,'$.serverId')=? AND json_extract(s.value,'$.threadId')=? LIMIT 1`,
+    t.id,
+    source.serverId,
+    source.threadId,
+  );
+  return other ? undefined : source;
+}
+
+function addSource(t: Topic, actor: TopicAgent, source?: TopicSource) {
   if (!t.agents.some((a) => a.agentId === actor.agentId && a.serverId === actor.serverId))
     t.agents.push(actor);
+  if (!source) return;
   if (
     !t.sources.some(
       (s) =>
@@ -348,8 +396,8 @@ export class TopicStore {
         : (this.snapshot().items ?? []).filter(
             (t) => t.state !== "settled" || Date.parse(t.updatedAt) >= Date.parse(at) - recentMs,
           );
-    if (!source || actor.serverId !== source.serverId)
-      throw new Error("A source message is required");
+    if (source && actor.serverId !== source.serverId)
+      throw new Error("The discussion belongs to another host");
     const result = this.db.write((sql) => {
       const t: Topic =
         q.op === "create"
@@ -379,7 +427,7 @@ export class TopicStore {
       if (q.op === "close") {
         if (!settle(t, q, actor, sql, at)) return t;
       } else if (q.op !== "merge") revise(t, q, actor, sql, at);
-      addSource(t, actor, source);
+      addSource(t, actor, discussionSource(sql, t, q, source));
       t.updatedAt = at;
       const audit = {
         at,
