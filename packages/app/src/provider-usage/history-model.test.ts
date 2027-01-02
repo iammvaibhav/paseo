@@ -4,6 +4,7 @@ import {
   DAY,
   groupTokens,
   historyRange,
+  inspectHistory,
   HOUR,
   perPercent,
   summarize,
@@ -51,10 +52,34 @@ it("marks a drop when observed, not at the end of an idle stretch", () => {
   expect(historyRange(cycles, "reset", 0, 3 * HOUR).start).toBe(3 * HOUR);
 });
 
+it.each(["anthropic:5h", "anthropic:7d", "anthropic:7d:fable"])(
+  "holds %s between real replies, never through a reset",
+  (id) => {
+    const points = [
+      point(0, 1, 5, 5),
+      point(0.25, 2, 5, 5),
+      point(0.5, 4, 5, 5),
+      point(5.25, 6, 10, 5),
+      point(5.5, 1, 10, 5),
+    ];
+    const cycles = cyclesOf({ id, label: "Claude 5 Hour", points });
+    const view = historyRange(cycles, "week", 0, 6 * HOUR);
+    expect(view.runs.map((run) => run.map((p) => p.pct))).toEqual([[1, 2, 4], [6], [1]]);
+    expect(view.gaps).toBe(0);
+    expect(view.resets).toEqual([5 * HOUR, 5.5 * HOUR]);
+    expect(inspectHistory(points, view, 0.4 * HOUR, 60_000)).toEqual({ held: points[1] });
+    expect(inspectHistory(points, view, 0.5 * HOUR, 60_000)).toEqual({ reading: points[2] });
+    expect(inspectHistory(points, view, 5.1 * HOUR, 60_000)).toEqual({});
+    const quiet = historyRange(cycles, "reset", 2, 6 * HOUR);
+    expect(quiet.gaps).toBe(0);
+    expect(quiet.increase).toBe(3);
+  },
+);
+
 it("breaks gaps and scheduled resets, excludes missing periods from value per point", () => {
   const cycles = cyclesOf({
-    id: "5",
-    label: "Claude 5 Hour",
+    id: "openai-codex:primary",
+    label: "5 hours",
     points: [point(0, 0, 5), point(1, 10, 5), point(4, 30, 5), point(5, 40, 10), point(6, 50, 10)],
   });
   const view = historyRange(cycles, "month", 0, 6 * HOUR);

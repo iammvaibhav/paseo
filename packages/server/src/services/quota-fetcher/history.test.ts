@@ -116,7 +116,7 @@ it("adds the reader’s local and nested replies once, resumes partial lines and
       "\n",
   );
   const item = card("omp-claude", "work", "Claude 5 Hour", 12);
-  const index = new LocalTokenIndex(db);
+  const index = new LocalTokenIndex(db, logger);
   const coverage = await index.refresh(sessions, at);
   const first = readPlanHistory(db, path, item, at, coverage);
   expect(first.readerTokens).toBe("included");
@@ -131,7 +131,7 @@ it("adds the reader’s local and nested replies once, resumes partial lines and
   });
   expect(first.tokens.find((r) => r.host === "remote")?.input).toBe(70);
   appendFileSync(main, line("second").slice(45));
-  const restart = new LocalTokenIndex(db);
+  const restart = new LocalTokenIndex(db, logger);
   const later = await restart.refresh(sessions, at + 300_000);
   expect(
     readPlanHistory(db, path, item, at + 300_000, later).tokens.find((r) => r.host === hostname())
@@ -141,6 +141,44 @@ it("adds the reader’s local and nested replies once, resumes partial lines and
     "remote",
   ]);
   expect(await index.refresh(join(dir, "missing"), at + 300_000)).toBe("unavailable");
+});
+
+it("finishes local indexing after the history sheet closes without another request", async ({
+  onTestFinished,
+}) => {
+  const db = openDaemonDatabase({ path: ":memory:", modules: [planUsageSchema], logger });
+  const dir = createTempDirSync("plan-resume-");
+  const at = Date.now();
+  writeFileSync(
+    join(dir, "main.jsonl"),
+    JSON.stringify({
+      id: "reply",
+      type: "message",
+      timestamp: new Date(at).toISOString(),
+      message: {
+        timestamp: at,
+        role: "assistant",
+        provider: "anthropic",
+        model: "opus",
+        usage: { input: 17, cacheRead: 12, cacheWrite: 2, output: 3 },
+      },
+    }) + "\n",
+  );
+  // Force the first time slice to yield after stat, before indexing the message.
+  const clock = vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValueOnce(201);
+  onTestFinished(() => {
+    clock.mockRestore();
+    db.close();
+  });
+  const index = new LocalTokenIndex(db, logger);
+  expect(await index.refresh(dir, at)).toBe("indexing");
+  clock.mockRestore();
+  await vi.waitFor(() =>
+    expect(db.read((sql) => sql.get("SELECT SUM(input) AS total FROM plan_usage_calls"))).toEqual({
+      total: 17,
+    }),
+  );
+  expect(await index.refresh(dir, at + 10_000)).toBe("included");
 });
 
 it("keeps the newest fresh Grok and short-limit samples, expires them and ignores stale replays", ({

@@ -10,7 +10,16 @@ import Svg, { Circle, Defs, LinearGradient, Path, Stop } from "react-native-svg"
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { isNative } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
-import { DAY, HOUR, summarize, type Point, type Report, type ViewRange } from "./history-model";
+import {
+  DAY,
+  HOUR,
+  inspectHistory,
+  summarize,
+  type Inspection,
+  type Point,
+  type Report,
+  type ViewRange,
+} from "./history-model";
 
 const date = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
 const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
@@ -41,7 +50,7 @@ function Plot({
   seam?: string;
   marker?: string;
 }) {
-  const { start, end, last, runs, resets, cycle } = view;
+  const { start, end, last, runs, resets, cycle, replyDriven } = view;
   const y = useCallback(
     (pct: number) => HEIGHT - INSET - (Math.min(ceiling, pct) * (HEIGHT - 2 * INSET)) / ceiling,
     [ceiling],
@@ -61,14 +70,20 @@ function Plot({
         dots += `M${x(first.at)} ${y(first.pct)}h0.01`;
         continue;
       }
-      const trace = run
-        .map((p, i) => `${i ? "L" : "M"}${x(p.at).toFixed(1)} ${y(p.pct).toFixed(1)}`)
-        .join("");
+      let trace = "";
+      const showDots = replyDriven && run.length * 6 < width;
+      for (const point of run) {
+        const px = x(point.at).toFixed(1);
+        const py = y(point.pct).toFixed(1);
+        if (!trace) trace = `M${px} ${py}`;
+        else trace += replyDriven ? `H${px}V${py}` : `L${px} ${py}`;
+        if (showDots) dots += `M${px} ${py}h0.01`;
+      }
       line += trace;
       area += `${trace}V${y(0)}H${x(first.at)}Z`;
     }
     return { line, area, dots, markers: resets.map((at) => `M${x(at)} ${y(0)}v-14`).join("") };
-  }, [runs, resets, x, y]);
+  }, [runs, resets, x, y, replyDriven, width]);
   const focus = selected ?? last;
   return (
     <Svg height={HEIGHT} width={width}>
@@ -102,7 +117,7 @@ function Plot({
         />
       ) : null}
       {paths.dots ? (
-        <Path d={paths.dots} stroke={ink} strokeWidth={4} strokeLinecap="round" />
+        <Path d={paths.dots} stroke={ink} strokeWidth={5} strokeLinecap="round" />
       ) : null}
       {paths.markers ? <Path d={paths.markers} stroke={marker} strokeWidth={2} /> : null}
       {selected ? <Path d={`M${x(selected.at)} ${INSET}V${y(0)}`} stroke={muted} /> : null}
@@ -134,27 +149,19 @@ function chartCeiling({ cycle, last, start, end }: ViewRange) {
 
 export function HistoryChart({ view, reports }: { view: ViewRange; reports: Report[] }) {
   const [width, setWidth] = useState(0);
-  const [hover, setHover] = useState<Point | null | undefined>();
+  const [hover, setHover] = useState<Inspection>();
   const { start, end, last, runs, cycle } = view;
   const points = useMemo(() => runs.flat(), [runs]);
   const inspect = useCallback(
     (px: number) => {
       const at =
         start + Math.min(1, Math.max(0, (px - INSET) / (width - 2 * INSET))) * (end - start);
-      let lo = 0,
-        hi = points.length;
-      while (lo < hi) {
-        const mid = (lo + hi) >>> 1;
-        if (points[mid]!.at < at) lo = mid + 1;
-        else hi = mid;
-      }
-      const left = points[lo - 1],
-        right = points[lo];
-      let p = right;
-      if (left && (!right || at - left.at < right.at - at)) p = left;
-      setHover(p && Math.abs(p.at - at) <= p.step * 60_000 ? p : null);
+      const next = inspectHistory(points, view, at, ((end - start) * 6) / (width - 2 * INSET));
+      setHover((current) =>
+        current && current.reading === next.reading && current.held === next.held ? current : next,
+      );
     },
-    [points, width, start, end],
+    [points, view, width, start, end],
   );
   const measure = useCallback((e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width), []);
   const move = useCallback(
@@ -174,7 +181,8 @@ export function HistoryChart({ view, reports }: { view: ViewRange; reports: Repo
     },
     [inspect],
   );
-  const point = hover === undefined ? last : hover;
+  const point = hover === undefined ? last : hover.reading;
+  const held = hover?.held;
   const total = useMemo(() => {
     if (!point) return null;
     // OMP merges client reports into fixed five-minute buckets. A short
@@ -226,7 +234,7 @@ export function HistoryChart({ view, reports }: { view: ViewRange; reports: Repo
               <ThemedPlot
                 view={view}
                 width={width}
-                selected={hover ?? undefined}
+                selected={hover?.reading ?? held}
                 ceiling={ceiling}
               />
             ) : null}
@@ -253,7 +261,11 @@ export function HistoryChart({ view, reports }: { view: ViewRange; reports: Repo
             </Text>
           </>
         ) : (
-          <Text style={styles.note}>No reading here</Text>
+          <Text style={styles.note}>
+            {held
+              ? `No reading · Last ${percent(held.pct)} at ${label === clock ? clock.format(held.at) : stamp(held.at)}`
+              : "No reading here"}
+          </Text>
         )}
       </View>
     </View>
