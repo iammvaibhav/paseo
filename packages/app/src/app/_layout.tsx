@@ -119,6 +119,7 @@ import {
   useSettingsRouteEntry,
 } from "@/navigation/settings-presentation";
 import { AppRootStack } from "@/navigation/root-stack";
+import { TopicSync } from "@/topics/use-topics";
 import { AgentOpenTransition } from "@/navigation/agent-route-resolution-view";
 import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { AgentNavigationListener } from "@/desktop/agent-navigation";
@@ -671,6 +672,7 @@ function ProvidersWrapper({ children }: { children: ReactNode }) {
         <DesktopWindowControlsSync />
         <OfferLinkListener />
         <HostSessionManager />
+        <TopicSync />
         <FaviconStatusSync />
         {children}
       </VoiceProvider>

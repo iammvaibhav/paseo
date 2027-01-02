@@ -126,6 +126,10 @@ export class MemoryService {
     this.outbox?.enqueueItems(buildTurnItems({ ...source, host: this.deps.hostLabel() }, chunks));
   }
 
+  pushTopic(item: MemoryItem): void {
+    if (this.isCollecting()) this.outbox?.enqueueItems([item]);
+  }
+
   pushRunRecord(record: MissionControlRunRecord): void {
     if (!this.outbox || !this.deps.getMemoryUrl()) return;
     const parts = [

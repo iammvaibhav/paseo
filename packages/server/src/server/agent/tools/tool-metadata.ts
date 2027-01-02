@@ -124,6 +124,7 @@ export const BUILTIN_TOOL_METADATA = {
   fleet_move_agent: { group: "orchestration", scope: "both", permission: "workspace.write" },
   fleet_set_agent_notify: { group: "orchestration", scope: "both", permission: "workspace.write" },
   fleet_watch: { group: "orchestration", scope: "both", permission: "workspace.write" },
+  topic: { group: "orchestration", scope: "agent", permission: "workspace.write" },
   fleet_create_project: { group: "orchestration", scope: "both", permission: "workspace.manage" },
   fleet_rename_project: { group: "orchestration", scope: "both", permission: "workspace.manage" },
   fleet_archive_project: { group: "orchestration", scope: "both", permission: "workspace.manage" },

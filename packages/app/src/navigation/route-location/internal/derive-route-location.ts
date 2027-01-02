@@ -13,6 +13,7 @@ const SITEMAP_ROUTE_NAME = "_sitemap";
 const STARTUP_HOST_INDEX_PATTERN = /^\/h\/[^/]+\/?$/;
 const FLEET_ROUTE_PATHNAMES: ReadonlySet<string> = new Set([
   "/sessions",
+  "/topics",
   "/mission-control",
   "/itsaplan",
 ]);

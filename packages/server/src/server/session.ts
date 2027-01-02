@@ -49,6 +49,7 @@ import type { RoutingService } from "./routing/routing-service.js";
 import type { AgentSearchService } from "./agent-search/agent-search-service.js";
 import type { UnarchiveAgent } from "./agent/tools/fleet-unarchive-tools.js";
 import type { AgentWatchService } from "./agent-watches/service.js";
+import type { TopicService } from "./topics/service.js";
 import type { SecretCardService } from "./secret-card/secret-card-service.js";
 import { SecretCardSession } from "./secret-card/session.js";
 import type { SecureInputService } from "./secure-input/secure-input-service.js";
@@ -726,6 +727,7 @@ export interface SessionOptions {
   unarchiveAgent?: UnarchiveAgent | null;
   /** What wakes this host's agents (agent.watch.cancel, AgentSnapshotPayload.watches). */
   agentWatches?: AgentWatchService | null;
+  topics?: TopicService | null;
   /** Fleet browser windows of this daemon's agents (fleet_browser.*). */
   fleetBrowser?: FleetBrowserService | null;
   /** Secure input forms (secure_input.submit.request). */
@@ -1133,6 +1135,7 @@ function resolveOptionalSessionServices(options: SessionOptions) {
     agentSearchService: options.agentSearchService ?? null,
     unarchiveAgent: options.unarchiveAgent ?? null,
     agentWatches: options.agentWatches ?? null,
+    topics: options.topics ?? null,
     secureInput: options.secureInput ?? null,
     resolveSourcePeer: options.resolveSourcePeer ?? (() => null),
   };
@@ -1219,6 +1222,7 @@ export class Session {
   private readonly agentSearchService: AgentSearchService | null;
   private readonly unarchiveAgent: UnarchiveAgent | null;
   private readonly agentWatches: AgentWatchService | null;
+  private readonly topics: TopicService | null;
   private readonly secureInput: Pick<SecureInputService, "submit"> | null;
   private readonly resolveSourcePeer: (source?: object) => SessionSourcePeer | null;
   private readonly createNetworkTunnelTicket: SessionOptions["createNetworkTunnelTicket"];
@@ -1440,6 +1444,7 @@ export class Session {
     this.agentSearchService = optionalServices.agentSearchService;
     this.unarchiveAgent = optionalServices.unarchiveAgent;
     this.agentWatches = optionalServices.agentWatches;
+    this.topics = optionalServices.topics;
     this.secureInput = optionalServices.secureInput;
     this.resolveSourcePeer = optionalServices.resolveSourcePeer;
     this.createNetworkTunnelTicket = createNetworkTunnelTicket;
@@ -5264,6 +5269,8 @@ export class Session {
         return this.handleAgentSearchRequest(msg);
       case "agent.watch.cancel.request":
         return this.handleAgentWatchCancelRequest(msg);
+      case "topics.sync.request":
+        return this.handleTopics(msg);
       case "routing.project.create.request":
         return this.handleRoutingProjectCreateRequest(msg);
       case "agent.agent_mode.set.request":
@@ -6405,6 +6412,32 @@ export class Session {
           suggestion: null,
           error: getErrorMessageOr(error, "Routing failed"),
         },
+      });
+    }
+  }
+
+  private async handleTopics({
+    requestId,
+    query,
+  }: Extract<SessionInboundMessage, { type: "topics.sync.request" }>): Promise<void> {
+    try {
+      if (!this.topics || this.pluginId) throw new Error("Topics unavailable");
+      const fromPeer = query.kind === "agent" || query.kind === "receipt";
+      if (
+        fromPeer
+          ? this.clientType !== "cli" || !this.clientId.startsWith("paseo-peer:")
+          : !this.isPersonClient()
+      )
+        throw new Error("Invalid Topics caller");
+      const result = await this.topics.invoke(
+        query,
+        fromPeer ? undefined : this.accessSession?.promptAuthor(),
+      );
+      this.emit({ type: "topics.sync.response", payload: { requestId, ...result, error: null } });
+    } catch (err) {
+      this.emit({
+        type: "topics.sync.response",
+        payload: { requestId, error: getErrorMessageOr(err, "Topics unavailable") },
       });
     }
   }

@@ -172,6 +172,7 @@ import {
 import { TOOL_CALL_ICON_NAMES } from "./agent-types.js";
 import { WORKSPACE_LABEL_COLORS } from "./workspace-labels.js";
 import { AgentSearchRequestSchema, AgentSearchResponseSchema } from "./agent-search.js";
+import { TopicsRequestSchema, TopicsResponseSchema } from "./topics.js";
 import {
   AgentWatchCancelRequestSchema,
   AgentWatchCancelResponseSchema,
@@ -5184,6 +5185,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   RoutingProjectCreateRequestSchema,
   AgentSearchRequestSchema,
   AgentWatchCancelRequestSchema,
+  TopicsRequestSchema,
   AgentModeSetRequestSchema,
   ProjectIconSetRequestSchema,
   ProjectRemoveRequestSchema,
@@ -5778,6 +5780,8 @@ export const ServerInfoStatusPayloadSchema = z
         // Threads on chat messages and pages, answered by the agent or by a fork of it, with
         // their answers streamed as doc_threads.answering events.
         chatThreads: z.boolean().optional(),
+        topics: z.boolean().optional(),
+        topicsPeer: z.boolean().optional(),
         // COMPAT(threadsFromComposer): added 2026-12-27, remove gate after 2027-06-27.
         // A forked thread can start without a selection, with attachments and a picked provider.
         threadsFromComposer: z.boolean().optional(),
@@ -10542,6 +10546,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   RoutingProjectCreateResponseSchema,
   AgentSearchResponseSchema,
   AgentWatchCancelResponseSchema,
+  TopicsResponseSchema,
   AgentModeSetResponseSchema,
   ProjectIconSetResponseSchema,
   ProjectRemoveResponseSchema,

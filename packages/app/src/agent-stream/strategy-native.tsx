@@ -27,7 +27,7 @@ import {
 } from "@legendapp/list/react-native";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useNativeSplashHold } from "@/native-splash";
-import type { StreamItem } from "@/types/stream";
+import { getStreamItemMessageId, type StreamItem } from "@/types/stream";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useResourceSaver } from "@/hooks/use-resource-saver";
 import { afterPaintScheduler, type AfterPaintScheduler } from "@/utils/after-paint-scheduler";
@@ -663,7 +663,8 @@ function NativeStreamViewport(
   // Jump to a history row (an older message the user picked). Following stops so streamed output
   // cannot pull the list back to the end.
   const scrollToItemId = useStableEvent((itemId: string) => {
-    const index = rows.findIndex((row) => row.id === itemId);
+    const index =
+      rowIndexById.get(itemId) ?? rows.findIndex((row) => getStreamItemMessageId(row) === itemId);
     if (index < 0) {
       return;
     }

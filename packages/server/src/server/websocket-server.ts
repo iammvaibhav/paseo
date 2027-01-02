@@ -267,6 +267,7 @@ import type { RoutingService } from "./routing/routing-service.js";
 import type { AgentSearchService } from "./agent-search/agent-search-service.js";
 import type { UnarchiveAgent } from "./agent/tools/fleet-unarchive-tools.js";
 import type { AgentWatchService } from "./agent-watches/service.js";
+import type { TopicService } from "./topics/service.js";
 import type { FleetBrowserService } from "./fleet-browser/index.js";
 import type { SecretCardService } from "./secret-card/secret-card-service.js";
 import type { SecureInputService } from "./secure-input/secure-input-service.js";
@@ -1137,6 +1138,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly agentSearchService: AgentSearchService | null;
   private readonly unarchiveAgent: UnarchiveAgent | null;
   private readonly agentWatches: AgentWatchService | null;
+  private readonly topics: TopicService | null;
   private readonly fleetBrowser: FleetBrowserService | null;
   private readonly secureInput: Pick<SecureInputService, "submit"> | null;
   private readonly secretCards: SecretCardService | null;
@@ -1232,6 +1234,7 @@ export class VoiceAssistantWebSocketServer {
       agentSearchService?: AgentSearchService | null;
       unarchiveAgent?: UnarchiveAgent | null;
       agentWatches?: AgentWatchService | null;
+      topics?: TopicService | null;
       fleetBrowser?: FleetBrowserService | null;
       secureInput?: Pick<SecureInputService, "submit"> | null;
       secretCards?: SecretCardService | null;
@@ -1266,6 +1269,7 @@ export class VoiceAssistantWebSocketServer {
     this.agentSearchService = websocketServices?.agentSearchService ?? null;
     this.unarchiveAgent = websocketServices?.unarchiveAgent ?? null;
     this.agentWatches = websocketServices?.agentWatches ?? null;
+    this.topics = websocketServices?.topics ?? null;
     this.fleetBrowser = websocketServices?.fleetBrowser ?? null;
     this.secureInput = websocketServices?.secureInput ?? null;
     this.secretCards = websocketServices?.secretCards ?? null;
@@ -2647,6 +2651,7 @@ export class VoiceAssistantWebSocketServer {
       agentSearchService: this.agentSearchService,
       unarchiveAgent: this.unarchiveAgent,
       agentWatches: this.agentWatches,
+      topics: this.topics,
       fleetBrowser: this.fleetBrowser,
       secureInput: this.secureInput,
       secretCards: this.secretCards,
@@ -4018,6 +4023,8 @@ export class VoiceAssistantWebSocketServer {
         docThreadsEventSubscription: this.docThreadsService !== null,
         docThreadsWorkspace: this.docThreadsService !== null,
         chatThreads: this.docThreadsService !== null,
+        topics: this.topics?.hub === true,
+        topicsPeer: this.topics !== null,
         threadsFromComposer: this.docThreadsService !== null,
         threadsToForks: this.docThreadsService !== null,
         // COMPAT(projectSuggestions): added in v0.14.1, remove gate after 2027-05-01.

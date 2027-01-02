@@ -305,6 +305,8 @@ export function createStreamPresentation() {
 
   function presentRows(item: StreamItem): StreamItem[] {
     if (isAgentToolCallItem(item)) {
+      // The discussion owns one live card, not one tool row per revision.
+      if (item.payload.data.name === "topic" && item.payload.data.status === "completed") return [];
       const message = getIncomingAgentMessage(item);
       if (message) {
         return [

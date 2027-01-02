@@ -160,6 +160,7 @@ import { useRetainedPanelActive } from "@/components/retained-panel";
 import type { WorkspaceDraftForkSource } from "@/workspace-tabs/model";
 import { PermissionCardContext } from "@/threads/permission-cards";
 import { ThreadLayer } from "@/threads/thread-layer";
+import { TopicMessage, useRevealTopic } from "@/topics/source";
 import { MessageSelectionMenu } from "@/threads/message-selection-menu";
 import { ThreadMarks } from "@/threads/thread-marks";
 import { voiceTaskRequest } from "./voice-call/model";
@@ -1584,7 +1585,17 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     );
     const renderStreamItem = useCallback<RenderStreamItem>(
       (item, layoutItem) => {
-        const content = renderStreamItemContent(item, layoutItem);
+        const rendered = renderStreamItemContent(item, layoutItem);
+        const content =
+          item.kind === "user_message" ||
+          item.kind === "assistant_message" ||
+          item.kind === "plugin" ? (
+            <TopicMessage serverId={resolvedServerId} agentId={agentId} item={item}>
+              {rendered}
+            </TopicMessage>
+          ) : (
+            rendered
+          );
         const row = renderStreamItemWithTurnFooter({
           content,
           layoutItem,
@@ -1613,6 +1624,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       },
       [
         context.model,
+        agentId,
+        resolvedServerId,
         gapByAnchorId,
         getTurnIndent,
         handleForkAssistantTurn,
@@ -1845,6 +1858,16 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       () => [...effectiveStreamItems, ...(effectiveStreamHead ?? [])],
       [effectiveStreamItems, effectiveStreamHead],
     );
+    useRevealTopic({
+      serverId: resolvedServerId,
+      agentId,
+      epoch: timelineEpoch,
+      items: findItems,
+      viewportRef,
+      revealLoadedMessage,
+      visibleMessageIds,
+      active: isActive,
+    });
     const streamRows = (
       <ExpansionProviders
         toolCalls={toolCallExpansion}

@@ -21,6 +21,7 @@ import { isWeb } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
 import type { ThreadProgress } from "./state";
 import { ThreadComposer } from "./thread-composer";
+import { ThreadTopic } from "@/topics/source";
 
 const ThemedCheck = withUnistyles(Check);
 const ThemedFork = withUnistyles(GitFork);
@@ -31,6 +32,7 @@ const ThemedLoader = withUnistyles(SyncedLoader);
 const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 export interface ThreadBoxMessage {
+  id?: string;
   author: "user" | "agent";
   body: string;
   ts: string;
@@ -39,6 +41,7 @@ export interface ThreadBoxMessage {
 }
 
 export interface ThreadBoxProps {
+  location?: { serverId: string; agentId: string; threadId: string };
   ref?: Ref<View>;
   /** The selected text; null when the box already stands at it. */
   quote: string | null;
@@ -78,6 +81,7 @@ export interface ThreadBoxProps {
  */
 export function ThreadBox({
   ref,
+  location,
   quote,
   onPressQuote,
   title,
@@ -166,7 +170,12 @@ export function ThreadBox({
         ) : null}
       </View>
       {isNew ? null : (
-        <ThreadMessages messages={messages} progress={progress} onSendAgain={onSendAgain} />
+        <ThreadMessages
+          location={location}
+          messages={messages}
+          progress={progress}
+          onSendAgain={onSendAgain}
+        />
       )}
       {permissions}
       {footer ?? (
@@ -187,16 +196,22 @@ export function ThreadBox({
 
 /** Follows the newest text until the reader scrolls up. */
 function ThreadMessages({
+  location,
   messages,
   progress,
   onSendAgain,
 }: {
+  location?: ThreadBoxProps["location"];
   messages: readonly ThreadBoxMessage[];
   progress: ThreadProgress | null;
   onSendAgain(): void;
 }) {
   const scrollRef = useRef<ScrollView>(null);
   const followsRef = useRef(true);
+  const scroll = useCallback((y: number) => {
+    followsRef.current = false;
+    scrollRef.current?.scrollTo({ y, animated: false });
+  }, []);
   const follow = useCallback(() => {
     if (followsRef.current) scrollRef.current?.scrollToEnd({ animated: false });
   }, []);
@@ -224,7 +239,13 @@ function ThreadMessages({
       {messages.map((message) => (
         <Fragment key={`${message.author}:${message.ts}`}>
           {message.kind === "fork" ? <ForkLine /> : null}
-          <ThreadMessage message={message} />
+          {location && message.id ? (
+            <ThreadTopic {...location} commentId={message.id} scroll={scroll}>
+              <ThreadMessage message={message} />
+            </ThreadTopic>
+          ) : (
+            <ThreadMessage message={message} />
+          )}
         </Fragment>
       ))}
       {progress ? <ThreadProgressRow progress={progress} onSendAgain={onSendAgain} /> : null}

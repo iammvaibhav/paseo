@@ -178,7 +178,9 @@ describe("DocThreadStore & Anchoring", () => {
     expect(thread?.path).toBe("src/foo.ts");
     expect(thread?.status).toBe("open");
     expect(thread?.anchor).toEqual(anchor);
-    expect(thread?.messages).toEqual([{ author: "user", body: "Is this correct?", ts: now }]);
+    expect(thread?.messages).toEqual([
+      { id: expect.any(String), author: "user", body: "Is this correct?", ts: now },
+    ]);
 
     const record = store.getThreadRecord(id);
     expect(record?.workspaceId).toBe("ws-1");
@@ -213,7 +215,13 @@ describe("DocThreadStore & Anchoring", () => {
 
     let thread = store.getThreadRecord(id);
     expect(thread?.messages).toHaveLength(2);
-    expect(thread?.messages[1]).toEqual({ author: "agent", body: "second", ts: t1 });
+    expect(thread?.messages[1]).toEqual({
+      id: expect.any(String),
+      author: "agent",
+      body: "second",
+      ts: t1,
+    });
+    expect(thread?.messages[1]?.id).not.toBe(thread?.messages[0]?.id);
     expect(thread?.updatedAt).toBe(t1);
 
     store.setStatus(id, "resolved", t2);

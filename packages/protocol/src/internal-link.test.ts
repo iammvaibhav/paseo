@@ -11,6 +11,11 @@ describe("internal Paseo links", () => {
   it("round-trips agent, workspace, and static top-level targets", () => {
     const cases: Array<{ target: PaseoInternalLinkTarget; link: string; route: string }> = [
       {
+        target: { kind: "route", route: "/topics?topicId=091dea38-f2ba-4025-b567-fdcc985e77aa" },
+        link: "paseo://topics/091dea38-f2ba-4025-b567-fdcc985e77aa",
+        route: "/topics?topicId=091dea38-f2ba-4025-b567-fdcc985e77aa",
+      },
+      {
         target: { kind: "agent", serverId: "server/main", agentId: "agent 123" },
         link: "paseo://h/server%2Fmain/agent/agent%20123",
         route: "/h/server%2Fmain/agent/agent%20123",

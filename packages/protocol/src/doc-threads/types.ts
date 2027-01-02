@@ -42,6 +42,7 @@ export const DocThreadAnchorSchema = z
 export type DocThreadAnchor = z.infer<typeof DocThreadAnchorSchema>;
 
 export const DocThreadMessageSchema = z.object({
+  id: z.string().optional(),
   author: DocThreadAuthorSchema,
   body: z.string().min(1).max(50000),
   ts: z.string(),

@@ -55,10 +55,17 @@ export function buildDefaultPaseoSystemPrompt(tools: {
   return parts.join("\n\n");
 }
 
-/** The host's share of one launch: the built-in prompt, then the text the user wrote. */
+export const TOPIC_INSTRUCTIONS =
+  "Topics are where Vaibhav sees what's open and what was decided. When a discussion or piece of work is more than a quick question, keep a topic for it: update yours, or check the list before creating one. If you need something from him, put the question and exactly what you'll do there. Close it with the outcome when it's settled.";
+
 export function composeDaemonSystemPrompt(input: {
   defaultPrompt?: string;
   userAppendSystemPrompt?: string;
+  topics?: boolean;
 }): string | undefined {
-  return composeSystemPromptParts(input.defaultPrompt, input.userAppendSystemPrompt);
+  return composeSystemPromptParts(
+    input.defaultPrompt,
+    input.topics ? TOPIC_INSTRUCTIONS : undefined,
+    input.userAppendSystemPrompt,
+  );
 }

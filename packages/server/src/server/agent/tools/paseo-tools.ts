@@ -213,6 +213,7 @@ import {
 import { registerFleetControlTools } from "./fleet-control-tools.js";
 import { registerFleetUnarchiveTools } from "./fleet-unarchive-tools.js";
 import { registerFleetWatchTool } from "./fleet-watch-tool.js";
+import { registerTopicTool, type TopicService } from "../../topics/service.js";
 import { PersistentNotifyInputSchema, registerFleetNotifyTools } from "./fleet-notify-tools.js";
 import {
   validatePersistentNotify,
@@ -312,6 +313,7 @@ export interface PaseoToolHostDependencies {
   emitStoredAgentUpdate?: (record: StoredAgentRecord) => Promise<void>;
   /** Watches that wake agents (fleet_watch). */
   agentWatches?: AgentWatchService | null;
+  topics?: TopicService | null;
   /** Which messages this host's agents already got, for a fleet_send_prompt retry. */
   messageReceipts?: () => Pick<MessageReceipts, "send"> | null;
   /** Persistent callback targets of this host's agents (fleet_set_agent_notify). */
@@ -2428,6 +2430,8 @@ function createToolCatalog(
   if (options.voiceOnly) {
     return toCatalog();
   }
+
+  registerTopicTool(registerTool, options.topics, callerAgentId);
 
   if (options.browserToolsBroker) {
     registerBrowserTools({

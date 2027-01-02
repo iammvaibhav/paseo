@@ -42,6 +42,7 @@ interface OmpHostToolRouterInput {
  */
 const ESSENTIAL_PASEO_TOOLS: Record<string, true> = {
   report_status: true,
+  topic: true,
   show_page: true,
   preview_page: true,
   fleet_move_agent: true,

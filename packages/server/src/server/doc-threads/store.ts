@@ -125,6 +125,7 @@ export function toDocThreadAnchor(row: DocThreadRow): DocThreadAnchor {
 export function toDocThreadMessage(row: DocThreadRow): DocThreadMessage {
   const kind = optionalText(row, "kind");
   return DocThreadMessageSchema.parse({
+    ...(row.rowid !== undefined ? { id: String(row.rowid) } : {}),
     author: text(row, "author"),
     body: text(row, "body"),
     ts: text(row, "ts"),
@@ -414,7 +415,7 @@ export class DocThreadStore {
     const threadId = text(row, "id");
     const messageRows = this.db
       .prepare(
-        `SELECT author, body, ts, kind FROM doc_thread_messages WHERE thread_id = ? ORDER BY rowid ASC`,
+        `SELECT rowid, author, body, ts, kind FROM doc_thread_messages WHERE thread_id = ? ORDER BY rowid ASC`,
       )
       .all(threadId);
     const subject = optionalText(row, "subject");

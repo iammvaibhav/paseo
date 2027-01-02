@@ -1251,6 +1251,7 @@ export interface AgentManagerOptions {
   appendSystemPrompt?: string;
   /** Whether interactive agents also get Paseo's built-in system prompt. */
   defaultSystemPromptEnabled?: boolean;
+  topicsEnabled?: boolean;
   /** The host's built-in tool switches, read at each launch. */
   resolvePaseoToolsConfig?: () => ResolvedDaemonToolsConfig;
   agentStreamCoalesceWindowMs?: number;
@@ -2324,6 +2325,7 @@ export class AgentManager implements DaemonPermissionHost {
   private metadataCompletion: ((prompt: string) => Promise<string | null>) | null = null;
   private resolveDefaultModel: AgentManagerOptions["resolveDefaultModel"];
   private defaultSystemPromptEnabled: boolean;
+  private readonly topicsEnabled: boolean;
   private readonly resolvePaseoToolsConfig: () => ResolvedDaemonToolsConfig;
   private onAgentAttention?: AgentAttentionCallback;
   private onAgentFinished?: AgentFinishedCallback;
@@ -2409,6 +2411,7 @@ export class AgentManager implements DaemonPermissionHost {
     this.resolveWorkspaceProjectResourceApproval = options.resolveWorkspaceProjectResourceApproval;
     this.appendSystemPrompt = options.appendSystemPrompt ?? "";
     this.defaultSystemPromptEnabled = options.defaultSystemPromptEnabled === true;
+    this.topicsEnabled = options.topicsEnabled === true;
     this.resolvePaseoToolsConfig =
       options.resolvePaseoToolsConfig ?? (() => resolveDaemonToolsFromConfigOptions({}));
     this.resolveDefaultModel = options.resolveDefaultModel;
@@ -12630,6 +12633,7 @@ export class AgentManager implements DaemonPermissionHost {
       delivery,
       promptTools: {
         orchestration: receivesCatalog && offersAnyAgentToolInGroup("orchestration", catalog),
+        topics: this.offersTopics(receivesCatalog, catalog),
         // The browser sentence promises a new tab, so it takes that tool in particular.
         browser:
           receivesCatalog && offersBuiltinTool("browser_new_tab", { scope: "agent", ...catalog }),
@@ -12648,6 +12652,20 @@ export class AgentManager implements DaemonPermissionHost {
    * The daemon's share of a launch's system prompt. Only an interactive agent a user works with
    * gets one: history opens run no turns, and internal agents answer the daemon itself.
    */
+  private offersTopics(
+    receivesCatalog: boolean,
+    catalog: {
+      toolsConfig: ResolvedDaemonToolsConfig;
+      policy: ProviderPaseoToolsPolicy | undefined;
+    },
+  ) {
+    return (
+      this.topicsEnabled &&
+      receivesCatalog &&
+      offersBuiltinTool("topic", { scope: "agent", ...catalog })
+    );
+  }
+
   private daemonSystemPromptFor(toolSupport: SessionToolSupport): string | undefined {
     if (!toolSupport.isInteractive || toolSupport.isInternal) return undefined;
     return composeDaemonSystemPrompt({
@@ -12655,6 +12673,7 @@ export class AgentManager implements DaemonPermissionHost {
         ? buildDefaultPaseoSystemPrompt(toolSupport.promptTools)
         : undefined,
       userAppendSystemPrompt: this.appendSystemPrompt,
+      topics: toolSupport.promptTools.topics,
     });
   }
 
@@ -13019,7 +13038,7 @@ interface SessionToolSupport {
   voiceActive: boolean;
   delivery: PaseoToolsDelivery;
   /** Which tool sentences the default system prompt may include for this agent. */
-  promptTools: { orchestration: boolean; browser: boolean };
+  promptTools: { orchestration: boolean; browser: boolean; topics: boolean };
   capabilities: PluginSessionOpenCapabilities;
 }
 

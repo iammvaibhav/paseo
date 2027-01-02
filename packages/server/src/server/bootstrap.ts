@@ -181,6 +181,8 @@ import {
   persistentTargetRef,
 } from "./mcp-fleet/persistent-notify.js";
 import { createAgentWatchService } from "./agent-watches/service.js";
+import { TopicService } from "./topics/service.js";
+import { topicsSchema } from "./topics/store.js";
 import { executeFleetToolOnPeer } from "./agent/tools/fleet-wait.js";
 import { resolveVaultSecret, warmVaultSecrets } from "./secrets/vault-secret.js";
 import {
@@ -954,6 +956,7 @@ export async function createPaseoDaemon(
         messageReceiptsSchema,
         agentStorageSchema,
         providerInstancesSchema,
+        topicsSchema,
       ],
       logger: rootLogger.child({ module: "database" }),
     });
@@ -1543,6 +1546,9 @@ async function assemblePaseoDaemon({
     logger,
   });
   await centralMissionControlConfig.initialize();
+  // Use the existing central host designation; isolated fleets can name their own hub.
+  const topicsHub =
+    process.env.PASEO_TOPICS_HUB ?? centralMissionControlConfig.get().agentWatches?.hubHost;
   // The one read path for the itsaplan connection: fleet policy from central
   // config with this machine's own web origin layered on (resolveItsaplanConfig
   // explains why the per-host value cannot live centrally). Resolved here so
@@ -1578,6 +1584,7 @@ async function assemblePaseoDaemon({
     resolveDefaultModel: (input) => providerSnapshotManager.resolveDefaultModel(input),
     onAgentCreated: (params) => agentNamingService.assignNameForCreatedAgent(params),
     defaultSystemPromptEnabled: config.defaultSystemPrompt,
+    topicsEnabled: Boolean(topicsHub),
     resolvePaseoToolsConfig: () => resolveDaemonToolsFromMutableConfig(daemonConfigStore.get()),
     onWorkspaceStateMayHaveChanged: ({ cwd }) => {
       workspaceGitService.onWorkspaceStateMayHaveChanged(cwd);
@@ -2767,6 +2774,37 @@ async function assemblePaseoDaemon({
         wsServer.agentMessages.pendingMessageIds(agentId).length > 0),
   });
   const docThreadsService = docThreadsRuntime?.service ?? null;
+  const hubResolution = fleetHosts.resolve(topicsHub);
+  const topics = topicsHub
+    ? new TopicService({
+        database,
+        serverId,
+        host: missionControlHostAlias || getHostName(),
+        logger,
+        hub: hubResolution.ok && hubResolution.kind === "local",
+        manager: agentManager,
+        storage: agentStorage,
+        async project(workspaceId) {
+          const workspace = await workspaceRegistry.get(workspaceId);
+          const project = workspace?.projectId
+            ? await projectRegistry.get(workspace.projectId)
+            : null;
+          return project?.customName || project?.displayName || null;
+        },
+        threads: docThreadsRuntime?.store ?? null,
+        queue: () => {
+          if (!wsServer) throw new Error("Daemon is not accepting messages");
+          return wsServer.agentMessages;
+        },
+        peer: (target) => {
+          const peer = fleetHosts.resolve(target ?? topicsHub);
+          return peer.ok && peer.kind === "peer"
+            ? (peerManager?.getPeerClient(peer.peerName) ?? null)
+            : null;
+        },
+        index: (item) => memoryService.pushTopic(item),
+      })
+    : null;
   if (docThreadsService) {
     docThreadsService.onChange((change) => {
       wsServer?.broadcast(wrapSessionMessage({ type: "doc_threads.changed", ...change }));
@@ -3012,6 +3050,7 @@ async function assemblePaseoDaemon({
     restoreWorkspace: restoreWorkspaceExternal,
     emitStoredAgentUpdate: emitStoredAgentUpdateExternal,
     agentWatches,
+    topics,
     messageReceipts: () => wsServer?.messageReceipts ?? null,
     persistentNotify,
     workspaceRegistry,
@@ -3794,6 +3833,7 @@ async function assemblePaseoDaemon({
                 agentSearchService,
                 unarchiveAgent,
                 agentWatches,
+                topics,
                 fleetBrowser,
                 secureInput,
                 secretCards,
@@ -3819,6 +3859,7 @@ async function assemblePaseoDaemon({
                 restartRecovery.waitForResume(agentId, new AbortController().signal),
             });
             restartRecovery.resumePending();
+            topics?.start();
             // Restore PR watches before subscriptions evaluate whether targets have settled.
             await changeRequestWatches.start();
             await agentSubscriptions.start();
@@ -3943,6 +3984,7 @@ async function assemblePaseoDaemon({
         logger.warn({ err: error }, "Agent message dispatches did not finish before shutdown"),
       );
       agentManager.prepareForShutdown();
+      topics?.stop();
       agentWatches.stop();
       stopPersistentNotify?.();
       // Before agents close: the shutdown's "closed" state is not the end of a watched run.

@@ -14,7 +14,7 @@ const NOTE_KINDS = [
   "note",
   "learning",
 ] as const;
-const SEARCH_KINDS = ["turn", "run", "ticket", "ticket_comment", "note", "doc"] as const;
+const SEARCH_KINDS = ["turn", "run", "ticket", "ticket_comment", "note", "doc", "topic"] as const;
 
 export interface RegisterMemoryToolsOptions {
   registerTool: RegisterToolFn;
@@ -68,7 +68,7 @@ export function registerMemoryTools(options: RegisterMemoryToolsOptions): void {
       description:
         "One search over everything the fleet remembers: agents' conversations (one hit per turn: the " +
         "user's prompt and the agent's replies), run records (briefs, reports, proofs), itsaplan tickets " +
-        "and comments, and vault notes (decisions, owners, runbooks, OPERATING.md). Exact words, ids, " +
+        "and comments, open and settled topics, and vault notes (owners, runbooks, OPERATING.md). Exact words, ids, " +
         "URLs and PR numbers rank first; meaning-based matches fill in after. Typos are corrected. Use " +
         "it to find who worked on something (byAgent: true), what was decided, or prior work. Each hit " +
         "has an id for memory_get and, for agent work, the agentId.",

@@ -1,10 +1,14 @@
 import { router, usePathname } from "expo-router";
 import LayoutGrid from "lucide-react-native/icons/layout-grid";
+import MessageSquareText from "lucide-react-native/icons/message-square-text";
+import { useTopics } from "@/topics/use-topics";
+import { openTopicList } from "@/topics/navigation";
+import { StyleSheet } from "react-native-unistyles";
 import History from "lucide-react-native/icons/rotate-ccw-clock";
 import SquareKanban from "lucide-react-native/icons/square-kanban";
 import { useCallback, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { View, type StyleProp, type ViewStyle } from "react-native";
+import { Text, View, type StyleProp, type ViewStyle } from "react-native";
 import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
 import { useGetCurrentRouteLocation } from "@/navigation/route-location";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
@@ -84,6 +88,25 @@ export function SidebarPlacesRows({ style, onBeforeNavigate }: SidebarNavRowsPro
   const { t } = useTranslation();
   const pathname = usePathname();
   const hasMissionControl = useHasMissionControl();
+  const available = useTopics((s) => s.available);
+  const needsYou = useTopics((s) =>
+    s.error
+      ? null
+      : s.topics.reduce((count, topic) => count + Number(topic.state === "needs_you"), 0),
+  );
+  const badge = useMemo(
+    () =>
+      needsYou ? (
+        <Text testID="topics-count" style={styles.count}>
+          {needsYou}
+        </Text>
+      ) : null,
+    [needsYou],
+  );
+  const openTopics = useCallback(() => {
+    onBeforeNavigate?.();
+    openTopicList();
+  }, [onBeforeNavigate]);
   const openHistory = useCallback(() => {
     onBeforeNavigate?.();
     router.push(buildSessionsRoute());
@@ -101,6 +124,17 @@ export function SidebarPlacesRows({ style, onBeforeNavigate }: SidebarNavRowsPro
 
   return (
     <View style={style}>
+      {available ? (
+        <SidebarHeaderRow
+          icon={MessageSquareText}
+          label="Topics"
+          onPress={openTopics}
+          isActive={pathname === "/topics"}
+          testID="sidebar-topics"
+          variant="compact"
+          trailing={badge}
+        />
+      ) : null}
       <SidebarHeaderRow
         icon={History}
         label={t("sidebar.sections.sessions")}
@@ -130,6 +164,14 @@ export function SidebarPlacesRows({ style, onBeforeNavigate }: SidebarNavRowsPro
     </View>
   );
 }
+
+const styles = StyleSheet.create((theme) => ({
+  count: {
+    color: theme.colors.statusWarning,
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.medium,
+  },
+}));
 
 export function resolveOpenNewWorkspaceRoute(
   sessionState: ReturnType<typeof useSessionStore.getState>,

@@ -1,7 +1,7 @@
 /** A document as fleet-memory stores it (see the fleet-memory service's /v1/ingest). */
 export interface MemoryItem {
   id: string;
-  kind: "turn" | "run" | "ticket" | "ticket_comment" | "note" | "doc";
+  kind: "turn" | "run" | "ticket" | "ticket_comment" | "note" | "doc" | "topic";
   title: string;
   text: string;
   host?: string | null;

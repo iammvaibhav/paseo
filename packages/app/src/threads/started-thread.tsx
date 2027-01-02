@@ -88,6 +88,10 @@ export function StartedThread({
     [isSummaryOpen, summaryProps],
   );
   const { forkAgentId } = thread;
+  const location = useMemo(
+    () => ({ serverId, agentId: thread.agentId, threadId: thread.id }),
+    [serverId, thread.agentId, thread.id],
+  );
   const permissions = useMemo(
     () => forkAgentId && <ForkPermissions serverId={serverId} agentId={forkAgentId} />,
     [forkAgentId, serverId],
@@ -96,6 +100,7 @@ export function StartedThread({
     <ThreadBox
       {...place}
       ref={boxRef}
+      location={location}
       messages={messages}
       progress={isSending ? WAITING : progressOf(thread, t("threads.notAnswered"))}
       answeredByFork={byFork}

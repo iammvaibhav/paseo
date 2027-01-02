@@ -277,6 +277,7 @@ import { isReservedRelayRouteId } from "@getpaseo/protocol/connection-offer-wire
 import { isRelayClientWebSocketUrl } from "@getpaseo/protocol/daemon-endpoints";
 import type { RoutingProjectCreateResponse, RoutingSuggestion } from "@getpaseo/protocol/routing";
 import type { AgentSearchResponse } from "@getpaseo/protocol/agent-search";
+import type { TopicQuery, TopicResult } from "@getpaseo/protocol/topics";
 import {
   asUint8Array,
   decodeTerminalStreamFrame,
@@ -4940,6 +4941,17 @@ export class DaemonClientCore {
     if (payload.error) {
       throw new Error(payload.error);
     }
+    return payload;
+  }
+
+  async syncTopics(query: TopicQuery, signal?: AbortSignal): Promise<TopicResult> {
+    const payload = await this.sendCorrelatedSessionRequest({
+      message: { type: "topics.sync.request", query },
+      responseType: "topics.sync.response",
+      timeout: 35_000,
+      signal,
+    });
+    if (payload.error) throw new Error(payload.error);
     return payload;
   }
 

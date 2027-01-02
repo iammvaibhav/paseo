@@ -26,6 +26,7 @@ export const PROTECTED_ROOT_SCREENS = [
   "new",
   "open-project",
   "sessions",
+  "topics",
   "itsaplan",
   "mission-control",
   "plugins/index",

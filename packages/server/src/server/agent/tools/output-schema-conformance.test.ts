@@ -771,6 +771,7 @@ const FORK_TOOLS_WITHOUT_FIXTURES = new Set([
   "fleet_move_agent",
   "fleet_set_agent_notify",
   "fleet_watch",
+  "topic",
   "fleet_create_project",
   "fleet_rename_project",
   "fleet_archive_project",

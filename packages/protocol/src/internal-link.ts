@@ -22,6 +22,7 @@ export type PaseoStaticRoute =
   | "/settings"
   | `/settings/${InternalSettingsSectionSlug}`
   | "/sessions"
+  | `/topics?topicId=${string}`
   | "/open-project"
   | "/new";
 
@@ -66,6 +67,8 @@ export function buildInternalLinkRoute(target: PaseoInternalLinkTarget): string 
 }
 
 export function buildInternalLink(target: PaseoInternalLinkTarget): string {
+  if (target.kind === "route" && target.route.startsWith("/topics?topicId="))
+    return `paseo://topics/${target.route.slice("/topics?topicId=".length)}`;
   return `paseo:/${buildInternalLinkRoute(target)}`;
 }
 
@@ -146,6 +149,10 @@ export function parseInternalLink(input: string): PaseoInternalLinkTarget | null
     return parseHostTarget(segments);
   }
 
+  if (host === "topics" && segments.length === 1 && /^[a-f0-9-]{36}$/i.test(segments[0]!)) {
+    return { kind: "route", route: `/topics?topicId=${segments[0]}` };
+  }
+
   if (host === "settings") {
     return parseSettingsTarget(segments);
   }
@@ -185,6 +192,7 @@ export function isPaseoInternalLinkTarget(value: unknown): value is PaseoInterna
     if (
       record.route === "/settings" ||
       record.route === "/sessions" ||
+      /^\/topics\?topicId=[a-f0-9-]{36}$/i.test(record.route) ||
       record.route === "/open-project" ||
       record.route === "/new"
     ) {
