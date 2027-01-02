@@ -10,7 +10,8 @@ export const providerUsageCopy = {
   card: {
     updated: (ago: string) => `Updated ${ago}`,
     refreshing: "Refreshing…",
-    // Shown only for hosts too old to report why a card stopped refreshing.
+    stale: "Stale",
+    checksPaused: (time: string) => `Usage checks paused until ${time}`,
     notRefreshing: "not refreshing",
     refreshFailed: (error: string) => `Couldn't refresh: ${error}`,
     retrying: (inLabel: string) => `retrying ${inLabel}`,

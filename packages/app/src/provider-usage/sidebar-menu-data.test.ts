@@ -45,6 +45,19 @@ function readyReport(
 }
 
 describe("mergeProviderUsageReports", () => {
+  it("preserves the shared hold when another host has the same Claude reading", () => {
+    const fetchedAt = new Date(Date.now() - 60_000).toISOString();
+    const checkAvailableAt = new Date(Date.now() + 3_517_000).toISOString();
+    const card = usage({ providerId: "omp-claude", displayName: "Claude", fetchedAt });
+    const peer = readyReport("peer", fetchedAt, [card], ["omp"]);
+    const reader = readyReport("reader", fetchedAt, [{ ...card, checkAvailableAt }], ["omp"]);
+    for (const reports of [
+      [peer, reader],
+      [reader, peer],
+    ]) {
+      expect(mergeProviderUsageReports(reports)).toMatchObject([{ fetchedAt, checkAvailableAt }]);
+    }
+  });
   it("deduplicates an account across hosts and keeps its freshest provider payload", () => {
     const older = usage({
       providerId: "omp-grok:one@example.com",

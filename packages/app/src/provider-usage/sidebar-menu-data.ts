@@ -181,6 +181,7 @@ export function reconcileUsageReport(
       fetchedAt: effectiveFetchedAt(card, before.fetchedAt),
       refreshing: false,
       refreshError: incoming?.error ?? incoming?.refreshError,
+      checkAvailableAt: incoming?.checkAvailableAt ?? card.checkAvailableAt,
     };
   }
   return providers
@@ -260,6 +261,14 @@ function candidateBeatsCurrent(
   if (currentTime !== candidateTime) return candidateTime > currentTime;
   if (Boolean(current.usage.refreshError) !== Boolean(candidate.usage.refreshError)) {
     return !candidate.usage.refreshError;
+  }
+  // Two hosts can have the same reading but only one has seen the new hold.
+  if (candidate.usage.checkAvailableAt || current.usage.checkAvailableAt) {
+    const currentHold = fetchedAtMillis(current.usage.checkAvailableAt ?? "");
+    const nextHold = fetchedAtMillis(candidate.usage.checkAvailableAt ?? "");
+    if (Math.max(currentHold, nextHold) > Date.now() && currentHold !== nextHold) {
+      return nextHold > currentHold;
+    }
   }
   if (current.nativeMetadataCount !== candidate.nativeMetadataCount) {
     return candidate.nativeMetadataCount > current.nativeMetadataCount;

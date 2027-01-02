@@ -9529,6 +9529,8 @@ export const ProviderUsageSchema = z.object({
   fetchedAt: z.string().nullable().optional(),
   // When the daemon will try again on its own; set while this card's refresh keeps failing.
   nextRefreshAt: z.string().nullable().optional(),
+  // Upstream Retry-After deadline. No automatic check is scheduled for this time.
+  checkAvailableAt: z.string().optional(),
   // A refresh of this card is running now. Added 2026-12-17 (fork).
   refreshing: z.boolean().optional(),
   // Why the last refresh of this card failed; the numbers are from `fetchedAt`. Cleared by the

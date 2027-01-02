@@ -1,4 +1,11 @@
 import { execFile } from "node:child_process";
+import { DatabaseSync as FixtureDatabase } from "node:sqlite";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { OmpReportReader } from "./omp-reports.js";
+import { ProviderUsageService } from "../service.js";
+import { openDaemonDatabase } from "../../../server/database/index.js";
+import { planUsageSchema } from "../history.js";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,60 +28,58 @@ describe("OmpQuotaProvider", () => {
   it("expands omp usage --json into Claude and Antigravity cards", async () => {
     const provider = new OmpQuotaProvider({
       logger: createTestLogger(),
-      usageCommandRunner: async () => ({
-        stdout: JSON.stringify({
-          generatedAt: Date.now(),
-          reports: [
-            {
-              provider: "anthropic",
-              // OMP's last good report, served while Claude's usage endpoint returns 429.
-              fetchedAt: Date.parse("2026-11-30T12:51:01.000Z"),
-              limits: [
-                {
-                  id: "anthropic:5h",
-                  label: "Claude 5 Hour",
-                  amount: { usedFraction: 0.12, unit: "percent" },
-                  window: { id: "5h", label: "5 Hour", resetsAt: Date.now() + 3_600_000 },
-                },
-                {
-                  id: "anthropic:7d",
-                  label: "Claude 7 Day",
-                  amount: { usedFraction: 0.38, unit: "percent" },
-                  window: { id: "7d", label: "7 Day", resetsAt: Date.now() + 86_400_000 },
-                },
-              ],
-              metadata: { email: "user@example.com", orgName: "Ambient" },
-            },
-            {
-              provider: "google-antigravity",
-              fetchedAt: Date.now(),
-              limits: [
-                {
-                  id: "google-antigravity:google:default:daily",
-                  label: "Usage (Google)",
-                  amount: { usedFraction: 0, unit: "percent" },
-                  window: { id: "daily", label: "Daily", resetsAt: Date.now() + 86_400_000 },
-                },
-              ],
-              metadata: { email: "user@example.com", projectId: "proj-1" },
-            },
-            {
-              provider: "xai-oauth",
-              fetchedAt: Date.now(),
-              limits: [
-                {
-                  id: "xai-oauth:credits:1w",
-                  label: "SuperGrok Weekly Credits",
-                  amount: { usedFraction: 0.41, unit: "percent" },
-                  window: { id: "1w", label: "Weekly", resetsAt: Date.now() + 604_800_000 },
-                },
-              ],
-              metadata: { billingKind: "unified", email: "user@example.com" },
-            },
-          ],
-          accountsWithoutUsage: [{ provider: "cursor" }],
-        }),
-        stderr: "",
+      usageCommandRunner: async () => ({ stdout: "", stderr: "" }),
+      readReports: async () => ({
+        generatedAt: Date.now(),
+        reports: [
+          {
+            provider: "anthropic",
+            // OMP's last good report, served while Claude's usage endpoint returns 429.
+            fetchedAt: Date.parse("2026-11-30T12:51:01.000Z"),
+            limits: [
+              {
+                id: "anthropic:5h",
+                label: "Claude 5 Hour",
+                amount: { usedFraction: 0.12, unit: "percent" },
+                window: { id: "5h", label: "5 Hour", resetsAt: Date.now() + 3_600_000 },
+              },
+              {
+                id: "anthropic:7d",
+                label: "Claude 7 Day",
+                amount: { usedFraction: 0.38, unit: "percent" },
+                window: { id: "7d", label: "7 Day", resetsAt: Date.now() + 86_400_000 },
+              },
+            ],
+            metadata: { email: "user@example.com", orgName: "Ambient" },
+          },
+          {
+            provider: "google-antigravity",
+            fetchedAt: Date.now(),
+            limits: [
+              {
+                id: "google-antigravity:google:default:daily",
+                label: "Usage (Google)",
+                amount: { usedFraction: 0, unit: "percent" },
+                window: { id: "daily", label: "Daily", resetsAt: Date.now() + 86_400_000 },
+              },
+            ],
+            metadata: { email: "user@example.com", projectId: "proj-1" },
+          },
+          {
+            provider: "xai-oauth",
+            fetchedAt: Date.now(),
+            limits: [
+              {
+                id: "xai-oauth:credits:1w",
+                label: "SuperGrok Weekly Credits",
+                amount: { usedFraction: 0.41, unit: "percent" },
+                window: { id: "1w", label: "Weekly", resetsAt: Date.now() + 604_800_000 },
+              },
+            ],
+            metadata: { billingKind: "unified", email: "user@example.com" },
+          },
+        ],
+        accountsWithoutUsage: [{ provider: "cursor" }],
       }),
       // Prevent fallback SQLite reads during this unit test.
       agentDbPath: join(tmpdir(), "missing-omp-agent.db"),
@@ -172,38 +177,36 @@ describe("OmpQuotaProvider", () => {
       logger: createTestLogger(),
       fetch: fetchMock as unknown as typeof fetch,
       agentDbPath: dbPath,
-      usageCommandRunner: async () => ({
-        stdout: JSON.stringify({
-          generatedAt: Date.now(),
-          reports: [
-            {
-              provider: "google-antigravity",
-              fetchedAt: Date.now(),
-              limits: [
-                {
-                  id: "google-antigravity:google:default:daily",
-                  label: "Usage (Google)",
-                  amount: { usedFraction: 0, unit: "percent" },
-                  window: { id: "daily", label: "Daily", resetsAt: Date.now() + 86_400_000 },
-                },
-                {
-                  id: "google-antigravity:openai:default:daily",
-                  label: "Usage (OpenAI)",
-                  amount: { usedFraction: 0, unit: "percent" },
-                  window: { id: "daily", label: "Daily", resetsAt: Date.now() + 86_400_000 },
-                },
-                {
-                  id: "google-antigravity:anthropic:default:daily",
-                  label: "Usage (Anthropic)",
-                  amount: { usedFraction: 0, unit: "percent" },
-                  window: { id: "daily", label: "Daily", resetsAt: Date.now() + 86_400_000 },
-                },
-              ],
-              metadata: { email: "user@example.com", projectId: "proj-1" },
-            },
-          ],
-        }),
-        stderr: "",
+      usageCommandRunner: async () => ({ stdout: "", stderr: "" }),
+      readReports: async () => ({
+        generatedAt: Date.now(),
+        reports: [
+          {
+            provider: "google-antigravity",
+            fetchedAt: Date.now(),
+            limits: [
+              {
+                id: "google-antigravity:google:default:daily",
+                label: "Usage (Google)",
+                amount: { usedFraction: 0, unit: "percent" },
+                window: { id: "daily", label: "Daily", resetsAt: Date.now() + 86_400_000 },
+              },
+              {
+                id: "google-antigravity:openai:default:daily",
+                label: "Usage (OpenAI)",
+                amount: { usedFraction: 0, unit: "percent" },
+                window: { id: "daily", label: "Daily", resetsAt: Date.now() + 86_400_000 },
+              },
+              {
+                id: "google-antigravity:anthropic:default:daily",
+                label: "Usage (Anthropic)",
+                amount: { usedFraction: 0, unit: "percent" },
+                window: { id: "daily", label: "Daily", resetsAt: Date.now() + 86_400_000 },
+              },
+            ],
+            metadata: { email: "user@example.com", projectId: "proj-1" },
+          },
+        ],
       }),
     });
 
@@ -292,10 +295,8 @@ describe("OmpQuotaProvider", () => {
       logger: createTestLogger(),
       fetch: fetchMock as unknown as typeof fetch,
       agentDbPath: dbPath,
-      usageCommandRunner: async () => ({
-        stdout: JSON.stringify({ reports: [] }),
-        stderr: "",
-      }),
+      usageCommandRunner: async () => ({ stdout: "", stderr: "" }),
+      readReports: async () => ({ reports: [] }),
     });
 
     const usage = await provider.fetchUsage();
@@ -354,38 +355,36 @@ describe("OmpQuotaProvider", () => {
       logger: createTestLogger(),
       fetch: fetchMock as unknown as typeof fetch,
       agentDbPath: dbPath,
-      usageCommandRunner: async () => ({
-        stdout: JSON.stringify({
-          generatedAt: Date.now(),
-          reports: [
-            {
-              provider: "google-antigravity",
-              fetchedAt: Date.now(),
-              limits: [
-                {
-                  id: "google-antigravity:google:default:daily",
-                  label: "Usage (Google)",
-                  amount: { usedFraction: 0.1, unit: "percent" },
-                  window: { id: "daily", label: "Daily", resetsAt: Date.now() + 86_400_000 },
-                },
-                {
-                  id: "google-antigravity:openai:default:daily",
-                  label: "Usage (OpenAI)",
-                  amount: { usedFraction: 0.2, unit: "percent" },
-                  window: { id: "daily", label: "Daily", resetsAt: Date.now() + 86_400_000 },
-                },
-                {
-                  id: "google-antigravity:anthropic:default:daily",
-                  label: "Usage (Anthropic)",
-                  amount: { usedFraction: 0.3, unit: "percent" },
-                  window: { id: "daily", label: "Daily", resetsAt: Date.now() + 86_400_000 },
-                },
-              ],
-              metadata: { email: "user@example.com", projectId: "proj-1" },
-            },
-          ],
-        }),
-        stderr: "",
+      usageCommandRunner: async () => ({ stdout: "", stderr: "" }),
+      readReports: async () => ({
+        generatedAt: Date.now(),
+        reports: [
+          {
+            provider: "google-antigravity",
+            fetchedAt: Date.now(),
+            limits: [
+              {
+                id: "google-antigravity:google:default:daily",
+                label: "Usage (Google)",
+                amount: { usedFraction: 0.1, unit: "percent" },
+                window: { id: "daily", label: "Daily", resetsAt: Date.now() + 86_400_000 },
+              },
+              {
+                id: "google-antigravity:openai:default:daily",
+                label: "Usage (OpenAI)",
+                amount: { usedFraction: 0.2, unit: "percent" },
+                window: { id: "daily", label: "Daily", resetsAt: Date.now() + 86_400_000 },
+              },
+              {
+                id: "google-antigravity:anthropic:default:daily",
+                label: "Usage (Anthropic)",
+                amount: { usedFraction: 0.3, unit: "percent" },
+                window: { id: "daily", label: "Daily", resetsAt: Date.now() + 86_400_000 },
+              },
+            ],
+            metadata: { email: "user@example.com", projectId: "proj-1" },
+          },
+        ],
       }),
     });
 
@@ -433,24 +432,22 @@ describe("OmpQuotaProvider", () => {
       logger: createTestLogger(),
       fetch: fetchMock as unknown as typeof fetch,
       agentDbPath: dbPath,
-      usageCommandRunner: async () => ({
-        stdout: JSON.stringify({
-          reports: [
-            {
-              provider: "cursor",
-              fetchedAt: Date.now(),
-              limits: [
-                {
-                  id: "cursor:usd:individual-auto",
-                  label: "Cursor Models",
-                  amount: { usedFraction: 0.01, unit: "percent" },
-                },
-              ],
-              metadata: { email: "work@example.com", credentialId: 1 },
-            },
-          ],
-        }),
-        stderr: "",
+      usageCommandRunner: async () => ({ stdout: "", stderr: "" }),
+      readReports: async () => ({
+        reports: [
+          {
+            provider: "cursor",
+            fetchedAt: Date.now(),
+            limits: [
+              {
+                id: "cursor:usd:individual-auto",
+                label: "Cursor Models",
+                amount: { usedFraction: 0.01, unit: "percent" },
+              },
+            ],
+            metadata: { email: "work@example.com", credentialId: 1 },
+          },
+        ],
       }),
     });
 
@@ -494,13 +491,11 @@ describe("OmpQuotaProvider", () => {
       logger: createTestLogger(),
       fetch: fetchMock as unknown as typeof fetch,
       agentDbPath: dbPath,
-      usageCommandRunner: async () => ({
-        stdout: JSON.stringify({
-          generatedAt: Date.now(),
-          reports: [],
-          accountsWithoutUsage: [{ provider: "cursor" }],
-        }),
-        stderr: "",
+      usageCommandRunner: async () => ({ stdout: "", stderr: "" }),
+      readReports: async () => ({
+        generatedAt: Date.now(),
+        reports: [],
+        accountsWithoutUsage: [{ provider: "cursor" }],
       }),
     });
 
@@ -536,10 +531,8 @@ describe("OmpQuotaProvider", () => {
     const provider = new OmpQuotaProvider({
       logger: createTestLogger(),
       agentDbPath: dbPath,
-      usageCommandRunner: async () => ({
-        stdout: JSON.stringify({ reports: [], accountsWithoutUsage: [] }),
-        stderr: "",
-      }),
+      usageCommandRunner: async () => ({ stdout: "", stderr: "" }),
+      readReports: async () => ({ reports: [], accountsWithoutUsage: [] }),
     });
 
     await expect(provider.fetchUsage()).resolves.toMatchObject({
@@ -564,10 +557,8 @@ describe("OmpQuotaProvider", () => {
     const provider = new OmpQuotaProvider({
       logger: createTestLogger(),
       agentDbPath: dbPath,
-      usageCommandRunner: async () => ({
-        stdout: JSON.stringify({ reports: [], accountsWithoutUsage: [] }),
-        stderr: "",
-      }),
+      usageCommandRunner: async () => ({ stdout: "", stderr: "" }),
+      readReports: async () => ({ reports: [], accountsWithoutUsage: [] }),
     });
 
     await expect(provider.fetchUsage()).resolves.toMatchObject({
@@ -587,10 +578,8 @@ describe("OmpQuotaProvider", () => {
     const provider = new OmpQuotaProvider({
       logger: createTestLogger(),
       agentDbPath: dbPath,
-      usageCommandRunner: async () => ({
-        stdout: JSON.stringify({ reports: [], accountsWithoutUsage: [] }),
-        stderr: "",
-      }),
+      usageCommandRunner: async () => ({ stdout: "", stderr: "" }),
+      readReports: async () => ({ reports: [], accountsWithoutUsage: [] }),
     });
 
     await expect(provider.fetchUsage()).resolves.toMatchObject({
@@ -602,37 +591,35 @@ describe("OmpQuotaProvider", () => {
   it("maps multiple accounts per provider from omp usage --json to distinct cards with groupId and accountEmail", async () => {
     const provider = new OmpQuotaProvider({
       logger: createTestLogger(),
-      usageCommandRunner: async () => ({
-        stdout: JSON.stringify({
-          generatedAt: Date.now(),
-          reports: [
-            {
-              provider: "cursor",
-              fetchedAt: Date.now(),
-              limits: [
-                {
-                  id: "cursor:usd:individual-auto",
-                  label: "Auto usage",
-                  amount: { used: 4.5, limit: 20, unit: "usd" },
-                },
-              ],
-              metadata: { email: "alice@example.com" },
-            },
-            {
-              provider: "cursor",
-              fetchedAt: Date.now(),
-              limits: [
-                {
-                  id: "cursor:usd:individual-auto",
-                  label: "Auto usage",
-                  amount: { used: 12.0, limit: 50, unit: "usd" },
-                },
-              ],
-              metadata: { email: "bob@example.com" },
-            },
-          ],
-        }),
-        stderr: "",
+      usageCommandRunner: async () => ({ stdout: "", stderr: "" }),
+      readReports: async () => ({
+        generatedAt: Date.now(),
+        reports: [
+          {
+            provider: "cursor",
+            fetchedAt: Date.now(),
+            limits: [
+              {
+                id: "cursor:usd:individual-auto",
+                label: "Auto usage",
+                amount: { used: 4.5, limit: 20, unit: "usd" },
+              },
+            ],
+            metadata: { email: "alice@example.com" },
+          },
+          {
+            provider: "cursor",
+            fetchedAt: Date.now(),
+            limits: [
+              {
+                id: "cursor:usd:individual-auto",
+                label: "Auto usage",
+                amount: { used: 12.0, limit: 50, unit: "usd" },
+              },
+            ],
+            metadata: { email: "bob@example.com" },
+          },
+        ],
       }),
       agentDbPath: join(tmpdir(), "missing-omp-agent.db"),
     });
@@ -704,10 +691,8 @@ describe("OmpQuotaProvider", () => {
       logger: createTestLogger(),
       fetch: fetchMock as unknown as typeof fetch,
       agentDbPath: dbPath,
-      usageCommandRunner: async () => ({
-        stdout: JSON.stringify({ reports: [] }),
-        stderr: "",
-      }),
+      usageCommandRunner: async () => ({ stdout: "", stderr: "" }),
+      readReports: async () => ({ reports: [] }),
     });
 
     const usage = await provider.fetchUsage();
@@ -759,6 +744,7 @@ describe("OmpQuotaProvider", () => {
     const provider = new OmpQuotaProvider({
       logger: createTestLogger(),
       agentDbPath: dbPath,
+      readReports: async () => ({ reports: [] }),
       usageCommandRunner: async ({ args }) => {
         commands.push(args);
         if (args[0] === "token" && args[2] === "--list") {
@@ -796,7 +782,6 @@ describe("OmpQuotaProvider", () => {
     expect(commands).toEqual([
       ["token", "grok-build", "--list"],
       ["token", "grok-build", "--account", "1"],
-      ["usage", "--json"],
     ]);
   });
 
@@ -834,6 +819,7 @@ describe("OmpQuotaProvider", () => {
     const provider = new OmpQuotaProvider({
       logger: createTestLogger(),
       agentDbPath: dbPath,
+      readReports: async () => ({ reports: [] }),
       usageCommandRunner: async ({ args }) => {
         commands.push(args);
         if (args[0] === "token" && args[2] === "--list") {
@@ -886,7 +872,6 @@ describe("OmpQuotaProvider", () => {
     expect(commands).toEqual([
       ["token", "grok-build", "--list"],
       ["token", "grok-build", "--account", "2"],
-      ["usage", "--json"],
     ]);
   });
 
@@ -1038,10 +1023,8 @@ describe("OmpQuotaProvider", () => {
       logger: createTestLogger(),
       fetch: fetchMock as unknown as typeof fetch,
       agentDbPath: dbPath,
-      usageCommandRunner: async () => ({
-        stdout: JSON.stringify({ reports: [] }),
-        stderr: "",
-      }),
+      usageCommandRunner: async () => ({ stdout: "", stderr: "" }),
+      readReports: async () => ({ reports: [] }),
     });
 
     const usage = await provider.fetchUsage();
@@ -1108,10 +1091,8 @@ describe("OmpQuotaProvider", () => {
       logger: createTestLogger(),
       fetch: fetchMock as unknown as typeof fetch,
       agentDbPath: dbPath,
-      usageCommandRunner: async () => ({
-        stdout: JSON.stringify({ reports: [], accountsWithoutUsage: [] }),
-        stderr: "",
-      }),
+      usageCommandRunner: async () => ({ stdout: "", stderr: "" }),
+      readReports: async () => ({ reports: [], accountsWithoutUsage: [] }),
     });
 
     const usage = await provider.fetchUsage();
@@ -1149,14 +1130,10 @@ describe("OmpQuotaProvider", () => {
     const provider = new OmpQuotaProvider({
       logger: createTestLogger(),
       agentDbPath: dbPath,
-      usageCommandRunner: async () => ({
-        stdout: JSON.stringify({
-          reports: [],
-          accountsWithoutUsage: [
-            { provider: "grok-build", error: "refresh failed: invalid_grant" },
-          ],
-        }),
-        stderr: "",
+      usageCommandRunner: async () => ({ stdout: "", stderr: "" }),
+      readReports: async () => ({
+        reports: [],
+        accountsWithoutUsage: [{ provider: "grok-build", error: "refresh failed: invalid_grant" }],
       }),
     });
 
@@ -1224,26 +1201,24 @@ describe("OmpQuotaProvider", () => {
       logger: createTestLogger(),
       fetch: fetchMock as unknown as typeof fetch,
       agentDbPath: dbPath,
-      usageCommandRunner: async () => ({
-        stdout: JSON.stringify({
-          generatedAt: Date.now(),
-          reports: [
-            {
-              provider: "cursor",
-              fetchedAt: Date.now(),
-              limits: [
-                {
-                  id: "cursor:usd:individual-auto",
-                  label: "Auto usage",
-                  amount: { used: 4.5, limit: 20, unit: "usd" },
-                },
-              ],
-              metadata: { email: "cursor@example.com" },
-            },
-          ],
-          accountsWithoutUsage: [],
-        }),
-        stderr: "",
+      usageCommandRunner: async () => ({ stdout: "", stderr: "" }),
+      readReports: async () => ({
+        generatedAt: Date.now(),
+        reports: [
+          {
+            provider: "cursor",
+            fetchedAt: Date.now(),
+            limits: [
+              {
+                id: "cursor:usd:individual-auto",
+                label: "Auto usage",
+                amount: { used: 4.5, limit: 20, unit: "usd" },
+              },
+            ],
+            metadata: { email: "cursor@example.com" },
+          },
+        ],
+        accountsWithoutUsage: [],
       }),
     });
 
@@ -1308,12 +1283,10 @@ describe("OmpQuotaProvider logins", () => {
         requestedUrls.push(String(url));
         return new Response(null, { status: 404 });
       }) as unknown as typeof fetch,
+      readReports: async () => input.output(),
       usageCommandRunner: async ({ args }) => {
         commands.push(args.join(" "));
-        return {
-          stdout: args[1] === "--json" ? JSON.stringify(input.output()) : "",
-          stderr: "",
-        };
+        return { stdout: "", stderr: "" };
       },
     });
     return { provider, dbPath: join(dir, "agent.db"), commands, requestedUrls };
@@ -1354,15 +1327,13 @@ describe("OmpQuotaProvider logins", () => {
     expect(requestedUrls).toEqual([]);
   });
 
-  it("ignores the local logins a broker client still has from before the broker", async () => {
-    if (!(await canRunSqlite3())) return;
-    const { provider, dbPath, requestedUrls } = setup({
+  it("does not fall back to a local CLI or stale credentials when the broker peer is missing", async () => {
+    const { provider, commands, requestedUrls } = setup({
       brokerUrl: "http://broker.example.com:8770",
       output: () => ({ reports: [claudeReport(Date.now())] }),
     });
-    await createOauthCredentialDb(dbPath, "google-antigravity", antigravityLogin);
-
-    expect(idsOf(await provider.fetchUsage())).toEqual(["omp-claude"]);
+    await expect(provider.fetchUsage({ fresh: true })).rejects.toThrow("No plan usage reader");
+    expect(commands).toEqual([]);
     expect(requestedUrls).toEqual([]);
   });
 
@@ -1395,127 +1366,240 @@ describe("OmpQuotaProvider logins", () => {
     expect(commands).toEqual([]);
   });
 
-  it("drops OMP's cache for a fresh read, at most once a minute", async () => {
-    const { provider, commands } = setup({
-      output: () => ({ reports: [claudeReport(Date.now())] }),
-    });
-    await provider.fetchUsage();
-    expect(commands).not.toContain("usage invalidate");
-    await provider.fetchUsage({ fresh: true });
-    await provider.fetchUsage({ fresh: true });
-    expect(commands.filter((command) => command === "usage invalidate")).toHaveLength(1);
-    expect(commands.filter((command) => command.includes("reset"))).toEqual([]);
-  });
-
-  it("says a fresh read got the old report back, or none at all", async () => {
-    let output: unknown = { reports: [claudeReport(Date.now() - 3 * 60_000)] };
-    const held = setup({ output: () => output });
-    // Three minutes is normal for OMP's cache, but not after it was dropped.
-    expect(await held.provider.fetchUsage()).not.toHaveProperty("refreshError");
-    expect(await held.provider.fetchUsage({ fresh: true })).toMatchObject({
-      refreshError: "Anthropic is rate-limiting usage checks",
-    });
-    expect(held.provider.isUpstreamFailing()).toBe(true);
-
-    output = {
-      reports: [],
-      accountsWithoutUsage: [
-        { provider: "anthropic", type: "oauth", email: "claude@example.com" },
-        { provider: "opencode-go", type: "api_key" },
-      ],
-    };
-    expect(await held.provider.fetchUsage()).toMatchObject({
-      providerId: "omp-claude",
+  it("does not invent a rate limit from the age or absence of a reading", async () => {
+    const at = Date.now() - 216 * 60_000;
+    const login = { provider: "anthropic", email: "claude@example.com" };
+    let output = { reports: [claudeReport(at)], accountsWithoutUsage: [login] };
+    const { provider, commands } = setup({ output: () => output });
+    const old = await provider.fetchUsage({ fresh: true });
+    expect(old).toMatchObject({ fetchedAt: new Date(at).toISOString(), status: "available" });
+    expect(old).not.toHaveProperty("refreshError");
+    expect(old).not.toHaveProperty("nextRefreshAt");
+    output = { reports: [], accountsWithoutUsage: [login] };
+    expect(await provider.fetchUsage()).toMatchObject({
       status: "unavailable",
-      accountEmail: "claude@example.com",
-      error: "Anthropic is rate-limiting usage checks",
+      error: "No usage reading yet",
     });
+    expect(commands.every((command) => command.startsWith("token grok-build"))).toBe(true);
   });
-});
 
-describe("OmpQuotaProvider Claude rate limit", () => {
-  function providerFor(output: unknown): OmpQuotaProvider {
-    const homeDir = mkdtempSync(join(tmpdir(), "paseo-omp-claude-limit-"));
-    tempDirs.push(homeDir);
-    return new OmpQuotaProvider({
-      logger: createTestLogger(),
-      homeDir,
-      usageCommandRunner: async ({ args }) => ({
-        stdout: args[1] === "--json" ? JSON.stringify(output) : "",
-        stderr: "",
-      }),
+  it("scopes other plans at the broker before collection, including forced invalidation", async () => {
+    const logger = createTestLogger();
+    const dir = mkdtempSync(join(tmpdir(), "omp-scoped-"));
+    tempDirs.push(dir);
+    const path = join(dir, "agent.db");
+    await createOauthCredentialDb(path, "openai-codex", {
+      email: "test@example.com",
+      access: "fixture",
     });
-  }
-  async function failingAfter(output: unknown): Promise<boolean> {
-    const provider = providerFor(output);
-    await provider.fetchUsage();
-    return provider.isUpstreamFailing();
-  }
-  const claudeReport = (fetchedAt: number) => ({
-    provider: "anthropic",
-    fetchedAt,
-    limits: [
-      {
-        id: "anthropic:5h",
-        label: "Claude 5 Hour",
-        amount: { usedFraction: 0.1, unit: "percent" },
+    const hits: string[] = [];
+    const reports = new OmpReportReader({
+      home: dir,
+      logger,
+      broker: async () => ({ url: "http://broker.invalid", token: "fixture" }),
+      fetch: async (url, init) => {
+        hits.push(`${init?.method} ${String(url)}`);
+        return jsonResponse({
+          reports: [
+            {
+              provider: "openai-codex",
+              fetchedAt: Date.now(),
+              metadata: { email: "test@example.com" },
+              limits: [{ id: "weekly", amount: { usedFraction: 0.15 } }],
+            },
+          ],
+        });
       },
-    ],
-    metadata: { email: "user@example.com", accountId: "acct-1" },
-  });
-
-  it("reports a failing upstream while OMP serves a stale or missing Claude report", async () => {
-    // OMP's report is 3.6 hours old: it keeps returning its last good copy through 429s.
-    expect(await failingAfter({ reports: [claudeReport(Date.now() - 216 * 60_000)] })).toBe(true);
-    // On broker clients the same throttle shows up as a login with no usage at all.
-    expect(
-      await failingAfter({
-        reports: [],
-        accountsWithoutUsage: [{ provider: "anthropic", email: "user@example.com" }],
-      }),
-    ).toBe(true);
-  });
-
-  // Regression: OMP 19 also lists an account that has a fresh report under
-  // accountsWithoutUsage. Counting that as a failure kept OMP refreshes off for a day.
-  it("is healthy when the Claude login without usage has a fresh report", async () => {
-    expect(
-      await failingAfter({
-        reports: [claudeReport(Date.now() - 60_000)],
-        accountsWithoutUsage: [
-          { provider: "anthropic", email: "user@example.com", accountId: "acct-1" },
-        ],
-      }),
-    ).toBe(false);
-    expect(
-      await failingAfter({ reports: [], accountsWithoutUsage: [{ provider: "opencode-go" }] }),
-    ).toBe(false);
-  });
-
-  it("labels a stale Claude card with the rate limit and keeps when it was fetched", async () => {
-    const fetchedAt = Date.now() - 216 * 60_000;
-    const usage = await providerFor({ reports: [claudeReport(fetchedAt)] }).fetchUsage();
-    expect(usage).toMatchObject({
-      groupId: "omp-claude",
-      fetchedAt: new Date(fetchedAt).toISOString(),
-      refreshError: "Anthropic is rate-limiting usage checks",
     });
-    const fresh = await providerFor({ reports: [claudeReport(Date.now() - 60_000)] }).fetchUsage();
-    expect(fresh).not.toHaveProperty("refreshError");
-  });
-
-  it("fails the fetch when omp usage itself fails, instead of returning no cards", async () => {
-    const homeDir = mkdtempSync(join(tmpdir(), "paseo-omp-claude-limit-"));
-    tempDirs.push(homeDir);
     const provider = new OmpQuotaProvider({
-      logger: createTestLogger(),
-      homeDir,
-      usageCommandRunner: async ({ args }) => {
-        if (args[0] === "usage") throw new Error("spawn omp ENOENT");
-        return { stdout: "", stderr: "" };
-      },
+      homeDir: dir,
+      agentDbPath: path,
+      logger,
+      usageCommandRunner: async () => ({ stdout: "", stderr: "" }),
+      readReports: reports.read.bind(reports),
     });
-    await expect(provider.fetchUsage()).rejects.toThrow("omp usage failed: spawn omp ENOENT");
+    await provider.fetchUsage();
+    const card = await provider.fetchUsage({ fresh: true });
+    expect(card).toMatchObject({
+      providerId: "omp-codex",
+      windows: [{ id: "weekly", usedPct: 15 }],
+    });
+    expect(hits).toEqual([
+      "GET http://broker.invalid/v1/usage?provider=openai-codex",
+      "POST http://broker.invalid/v1/usage/stale?provider=openai-codex",
+      "GET http://broker.invalid/v1/usage?provider=openai-codex",
+    ]);
+  });
+
+  it("samples headers passively, shares stale opens, honors a broker 429 across restarts and records only observation times", async ({
+    onTestFinished,
+  }) => {
+    const logger = createTestLogger();
+    const dir = mkdtempSync(join(tmpdir(), "omp-header-"));
+    tempDirs.push(dir);
+    const path = join(dir, "agent.db");
+    const identity = { email: "test@example.com", orgId: "work", accountId: "account" };
+    await createOauthCredentialDb(path, "anthropic", { ...identity, access: "fixture" });
+    const sql = new FixtureDatabase(path);
+    const database = openDaemonDatabase({ path: ":memory:", modules: [planUsageSchema], logger });
+    sql.exec("CREATE TABLE cache(key TEXT PRIMARY KEY,value TEXT,expires_at INTEGER)");
+    const save = sql.prepare("INSERT OR REPLACE INTO cache VALUES(?,?,?)");
+    const start = Date.now();
+    let now = start;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const throttle = "usage_cache:usage-throttle:3:anthropic:default";
+    const writeHeader = (at: number, weekly: number, orgId = "work") => {
+      const report = {
+        provider: "anthropic",
+        fetchedAt: at,
+        metadata: { ...identity, orgId, source: "ratelimit-headers", headersUpdatedAt: at },
+        limits: [
+          {
+            id: "anthropic:5h",
+            label: "Claude 5 Hour",
+            amount: { usedFraction: 0.08 },
+            window: { resetsAt: at + 18_000_000 },
+          },
+          {
+            id: "anthropic:7d",
+            label: "Claude 7 Day",
+            amount: { usedFraction: weekly },
+            window: { resetsAt: at + 604_800_000 },
+          },
+          { id: "anthropic:7d:fable", label: "Fable", amount: { usedFraction: 0.33 } },
+        ],
+      };
+      save.run(
+        `usage_cache:report:3:anthropic:default:oauth|org:${orgId}`,
+        JSON.stringify({ value: report, expiresAt: at - 1 }),
+        Math.floor((at + 86_400_000) / 1000),
+      );
+      return report;
+    };
+    const hits: string[] = [];
+    let until = 0;
+    const server = createServer((req, res) => {
+      hits.push(`${req.method} ${req.url}`);
+      if (hits.length === 1) {
+        until = now + 3_517_000;
+        save.run(
+          throttle,
+          JSON.stringify({ value: null, expiresAt: until }),
+          Math.floor(until / 1000),
+        );
+        res.end(JSON.stringify({ reports: [] }));
+        return;
+      }
+      const report = writeHeader(now, 0.71);
+      report.limits.push({
+        id: "anthropic:7d:opus",
+        label: "Opus",
+        amount: { usedFraction: 0.42 },
+      });
+      res.end(JSON.stringify({ reports: [report] }));
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("No test server");
+    const url = `http://127.0.0.1:${address.port}`;
+    const commands: string[] = [];
+    function reader() {
+      const reports = new OmpReportReader({
+        home: dir,
+        fetch,
+        logger,
+        broker: async () => ({ url, token: "fixture" }),
+      });
+      const provider = new OmpQuotaProvider({
+        logger,
+        database,
+        agentDbPath: path,
+        homeDir: dir,
+        readReports: reports.read.bind(reports),
+        usageCommandRunner: async ({ args }) => {
+          commands.push(args.join(" "));
+          return { stdout: "", stderr: "" };
+        },
+      });
+      return new ProviderUsageService({ logger, fetchers: [provider] });
+    }
+    let service = reader();
+    onTestFinished(() => {
+      clock.mockRestore();
+      service.dispose();
+      server.close();
+      server.closeAllConnections();
+      sql.close();
+      database.close();
+    });
+    writeHeader(now, 0.92);
+    writeHeader(now + 1000, 0.01, "other");
+    service.notifyClientConnected();
+    const first = (await service.listUsage()).providers[0]!;
+    expect(first.windows.map((w) => w.usedPct)).toEqual([8, 92, 33]);
+    expect(first.headroomTone).toBe("low");
+    const open = async () => (await service.readUsage({ fresh: true })).providers[0]!;
+    const passive = async () => (await service.readUsage({ fresh: false })).providers[0]!;
+    await open();
+    now += 300_001;
+    writeHeader(now, 0.94);
+    expect((await passive()).windows[1]?.usedPct).toBe(94);
+    const last = now;
+    now += 15 * 60_000;
+    await open();
+    now += 3 * 3_600_000;
+    service.notifyClientConnected();
+    expect((await passive()).fetchedAt).toBe(new Date(last).toISOString());
+    expect(hits).toEqual([]);
+    const peer = () =>
+      setup({
+        brokerUrl: "http://reader.example.com:8770",
+        output: () => ({ reports: [] }),
+        findBrokerHostUsage: () => ({
+          readUsage: async (options) => (await service.readUsage(options)).providers,
+        }),
+      }).provider;
+    const peers = [peer(), peer()];
+    const [a, b] = await Promise.all(
+      peers.map(async (client) => {
+        const cards = await client.fetchUsage({ fresh: true });
+        if (!Array.isArray(cards)) throw new Error("Expected broker cards");
+        return cards[0]!;
+      }),
+    );
+    expect(hits).toEqual(["GET /v1/usage?provider=anthropic"]);
+    for (const card of [a, b]) {
+      expect(card.checkAvailableAt).toBe(new Date(until).toISOString());
+      expect(card.nextRefreshAt).toBeUndefined();
+      expect(card.fetchedAt).toBe(new Date(last).toISOString());
+    }
+    service.dispose();
+    service = reader();
+    expect((await open()).checkAvailableAt).toBe(new Date(until).toISOString());
+    now += 300_001;
+    writeHeader(now, 0.96);
+    const held = await passive();
+    expect(held.windows[1]?.usedPct).toBe(96);
+    expect(held.refreshError).toBeUndefined();
+    expect(held.checkAvailableAt).toBe(new Date(until).toISOString());
+    const history = database.read((db) =>
+      db.all<{ at: number }>(
+        "SELECT at FROM plan_usage_samples WHERE id='anthropic:5h' ORDER BY at",
+      ),
+    );
+    expect(history.map((row) => row.at)).toEqual([start, last, now]);
+    now = until - 1;
+    await open();
+    now++;
+    await passive();
+    expect(hits).toHaveLength(1);
+    const success = await open();
+    expect(success.checkAvailableAt).toBeUndefined();
+    expect(success.windows.map((w) => w.usedPct)).toEqual([8, 71, 33, 42]);
+    await open();
+    expect(hits).toEqual(Array(2).fill("GET /v1/usage?provider=anthropic"));
+    expect(commands.every((cmd) => cmd === "token grok-build --list")).toBe(true);
   });
 });
 
@@ -1591,6 +1675,11 @@ describe("OmpQuotaProvider saved Claude resets", () => {
       homeDir,
       fetch: async () => {
         throw new Error("no network in tests");
+      },
+      readReports: async () => {
+        const result = runner(["usage", "--json"]);
+        if (result instanceof Error) throw result;
+        return JSON.parse(result.stdout);
       },
       usageCommandRunner: async ({ args }) => {
         calls.push(args);
@@ -1904,51 +1993,49 @@ describe("resolveActiveOmpCardIds", () => {
     const provider = new OmpQuotaProvider({
       agentDbPath: join(tmpdir(), "missing-omp-agent.db"),
       logger: createTestLogger(),
-      usageCommandRunner: async () => ({
-        stdout: JSON.stringify({
-          reports: [
-            {
-              provider: "google-antigravity",
-              fetchedAt: Date.now(),
-              metadata: { email: "test@example.com" },
-              raw: {
-                groups: [
-                  {
-                    displayName: "Gemini Models",
-                    buckets: [
-                      {
-                        bucketId: "gw",
-                        displayName: "Weekly Limit Remaining",
-                        remainingFraction: 0.6,
-                      },
-                      {
-                        bucketId: "g5",
-                        displayName: "Five Hour Limit Remaining",
-                        remainingFraction: 1,
-                      },
-                    ],
-                  },
-                  {
-                    displayName: "Claude and GPT models",
-                    buckets: [
-                      {
-                        bucketId: "3pw",
-                        displayName: "Weekly Limit Remaining",
-                        remainingFraction: 0.9,
-                      },
-                      {
-                        bucketId: "3p5",
-                        displayName: "Five Hour Limit Remaining",
-                        remainingFraction: 0.8,
-                      },
-                    ],
-                  },
-                ],
-              },
+      usageCommandRunner: async () => ({ stdout: "", stderr: "" }),
+      readReports: async () => ({
+        reports: [
+          {
+            provider: "google-antigravity",
+            fetchedAt: Date.now(),
+            metadata: { email: "test@example.com" },
+            raw: {
+              groups: [
+                {
+                  displayName: "Gemini Models",
+                  buckets: [
+                    {
+                      bucketId: "gw",
+                      displayName: "Weekly Limit Remaining",
+                      remainingFraction: 0.6,
+                    },
+                    {
+                      bucketId: "g5",
+                      displayName: "Five Hour Limit Remaining",
+                      remainingFraction: 1,
+                    },
+                  ],
+                },
+                {
+                  displayName: "Claude and GPT models",
+                  buckets: [
+                    {
+                      bucketId: "3pw",
+                      displayName: "Weekly Limit Remaining",
+                      remainingFraction: 0.9,
+                    },
+                    {
+                      bucketId: "3p5",
+                      displayName: "Five Hour Limit Remaining",
+                      remainingFraction: 0.8,
+                    },
+                  ],
+                },
+              ],
             },
-          ],
-        }),
-        stderr: "",
+          },
+        ],
       }),
     });
 
@@ -1968,59 +2055,57 @@ describe("resolveActiveOmpCardIds", () => {
     const provider = new OmpQuotaProvider({
       agentDbPath: join(tmpdir(), "missing-omp-agent.db"),
       logger: createTestLogger(),
-      usageCommandRunner: async () => ({
-        stdout: JSON.stringify({
-          reports: [
-            {
-              provider: "google-antigravity",
-              fetchedAt: Date.now(),
-              metadata: { email: "test@example.com" },
-              limits: [
-                {
-                  id: "google-antigravity:google:default:gemini-weekly",
-                  label: "Gemini",
-                  amount: { usedFraction: 0.4, unit: "percent" },
-                  window: { id: "weekly", label: "Weekly", resetsAt: Date.now() + 86_400_000 },
-                },
-                {
-                  id: "google-antigravity:google:default:gemini-5h",
-                  label: "Gemini",
-                  amount: { usedFraction: 0.1, unit: "percent" },
-                  window: { id: "5h", label: "5 Hour", resetsAt: Date.now() + 18_000_000 },
-                },
-                {
-                  id: "google-antigravity:anthropic:default:3p-5h",
-                  label: "Claude & GPT (shared)",
-                  scope: { windowId: "5h", shared: true, sharedGroup: "3p-5h:5h" },
-                  amount: { usedFraction: 0.2, unit: "percent" },
-                  window: { id: "5h", label: "5 Hour", resetsAt: Date.now() + 18_000_000 },
-                },
-                {
-                  id: "google-antigravity:openai:default:3p-5h",
-                  label: "Claude & GPT (shared)",
-                  scope: { windowId: "5h", shared: true, sharedGroup: "3p-5h:5h" },
-                  amount: { usedFraction: 0.2, unit: "percent" },
-                  window: { id: "5h", label: "5 Hour", resetsAt: Date.now() + 18_000_000 },
-                },
-                {
-                  id: "google-antigravity:anthropic:default:3p-weekly",
-                  label: "Claude & GPT (shared)",
-                  scope: { windowId: "weekly", shared: true, sharedGroup: "3p-weekly:weekly" },
-                  amount: { usedFraction: 0.05, unit: "percent" },
-                  window: { id: "weekly", label: "Weekly", resetsAt: Date.now() + 604_800_000 },
-                },
-                {
-                  id: "google-antigravity:openai:default:3p-weekly",
-                  label: "Claude & GPT (shared)",
-                  scope: { windowId: "weekly", shared: true, sharedGroup: "3p-weekly:weekly" },
-                  amount: { usedFraction: 0.05, unit: "percent" },
-                  window: { id: "weekly", label: "Weekly", resetsAt: Date.now() + 604_800_000 },
-                },
-              ],
-            },
-          ],
-        }),
-        stderr: "",
+      usageCommandRunner: async () => ({ stdout: "", stderr: "" }),
+      readReports: async () => ({
+        reports: [
+          {
+            provider: "google-antigravity",
+            fetchedAt: Date.now(),
+            metadata: { email: "test@example.com" },
+            limits: [
+              {
+                id: "google-antigravity:google:default:gemini-weekly",
+                label: "Gemini",
+                amount: { usedFraction: 0.4, unit: "percent" },
+                window: { id: "weekly", label: "Weekly", resetsAt: Date.now() + 86_400_000 },
+              },
+              {
+                id: "google-antigravity:google:default:gemini-5h",
+                label: "Gemini",
+                amount: { usedFraction: 0.1, unit: "percent" },
+                window: { id: "5h", label: "5 Hour", resetsAt: Date.now() + 18_000_000 },
+              },
+              {
+                id: "google-antigravity:anthropic:default:3p-5h",
+                label: "Claude & GPT (shared)",
+                scope: { windowId: "5h", shared: true, sharedGroup: "3p-5h:5h" },
+                amount: { usedFraction: 0.2, unit: "percent" },
+                window: { id: "5h", label: "5 Hour", resetsAt: Date.now() + 18_000_000 },
+              },
+              {
+                id: "google-antigravity:openai:default:3p-5h",
+                label: "Claude & GPT (shared)",
+                scope: { windowId: "5h", shared: true, sharedGroup: "3p-5h:5h" },
+                amount: { usedFraction: 0.2, unit: "percent" },
+                window: { id: "5h", label: "5 Hour", resetsAt: Date.now() + 18_000_000 },
+              },
+              {
+                id: "google-antigravity:anthropic:default:3p-weekly",
+                label: "Claude & GPT (shared)",
+                scope: { windowId: "weekly", shared: true, sharedGroup: "3p-weekly:weekly" },
+                amount: { usedFraction: 0.05, unit: "percent" },
+                window: { id: "weekly", label: "Weekly", resetsAt: Date.now() + 604_800_000 },
+              },
+              {
+                id: "google-antigravity:openai:default:3p-weekly",
+                label: "Claude & GPT (shared)",
+                scope: { windowId: "weekly", shared: true, sharedGroup: "3p-weekly:weekly" },
+                amount: { usedFraction: 0.05, unit: "percent" },
+                window: { id: "weekly", label: "Weekly", resetsAt: Date.now() + 604_800_000 },
+              },
+            ],
+          },
+        ],
       }),
     });
 

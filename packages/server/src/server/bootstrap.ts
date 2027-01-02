@@ -380,7 +380,7 @@ import {
   parseServiceTunnelExposureId,
   TunnelManager,
 } from "./tunnels/index.js";
-import { BuiltinPluginLoader } from "./plugins/builtin/index.js";
+import { BuiltinPluginLoader, builtinPlugins } from "./plugins/builtin/index.js";
 import { ManagedPluginSources } from "./plugins/managed-source.js";
 import { ProjectIconStore } from "../utils/project-custom-icon.js";
 
@@ -632,7 +632,15 @@ export interface PaseoDaemonDependencies {
 }
 
 function resolveBuiltinPluginLoader(dependencies: PaseoDaemonDependencies): BuiltinPluginLoader {
-  return dependencies.builtinPlugins ?? new BuiltinPluginLoader();
+  // These upstream sources bypass Plan usage: even OMP discovery runs an unscoped
+  // `omp usage`, and the Claude source has its own polling and retry loop.
+  return (
+    dependencies.builtinPlugins ??
+    new BuiltinPluginLoader(
+      undefined,
+      builtinPlugins.filter((id) => id !== "omp-usage-source" && id !== "claude-usage-source"),
+    )
+  );
 }
 
 function createBootstrapManagedProcessRegistry(
