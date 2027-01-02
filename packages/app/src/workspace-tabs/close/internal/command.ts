@@ -2,6 +2,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { createStore } from "zustand/vanilla";
+import { releaseChatAudio } from "@/audio/session-lifetime";
 import type { DismissToast } from "@/components/toast-host";
 import { getDesktopHost } from "@/desktop/host";
 import { removeResidentBrowserWebview } from "@/desktop/browser/resident-webviews";
@@ -222,6 +223,9 @@ function removeTabsBatch(
         removeResidentBrowserWebview(browserId);
         void getDesktopHost()?.browser?.unregisterWorkspaceBrowser?.(browserId);
       }
+    }
+    if (target.kind === "agent" || target.kind === "draft") {
+      releaseChatAudio(serverId, target);
     }
     closedIds.add(tabId);
     layoutTargets.push({

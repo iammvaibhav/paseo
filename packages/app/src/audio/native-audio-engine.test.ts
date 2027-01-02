@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { fakeTwoWayAudio } from "@/test-utils/fake-native-audio";
 import type { AudioEngineCallbacks } from "./audio-engine-types";
 import { createNativeAudioEngine, type NativeAudioEngineDeps } from "./native-audio-engine";
@@ -418,6 +418,41 @@ test("destroy racing an in-flight stopCapture aborts drain, never hangs, and rel
   expect(fake.hasEngine()).toBe(false);
   fake.emitChunk(new Uint8Array([0x77, 0x88]));
   expect(chunks).toEqual([]);
+});
+
+test("stop during a native device open releases late recording before the next start", async () => {
+  const fake = fakeTwoWayAudio({ holdStart: true });
+  const engine = createNativeAudioEngine(deps(fake.native), recordingCallbacks);
+  const began = fake.nextStartBegins();
+  const first = expect(engine.startCapture()).rejects.toThrow("cancelled");
+  await began;
+  await engine.stopCapture();
+  const next = fake.nextStartBegins();
+  const restart = engine.startCapture();
+  fake.finishStart();
+  await first;
+  await next;
+  expect(fake.isRecording()).toBe(false);
+  expect(fake.sessionActive()).toBe(false);
+  fake.finishStart();
+  await restart;
+  expect(fake.isRecording()).toBe(true);
+  await engine.destroy();
+});
+
+test("a hangup after sleep stops native buffers even past the estimated drain time", async () => {
+  const { native, stops } = streamingNative();
+  const engine = createNativeAudioEngine(deps(native), recordingCallbacks);
+  await engine.initialize();
+  engine.streamPcm(new Uint8Array(48000), "audio/pcm;rate=24000");
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60000);
+  try {
+    engine.stopStream();
+    expect(stops()).toBe(1);
+  } finally {
+    clock.mockRestore();
+    await engine.destroy();
+  }
 });
 
 test("destroy racing an in-flight startCapture does not hang and releases listeners and lease", async () => {

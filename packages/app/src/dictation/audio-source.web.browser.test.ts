@@ -348,6 +348,37 @@ describe("createDictationAudioSource (web)", () => {
     expect(events).toEqual(["live:4", "unmute:start:4", "unmute:done:4", "track:stop:4"]);
   });
 
+  it("releases the input when MediaRecorder fails or never acknowledges stop", async () => {
+    const mic = installSyntheticMicrophone();
+    let dispatch!: (type: string) => void;
+    installMediaRecorderFallback(
+      class extends EventTarget {
+        state: RecordingState = "recording";
+        start() {
+          dispatch = (type) => this.dispatchEvent(new Event(type));
+        }
+        stop() {
+          this.state = "inactive";
+        }
+      } as unknown as typeof MediaRecorder,
+    );
+    const interrupted = vi.fn();
+    const source = createDictationAudioSource({ onPcmSegment() {}, onInterruption: interrupted });
+    await source.start();
+    dispatch("error");
+    await vi.waitFor(() => expect(mic.openedContexts[0].state).toBe("closed"));
+    expect(interrupted).toHaveBeenCalledOnce();
+    expect(mic.openedStreams[0].getTracks()[0].readyState).toBe("ended");
+
+    await source.start();
+    const closing = source.stop();
+    await vi.waitFor(() => expect(mic.openedContexts[1].state).toBe("closed"));
+    expect(mic.openedStreams[1].getTracks()[0].readyState).toBe("ended");
+    dispatch("stop");
+    await closing;
+    await source.destroy();
+  });
+
   it("registers MediaRecorder start listener before recorder.start() and awaits unmute before track.stop()", async () => {
     const mic = installSyntheticMicrophone();
     const events: string[] = [];

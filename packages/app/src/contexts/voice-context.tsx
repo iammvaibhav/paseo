@@ -15,6 +15,8 @@ import { ActionToast } from "@/components/ui/action-toast";
 import { useTranslation } from "react-i18next";
 import { useToast } from "@/contexts/toast-context";
 import { createAudioEngine } from "@/audio";
+import { bindAudioLifetime } from "@/audio/session-lifetime";
+import { dictationStore } from "@/dictation/app-store";
 import { getIsElectron, isWeb } from "@/constants/platform";
 import type { AudioEngine } from "@/audio";
 import { pluginAudioOutput } from "@/plugins/audio-output";
@@ -248,6 +250,7 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
   const runtime = runtimeRef.current!;
 
   useEffect(() => pluginAudioOutput.attach(engine), [engine]);
+  useEffect(() => bindAudioLifetime(runtime, dictationStore), [runtime]);
 
   useEffect(() => {
     return () => {
@@ -260,6 +263,7 @@ export function VoiceProvider({ children }: VoiceProviderProps) {
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (appState) => {
       runtime.noteForRecording("app_state", { state: appState });
+      if (appState === "active") runtime.closeIdleMicrophone();
     });
     return () => subscription.remove();
   }, [runtime]);

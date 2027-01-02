@@ -24,6 +24,7 @@ import {
   nativeImage,
   nativeTheme,
   net,
+  powerMonitor,
   protocol,
   screen,
   session,
@@ -1219,6 +1220,14 @@ async function runCliPassthroughIfRequested(): Promise<boolean> {
 
 async function bootstrap(): Promise<void> {
   await app.whenReady();
+  // Chromium's page lifecycle need not freeze a page that holds a live microphone.
+  const notifyPower = (state: "suspend" | "resume") => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.webContents.isDestroyed()) win.webContents.send("paseo:event:system-power", state);
+    }
+  };
+  powerMonitor.on("suspend", () => notifyPower("suspend"));
+  powerMonitor.on("resume", () => notifyPower("resume"));
   installAppSessionPermissions(session.defaultSession, {
     trustedOrigin: APP_TRUSTED_ORIGIN,
     externalProtocolPolicy,

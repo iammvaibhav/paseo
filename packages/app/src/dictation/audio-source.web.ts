@@ -223,8 +223,9 @@ async function disposeCapture(
   // (keeping Bluetooth HFP / PipeWire headset-head-unit active during unmute).
   await options.releaseLive?.();
 
-  // Step 3: Close microphone tracks, finish any recorder decode, and close AudioContext.
+  // Decoding doesn't need live I/O. A recorder that never emits "stop" must not keep it.
   stopStreamTracks(capture.stream);
+  const closed = closeAudioContext(capture.context);
   if (capture.recorder && options.drain) {
     await finalizeRecorderStoppedPromise(
       capture.recorder.stoppedPromise,
@@ -234,7 +235,7 @@ async function disposeCapture(
       options.drain.onError,
     );
   }
-  await closeAudioContext(capture.context);
+  await closed;
   if (options.drain) {
     disconnectAudioNodes(capture.processor, null, capture.gain);
   }
@@ -342,6 +343,7 @@ export function createDictationAudioSource(
     }
 
     if (!lifecycle.isStartCurrent(attempt)) {
+      console.warn("[dictation] Closing microphone granted after capture ended");
       stopStreamTracks(stream);
       throw new AttemptCancelledError();
     }
@@ -433,6 +435,12 @@ export function createDictationAudioSource(
         },
       });
       commitSession({ source: null, processor: null, gain: null }, recording);
+      // A recorder failure can precede the user's stop. It doesn't end the stream.
+      void recording.stoppedPromise.catch(() => {
+        if (!lifecycle.isActive(attempt)) return;
+        void stop({ discard: true });
+        config.onInterruption?.();
+      });
       if (recorderStarted) {
         lifecycle.reportCaptureLive(attempt);
       }

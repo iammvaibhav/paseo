@@ -124,7 +124,8 @@ export function createDictationAudioSource(
 
     async stop(options?: DictationAudioSourceStopOptions): Promise<void> {
       const stopHandle = lifecycle.beginStop(options);
-      const shouldStopEngine = (stopHandle.wasActive || stopHandle.shouldCancelDrain) && engine;
+      const shouldStopEngine =
+        stopHandle.wasActive || stopHandle.shouldCancelDrain || stopHandle.cancelledPendingStart;
       const activeEngine = engine;
       // Step 1: Close PCM intake permanently for this capture before unmuting so resumed
       // playback cannot bleed into the recording during unmute or native stopCapture().

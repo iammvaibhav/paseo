@@ -93,7 +93,9 @@ Grok runs on xAI's documented realtime endpoint (`wss://api.x.ai/v1/realtime`) w
 - **Tool results.** Only one response may run at a time, and `response.create` before every result of a response is in makes Grok miss the others. Grok says "I'm asking" together with the call, so a delivered `send_task` asks for no second sentence; a failed one does.
 - **Call length.** xAI's meter shows no usage for voice. When a call ends, the chat says how long it used Grok, and the total of the last 7 days on that host (`grok-voice-usage.json`).
 
-## Playback in the app
+## Audio in the app
+
+Closing the chat you're talking to, closing the window or putting the desktop to sleep ends the call. Looking at another chat doesn't. Hangup releases the microphone and playback locally without waiting for the host. Waking the desktop doesn't start a new call.
 
 The web engine plays the stream through one AudioWorklet that reads a ring buffer (`packages/app/src/audio/pcm-stream-player.web.ts`), in a playback context that runs at 24 kHz. Never go back to one `AudioBufferSourceNode` per chunk: Chrome 152, the engine of Electron 44, sometimes replaces the start of such a chunk with one 128-sample block repeated about 100 times ([chromium 557605837](https://issues.chromium.org/issues/557605837)). Users hear beeps and sustained tones over the voice, while the PCM the daemon sent is clean, so recording what was sent does not show it. The buffer holds 120 seconds because Gemini sends a whole turn in a burst. The native engine is not affected.
 

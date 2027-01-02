@@ -23,8 +23,13 @@ class AudioEngine {
     public private(set) var voiceIOFormat: AVAudioFormat
     public private(set) var isSessionActive = false
 
+    // Expo functions run on the JS thread; interruptions and drain releases arrive on main.
+    // Serialize graph changes only. Audio taps and render completions must never take this lock.
+    private let graphLock = NSRecursiveLock()
     private let recordingStateLock = NSLock()
     private var recordingState: RecordingState = .idle
+    private var resumeCaptureAfterInterruption = false
+    private var tapsInstalled = false
     private var activeInputTaps = 0
     private var activeDrainToken: UInt64 = 0
     private var drainTimeoutWorkItem: DispatchWorkItem?
@@ -64,6 +69,7 @@ class AudioEngine {
     /// first spoken response. Decremented from the scheduling completion handler, which runs on an
     /// AVAudioEngine-internal thread, so all access goes through `playbackCountLock`.
     private var pendingPlaybackBuffers = 0
+    private var playbackGeneration: UInt64 = 0
     private let playbackCountLock = NSLock()
 
     private var hasPendingPlayback: Bool {
@@ -104,9 +110,7 @@ class AudioEngine {
                 self?.handleMediaServicesWereReset()
             }
         
-        self.setupAudioSession()
-        self.setup()
-        self.start()
+        // JS caches this wrapper across calls. Initialization alone must not open voice I/O.
     }
     
     deinit {
@@ -152,6 +156,8 @@ class AudioEngine {
     func activateAudioSessionIfNeeded() {
         guard !isSessionActive else { return }
         setupAudioSession()
+        guard isSessionActive else { return }
+        setup()
         checkEngineIsRunning()
     }
 
@@ -164,12 +170,16 @@ class AudioEngine {
     /// back; `.notifyOthersOnDeactivation` is what tells the other app to resume, and
     /// dropping to `.ambient` means any implicit reactivation mixes instead of interrupting.
     func releaseAudioSession() {
+        graphLock.lock()
+        defer { graphLock.unlock() }
         // The native engine is a singleton shared by every JS-side engine wrapper, so it is the
         // only layer that knows whether *anything* is still using the session. Never release
         // while capture or playback is live — the JS callers each only see their own queue.
         guard isSessionActive, !isRecording, !hasPendingPlayback else { return }
 
-        avAudioEngine.pause()
+        // Set this before changing the graph: configuration notifications can restart it.
+        isSessionActive = false
+        stopGraph()
 
         let session = AVAudioSession.sharedInstance()
         do {
@@ -182,8 +192,24 @@ class AudioEngine {
         } catch {
             print("Could not reset the audio category: \(error.localizedDescription)")
         }
+    }
 
-        isSessionActive = false
+    private func stopGraph() {
+        speechPlayer.stop()
+        resetPendingPlayback()
+        avAudioEngine.stop()
+        if tapsInstalled {
+            avAudioEngine.inputNode.removeTap(onBus: 0)
+            avAudioEngine.mainMixerNode.removeTap(onBus: 0)
+            tapsInstalled = false
+        }
+        if avAudioEngine.inputNode.isVoiceProcessingEnabled {
+            do {
+                try avAudioEngine.inputNode.setVoiceProcessingEnabled(false)
+            } catch {
+                print("Could not disable voice processing: \(error)")
+            }
+        }
     }
 
     func setup() {
@@ -212,6 +238,7 @@ class AudioEngine {
             self?.updateOutputVolume()
         }
         
+        tapsInstalled = true
         avAudioEngine.prepare()
     }
     
@@ -267,7 +294,13 @@ class AudioEngine {
     }
     
     func playPCMData(_ pcmData: Data) {
+        graphLock.lock()
+        defer { graphLock.unlock() }
         activateAudioSessionIfNeeded()
+        guard avAudioEngine.isRunning else {
+            releaseAudioSession()
+            return
+        }
 
         // Looks like we don't get a proper AEC for the very first chunks of audio that we play.
         // To work around this, we will discard microphone input for the first few milliseconds.
@@ -284,18 +317,28 @@ class AudioEngine {
         
         guard let buffer = createBuffer(from: pcmData) else {
             print("Failed to create audio buffer")
+            releaseAudioSession()
             return
         }
         playbackCountLock.lock()
+        let generation = playbackGeneration
         pendingPlaybackBuffers += 1
         playbackCountLock.unlock()
         speechPlayer.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             guard let self = self else { return }
             self.playbackCountLock.lock()
-            if self.pendingPlaybackBuffers > 0 {
-                self.pendingPlaybackBuffers -= 1
+            guard generation == self.playbackGeneration else {
+                self.playbackCountLock.unlock()
+                return
             }
+            self.pendingPlaybackBuffers -= 1
+            let drained = self.pendingPlaybackBuffers == 0
             self.playbackCountLock.unlock()
+            // The JS duration estimate may have expired before the last buffer rendered.
+            // Never stop the graph from the render callback itself.
+            if drained {
+                DispatchQueue.main.async { [weak self] in self?.releaseAudioSession() }
+            }
         }
 
         if !speechPlayer.isPlaying {
@@ -443,7 +486,10 @@ class AudioEngine {
     }
 
     func stopRecording(completion: @escaping () -> Void) -> Bool {
+        graphLock.lock()
+        defer { graphLock.unlock() }
         recordingStateLock.lock()
+        resumeCaptureAfterInterruption = false
         switch recordingState {
         case .idle:
             if activeInputTaps == 0 {
@@ -485,12 +531,21 @@ class AudioEngine {
 
     @discardableResult
     func toggleRecording(_ val: Bool) -> Bool {
+        graphLock.lock()
+        defer { graphLock.unlock() }
         recordingStateLock.lock()
+        resumeCaptureAfterInterruption = false
         let retired = retireDrainLocked(nextState: val ? .recording : .idle)
         recordingStateLock.unlock()
 
         if val {
             activateAudioSessionIfNeeded()
+            guard avAudioEngine.isRunning && tapsInstalled else {
+                finishRetiredDrain(retired, finalizeInput: false)
+                toggleRecording(false)
+                releaseAudioSession()
+                return false
+            }
             avAudioEngine.inputNode.isVoiceProcessingInputMuted = false
             finishRetiredDrain(retired, finalizeInput: false)
         } else {
@@ -513,18 +568,22 @@ class AudioEngine {
     /// it. Leaving it non-zero would block every later release.
     private func resetPendingPlayback() {
         playbackCountLock.lock()
+        playbackGeneration &+= 1
         pendingPlaybackBuffers = 0
         playbackCountLock.unlock()
     }
 
     func resumeRecordingAndPlayer(){
-        activateAudioSessionIfNeeded()
-        self.checkEngineIsRunning()
-        toggleRecording(true)
-        speechPlayer.play()
+        graphLock.lock()
+        defer { graphLock.unlock() }
+        if toggleRecording(true) {
+            speechPlayer.play()
+        }
     }
     
     func tearDown() {
+        graphLock.lock()
+        defer { graphLock.unlock() }
         stopRecordingAndPlayer()
         avAudioEngine.stop()
     }
@@ -534,6 +593,8 @@ class AudioEngine {
     }
 
     func stopPlayback() {
+        graphLock.lock()
+        defer { graphLock.unlock() }
         speechPlayer.stop()
         resetPendingPlayback()
         // Clear any scheduled buffers
@@ -548,56 +609,81 @@ class AudioEngine {
     }
 
     func resumePlayback() {
-        if !speechPlayer.isPlaying {
+        graphLock.lock()
+        defer { graphLock.unlock() }
+        activateAudioSessionIfNeeded()
+        if avAudioEngine.isRunning && !speechPlayer.isPlaying {
             speechPlayer.play()
             print("Playback resumed")
         }
     }
     
     private func checkEngineIsRunning() {
+        graphLock.lock()
+        defer { graphLock.unlock() }
         // Starting the engine implicitly reactivates the audio session. Never do that while the
         // session is released, or a stray configuration-change notification (which releasing
         // itself can trigger, since it changes the category) would silently grab the user's
         // audio back and undo the release.
         guard isSessionActive else { return }
-        if !avAudioEngine.isRunning {
+        if tapsInstalled && !avAudioEngine.isRunning {
             start()
         }
     }
     
     private func handleAudioSessionInterruption(_ notification: Notification) {
+        graphLock.lock()
+        defer { graphLock.unlock() }
         guard let userInfo = notification.userInfo,
               let typeValue = userInfo[AVAudioSessionInterruptionTypeKey] as? UInt,
               let type = AVAudioSession.InterruptionType(rawValue: typeValue) else { return }
 
         switch type {
         case .began:
-            self.stopRecordingAndPlayer()
+            recordingStateLock.lock()
+            resumeCaptureAfterInterruption = resumeCaptureAfterInterruption || recordingState == .recording
+            let retired = retireDrainLocked(nextState: .idle, includeDeferred: true)
+            recordingStateLock.unlock()
+            finishRetiredDrain(retired, finalizeInput: true)
+            stopPlayback()
+            releaseAudioSession()
             onAudioInterruptionCallback?("began")
         case .ended:
-            if let optionsValue = userInfo[AVAudioSessionInterruptionOptionKey] as? UInt {
-                let options = AVAudioSession.InterruptionOptions(rawValue: optionsValue)
-                if options.contains(.shouldResume) {
-                    // Interruption ended. Resume playback.
-                    self.resumeRecordingAndPlayer()
-                    onAudioInterruptionCallback?("ended")
-                } else {
-                    // Interruption ends. Don't resume playback.
-                    onAudioInterruptionCallback?("blocked")
-                }
+            // shouldResume is permission, not a request. An idle engine, playback alone,
+            // or a call ended during the interruption must never reopen the microphone.
+            recordingStateLock.lock()
+            let resume = resumeCaptureAfterInterruption
+            resumeCaptureAfterInterruption = false
+            recordingStateLock.unlock()
+            guard resume else { return }
+            let raw = userInfo[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            if AVAudioSession.InterruptionOptions(rawValue: raw).contains(.shouldResume) {
+                self.resumeRecordingAndPlayer()
+                onAudioInterruptionCallback?(isRecording ? "ended" : "blocked")
+            } else {
+                onAudioInterruptionCallback?("blocked")
             }
         @unknown default:
-            fatalError("Unknown type: \(type)")
+            return
         }
     }
     
     private func handleMediaServicesWereReset() {
-        self.avAudioEngine.stop()
-        self.setup()
-        // Only bring the engine back up if we still own the session; otherwise wait until the
-        // next capture/playback reactivates it.
+        graphLock.lock()
+        defer { graphLock.unlock() }
         guard isSessionActive else { return }
-        self.start()
+        if !isRecording {
+            stopPlayback()
+            releaseAudioSession()
+            return
+        }
+        stopGraph()
+        setup()
+        checkEngineIsRunning()
+        if !avAudioEngine.isRunning {
+            stopRecordingAndPlayer()
+            onAudioInterruptionCallback?("blocked")
+        }
     }
     
     private func updateInputVolume() {

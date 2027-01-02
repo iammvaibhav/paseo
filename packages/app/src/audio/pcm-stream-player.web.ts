@@ -133,6 +133,7 @@ export function createPcmStreamPlayer(context: BaseAudioContext): PcmStreamPlaye
     close() {
       closed = true;
       pending = [];
+      node?.port.close();
       node?.disconnect();
       node = null;
     },

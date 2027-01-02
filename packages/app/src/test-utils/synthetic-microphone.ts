@@ -8,6 +8,7 @@ export interface CloseHandle {
 }
 
 export interface PermissionHandle {
+  requested: Promise<void>;
   stream: MediaStream;
   release: () => void;
 }
@@ -46,7 +47,11 @@ export function installSyntheticMicrophone(): SyntheticMicrophone {
   const openedStreams: MediaStream[] = [];
   const openedContexts: AudioContext[] = [];
   const tracks: MediaStreamTrack[] = [];
-  const permissionQueue: Array<{ gate: Deferred<void>; stream: MediaStream }> = [];
+  const permissionQueue: Array<{
+    gate: Deferred<void>;
+    requested: Deferred<void>;
+    stream: MediaStream;
+  }> = [];
   const closeQueue: HeldCloseEntry[] = [];
   const heldCloses: HeldCloseEntry[] = [];
   const unheldCloses: Array<Promise<void>> = [];
@@ -73,6 +78,7 @@ export function installSyntheticMicrophone(): SyntheticMicrophone {
     value: async () => {
       const held = permissionQueue.shift();
       if (!held) return openClonedStream();
+      held.requested.resolve();
       await held.gate.promise;
       return held.stream;
     },
@@ -130,9 +136,17 @@ export function installSyntheticMicrophone(): SyntheticMicrophone {
     openedStreams,
     openedContexts,
     holdNextPermission(): PermissionHandle {
-      const entry = { gate: createDeferred<void>(), stream: openClonedStream() };
+      const entry = {
+        gate: createDeferred<void>(),
+        requested: createDeferred<void>(),
+        stream: openClonedStream(),
+      };
       permissionQueue.push(entry);
-      return { stream: entry.stream, release: () => entry.gate.resolve() };
+      return {
+        stream: entry.stream,
+        requested: entry.requested.promise,
+        release: () => entry.gate.resolve(),
+      };
     },
     holdNextClose(): CloseHandle {
       const entry: HeldCloseEntry = {

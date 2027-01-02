@@ -110,7 +110,8 @@ export function createNativeAudioEngine(
   };
 
   const isCaptureActive = (): boolean => refs.capture.kind !== "idle";
-  const isCaptureRunning = (): boolean => refs.capture.kind === "active";
+  let captureGeneration = 0;
+  let openingDevice: Promise<void> | null = null;
 
   const microphoneSubscription = native.addExpoTwoWayAudioEventListener(
     "onMicrophoneData",
@@ -151,6 +152,7 @@ export function createNativeAudioEngine(
       if (event.data !== "blocked") {
         return;
       }
+      captureGeneration += 1;
       const wasCaptureActive = refs.capture.kind === "active";
       if (refs.capture.kind === "stopping") {
         refs.capture.abort.abort();
@@ -226,15 +228,6 @@ export function createNativeAudioEngine(
     }
   }
 
-  async function waitForPendingStop(): Promise<void> {
-    while (refs.capture.kind === "stopping") {
-      await refs.capture.done;
-      if (refs.destroyed) {
-        throw new Error("Audio engine destroyed");
-      }
-    }
-  }
-
   async function playAudio(audio: AudioPlaybackSource, signal: AbortSignal): Promise<number> {
     const bytes = new Uint8Array(await audio.arrayBuffer());
     if (signal.aborted) throw new Error("Playback stopped");
@@ -250,7 +243,8 @@ export function createNativeAudioEngine(
   const playback = createPlaybackQueue(playAudio, releaseSessionIfIdle);
 
   function stopStream(): void {
-    const wasStreaming = refs.streamDrainAtMs > Date.now();
+    // The wall clock advances through sleep and interruptions; the device clock may not.
+    const wasStreaming = refs.streamDrainAtMs !== 0;
     refs.streamDrainAtMs = 0;
     if (!wasStreaming) {
       return;
@@ -269,6 +263,7 @@ export function createNativeAudioEngine(
         return;
       }
       refs.destroyed = true;
+      captureGeneration += 1;
       try {
         playback.destroy();
         stopStream();
@@ -293,38 +288,58 @@ export function createNativeAudioEngine(
     },
 
     async startCapture() {
-      if (refs.destroyed) {
-        throw new Error("Audio engine destroyed");
-      }
-      await waitForPendingStop();
-      if (isCaptureRunning()) {
-        return;
+      const generation = captureGeneration;
+      function assertCurrent(): void {
+        if (refs.destroyed) throw new Error("Audio engine destroyed");
+        if (generation !== captureGeneration) throw new Error("Microphone capture cancelled");
       }
 
-      await ensureMicrophonePermission();
-      await ensureInitialized();
-      if (refs.destroyed) {
-        throw new Error("Audio engine destroyed");
+      assertCurrent();
+      while (refs.capture.kind === "stopping") {
+        await refs.capture.done;
+        assertCurrent();
       }
-      await waitForPendingStop();
-      if (isCaptureRunning()) {
-        return;
+      if (refs.capture.kind === "active") return;
+
+      try {
+        await ensureMicrophonePermission();
+        assertCurrent();
+        await ensureInitialized();
+        assertCurrent();
+        // Serialize only the actual device operation, never a permission prompt. A cancelled
+        // open must give back the singleton before its successor starts using it.
+        const previous = openingDevice;
+        const opening = (async () => {
+          if (previous) {
+            await previous.catch(() => undefined);
+            assertCurrent();
+          }
+          if (refs.capture.kind !== "idle") return;
+          const recording = await (options?.captureMode === "dictation"
+            ? native.startDictation()
+            : native.startRecording());
+          if (generation !== captureGeneration && recording) {
+            console.warn("[VoiceEngine] Closing microphone opened after capture ended");
+            await native.stopRecording({ signal: createAbortedSignal() });
+          }
+          assertCurrent();
+          if (!recording) throw new Error("Microphone capture could not start.");
+          refs.capture = { kind: "active" };
+        })();
+        openingDevice = opening;
+        try {
+          await opening;
+        } finally {
+          if (openingDevice === opening) openingDevice = null;
+        }
+      } catch (error) {
+        releaseSessionIfIdle();
+        throw error;
       }
-      const isRecording = await (options?.captureMode === "dictation"
-        ? native.startDictation()
-        : native.startRecording());
-      if (refs.destroyed) {
-        // The device opened for an engine that no longer exists; give its capture back.
-        await native.stopRecording({ signal: createAbortedSignal() });
-        throw new Error("Audio engine destroyed");
-      }
-      if (!isRecording) {
-        throw new Error("Microphone capture could not start.");
-      }
-      refs.capture = { kind: "active" };
     },
 
     async stopCapture(stopOptions?: AudioCaptureStopOptions) {
+      captureGeneration += 1;
       const discard = stopOptions?.discard ?? false;
       if (refs.capture.kind === "stopping") {
         if (discard) {

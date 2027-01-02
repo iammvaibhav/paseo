@@ -594,7 +594,7 @@ describe("voice runtime", () => {
     await vi.advanceTimersByTimeAsync(0);
     runtime.handleCapturePcm(new Uint8Array(32));
     expect(adapter.sendVoiceAudioChunk).not.toHaveBeenCalled();
-    expect(runtime.getSnapshot().isVoiceSwitching).toBe(true);
+    expect(runtime.getSnapshot().phase).toBe("disabled");
     disable.resolve();
     await stopping;
   });
@@ -753,6 +753,102 @@ describe("live voice runtime", () => {
     await created.runtime.startVoice("server-1", "agent-1");
     return { adapter, ...created };
   }
+
+  it.each(["hangup", "server end", "error", "unregister", "disconnect", "destroy"])(
+    "%s during host enable cannot start the microphone afterwards",
+    async (reason) => {
+      const { runtime, engine } = createRuntime({ getServerInfo: createLiveServerInfo });
+      const adapter = createSessionAdapter();
+      const unregister = runtime.registerSession(adapter);
+      const enabling = Promise.withResolvers<void>();
+      vi.mocked(adapter.setVoiceMode).mockReturnValueOnce(enabling.promise);
+      const opening = runtime.startVoice("server-1", "agent-1");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(adapter.setVoiceMode).toHaveBeenCalledOnce();
+      switch (reason) {
+        case "hangup":
+          await runtime.stopVoice();
+          break;
+        case "unregister":
+          unregister();
+          break;
+        case "disconnect":
+          runtime.updateSessionConnection("server-1", false);
+          break;
+        case "destroy":
+          await runtime.destroy();
+          break;
+        default:
+          runtime.handleLiveStatus("server-1", {
+            agentId: "agent-1",
+            state: "error",
+            message: reason === "error" ? "failed" : undefined,
+          });
+      }
+      enabling.resolve();
+      await opening;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(engine.startCapture).not.toHaveBeenCalled();
+      expect(engine.stopCapture).toHaveBeenCalled();
+      expect(runtime.getSnapshot().phase).toBe("disabled");
+    },
+  );
+
+  it("does not wait for a stalled hangup to release local audio or let it stop a second call", async () => {
+    const { runtime, adapter, engine } = await startLive();
+    const remote = Promise.withResolvers<void>();
+    vi.mocked(adapter.setVoiceMode).mockReturnValueOnce(remote.promise);
+    const stopping = runtime.stopVoice();
+    expect(engine.stopCapture).toHaveBeenCalledOnce();
+    await runtime.startVoice("server-1", "agent-2");
+    remote.resolve();
+    await stopping;
+    expect(runtime.getSnapshot()).toMatchObject({ phase: "listening", activeAgentId: "agent-2" });
+    expect(engine.stopCapture).toHaveBeenCalledOnce();
+  });
+
+  it("ignores a superseded microphone failure and keeps the new call", async () => {
+    const { runtime, engine } = createRuntime({ getServerInfo: createLiveServerInfo });
+    runtime.registerSession(createSessionAdapter());
+    const pending = Promise.withResolvers<void>();
+    vi.mocked(engine.startCapture).mockReturnValueOnce(pending.promise);
+    const opening = runtime.startVoice("server-1", "old");
+    await vi.advanceTimersByTimeAsync(0);
+    await runtime.startVoice("server-1", "new");
+    pending.reject(new Error("permission denied"));
+    await opening;
+    expect(runtime.getSnapshot()).toMatchObject({ activeAgentId: "new", phase: "listening" });
+    expect(engine.stopCapture).toHaveBeenCalledOnce();
+  });
+
+  it("a refused reconnect ends capture and suppresses late playback", async () => {
+    const { runtime, engine, adapter, reportLiveVoiceError } = await startLive();
+    vi.mocked(adapter.setVoiceMode).mockRejectedValueOnce(new Error("session gone"));
+    runtime.updateSessionConnection("server-1", false);
+    runtime.updateSessionConnection("server-1", true);
+    await vi.advanceTimersByTimeAsync(0);
+    runtime.handleAudioOutput("server-1", createStreamPayload("late"));
+    expect(engine.streamPcm).not.toHaveBeenCalled();
+    expect(engine.stopCapture).toHaveBeenCalledOnce();
+    expect(reportLiveVoiceError).toHaveBeenCalledWith("session gone");
+  });
+
+  it("server hangup mid-switch cuts playback and ignores a late move and audio", async () => {
+    const { runtime, engine, adapter, reportLiveVoiceError } = await startLive();
+    const move = Promise.withResolvers<void>();
+    vi.mocked(adapter.setVoiceMode).mockReturnValueOnce(move.promise);
+    const moving = runtime.startVoice("server-1", "agent-2");
+    await vi.advanceTimersByTimeAsync(0);
+    runtime.handleLiveStatus("server-1", { agentId: "agent-2", state: "error" });
+    runtime.handleAudioOutput("server-1", createStreamPayload("late"));
+    move.resolve();
+    await moving;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(engine.stopCapture).toHaveBeenCalledOnce();
+    expect(engine.streamPcm).not.toHaveBeenCalled();
+    expect(runtime.getSnapshot().phase).toBe("disabled");
+    expect(reportLiveVoiceError).not.toHaveBeenCalled();
+  });
 
   it("marks the session live and starts even when speech providers are not ready", async () => {
     const adapter = createSessionAdapter();
