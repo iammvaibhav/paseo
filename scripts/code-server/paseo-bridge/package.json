@@ -7,6 +7,29 @@
   "publisher": "paseo",
   "main": "./extension.js",
   "contributes": {
+    "configuration": {
+      "title": "Paseo",
+      "properties": {
+        "paseo.threadPrompts.explain": {
+          "type": "string",
+          "scope": "application",
+          "description": "Send with E on selected Markdown preview text.",
+          "default": "Explain this simply: what it means, why it matters here, and what it means for me. Plain words, no jargon, a small example if it helps. At most about 100 words."
+        },
+        "paseo.threadPrompts.proof": {
+          "type": "string",
+          "scope": "application",
+          "description": "Send with P on selected Markdown preview text.",
+          "default": "Is this proven? Say what it's based on (log, file, test, source) and give the evidence. Look it up if you haven't. Mark clearly what is a guess."
+        },
+        "paseo.threadPrompts.doIt": {
+          "type": "string",
+          "scope": "application",
+          "description": "Send immediately with D on selected Markdown preview text.",
+          "default": "Let's do it."
+        }
+      }
+    },
     "commands": [
       {
         "command": "paseo.downloadFile",

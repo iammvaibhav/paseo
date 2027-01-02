@@ -1,4 +1,13 @@
-import { Fragment, useCallback, useEffect, useRef, type ReactNode, type Ref } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type Ref,
+} from "react";
 import {
   ScrollView,
   Text,
@@ -19,6 +28,7 @@ import { Button } from "@/components/ui/button";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { isWeb } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
+import { promptLabel } from "./quick-prompts";
 import type { ThreadProgress } from "./state";
 import { ThreadComposer } from "./thread-composer";
 
@@ -246,12 +256,28 @@ function ForkLine() {
 }
 
 function ThreadMessage({ message }: { message: ThreadBoxMessage }) {
+  const [expanded, setExpanded] = useState(false);
+  const toggle = useCallback(() => setExpanded((value) => !value), []);
+  const state = useMemo(() => ({ expanded }), [expanded]);
   if (message.author === "user") {
+    const label = promptLabel(message.body);
     return (
       <View style={styles.bubble} testID="thread-message-user">
-        <Text selectable style={styles.bubbleText}>
-          {message.body}
-        </Text>
+        {label ? (
+          <Text
+            accessibilityRole="button"
+            accessibilityState={state}
+            onPress={toggle}
+            style={styles.bubbleText}
+          >
+            {label} {expanded ? "▴" : "▾"}
+          </Text>
+        ) : null}
+        {!label || expanded ? (
+          <Text selectable style={styles.bubbleText}>
+            {message.body}
+          </Text>
+        ) : null}
       </View>
     );
   }
