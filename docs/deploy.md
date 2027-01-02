@@ -89,7 +89,7 @@ Secrets live in `~/.paseo/deploy.env` (`chmod 600`) on the deploy host:
 - `PASEO_HOST_PASSWORD_<HOST>` — peer passwords for remote hosts (e.g. `PASEO_HOST_PASSWORD_PROD`).
 - `GITHUB_TOKEN` — optional GitHub token to raise rate limits when reading omp's release dates; falls back to `gh auth token`.
 
-Deploy writes the peer passwords to each host's `config.json`, or to its `secrets.json` once that host [keeps secrets outside config.json](data-model.md#secrets-outside-configjson). An older release cannot read such a config: run `paseo daemon config move-secrets --undo` on the host before you put one back.
+Deploy writes the peer passwords to each host's `config.json`, or to its `secrets.json` once `paseo daemon config move-secrets` has run there and on new hosts ([secrets outside config.json](data-model.md#secrets-outside-configjson)). An older release cannot read such a config: run `paseo daemon config move-secrets --undo` on the host before you put one back.
 
 The Gemini key for [live voice](live-voice.md) is not a deploy secret: it lives in central config (`routingSecrets.geminiApiKey`, a vault reference), which every config sync copies to each host.
 

@@ -15,10 +15,11 @@
 //   initPassword         daemon password, stored bcrypt-hashed in
 //                        daemon.auth.password, only when unset
 //
-// A host uses references (secret://<name> in config.json, values in
-// secrets.json) after `paseo daemon config move-secrets`, and from the start
-// when it is new. Until then its values stay in config.json, which an older
-// daemon can read. Format: packages/server/src/server/config-secrets.ts.
+// This script writes references (secret://<name> in config.json, values in
+// secrets.json) on a new host, and where a peer password already is one: after
+// `paseo daemon config move-secrets`. A reference in another field does not
+// count, because Paseo writes one for any secret saved before the move.
+// Format: packages/server/src/server/config-secrets.ts.
 //
 // Prints one line per changed key, never a value.
 const fs = require("node:fs");
@@ -51,7 +52,8 @@ const changed = [];
 config.daemon ??= {};
 
 const secretsPath = path.join(home, "secrets.json");
-const usesReferences = !existed || JSON.stringify(config).includes('"secret://');
+const usesReferences =
+  !existed || (config.peers ?? []).some((peer) => peer.password?.startsWith("secret://"));
 let secrets = {};
 if (usesReferences && fs.existsSync(secretsPath)) {
   try {
